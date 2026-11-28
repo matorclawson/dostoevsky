@@ -318,7 +318,7 @@ fn the_segment_layer_matches_go() {
                         "find" => {
                             let stop = f[4] == "true";
                             let mut found = Vec::new();
-                            log.find_ids(n(1) as u32, &unhex(f[2]), n(3) as usize, &mut |seg, off, _| {
+                            log.find_ids(n(1) as u32, &unhex(f[2]), n(3) as usize, &mut |seg, off, _, _| {
                                 found.push(format!("{seg}:{off}"));
                                 stop
                             })

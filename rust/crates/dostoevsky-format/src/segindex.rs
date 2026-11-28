@@ -174,6 +174,11 @@ impl SegIndex {
     /// The partition's first offset in this segment: its next offset at the segment's start, or 0 when it did not
     /// exist yet. It never decreases from one segment to the next, which is what lets a lookup binary-search the
     /// segments.
+    /// The partitions that have records in the segment, ascending.
+    pub fn partitions(&self) -> impl Iterator<Item = u32> + '_ {
+        self.parts.keys().copied()
+    }
+
     pub fn first(&self, pid: u32) -> u64 {
         match self.parts.get(&pid) {
             Some(p) => p.first,

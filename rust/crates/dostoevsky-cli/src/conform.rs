@@ -7,11 +7,13 @@
 //! refuses a name that is not one of the engine's points, and refuses to arm again before `disarm` has reported the
 //! point armed before.
 //!
-//! A request whose module is not ported yet answers with the error `other` and names the row that brings it. The
-//! parts that do not depend on the engine are complete and tested: binding a request as Go's decoder binds it, the
-//! order of the checks, the error codes, and the reply bytes.
+//! The node's requests reach `dostoevsky_core::node`. A request whose module is not ported yet answers with the
+//! error `other` and names the row that brings it.
 
+use dostoevsky_core::batch::Limits;
 use dostoevsky_core::errors::Error;
+use dostoevsky_core::node::{self as engine, Config, Context, Node, Partition, Record};
+use dostoevsky_core::publish_batch::Publication;
 use dostoevsky_core::seam;
 pub use dostoevsky_format::gobind::Slice;
 use dostoevsky_format::gobind::{
@@ -19,7 +21,10 @@ use dostoevsky_format::gobind::{
 };
 use dostoevsky_format::gojson::{self, ParseError, Value};
 use dostoevsky_format::goquote;
+use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
+use std::path::Path;
+use std::sync::Arc;
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Message {
@@ -248,17 +253,47 @@ pub fn reply(result: Option<Value>, error: Option<&Error>) -> Vec<u8> {
     gojson::encode_line(&Value::Object(members))
 }
 
-/// The driver's state: at most one open node or one open workflow store. The node arrives with row 6 and the store
-/// with row 10.
+/// The driver's state: at most one open node or one open workflow store. The store arrives with row 10.
 #[derive(Default)]
 pub struct Driver {
-    node: Option<std::convert::Infallible>,
+    node: Option<Arc<Node>>,
     store: Option<std::convert::Infallible>,
+}
+
+/// One stored record, as the Go driver's `record` struct writes it. The time is nanoseconds since the Unix epoch,
+/// as a string so that no reader rounds it; Go's `UnixNano` wraps for a time it cannot hold, and so does this.
+fn encode(r: &Record) -> Value {
+    let nanos = r
+        .time
+        .seconds
+        .wrapping_mul(1_000_000_000)
+        .wrapping_add(i64::from(r.time.nanoseconds));
+    Value::Object(vec![
+        ("topic".into(), Value::text(r.topic.as_str())),
+        ("partition".into(), Value::int(r.number)),
+        ("offset".into(), Value::int(r.offset)),
+        ("key".into(), Value::text(r.key.as_str())),
+        ("value".into(), Value::bytes(r.value.get())),
+        ("id".into(), Value::text(r.id.as_str())),
+        ("time".into(), Value::text(nanos.to_string())),
+    ])
+}
+
+fn records(rs: &[Record]) -> Value {
+    Value::Array(rs.iter().map(encode).collect())
+}
+
+fn done<T>(r: Result<T, Error>, result: impl FnOnce(T) -> Option<Value>) -> (Option<Value>, Result<(), Error>) {
+    match r {
+        Ok(v) => (result(v), Ok(())),
+        Err(e) => (None, Err(e)),
+    }
 }
 
 impl Driver {
     /// Performs one request. The order of the checks is the Go driver's.
     pub fn run(&mut self, q: &Request) -> (Option<Value>, Result<(), Error>) {
+        let ctx = Context::background();
         match q.op.as_str() {
             "fix_inputs" => {
                 if self.node.is_some() || self.store.is_some() {
@@ -286,25 +321,117 @@ impl Driver {
                 if self.node.is_some() || self.store.is_some() {
                     return (None, Err(Error::other("dost-conform: a node or store is already open")));
                 }
-                let what = if q.segmented { "OpenSegmented" } else { "Open" };
-                return (None, Err(Error::not_ported(what, if q.segmented { 5 } else { 6 })));
+                let config = Config {
+                    node: q.node.clone(),
+                    nodes: q.nodes.clone(),
+                    topics: q.topics.clone(),
+                };
+                let dir = Path::new(&q.dir);
+                let opened = if q.segmented {
+                    Node::open_segmented(dir, &config)
+                } else {
+                    Node::open(dir, &config)
+                };
+                return done(opened, |n| {
+                    let t = n.truncated();
+                    self.node = Some(n);
+                    Some(Value::map(vec![
+                        ("truncated_at".into(), Value::int(t.at)),
+                        ("truncated_bytes".into(), Value::int(t.bytes)),
+                    ]))
+                });
             }
             "inspect" => return (None, Err(Error::not_ported("InspectJournal", 8))),
             "repair" => return (None, Err(Error::not_ported("RepairJournal", 8))),
             "upgrade" => return (None, Err(Error::not_ported("UpgradeJournal", 8))),
             _ => {}
         }
-        if self.node.is_none() {
+        let Some(n) = self.node.clone() else {
             return (None, Err(Error::other("dost-conform: no node is open")));
-        }
-        let row = match q.op.as_str() {
-            "close" | "publish" | "publish_batch" | "read" | "read_batch" | "position" | "commit_batch" => 6,
-            "retain" => 7,
-            "backup" | "migrate" => 8,
-            "verify" => 5,
-            _ => return (None, Err(Error::other(format!("dost-conform: unknown op {}", q.op)))),
         };
-        (None, Err(Error::not_ported(&q.op, row)))
+        let p = Partition::new(&q.topic, q.partition);
+        match q.op.as_str() {
+            "close" => {
+                self.node = None;
+                (None, n.close())
+            }
+            "publish" => {
+                let m = engine::Message {
+                    key: q.key.clone(),
+                    value: q.value.get().map(<[u8]>::to_vec),
+                    id: q.id.clone(),
+                };
+                done(n.publish(&ctx, &q.topic, m), |r| Some(encode(&r)))
+            }
+            "publish_batch" => {
+                let items: Vec<Publication> = q
+                    .items
+                    .get()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|m| Publication {
+                        topic: m.topic.clone(),
+                        message: engine::Message {
+                            key: m.key.clone(),
+                            value: m.value.get().map(<[u8]>::to_vec),
+                            id: m.id.clone(),
+                        },
+                    })
+                    .collect();
+                // The Go driver returns the result with the error: a refused batch still answers with its list
+                // of records, which is then empty.
+                let (written, outcome) = match n.publish_batch(&ctx, &items) {
+                    Ok(rs) => (rs, Ok(())),
+                    Err(e) => (Vec::new(), Err(e)),
+                };
+                (Some(Value::map(vec![("records".into(), records(&written))])), outcome)
+            }
+            "read" => done(n.read(&ctx, &p, q.offset, false), |r| Some(encode(&r))),
+            "read_batch" => {
+                let limits = Limits {
+                    records: q.records,
+                    bytes: q.bytes,
+                };
+                done(n.read_batch(&ctx, &p, q.offset, limits, false), |page| {
+                    Some(Value::map(vec![
+                        ("records".into(), records(&page.records)),
+                        ("next".into(), Value::int(page.next)),
+                    ]))
+                })
+            }
+            "position" => done(n.position(&ctx, &p, &q.group), |pos| {
+                Some(Value::map(vec![
+                    ("next".into(), Value::int(pos.next)),
+                    ("state".into(), Value::bytes(pos.state.as_deref())),
+                ]))
+            }),
+            "commit_batch" => (
+                None,
+                n.commit_batch(&ctx, &p, &q.group, q.offset, q.next, q.state.get()),
+            ),
+            "retain" => {
+                let floors: BTreeMap<Partition, i64> = q
+                    .floors
+                    .get()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|f| (Partition::new(&f.topic, f.partition), f.floor))
+                    .collect();
+                (None, n.retain(&ctx, &floors))
+            }
+            "backup" => (None, Err(Error::not_ported("Backup", 8))),
+            "migrate" => (None, Err(Error::not_ported("MigrateSegmented", 8))),
+            "verify" => (None, Err(Error::not_ported("VerifySegments", 8))),
+            _ => (None, Err(Error::other(format!("dost-conform: unknown op {}", q.op)))),
+        }
+    }
+
+    /// What the driver does at the end of its input: closes what is open.
+    fn finish(&mut self) -> Result<(), String> {
+        match self.node.take() {
+            Some(n) => n.close().map_err(|e| e.to_string()),
+            None => Ok(()),
+        }
     }
 }
 
@@ -343,7 +470,7 @@ pub fn serve(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), St
         let parsed = match gojson::parse_prefix(&pending, at_eof) {
             Ok(done) => Some(done),
             Err(ParseError::Incomplete) if !at_eof => None,
-            Err(ParseError::Incomplete) if pending.iter().all(u8::is_ascii_whitespace) => return Ok(()),
+            Err(ParseError::Incomplete) if pending.iter().all(u8::is_ascii_whitespace) => return driver.finish(),
             Err(ParseError::Incomplete) => return Err("unexpected EOF".into()),
             Err(e) => return Err(e.to_string()),
         };
@@ -370,6 +497,13 @@ pub fn serve(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), St
 mod tests {
     use super::*;
     use dostoevsky_core::errors::Kind;
+
+    /// The test seam belongs to the process: a test that arms a point and a test that writes a store take turns.
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn turn() -> std::sync::MutexGuard<'static, ()> {
+        TURN.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     fn served(input: &str) -> (String, Result<(), String>) {
         let mut out = Vec::new();
@@ -524,7 +658,99 @@ mod tests {
     }
 
     #[test]
+    fn the_node_s_requests_reach_the_node() {
+        let _turn = turn();
+        for segmented in [false, true] {
+            let dir = std::env::temp_dir().join(format!("dostoevsky-driver-{segmented}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let open = format!(
+                r#"{{"op":"open","dir":"{}","segmented":{segmented},"node":"a","nodes":["a"],"topics":{{"t":1}}}}"#,
+                dir.display()
+            );
+            let (out, status) = served(&format!(
+                "{open}\n{open}\n{}\n",
+                [
+                    r#"{"op":"publish","topic":"t","value":"aGk=","id":"one"}"#,
+                    r#"{"op":"publish","topic":"t"}"#,
+                    r#"{"op":"publish_batch","items":[{"topic":"t","value":"eW8="},{"topic":"nowhere"}]}"#,
+                    r#"{"op":"read","topic":"t","offset":0}"#,
+                    r#"{"op":"read","topic":"t","offset":2}"#,
+                    r#"{"op":"commit_batch","topic":"t","group":"g","offset":0,"next":2,"state":""}"#,
+                    r#"{"op":"position","topic":"t","group":"g"}"#,
+                    r#"{"op":"position","topic":"t","group":"h"}"#,
+                    r#"{"op":"read_batch","topic":"t","offset":1,"records":5,"bytes":100}"#,
+                    r#"{"op":"retain","floors":[{"topic":"t","partition":0,"floor":9}]}"#,
+                    r#"{"op":"verify"}"#,
+                    r#"{"op":"nonsense"}"#,
+                ]
+                .join("\n")
+            ));
+            assert_eq!(status, Ok(()));
+            let lines: Vec<&str> = out.lines().collect();
+            assert_eq!(
+                lines[0],
+                r#"{"ok":true,"result":{"truncated_at":0,"truncated_bytes":0}}"#
+            );
+            assert_eq!(
+                lines[1],
+                r#"{"ok":false,"error":"other","message":"dost-conform: a node or store is already open"}"#
+            );
+            assert!(
+                lines[2].starts_with(
+                    r#"{"ok":true,"result":{"topic":"t","partition":0,"offset":0,"key":"","value":"aGk=","id":"one","time":""#
+                ),
+                "{}",
+                lines[2]
+            );
+            // A value the request does not carry is Go's nil, which is written as null.
+            assert!(
+                lines[3].contains(r#""offset":1,"key":"","value":null,"id":"""#),
+                "{}",
+                lines[3]
+            );
+            // A refused batch still answers with its list of records, which is empty.
+            assert_eq!(
+                lines[4],
+                r#"{"ok":false,"error":"invalid","message":"invalid argument","result":{"records":[]}}"#
+            );
+            assert!(lines[5].contains(r#""value":"aGk=""#), "{}", lines[5]);
+            assert_eq!(
+                lines[6],
+                r#"{"ok":false,"error":"empty","message":"offset at end of log"}"#
+            );
+            assert_eq!(lines[7], r#"{"ok":true}"#);
+            // A legacy journal keeps an empty state apart from none; a segmented store does not.
+            let state = if segmented { "null" } else { r#""""# };
+            assert_eq!(
+                lines[8],
+                format!(r#"{{"ok":true,"result":{{"next":2,"state":{state}}}}}"#)
+            );
+            assert_eq!(lines[9], r#"{"ok":true,"result":{"next":0,"state":null}}"#);
+            assert!(lines[10]
+                .starts_with(r#"{"ok":true,"result":{"next":2,"records":[{"topic":"t","partition":0,"offset":1,"#));
+            assert_eq!(
+                lines[11],
+                r#"{"ok":false,"error":"invalid","message":"invalid argument"}"#
+            );
+            assert_eq!(
+                lines[12],
+                r#"{"ok":false,"error":"other","message":"dostoevsky: VerifySegments is not ported yet (row 8)"}"#
+            );
+            assert_eq!(
+                lines[13],
+                r#"{"ok":false,"error":"other","message":"dost-conform: unknown op nonsense"}"#
+            );
+            // The end of the input closed the node: the directory opens again, and holds what was written.
+            let (out, status) = served(&format!("{open}\n{}\n", r#"{"op":"read","topic":"t","offset":1}"#));
+            assert_eq!(status, Ok(()));
+            assert!(out.lines().nth(1).unwrap().contains(r#""offset":1"#), "{out}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
     fn serves_until_end_of_input_and_keeps_the_order_of_checks() {
+        let _turn = turn();
         let (out, status) = served(
             "{\"op\":\"close\"}\n{\"op\":\"nonsense\"}\n{\"op\":\"open\",\n \"dir\":\"d\",\"segmented\":true}\n\n",
         );
@@ -539,8 +765,8 @@ mod tests {
             "an unknown request is refused for the missing node first, as in Go"
         );
         assert_eq!(
-            lines[2],
-            r#"{"ok":false,"error":"other","message":"dostoevsky: OpenSegmented is not ported yet (row 5)"}"#
+            lines[2], r#"{"ok":false,"error":"invalid","message":"invalid argument"}"#,
+            "an open that names no node and no topic reaches the node, which refuses it"
         );
         assert_eq!(served("").1, Ok(()));
         let (out, status) = served(concat!(

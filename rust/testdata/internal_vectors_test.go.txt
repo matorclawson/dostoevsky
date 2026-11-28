@@ -7,6 +7,7 @@ package dostoevsky
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -489,6 +490,7 @@ func TestWriteRustVectors(t *testing.T) {
 	writeIndexVectors(t)
 	writeLogStateVectors(t)
 	writeEntryVectors(t)
+	writeJournalVectors(t)
 }
 
 // writeIndexVectors covers the segment index, the ID table and filter, the admission sketch and the location index.
@@ -1210,4 +1212,293 @@ func writeEntryVectors(t *testing.T) {
 		one([]byte(s))
 	}
 	out.write(t, "journal-entries-go.txt")
+}
+
+// writeJournalVectors writes journal-go.txt: the legacy journal's frames, its recovery and the two scans recovery
+// leans on.
+//
+//	A payload limit prefix -> frame|limit     appendEncodedFrame of the entry the payload binds to, onto a
+//	                                          destination that already holds prefix bytes
+//	J chunk scan fail file -> ok end fenced torn-at torn-bytes size [calls] [reads]
+//	J chunk scan fail file -> err message end size [calls]
+//	                                          recover on a journal.v1 with those bytes: replayChunk, whether a record
+//	                                          callback is given, and which call fails (-1: none). calls are what the
+//	                                          callbacks saw; size is the file's afterwards; reads are read() of
+//	                                          every location, written again
+//	F file off -> total damage                frameAt
+//	L file off -> count                       laterFrames
+//
+// A message that ends in the JSON decoder's own words is cut after "frame at N: ".
+func writeJournalVectors(t *testing.T) {
+	rng := rand.New(rand.NewSource(20261203))
+	var out vectorFile
+	text := func() string { return []string{"", "events", "orders", "k<&>", "caf\u00e9", "id-1", "a b"}[rng.Intn(7)] }
+	data := func() []byte { return [][]byte{nil, {}, []byte("v"), []byte("value \x00\xff"), bytes.Repeat([]byte("ab"), 30)}[rng.Intn(5)] }
+	stamp := func() time.Time { return time.Unix(1790000000+rng.Int63n(1000), []int64{0, 1, 500000000, 123456789}[rng.Intn(4)]).UTC() }
+	entryOf := func() entry {
+		switch rng.Intn(10) {
+		case 0:
+			return entry{Config: &Config{Node: "a", Nodes: []string{"a"}, Topics: map[string]int{"events": 1, "orders": 2}}}
+		case 1:
+			return entry{Seed: &retentionSeed{Partition: Partition{text(), rng.Intn(3)}, Base: int64(rng.Intn(9)), Groups: map[string]Position{"g": {int64(rng.Intn(9)), data()}}}}
+		case 2:
+			c := checkpoint{Partition: Partition{text(), rng.Intn(3)}, Group: text(), Position: Position{int64(rng.Intn(9)), data()}}
+			if rng.Intn(2) == 0 {
+				expected := int64(rng.Intn(9))
+				c.Expected = &expected
+			}
+			return entry{Check: &c}
+		case 3:
+			return entry{Fence: 1}
+		default:
+			return entry{Record: &Record{Partition: Partition{text(), rng.Intn(3)}, Message: Message{text(), data(), text()}, Offset: int64(rng.Intn(100)), Time: stamp()}}
+		}
+	}
+	raw := func(sig []byte, payload []byte, length uint32) []byte {
+		h := make([]byte, 20)
+		copy(h, sig)
+		binary.BigEndian.PutUint32(h[8:], length)
+		binary.BigEndian.PutUint32(h[12:], crc32.Checksum(payload, crcTable))
+		binary.BigEndian.PutUint32(h[16:], crc32.Checksum(h[:16], crcTable))
+		return append(h, payload...)
+	}
+	frameOf := func(e entry) []byte {
+		f, err := encodeFrame(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	// appendEncodedFrame.
+	for n := 0; n < 150; n++ {
+		payload, _ := json.Marshal(entryOf())
+		var e entry
+		if err := json.Unmarshal(payload, &e); err != nil {
+			t.Fatal(err)
+		}
+		prefix := rng.Intn(3) * 7
+		limit := []int{maxFrame + 20, prefix + 20 + len(payload), prefix + 20 + len(payload) - 1, 0, 19}[rng.Intn(5)]
+		f, err := appendEncodedFrame(bytes.Repeat([]byte("p"), prefix), e, limit)
+		if errors.Is(err, ErrLimit) {
+			out.row("A %s %d %d -> limit", vx(payload), limit, prefix)
+		} else if err != nil {
+			t.Fatal(err)
+		} else {
+			out.row("A %s %d %d -> %s", vx(payload), limit, prefix, vx(f[prefix:]))
+		}
+	}
+	{
+		big := entry{Record: &Record{Message: Message{Value: make([]byte, 3<<20)}}}
+		payload, _ := json.Marshal(big)
+		_, err := appendEncodedFrame(nil, big, maxFrame+20)
+		out.row("# a record whose value is 3 MiB is %d bytes of JSON; over the frame limit: %t", len(payload), errors.Is(err, ErrLimit))
+	}
+
+	dir := t.TempDir()
+	runs := 0
+	recoverRow := func(file []byte, chunk int, scan bool, fail int) {
+		runs++
+		store := filepath.Join(dir, fmt.Sprint(runs))
+		if err := os.MkdirAll(store, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(store, "journal.v1"), file, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		j, err := openJournal(store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer j.close()
+		old := replayChunk
+		replayChunk = chunk
+		defer func() { replayChunk = old }()
+		var calls []string
+		var locs []location
+		call := func(line string, loc location) error {
+			if len(calls) == fail {
+				calls = append(calls, "X")
+				return errors.New("boom")
+			}
+			calls, locs = append(calls, line), append(locs, loc)
+			return nil
+		}
+		var record func(Partition, int64, string, location) error
+		if scan {
+			record = func(p Partition, offset int64, id string, loc location) error {
+				return call(fmt.Sprintf("R:%s:%d:%d:%s:%d:%d", vx([]byte(p.Topic)), p.Number, offset, vx([]byte(id)), loc.at, loc.size), loc)
+			}
+		}
+		err = j.recover(record, func(e entry, loc location) error {
+			if e.Record != nil {
+				e.Record.Time = e.Record.Time.UTC()
+			}
+			written, err := json.Marshal(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return call(fmt.Sprintf("E:%s:%d:%d", vx(written), loc.at, loc.size), loc)
+		})
+		info, statErr := os.Stat(filepath.Join(store, "journal.v1"))
+		if statErr != nil {
+			t.Fatal(statErr)
+		}
+		head := fmt.Sprintf("J %d %t %d %s", chunk, scan, fail, vx(file))
+		if err != nil {
+			message := err.Error()
+			// A payload that verifies and does not bind: the rest of the text is the JSON decoder's.
+			if strings.HasPrefix(message, "frame at ") && !strings.Contains(message, "journal checksum mismatch") && !strings.Contains(message, "announces") && !strings.Contains(message, "unexpected EOF") {
+				message = message[:strings.Index(message, ": ")+2]
+			}
+			out.row("%s -> err %s %d %d [%s]", head, vx([]byte(message)), j.end, info.Size(), strings.Join(calls, ","))
+			return
+		}
+		var reads []string
+		for _, loc := range locs {
+			e, err := j.read(loc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e.Record != nil {
+				e.Record.Time = e.Record.Time.UTC()
+			}
+			written, _ := json.Marshal(e)
+			reads = append(reads, vx(written))
+		}
+		out.row("%s -> ok %d %t %d %d %d [%s] [%s]", head, j.end, j.fenced, j.torn.At, j.torn.Bytes, info.Size(), strings.Join(calls, ","), strings.Join(reads, ","))
+	}
+	scanRows := func(file []byte) {
+		path := filepath.Join(dir, "scan")
+		if err := os.WriteFile(path, file, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		size := int64(len(file))
+		for _, off := range []int64{0, 1, 19, 20, int64(rng.Intn(len(file) + 1)), size - 20, size - 1, size} {
+			if off < 0 || off > size {
+				continue
+			}
+			total, damage, err := frameAt(f, off, size)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out.row("F %s %d -> %d %s", vx(file), off, total, vx([]byte(damage)))
+			count, err := laterFrames(f, off, size)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out.row("L %s %d -> %d", vx(file), off, count)
+		}
+	}
+	chunks := []int{1 << 20, 1 << 20, 64, 100, 21, 1}
+	for n := 0; n < 260; n++ {
+		var file []byte
+		var starts []int
+		for i := rng.Intn(9); i > 0; i-- {
+			starts = append(starts, len(file))
+			f := frameOf(entryOf())
+			if rng.Intn(12) == 0 {
+				f = raw(signatureV1, f[20:], uint32(len(f)-20))
+			}
+			file = append(file, f...)
+		}
+		whole := len(file)
+		switch damage := rng.Intn(16); {
+		case damage == 0 && whole > 0:
+			file = file[:rng.Intn(whole)]
+		case damage == 1 && whole > 0:
+			file = file[:whole-1-rng.Intn(min(whole, 25))]
+		case damage == 2:
+			file = append(file, make([]byte, 1+rng.Intn(60))...)
+		case damage == 3:
+			file = append(file, []byte("garbage that is not a frame at all")[:1+rng.Intn(33)]...)
+		case damage == 4 && whole > 0:
+			file[rng.Intn(whole)] ^= 1 << rng.Intn(8)
+		case damage == 5 && len(starts) > 0:
+			at := starts[rng.Intn(len(starts))]
+			file[at+rng.Intn(20)] ^= 0x40
+		case damage == 6 && len(starts) > 0:
+			// A header that verifies and announces a length that is wrong: too long, zero, or past the limit.
+			at := starts[rng.Intn(len(starts))]
+			n := int(binary.BigEndian.Uint32(file[at+8:]))
+			payload := file[at+20 : at+20+n]
+			length := []uint32{uint32(n) + 1 + uint32(rng.Intn(4000)), 0, maxFrame + 1, math.MaxUint32, uint32(n) - 1}[rng.Intn(5)]
+			copy(file[at:], raw(signature, payload, length)[:20])
+		case damage == 7:
+			// A payload whose checksum matches and that is not an entry.
+			file = append(file, raw(signature, [][]byte{[]byte(`[]`), []byte(`{"Record":{"Offset":"x"}}`), []byte(`{"Record":`), []byte(`x`), []byte(`{"Record":{"Time":"never"}}`)}[rng.Intn(5)], 0)...)
+			n := len(file)
+			_ = n
+		case damage == 8:
+			file = append(file, raw([]byte("DOST0003"), []byte(`{"Fence":1}`), 11)...)
+		case damage == 9:
+			file = append(file, raw(signature, []byte(`{"Fence":1}`), 11)[:20]...)
+		case damage == 10:
+			// A frame cut short, then frames that verify: nothing may be cut.
+			f := frameOf(entryOf())
+			file = append(file, f[:20+rng.Intn(len(f)-20)]...)
+			for i := 1 + rng.Intn(2); i > 0; i-- {
+				file = append(file, frameOf(entryOf())...)
+			}
+		}
+		if n%16 == 7 {
+			// The payload that is not an entry needs its real length in the header.
+			payload := [][]byte{[]byte(`[]`), []byte(`{"Record":{"Offset":"x"}}`), []byte(`{"Record":`), []byte(`{"Record":{"Time":"never"}}`), []byte(`null`), []byte(`{"Unknown":[1,2,{"x":null}]}`)}[rng.Intn(6)]
+			file = append(file, raw(signature, payload, uint32(len(payload)))...)
+			if rng.Intn(2) == 0 {
+				file = append(file, frameOf(entryOf())...)
+			}
+		}
+		chunk := chunks[rng.Intn(len(chunks))]
+		recoverRow(file, chunk, true, -1)
+		if rng.Intn(3) == 0 {
+			recoverRow(file, chunks[rng.Intn(len(chunks))], false, -1)
+		}
+		if rng.Intn(5) == 0 {
+			recoverRow(file, chunk, rng.Intn(2) == 0, rng.Intn(4))
+		}
+		if len(file) > 0 && rng.Intn(3) == 0 {
+			scanRows(file)
+		}
+	}
+	recoverRow(nil, 1<<20, true, -1)
+	// The scan for later frames reads 64 KiB at a time: frames beyond the first window, and a signature that
+	// straddles two windows.
+	for _, lead := range []int{64<<10 - 3, 64 << 10, 64<<10 + 5, 3 * (64 << 10)} {
+		file := append(bytes.Repeat([]byte{0}, lead), frameOf(entry{Fence: 1})...)
+		file = append(file, frameOf(entry{Record: &Record{Partition: Partition{"events", 0}, Offset: 1, Time: stamp()}})...)
+		path := filepath.Join(dir, "far")
+		if err := os.WriteFile(path, file, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, off := range []int64{0, 1, int64(lead) - 7, int64(lead), int64(lead) + 1} {
+			count, err := laterFrames(f, off, int64(len(file)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out.row("L zeros:%d+%s %d -> %d", lead, vx(file[lead:]), off, count)
+		}
+		f.Close()
+		// A torn first frame with those frames far behind it: recovery must refuse to cut.
+		torn := append(frameOf(entry{Fence: 1})[:25], file...)
+		store := filepath.Join(dir, fmt.Sprint("far", lead))
+		os.MkdirAll(store, 0o700)
+		os.WriteFile(filepath.Join(store, "journal.v1"), torn, 0o600)
+		j, err := openJournal(store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = j.recover(nil, func(entry, location) error { return nil })
+		out.row("T zeros:%d+%s -> %s %d", lead, vx(file[lead:]), logMessage(err), j.end)
+		j.close()
+	}
+	out.write(t, "journal-go.txt")
 }

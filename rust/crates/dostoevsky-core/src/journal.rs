@@ -567,7 +567,8 @@ impl Journal {
                 size,
                 at,
                 FRAME_HEADER + n,
-            )?;
+            )
+            .map_err(|e| io::Error::new(e.kind(), format!("frame at {at}: {e}")))?;
             if frame.len() < FRAME_HEADER + n {
                 return Err(JournalError::Corrupt(format!("frame at {at}: unexpected EOF")));
             }
@@ -629,6 +630,13 @@ fn window<'a>(
     buf.resize(want, 0);
     *buf_at = at;
     match read_at(file, buf, at as u64) {
+        // The file was `size` bytes when recovery began, so there are bytes here unless it shrank meanwhile. Go's
+        // ReadAt reports the end of the file then, and recovery stops with that error instead of cutting the
+        // journal at this place.
+        Ok(0) => {
+            buf.clear();
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "EOF"));
+        }
         Ok(n) => buf.truncate(n),
         Err(e) => {
             buf.clear();
@@ -637,4 +645,31 @@ fn window<'a>(
     }
     let have = need.min(buf.len());
     Ok(&buf[..have])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::window;
+
+    #[test]
+    fn a_file_that_ends_before_its_size_is_an_error_not_a_torn_tail() {
+        let path = std::env::temp_dir().join(format!("dostoevsky-journal-window-{}", std::process::id()));
+        std::fs::write(&path, [7u8; 10]).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        let (mut buf, mut buf_at) = (Vec::new(), 0);
+        // The file was 100 bytes when recovery measured it and is 10 now.
+        // Bytes that are there are returned, fewer than asked for: a torn tail, which recovery cuts.
+        let some = window(&file, &mut buf, &mut buf_at, 64, 100, 4, 20).unwrap().to_vec();
+        assert_eq!(some, [7u8; 6]);
+        // No bytes at all where the size said there were some: Go's ReadAt reports the end of the file, and
+        // recovery returns that instead of cutting the journal there.
+        let none = window(&file, &mut buf, &mut buf_at, 64, 100, 50, 20).unwrap_err();
+        assert_eq!(
+            (none.kind(), none.to_string().as_str()),
+            (std::io::ErrorKind::UnexpectedEof, "EOF")
+        );
+        let at_the_end = window(&file, &mut buf, &mut buf_at, 64, 100, 10, 20).unwrap_err();
+        assert_eq!(at_the_end.to_string(), "EOF");
+        let _ = std::fs::remove_file(&path);
+    }
 }

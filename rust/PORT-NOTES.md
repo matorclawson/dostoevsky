@@ -10,9 +10,10 @@ Go behavior the port keeps on purpose, each it changes, and what is not yet know
 | ---: | --- | --- |
 | 0 | Workspace, layout, JSON as Go writes and reads it, the test seam, the conformance driver, the differential driver | Done |
 | 1 | Wire codec | Done |
-| 2 | Segment frames, checkpoints, the record scanner | Done, except the replayer, which is ported with the log state (note 16) |
+| 2 | Segment frames, checkpoints, the record scanner | Done |
 | 3 | Index sidecars and ID structures | Done, except what acts on the segment layer or the stream (note 24) |
-| 4 to 14 | Everything that opens a store | Not started |
+| 4 | The journal, the log state, the sync primitives, the replayer | Done. Nothing calls them yet: the node that opens a store is row 6, so the driver's `open` still answers "not ported" and no store trace of the differential is reachable |
+| 5 to 14 | Everything from the segment layer on | Not started |
 
 No engine request works yet. The Rust driver answers each one with the error `other` and names the row that brings it.
 
@@ -28,7 +29,8 @@ says so in its first line and names its row.
 | 0 | `internal/seam/points.go` | `dostoevsky-core` | `seam` (`POINTS`, `arm`, `disarm`, `due`, `fire`, `at`) | ported; no ported module reaches a point yet |
 | 0 | the sentinel errors in `node.go` and its neighbours | `dostoevsky-core` | `errors` | ported |
 | 0 | `encoding/json` as the engine uses it | `dostoevsky-format` | `gojson`, `base64` | ported for strings, integers and bytes |
-| 0 | `strconv.Quote`, as `%q` in error texts | `dostoevsky-format` | `goquote` | ported for valid UTF-8 |
+| 0 | `strconv.Quote`, as `%q` in error texts | `dostoevsky-format` | `goquote` | ported, for text and for bytes that are not UTF-8 |
+| 0, 4 | `encoding/json` binding a value to a struct | `dostoevsky-format` | `gobind` | ported for the driver's request and the journal's entry |
 | 1 | `wire/wire.go` | `dostoevsky-wire` | `wire` | ported |
 | 2 | `frame3.go` | `dostoevsky-format` | `frame3` | ported |
 | 2 | `checkpoint3.go` (format half) | `dostoevsky-format` | `checkpoint3` | ported |
@@ -43,9 +45,10 @@ says so in its first line and names its row.
 | 5 | `idfilter.go` (the cache, the `.bloom` file, `PrepareIDFilters`) | `dostoevsky-core` | with `seglayer` | not started |
 | 3 | `location_index.go` | `dostoevsky-core` | `location_index` | ported |
 | 3 | `segindex.go` | `dostoevsky-format` | `segindex` | ported |
-| 4 | `journal.go` | `dostoevsky-core` | `journal` | stub |
-| 4 | `logstate.go` | `dostoevsky-core` | `logstate` | stub |
-| 4 | `sync_linux.go, sync_other.go` | `dostoevsky-core` | `sync` | stub |
+| 4 | `journal.go`; `frameAt` and `laterFrames` of `repair.go` | `dostoevsky-core` | `journal` | ported |
+| 4 | `entry` and the types it points to (`journal.go`, `node.go`, `retention.go`) | `dostoevsky-core` | `entry` | ported |
+| 4 | `logstate.go`; `startNextOf` of `segindex.go` | `dostoevsky-core` | `logstate` | ported |
+| 4 | `sync_linux.go`, `sync_other.go`; `syncDir` of `backup.go` | `dostoevsky-core` | `sync` | ported |
 | 5 | `seglayer.go` | `dostoevsky-core` | `seglayer` | stub |
 | 5 | `segmented_node.go` | `dostoevsky-core` | `segmented_node` | stub |
 | 6 | `batch.go` | `dostoevsky-core` | `batch` | stub |
@@ -71,7 +74,7 @@ says so in its first line and names its row.
 | 13 | `sketch/hll.go` | `dostoevsky-core` | `sketch::hll` | stub |
 | 13 | `sketch/hot_topics.go` | `dostoevsky-core` | `sketch::hot_topics` | stub |
 | 13 | `sketch/latency.go` | `dostoevsky-core` | `sketch::latency` | stub |
-| 4 | `checkpoint3.go` (the replayer) | `dostoevsky-core` | with `logstate` | not started |
+| 4 | `checkpoint3.go` (the replayer) | `dostoevsky-core` | `replay` | ported |
 | 8 | `cmd/dost-repair`, `cmd/dost-storage` | `dostoevsky-cli` | binaries of the same names | not started |
 | 11 | `cmd/dostoevsky-server` | `dostoevsky-server` | binary of the same name | not started |
 | 12 | `cmd/dostoevsky-gateway` | `dostoevsky-server` | binary of the same name | not started |
@@ -211,6 +214,15 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     Rust" is the Go engine alone and passes whatever the Rust driver does. Two of the 28 passes of a run with both
     drivers are of this kind (`receipts/seam/conformance-pairings.txt`).
 
+47. **`checkpointFollows` can panic** (`logstate.go`, the message at its first `return` inside the loop). It tests `b
+    == nil || ...` and then formats `b.next` and `b.base`. `b` is nil when the checkpoint's state lacks one of this
+    state's partition IDs, and the check before it does not catch that when this ID's name is the zero partition, the
+    empty topic with number 0: the missing name reads as the zero partition and compares equal. The replayer calls
+    `checkpointFollows` for every checkpoint that arrives into a state that is not empty, and neither a topic
+    definition nor a checkpoint is checked for an empty topic on the way in, so a segment whose frames verify can
+    bring it about. Whether it panics or reports another difference first depends on map order. Rust returns an error.
+    `logstate-go.txt` has five steps where the panic is possible.
+
 ## Index structures
 
 24. **Three of the five files are split.** `segindex.go` and `location_index.go` are ported whole, apart from
@@ -257,15 +269,56 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     Rust uses wrapping addition there, and 19 rows of `idtable-go.txt` hold Go's answers for such tables. A record
     offset cannot reach that value in a real store (offsets fit an int64).
 
+## The journal, the log state and the replayer
+
+37. **The log state reports the first fault in ascending order.** Go keeps partitions, groups and floors in maps.
+    Where several things are wrong at once (`retain` with several floors, `equal`, `checkpointFollows`) it reports
+    whichever its map order reaches, which differs from run to run, and in `retain` and `checkpointFollows` that can
+    also change which sentinel the error wraps. Rust's maps are ordered. The Go rows for these steps hold only what
+    does not depend on the order.
+38. **A step that fails leaves the log state as it was,** in both engines. The Rust test checks it after every
+    failing step of the 19,276.
+39. **`ensure` with an error.** Go returns an ID and "created" beside the error (`pid, true, err`) when the ID it
+    picked cannot be defined; they mean nothing. Rust returns the error alone.
+40. **Texts with a topic that is not UTF-8.** Go's texts hold a topic's bytes as they are. Rust's texts are strings,
+    so such a topic shows U+FFFD there. A group name is quoted with `%q` in both and reads the same.
+41. **The replayer returns what it applied** (`Applied::Record`, `Applied::Commit`, `Applied::Checkpoint`) where Go
+    calls `OnRecord` and `OnCommit`. The order is the same: the state is advanced first.
+42. **A journal entry is written and read as Go's JSON writes and reads it** (`entry.rs`, note 7 for the reading).
+    Unknown keys are ignored, as `json.Unmarshal` ignores them. A time is read as `Time.UnmarshalJSON` reads it,
+    which takes the text between the quotes as it stands: a time written with a backslash escape is refused, although
+    the string it spells is a valid time. The JSON reader marks such strings (`Value::Escaped`) for this one use.
+43. **The zone of a record's time is not carried.** Go keeps the zone a time was read with and writes it back. The Go
+    engine stamps every record in UTC, so its journals hold `Z` only. Rust keeps the instant; a time read in another
+    zone, which only a foreign writer produces, would be written back in UTC. The Go writer of the rows moves each
+    time to UTC before it writes one, so the rows do not show this difference.
+44. **Journal errors.** `JournalError` has a variant for each thing Go's callers tell apart (`ErrIncompleteBackup`,
+    `ErrJournalFull` and `ErrLimit`, the lock, an injected failure) and Go's text for what recovery finds. Two kinds
+    of text differ: an error of the system has Rust's wording (`No such file or directory (os error 2)` where Go
+    says `open x: no such file or directory`), and a payload that verifies but does not bind has Rust's reason after
+    `frame at N: ` where Go has its JSON decoder's words.
+45. **Go's replaceable functions are not ported.** `syncParent`, `syncFile`, `syncData`, `oneIdentity` and
+    `replayChunk` are variables that Go's tests replace. Rust has the named points for the first three
+    (`dirsync`, `journal.write`, `journal.sync`), a field for the last (`Journal::replay_chunk`), and no stand-in for
+    a set-user-ID process.
+46. **`close`.** Go joins the errors of closing the two descriptors. Rust closes them when the journal is dropped
+    and reports nothing; there is nothing to do about such an error at that point.
+
 ## Not yet known
 
+- **Row 4's three vector files were written with Go 1.24.7:** `logstate-go.txt`, `journal-entries-go.txt` and
+  `journal-go.txt`. The last two hold what `encoding/json` reads and writes and are guarded like the other such
+  files, so `regenerate.sh` under 1.27.0 writes them again. Their inputs leave out the two things known to differ
+  between the releases: invalid UTF-8, and base64 text given to a byte field that already has bytes.
+- **The store traces of the differential, and a request that dies.** Row 4's code is reached only from the node
+  (`open`, row 6). Until then the six store traces differ at `open`, and no kill step can be written for the
+  driver. `tests/journal.rs` kills a process at `journal.write` and at `journal.sync` and checks the kill line and
+  the journal it leaves.
 - **Six rows were added by hand from Go 1.27.0's stated answers,** because that release is not on the machine that
   added them: the last row of `goquote-go.txt` (U+1FAE9) and the last four of `driver-requests-go.txt` (base64 text
   longer than the bytes a field holds). Their writers produce the same rows, last. Every other row of every vector
   file was written by Go 1.27.0 itself. The next run of `rust/testdata/regenerate.sh` under 1.27.0 confirms the six or
   shows a difference.
-- **The kill line between two drivers.** No ported module reaches a point through the driver yet, so no trace has a
-  request that dies.
 - **The lint gate on releases newer than the pinned one.** `sha256.rs` and `crc32c.rs` avoid `chunks_exact`, which
   newer lints object to; that could not be confirmed with a newer release.
 - **Wire bytes of a server.** The differential driver compares stores and driver replies. Comparing wire bytes needs

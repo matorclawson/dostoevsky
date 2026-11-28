@@ -21,6 +21,9 @@ edited by hand. `regenerate.sh` writes them all again.
 | `idtable-go.txt` | the same | 645 | the ID hash; the ID table's order of visits, with offsets up to the largest u64; the ID filter's bytes and answers, for filters of odd lengths and for tables around the filter's size cap |
 | `segindex-go.txt` | the same | 801 | the segment index: 22 built record by record and asked up to the largest offset, 779 idx files read whole, cut or damaged |
 | `index-misc-go.txt` | the same | 92 | the admission sketch, 32 of them one ID driven up to and past the counter's limit and across each halving; the location index |
+| `logstate-go.txt` | the same | 19,276 | the log state and the replayer: 120 random walks over two states, with Go's answer to every step |
+| `journal-entries-go.txt` | the same, Go 1.24.7 for now | 5,548 | a journal frame's payload: whether `json.Unmarshal` accepts it and what `json.Marshal` writes for what it bound |
+| `journal-go.txt` | the same, Go 1.24.7 for now | 1,697 | the journal: frames encoded, 402 recoveries of files whole and damaged, `frameAt` and `laterFrames` |
 | `goquote-go.txt` | `quote_vectors.go`, **Go 1.27.0** | 665 | `strconv.Quote`, which is `%q` in Go's error texts |
 | `sha256-lengths.txt` | Python's `hashlib` | 200 | SHA-256 at lengths around the block boundaries |
 
@@ -30,11 +33,13 @@ overlay on its package, so nothing is written into the source tree; the script w
 copies its results only when every expected file is there. `quote_table.go` writes a Rust source file,
 `rust/crates/dostoevsky-format/src/goquote_table.rs`, and the script copies that too.
 
-Every file was written by Go 1.27.0, as its first line says. Six are written only by that release, because they
-depend on it, and `regenerate.sh` leaves them alone under any other:
+Every file but row 4's three was written by Go 1.27.0, as its first line says. Eight are written only by that
+release, because they depend on it, and `regenerate.sh` leaves them alone under any other:
 
 - the two JSON files, which define a format, and `recordscan-go.txt`, whose inputs are built with the JSON encoder;
-- `driver-requests-go.txt`, which holds how the JSON decoder binds a request;
+- `driver-requests-go.txt`, `journal-entries-go.txt` and `journal-go.txt`, which hold how the JSON decoder binds a
+  value. The last two were written with Go 1.24.7, the release at hand when row 4 was ported, and are to be written
+  again; their inputs leave out what is known to differ between the releases;
 - `goquote-go.txt` and `goquote_table.rs`, which follow the release's Unicode tables.
 
 Six rows are the exception to "written by Go": the last row of `goquote-go.txt` and the last four of

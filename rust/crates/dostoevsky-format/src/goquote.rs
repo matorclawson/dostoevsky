@@ -63,6 +63,10 @@ mod tests {
         );
         assert_eq!(quote("\u{80}\u{2028}\u{feff}"), r#""\u0080\u2028\ufeff""#);
         assert_eq!(quote("\u{e0001}"), r#""\U000e0001""#);
+        // Assigned in Unicode 16, so Go 1.27.0 prints it and a table written by an older release escapes it.
+        assert_eq!(quote("\u{1fae9}"), "\"\u{1fae9}\"");
+        // Not assigned in any version so far.
+        assert_eq!(quote("\u{378}"), r#""\u0378""#);
         assert_eq!(quote("café 日本 😀 a\u{301}"), "\"café 日本 😀 a\u{301}\"");
     }
 }

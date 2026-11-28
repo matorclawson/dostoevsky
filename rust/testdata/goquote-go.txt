@@ -1,4 +1,4 @@
-# written by go1.24.7 with rust/testdata/quote_vectors.go; do not edit
+# written by go1.27.0 with rust/testdata/quote_vectors.go; do not edit
 -00- -225c78303022-
 -01- -225c78303122-
 -02- -225c78303222-
@@ -663,3 +663,4 @@
 -2773696e676c6527- -222773696e676c652722-
 -606261636b60- -22606261636b6022-
 -3c263e- -223c263e22-
+-f09faba9- -22f09faba922-

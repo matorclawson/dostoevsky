@@ -13,7 +13,8 @@ Go behavior the port keeps on purpose, each it changes, and what is not yet know
 | 2 | Segment frames, checkpoints, the record scanner | Done |
 | 3 | Index sidecars and ID structures | Done, except what acts on the segment layer or the stream (note 24) |
 | 4 | The journal, the log state, the sync primitives, the replayer | Done. Nothing calls them yet: the node that opens a store is row 6, so the driver's `open` still answers "not ported" and no store trace of the differential is reachable |
-| 5 to 14 | Everything from the segment layer on | Not started |
+| 5 | The segmented store's files: segments, their scan, the segment log, the index and filter hints, the `RANGE` file | Done for everything that is not a method of the node. The node's own part of `segmented_node.go` (opening, publishing, committing, retention, reading a page) is ported with the node, in row 6 (note 54) |
+| 6 to 14 | The node and everything after it | Not started |
 
 No engine request works yet. The Rust driver answers each one with the error `other` and names the row that brings it.
 
@@ -38,19 +39,20 @@ says so in its first line and names its row.
 | 2 | `crcTable` in `journal.go` | `dostoevsky-format` | `crc32c` | ported |
 | 2 | `Time.UnmarshalJSON` | `dostoevsky-format` | `gotime` | ported (reading) |
 | 3 | `admission.go` (the sketch) | `dostoevsky-core` | `admission` | ported |
-| 5 | `admission.go` (admission and eviction) | `dostoevsky-core` | with `seglayer` | not started |
+| 5 | `admission.go` (admission and eviction) | `dostoevsky-core` | `seglayer` | ported |
 | 3 | `id_index.go` (the index) | `dostoevsky-core` | `id_index` | ported |
 | 6 | `id_index.go` (`storedID`) | `dostoevsky-core` | with `stream` | not started |
 | 3 | `idfilter.go` (the filter) | `dostoevsky-format` | `idfilter` | ported |
-| 5 | `idfilter.go` (the cache, the `.bloom` file, `PrepareIDFilters`) | `dostoevsky-core` | with `seglayer` | not started |
+| 5 | `idfilter.go` (the cache, the `.bloom` file, `PrepareIDFilters`) | `dostoevsky-core` | `seglayer` | ported |
 | 3 | `location_index.go` | `dostoevsky-core` | `location_index` | ported |
 | 3 | `segindex.go` | `dostoevsky-format` | `segindex` | ported |
 | 4 | `journal.go`; `frameAt` and `laterFrames` of `repair.go` | `dostoevsky-core` | `journal` | ported |
 | 4 | `entry` and the types it points to (`journal.go`, `node.go`, `retention.go`) | `dostoevsky-core` | `entry` | ported |
 | 4 | `logstate.go`; `startNextOf` of `segindex.go` | `dostoevsky-core` | `logstate` | ported |
 | 4 | `sync_linux.go`, `sync_other.go`; `syncDir` of `backup.go` | `dostoevsky-core` | `sync` | ported |
-| 5 | `seglayer.go` | `dostoevsky-core` | `seglayer` | stub |
-| 5 | `segmented_node.go` | `dostoevsky-core` | `segmented_node` | stub |
+| 5 | `seglayer.go` | `dostoevsky-core` | `seglayer` | ported |
+| 5 | `segmented_node.go` (the `RANGE` file, the abandoned first initialisation) | `dostoevsky-core` | `segmented_node` | ported |
+| 6 | `segmented_node.go` (the methods of the node) | `dostoevsky-core` | with `node` | not started |
 | 6 | `batch.go` | `dostoevsky-core` | `batch` | stub |
 | 6 | `cap.go` | `dostoevsky-core` | `cap` | stub |
 | 6 | `node.go` | `dostoevsky-core` | `node` | stub |
@@ -322,8 +324,37 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     before it when a frame's body is what is missing), and the file is left alone. A read that returns some bytes
     and fewer than asked for is a torn tail, which is cut.
 
+## The segment layer
+
+50. **No file-system interface.** Go reaches the file system through `fsys` and `fsFile`, which its tests replace to
+    make a write, a sync or a rename fail. Rust calls the standard library, and the named points (`segment.write`,
+    `segment.sync`, `workflow.mid_append`, `range.publish`, `dirsync`) are where a test makes them fail. A failure
+    of a rename or of the sync of a segment's directory cannot be injected in Rust for now; the code paths for them
+    are ported and are not exercised by a test.
+51. **One owner instead of two mutexes.** Go guards the sealed IDs, the index cache and the pins with `mu`, and loads
+    cold indexes under `indexLoad`, so that readers can run beside the writer. `SegLog` is one value with exclusive
+    access; the node that owns it supplies the locking when it is ported. A sealed index is shared as an `Arc`.
+52. **The index file of a sealed segment is written before `roll` returns.** Go does that when `sealAsync` is off,
+    which is how its tests run; the engine turns it on and writes the file in the background, waiting for it on
+    close. The file is a hint that is rebuilt when missing, so what a store holds after `close` is the same.
+53. **The log's state is private,** read through `ids()`, `active()`, `state()`, `counters()`, and a segment's through
+    `id()`, `end()`, `torn()`, `last_frame()`. Only the log appends to a segment, so that a failed write always
+    stops the log. Go's `publishBuf` and `bytes` fields belong to the node's write path and come with it.
+54. **`segmented_node.go` is ported in two parts.** What stands on its own is here: `rangeBytes`,
+    `readSegmentRange`, `checkSegmentRange`, `ensureSegmentRange`, `writeSegmentRange`, `partialMarker`,
+    `clearAbandonedInit`, `abandonedFirstInit`. The rest are methods of `Node` that use its lock, its streams, its
+    limits and its publish queue (`openSegments`, `segmentRecord`, `segmentPrior`, `segmentRoll`, `segmentAppend`,
+    `segmentBatch`, `segmentCommit`, `segmentRetain`, `readSegmentPage`); they are ported with the node.
+55. **`PrepareIDFilters` for the log.** `SegLog::prepare_id_filters` is the body of the Go method after the node's own
+    checks (closed, not segmented). Go stops between segments when its context is cancelled; Rust has no context
+    here and runs to the end.
+56. **Errors.** `SegError` has `Corrupt` for Go's `CorruptLogError`, `CorruptLog` for `ErrCorruptLog` with other
+    words, `Uncertain` for `errSegUncertain`, `Write` for "segment write: ", and `Failed` for the error a stopped
+    log repeats. Texts are Go's, with Rust's wording where the system's own words appear.
+
 ## Not yet known
 
+- **`seglayer-go.txt` was written with Go 1.24.7.** It holds no JSON and is not guarded.
 - **Row 4's three vector files were written with Go 1.24.7:** `logstate-go.txt`, `journal-entries-go.txt` and
   `journal-go.txt`. The last two hold what `encoding/json` reads and writes and are guarded like the other such
   files, so `regenerate.sh` under 1.27.0 writes them again. Their inputs leave out the two things known to differ

@@ -1074,10 +1074,13 @@ func writeLogStateVectors(t *testing.T) {
 //
 //	payload err              Unmarshal refuses it
 //	payload ok output        Unmarshal accepts it; output is json.Marshal of the entry it bound
-//	payload ok marshalerr    it binds, and the entry cannot be written (a time outside years 0 to 9999)
+//	payload ok marshalerr    it binds, and the entry cannot be written
+//	payload ok zoned output  it binds; the time's year in UTC is outside 0 to 9999, so the time keeps its zone and
+//	                         output is the entry written with it. The Rust engine holds no zone and refuses to
+//	                         write such a time: a known difference, for journals of foreign writers only
 //
-// A record's time is moved to UTC before it is written, because the Rust engine does not carry the zone a time
-// was read with (the Go engine only ever writes UTC). No payload holds invalid UTF-8.
+// A record's time is moved to UTC when it is read, as long as its year in UTC stays within 0 to 9999; otherwise it
+// keeps the zone it was written with, so that the record stays readable. No payload holds invalid UTF-8.
 func writeEntryVectors(t *testing.T) {
 	rng := rand.New(rand.NewSource(20261202))
 	var out vectorFile
@@ -1092,15 +1095,23 @@ func writeEntryVectors(t *testing.T) {
 			out.row("%s err", vx(payload))
 			return
 		}
+		zoned := false
 		if e.Record != nil {
-			e.Record.Time = e.Record.Time.UTC()
+			if utc := e.Record.Time.UTC(); utc.Year() >= 0 && utc.Year() <= 9999 {
+				e.Record.Time = utc
+			} else {
+				zoned = true
+			}
 		}
 		written, err := json.Marshal(e)
-		if err != nil {
+		switch {
+		case err != nil:
 			out.row("%s ok marshalerr", vx(payload))
-			return
+		case zoned:
+			out.row("%s ok zoned %s", vx(payload), vx(written))
+		default:
+			out.row("%s ok %s", vx(payload), vx(written))
 		}
-		out.row("%s ok %s", vx(payload), vx(written))
 	}
 	text := func() string {
 		return []string{"", "events", "orders", "a b", "k<&>", "caf\u00e9 \u65e5\u672c", "line\nend\t\"q\"\\", "\u2028\u2029", "g"}[rng.Intn(9)]
@@ -1210,6 +1221,15 @@ func writeEntryVectors(t *testing.T) {
 		`{"Check":{"Expected":3,"Expected":null}}`, `{"Check":{"Expected":"3"}}`, `{"Check":{"Expected":1.0}}`, `{"Check":{"Expected":{}}}`, `{"Check":{"expected":7,"next":8}}`,
 		`{"Config":{},"Record":{},"Seed":{},"Check":{},"Fence":5}`, `{"Fence":1,"Record":{"Offset":18446744073709551615}}`, `{"Record":{"Offset":-9223372036854775808}}`} {
 		one([]byte(s))
+	}
+	// Both edges of the years a time can be written with, a minute to either side of each in a zone one minute off
+	// UTC. These are last, so that the rows before them keep their places.
+	for _, at := range []string{"0000-01-01T00:00:00Z", "0000-01-01T00:00:00+00:01", "0000-01-01T00:00:59.999999999+00:01", "0000-01-01T00:01:00+00:01",
+		"0000-01-01T00:00:00-00:01", "0000-01-01T13:59:59+14:00", "0000-01-01T14:00:00+14:00", "0000-06-01T00:00:00+14:00",
+		"9999-12-31T23:59:59.999999999Z", "9999-12-31T23:59:59.999999999-00:01", "9999-12-31T23:59:00-00:01", "9999-12-31T23:58:59.999999999-00:01",
+		"9999-12-31T23:59:59.999999999+00:01", "9999-12-31T12:00:00-12:00", "9999-12-31T11:59:59.999999999-12:00", "9999-06-01T00:00:00-12:00"} {
+		one([]byte(record(`"Time":"` + at + `"`)))
+		one([]byte(record(`"Topic":"events","Offset":7,"Time":"` + at + `"`)))
 	}
 	out.write(t, "journal-entries-go.txt")
 }

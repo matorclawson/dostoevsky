@@ -316,7 +316,7 @@ mod log_state {
 #[test]
 fn journal_entries_read_and_write_as_in_go() {
     use dostoevsky_core::entry::Entry;
-    let (mut written, mut refused, mut unwritable) = (0, 0, 0);
+    let (mut written, mut refused, mut unwritable, mut zoned) = (0, 0, 0, 0);
     for line in rows(include_str!("../../../testdata/journal-entries-go.txt")) {
         let f: Vec<&str> = line.split(' ').collect();
         let payload = unhex(f[0]);
@@ -344,10 +344,20 @@ fn journal_entries_read_and_write_as_in_go() {
                 }
             },
         };
+        // A time whose year in UTC is outside 0 to 9999: Go keeps its zone and writes it back; this engine holds
+        // no zone and refuses to write it. The row has Go's output, and the test records the difference.
+        if f.len() == 4 && f[1] == "ok" && f[2] == "zoned" {
+            assert_eq!(got, "ok marshalerr", "{}", String::from_utf8_lossy(&payload));
+            let kept = String::from_utf8(unhex(f[3])).unwrap();
+            assert!(!kept.contains("Z\""), "Go's output keeps a zone: {kept}");
+            zoned += 1;
+            unwritable -= 1;
+            continue;
+        }
         assert_eq!(got, f[1..].join(" "), "{}", String::from_utf8_lossy(&payload));
     }
     assert!(
-        written > 2000 && refused > 3000 && unwritable >= 2,
-        "{written} written, {refused} refused, {unwritable} that cannot be written"
+        written > 2000 && refused > 3000 && zoned >= 12,
+        "{written} written, {refused} refused, {zoned} whose time Go keeps in its zone, {unwritable} that neither can write"
     );
 }

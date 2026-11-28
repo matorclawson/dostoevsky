@@ -1,4 +1,4 @@
-# written by go1.24.7 with rust/testdata/internal_vectors_test.go.txt; do not edit
+# written by go1.27.0 with rust/testdata/internal_vectors_test.go.txt; do not edit
 A 6 -77- -010000000600a146d5d15480dea777-
 A 4 -- -000000000400561da019561da019-
 A 0 -98aab5c2b4bcd29c373d6a3a1a30915037d4bc8bf6fea28a68fb8d1468cc- -1e00000000001fc3599eaf4e931898aab5c2b4bcd29c373d6a3a1a30915037d4bc8bf6fea28a68fb8d1468cc-

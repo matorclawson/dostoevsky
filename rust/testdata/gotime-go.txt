@@ -1,4 +1,4 @@
-# written by go1.24.7 with rust/testdata/internal_vectors_test.go.txt; do not edit
+# written by go1.27.0 with rust/testdata/internal_vectors_test.go.txt; do not edit
 -323032362d31312d32385431333a32303a30355a- ok 1795872005 0
 -323032362d31312d32385431333a32303a30352e3132333435363738395a- ok 1795872005 123456789
 -313937302d30312d30315430303a30303a30305a- ok 0 0

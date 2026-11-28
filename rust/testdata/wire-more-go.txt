@@ -1,4 +1,4 @@
-# written by go1.24.7 with rust/testdata/wire_more_vectors.go; do not edit
+# written by go1.27.0 with rust/testdata/wire_more_vectors.go; do not edit
 BQ 06000000010007000000*1,01*1,74*1,0000*1,0000*1 ok 1 7 -74- 0 0 0 -- -- -- --
 BP 06000000010007000000*1,01*1,74*1,0000*1,0000*1 protocol 1 7 0 0 false 0 -- -- -- 0
 BQ 32010000010007000000*1,01*1,74*1,0000*1,0000*1,76*300 ok 1 7 -74- 0 0 0 -- -- -- 300:89b0809b

@@ -1,4 +1,4 @@
-# written by go1.24.7 with rust/testdata/internal_vectors_test.go.txt; do not edit
+# written by go1.27.0 with rust/testdata/internal_vectors_test.go.txt; do not edit
 H 255 -bc4811f71934- 523361677517325235
 H 0 -685f5406677d1af74583- 14213392858741181193
 H 2147483648 -a0e366540193a61bb3- 2489692510132261474

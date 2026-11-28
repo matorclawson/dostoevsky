@@ -27,6 +27,11 @@ for line in sys.stdin.buffer:
         sys.exit(1)
     if reply.startswith(b"LATE"):
         status, reply = 3, reply[4:]  # answers, and exits with status 3 at the end of input
+    if reply.startswith(b"KILL"):
+        import os, signal
+        sys.stderr.buffer.write(reply[4:])  # what a killed engine leaves: its kill line, or nothing
+        sys.stderr.flush()
+        os.kill(os.getpid(), signal.SIGKILL)
     if reply == b"DEAF":
         time.sleep(600)  # stops reading: the rest of the input fills the pipe
     sys.stdout.buffer.write(reply)
@@ -39,6 +44,10 @@ ONE = {"about": "one request", "formats": ["legacy"], "requests": [{"op": "close
 UNFIXED = {"about": "the stand-in refuses fix_inputs", "formats": ["legacy"], "requests": [{"op": "close"}], "unfixed": True}
 LOOSE = {"about": "a refusal", "formats": ["legacy"], "requests": [{"op": "retain", "refuses": True}]}
 BIG = {"about": "more than a pipe holds", "formats": ["legacy"], "requests": [{"op": "publish", "value": "v" * 3000000}]}
+
+DIES = {"about": "a kill", "formats": ["legacy"], "requests": [{"op": "arm"}, {"op": "publish", "dies": True}, {"op": "close"}]}
+OK = b'{"ok":true}\n'
+KILLED = b"KILLseam: killing at journal.sync, pass 0\n"
 
 # name, trace, first driver's replies, second driver's replies, the status the runner must end with
 CASES = [
@@ -81,6 +90,13 @@ CASES = [
     ("streams: input that is not text", {"about": "x", "streams": [{"about": "s", "input": 7}]}, [], [], 2),
     ("streams: a negative count", {"about": "x", "streams": [{"about": "s", "input": "", "replies_before_end": -1}]}, [], [], 2),
     ("a format with no request", {"about": "x", "formats": ["legacy", "segmented"], "requests": [{"op": "close", "only": "legacy"}]}, [], [], 2),
+    ("a request both drivers die at, and go on after", DIES, [OK, KILLED], [OK, KILLED], 0),
+    ("kill lines that name different passes", DIES, [OK, KILLED], [OK, b"KILLseam: killing at journal.sync, pass 1\n"], 1),
+    ("a driver that answers where it was to die", DIES, [OK, KILLED], [OK, OK], 2),
+    ("a driver killed without a kill line", DIES, [OK, KILLED], [OK, b"KILL"], 2),
+    ("a driver killed after other words", DIES, [OK, KILLED], [OK, b"KILLseam: killing at journal.sync, pass 0\nand more\n"], 2),
+    ("a driver that exits where it was to die", DIES, [OK, KILLED], [OK, b"EXIT"], 2),
+    ("dies as text", {"about": "x", "formats": ["legacy"], "requests": [{"op": "close", "dies": "yes"}]}, [], [], 2),
     ("no requests", {"about": "x", "formats": ["legacy"], "requests": []}, [], [], 2),
     ("no formats", {"about": "x", "formats": [], "requests": [{"op": "close"}]}, [], [], 2),
     ("a request without an op", {"about": "x", "formats": ["legacy"], "requests": [{"dir": "d"}]}, [], [], 2),

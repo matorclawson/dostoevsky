@@ -14,6 +14,11 @@ A request marked "refuses" in a trace is one where engines may report different 
 invalid floors may report any one of them). For it the runner requires that every engine refuses, with "ok": false and
 an error code, and that the refusal leaves the engine's own directory unchanged.
 
+A request marked "dies" is one at which every engine must be killed by a point the trace armed just before: the driver
+writes its kill line to standard error and ends by SIGKILL without a reply. The kill line, which names the point and
+the pass, stands where the reply would and is compared like one. The requests after it go to a new driver on the same
+directory, whose clock starts 1,000 seconds after the last one's, so that no two records share a time.
+
 A trace of "streams" instead of "requests" checks how a driver reads its input. Each stream is the exact text one new
 driver process receives, so it can hold what a request written as JSON here cannot: a key given twice, a name in
 another case, a value with no newline after it. Nothing is added to it, not even fix_inputs. The runner compares the
@@ -40,7 +45,9 @@ import glob
 import hashlib
 import json
 import os
+import re
 import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -62,11 +69,11 @@ def text(value):
 
 def requests_of(trace, fmt):
     """The trace as the list of driver requests for one format, with the conveniences of the case files."""
-    out, loose = [], set()
+    out, loose, deaths = [], set(), set()
     for step in trace["requests"]:
         if step.get("only", fmt) != fmt:
             continue
-        request = {k: v for k, v in step.items() if k not in ("only", "refuses")}
+        request = {k: v for k, v in step.items() if k not in ("only", "refuses", "dies")}
         if request["op"] == "open":
             request.setdefault("dir", "store")
             request.setdefault("segmented", fmt == "segmented")
@@ -88,7 +95,9 @@ def requests_of(trace, fmt):
         out.append(request)
         if step.get("refuses"):
             loose.add(len(out) - 1)
-    return out, loose
+        if step.get("dies"):
+            deaths.add(len(out) - 1)
+    return out, loose, deaths
 
 
 class Driver:
@@ -177,34 +186,79 @@ class Driver:
                 pass
 
 
-def run(name, binary, requests, root, inputs, loose, deadline):
-    """Sends the requests one at a time. Returns the reply lines as bytes."""
-    offset = 0 if inputs is None else 1
+KILL_LINE = re.compile(rb"seam: killing at [a-z_.]+, pass [0-9]+")
+RESTART = 10 ** 12  # nanoseconds: each new driver's clock starts this much after the one before
+
+
+def died(driver, name, number, request):
+    """What a driver that was to die at a request left: its kill line. Anything else breaks the comparison."""
+    line = driver.line("end of output after request %d (%s), where it was to die" % (number, request["op"]))
+    if line is not None:
+        raise Broken("the %s driver answered request %d (%s) instead of dying: %s" % (name, number, request["op"], line.decode(errors="replace").strip()[:160]))
+    rest, status = driver.finish()
+    if rest:
+        raise Broken("the %s driver wrote %d bytes that are no reply before it died at request %d (%s)" % (name, len(rest), number, request["op"]))
+    if status != -signal.SIGKILL:
+        raise Broken("the %s driver was to be killed at request %d (%s) and ended with status %s" % (name, number, request["op"], status))
+    driver.errors.seek(0)
+    lines = driver.errors.read().splitlines()
+    if not lines or not KILL_LINE.fullmatch(lines[-1]):
+        raise Broken("the %s driver was killed at request %d (%s) without a kill line" % (name, number, request["op"]))
+    return b"died: " + lines[-1] + b"\n"
+
+
+def start(name, binary, root, inputs, deadline, restarts):
+    """A new driver, with its inputs fixed. Every driver after a death starts its clock later than the last."""
     driver = Driver(name, binary, root, deadline)
+    if inputs is not None:
+        try:
+            fixed = dict({"op": "fix_inputs"}, **inputs)
+            fixed["start"] += restarts * RESTART
+            driver.send(json.dumps(fixed).encode() + b"\n", "fix_inputs")
+            line = driver.line("reply to fix_inputs")
+            if line is None:
+                _, status = driver.finish()
+                raise Broken("the %s driver stopped answering at fix_inputs, status %s" % (name, status))
+            if reply_of(line).get("ok") is not True:
+                raise Broken("the %s driver refused fix_inputs: %s" % (name, line.decode(errors="replace").strip()))
+        except Broken as e:
+            message = str(e) + driver.diagnostics()
+            driver.stop()
+            raise Broken(message)
+    return driver
+
+
+def run(name, binary, requests, root, inputs, loose, deadline, deaths=()):
+    """Sends the requests one at a time. Returns the reply lines as bytes; for a request the driver was to die at,
+    the line is its kill line, and the requests after it go to a new driver on the same directory."""
+    if deaths and inputs is None:
+        raise Broken("a trace with a request to die at needs the test seam")
+    restarts = 0
+    driver = start(name, binary, root, inputs, deadline, restarts)
     replies = []
     try:
-        if inputs is not None:
-            requests = [dict({"op": "fix_inputs"}, **inputs)] + requests
         for number, request in enumerate(requests):
-            before = digest(tree(root)) if number - offset in loose else None
+            before = digest(tree(root)) if number in loose else None
             driver.send(json.dumps(request).encode() + b"\n", "request %d (%s)" % (number, request["op"]))
+            if number in deaths:
+                replies.append(died(driver, name, number, request))
+                driver.stop()
+                restarts += 1
+                driver = start(name, binary, root, inputs, deadline, restarts)
+                continue
             line = driver.line("reply to request %d (%s)" % (number, request["op"]))
             if line is None:
                 _, status = driver.finish()
                 raise Broken("the %s driver stopped answering at request %d (%s), status %s" % (name, number, request["op"], status))
-            if inputs is not None and number == 0:
-                if reply_of(line).get("ok") is not True:
-                    raise Broken("the %s driver refused fix_inputs: %s" % (name, line.decode(errors="replace").strip()))
-                continue
             if before is not None:
                 # A refusal is "ok": false together with an error code. A reply that merely lacks "ok": true, or
                 # that refuses without a code, is not one.
                 reply = reply_of(line)
                 if reply.get("ok") is not False or not isinstance(reply.get("error"), str) or not reply["error"]:
                     raise Broken("the %s driver did not refuse request %d (%s) with an error code, as every engine must: %s" % (
-                        name, number - offset, request["op"], line.decode(errors="replace").strip()[:160]))
+                        name, number, request["op"], line.decode(errors="replace").strip()[:160]))
                 if digest(tree(root)) != before:
-                    raise Broken("the %s driver refused request %d (%s) but changed its store" % (name, number - offset, request["op"]))
+                    raise Broken("the %s driver refused request %d (%s) but changed its store" % (name, number, request["op"]))
             replies.append(line)
         rest, status = driver.finish()
         if rest:
@@ -407,7 +461,7 @@ def check(trace_name, trace):
     for q in trace["requests"]:
         if "only" in q and (not isinstance(q["only"], str) or q["only"] not in formats):
             usage("trace %s: a request is only for %r, which the trace does not name" % (trace_name, q["only"]))
-        for mark in ("refuses",):
+        for mark in ("refuses", "dies"):
             if mark in q and not isinstance(q[mark], bool):
                 usage("trace %s: %s wants true or false" % (trace_name, mark))
         for key in ("value", "state", "dir", "dest", "topic"):
@@ -532,12 +586,12 @@ def main():
             with tempfile.TemporaryDirectory(prefix="differential-") as scratch:
                 top = holder or scratch
                 try:
-                    requests, loose = requests_of(trace, fmt)
+                    requests, loose, deaths = requests_of(trace, fmt)
                     results = []
                     for index, (name, binary) in enumerate(engines):
                         root = os.path.join(top, "%d-%s" % (index, name))
                         os.mkdir(root)
-                        replies = run(name, binary, requests, root, None if args.without_seam else INPUTS, loose, args.deadline)
+                        replies = run(name, binary, requests, root, None if args.without_seam else INPUTS, loose, args.deadline, deaths)
                         results.append((name, replies, tree(root)))
                 except Broken as e:
                     broken += 1

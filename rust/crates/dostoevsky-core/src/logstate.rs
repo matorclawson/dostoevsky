@@ -128,6 +128,11 @@ impl LogState {
         self.config = b.to_vec();
     }
 
+    /// How many partitions are defined.
+    pub fn partition_count(&self) -> usize {
+        self.by_pid.len()
+    }
+
     pub fn partition(&self, pid: u32) -> Option<&Partition> {
         self.by_pid.get(&pid)
     }

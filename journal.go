@@ -268,13 +268,17 @@ func (j *journal) read(loc location) (entry, error) {
 }
 
 // decodeEntry reads a frame's payload. A record's time is held in UTC, the zone the engine writes: a journal written by
-// something else may hold another one, and what is read from it, or written back from it, then says Z.
+// something else may hold another one, and what is read from it, or written back from it, then says Z. The exception is
+// an instant whose UTC year is outside 0 to 9999, which JSON cannot write: it keeps its zone, so that it can still be
+// served and rewritten.
 func decodeEntry(payload []byte, e *entry) error {
 	if err := json.Unmarshal(payload, e); err != nil {
 		return err
 	}
 	if e.Record != nil {
-		e.Record.Time = e.Record.Time.UTC()
+		if utc := e.Record.Time.UTC(); utc.Year() >= 0 && utc.Year() <= 9999 {
+			e.Record.Time = utc
+		}
 	}
 	return nil
 }

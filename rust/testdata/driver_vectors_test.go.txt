@@ -131,6 +131,18 @@ func TestWriteRustDriverVectors(t *testing.T) {
 		add(s)
 	}
 
+	// Base64 text longer than the bytes the field holds. Text longer than anything the field has held leaves zeros
+	// beyond it; text that fits what the field once held leaves the older bytes there. These are last so that the
+	// rows before them keep their places.
+	for _, s := range []string{
+		`{"value":"aGk=","value":"aGVsbG8gd29ybGQ=","value":[null,null,null,null,null,null,null,null,null,null,null]}`,
+		`{"value":"aGk=","value":"aGVsbG8=","value":[null,null,null,null,null,null,null]}`,
+		`{"value":[1,2,3],"value":"aGVsbG8gd29ybGQ=","value":[null,null,null,null,null,null,null,null,null,null,null,null,null]}`,
+		`{"value":"aGVsbG8gd29ybGQ=","value":"aGk=","value":"aGVsbG8=","value":[null,null,null,null,null,null,null,null]}`,
+	} {
+		add(s)
+	}
+
 	var b strings.Builder
 	fmt.Fprintf(&b, "# written by %s with rust/testdata/driver_vectors_test.go.txt; do not edit\n", runtime.Version())
 	counts := map[string]int{}

@@ -145,7 +145,7 @@ fn requests_bind_as_the_go_driver_binds_them() {
         refused += usize::from(got == "err");
         assert_eq!(got, want, "{}", String::from_utf8_lossy(&input));
     }
-    assert_eq!((bound, refused, empty), (5683, 1935, 3));
+    assert_eq!((bound, refused, empty), (5687, 1935, 3));
     assert!(
         byte_arrays > 500 && folded > 30 && nulls > 2000 && repeated > 500,
         "{byte_arrays} byte arrays, {folded} folded names, {nulls} with null, {repeated} with a repeated key"

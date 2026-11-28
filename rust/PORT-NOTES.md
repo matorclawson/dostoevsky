@@ -12,11 +12,16 @@ Go behavior the port keeps on purpose, each it changes, and what is not yet know
 | 1 | Wire codec | Done |
 | 2 | Segment frames, checkpoints, the record scanner | Done |
 | 3 | Index sidecars and ID structures | Done, except what acts on the segment layer or the stream (note 24) |
-| 4 | The journal, the log state, the sync primitives, the replayer | Done. Nothing calls them yet: the node that opens a store is row 6, so the driver's `open` still answers "not ported" and no store trace of the differential is reachable |
-| 5 | The segmented store's files: segments, their scan, the segment log, the index and filter hints, the `RANGE` file | Done for everything that is not a method of the node. The node's own part of `segmented_node.go` (opening, publishing, committing, retention, reading a page) is ported with the node, in row 6 (note 54) |
-| 6 to 14 | The node and everything after it | Not started |
+| 4 | The journal, the log state, the sync primitives, the replayer | Done |
+| 5 | The segmented store's files: segments, their scan, the segment log, the index and filter hints, the `RANGE` file | Done |
+| 6 | The node: opening, publishing, reading, committing, the publish queue, the size cap, and the node's half of a segmented store with its retention | Done. Retention of a legacy journal is row 7 |
+| 7 to 14 | Legacy retention and everything after it | Not started, apart from two checks of rows 7 and 8 that the node needs (note 59) |
 
-No engine request works yet. The Rust driver answers each one with the error `other` and names the row that brings it.
+The driver's `open`, `close`, `publish`, `publish_batch`, `read`, `read_batch`, `position` and `commit_batch` work in
+both formats, and `retain` on a segmented store. `retain` on a legacy journal, `inspect`, `repair`, `upgrade`,
+`backup`, `migrate`, `verify` and the `wf_` requests answer with the error `other` and name the row that brings them.
+Of the 176 conformance pairings 109 pass; each of the other 67 stops at one of those requests
+(`rust/receipts/row-6/conformance.txt`).
 
 ## Map from Go to Rust
 
@@ -25,9 +30,9 @@ says so in its first line and names its row.
 
 | Row | Go | Crate | Module | State |
 | ---: | --- | --- | --- | --- |
-| 0 | `cmd/dost-conform/main.go`, `workflow.go` | `dostoevsky-cli` | `conform`, binary `dost-conform` | ported; engine calls answer "not ported" |
+| 0, 6 | `cmd/dost-conform/main.go`, `workflow.go` | `dostoevsky-cli` | `conform`, binary `dost-conform` | ported; the requests of rows 7 to 10 answer "not ported" |
 | 0 | `internal/seam/seam.go` | `dostoevsky-core` | `seam` | ported |
-| 0 | `internal/seam/points.go` | `dostoevsky-core` | `seam` (`POINTS`, `arm`, `disarm`, `due`, `fire`, `at`) | ported; no ported module reaches a point yet |
+| 0 | `internal/seam/points.go` | `dostoevsky-core` | `seam` (`POINTS`, `arm`, `disarm`, `due`, `fire`, `at`) | ported; the points of rows 7 to 10 are not reached yet |
 | 0 | the sentinel errors in `node.go` and its neighbours | `dostoevsky-core` | `errors` | ported |
 | 0 | `encoding/json` as the engine uses it | `dostoevsky-format` | `gojson`, `base64` | ported for strings, integers and bytes |
 | 0 | `strconv.Quote`, as `%q` in error texts | `dostoevsky-format` | `goquote` | ported, for text and for bytes that are not UTF-8 |
@@ -41,7 +46,7 @@ says so in its first line and names its row.
 | 3 | `admission.go` (the sketch) | `dostoevsky-core` | `admission` | ported |
 | 5 | `admission.go` (admission and eviction) | `dostoevsky-core` | `seglayer` | ported |
 | 3 | `id_index.go` (the index) | `dostoevsky-core` | `id_index` | ported |
-| 6 | `id_index.go` (`storedID`) | `dostoevsky-core` | with `stream` | not started |
+| 6 | `id_index.go` (`storedID`) | `dostoevsky-core` | `node` (`Stream::stored_id`) | ported |
 | 3 | `idfilter.go` (the filter) | `dostoevsky-format` | `idfilter` | ported |
 | 5 | `idfilter.go` (the cache, the `.bloom` file, `PrepareIDFilters`) | `dostoevsky-core` | `seglayer` | ported |
 | 3 | `location_index.go` | `dostoevsky-core` | `location_index` | ported |
@@ -52,19 +57,19 @@ says so in its first line and names its row.
 | 4 | `sync_linux.go`, `sync_other.go`; `syncDir` of `backup.go` | `dostoevsky-core` | `sync` | ported |
 | 5 | `seglayer.go` | `dostoevsky-core` | `seglayer` | ported |
 | 5 | `segmented_node.go` (the `RANGE` file, the abandoned first initialisation) | `dostoevsky-core` | `segmented_node` | ported |
-| 6 | `segmented_node.go` (the methods of the node) | `dostoevsky-core` | with `node` | not started |
-| 6 | `batch.go` | `dostoevsky-core` | `batch` | stub |
-| 6 | `cap.go` | `dostoevsky-core` | `cap` | stub |
-| 6 | `node.go` | `dostoevsky-core` | `node` | stub |
-| 6 | `notify.go` | `dostoevsky-core` | `notify` | stub |
-| 6 | `publish_batch.go` | `dostoevsky-core` | `publish_batch` | stub |
-| 6 | `publish_queue.go` | `dostoevsky-core` | `publish_queue` | stub |
-| 6 | `stream.go` | `dostoevsky-core` | `stream` | stub |
-| 7 | `retention.go` | `dostoevsky-core` | `retention` | stub |
+| 6 | `segmented_node.go` (the methods of the node) | `dostoevsky-core` | `segmented_node` | ported |
+| 6 | `batch.go` | `dostoevsky-core` | `batch` | ported |
+| 6 | `cap.go` | `dostoevsky-core` | `cap` | ported |
+| 6 | `node.go` | `dostoevsky-core` | `node` | ported |
+| 6 | `notify.go` | `dostoevsky-core` | `notify` | ported |
+| 6 | `publish_batch.go` | `dostoevsky-core` | `publish_batch` | ported |
+| 6 | `publish_queue.go` | `dostoevsky-core` | `publish_queue` | ported |
+| 6 | `stream.go` | `dostoevsky-core` | `stream` | ported |
+| 7 | `retention.go` | `dostoevsky-core` | `retention` | the checks and the segmented store's part are ported with row 6; rewriting a legacy journal is a stub |
 | 8 | `backup.go` | `dostoevsky-core` | `backup` | stub |
 | 8 | `migration.go` | `dostoevsky-core` | `migration` | stub |
 | 8 | `repair.go` | `dostoevsky-core` | `repair` | stub |
-| 8 | `upgrade.go` | `dostoevsky-core` | `upgrade` | stub |
+| 8 | `upgrade.go` | `dostoevsky-core` | `upgrade` | `legacyOnly` and `upgradeRequired` are ported with row 6; `UpgradeJournal` is a stub |
 | 9 | `workflow_log.go` | `dostoevsky-core` | `workflow_log` | stub |
 | 10 | `workflow/store.go` | `dostoevsky-workflow` | `store` | stub |
 | 11 | `wireserver/conn.go` | `dostoevsky-server` | `conn` | stub |
@@ -340,18 +345,85 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     close. The file is a hint that is rebuilt when missing, so what a store holds after `close` is the same.
 53. **The log's state is private,** read through `ids()`, `active()`, `state()`, `counters()`, and a segment's through
     `id()`, `end()`, `torn()`, `last_frame()`. Only the log appends to a segment, so that a failed write always
-    stops the log. Go's `publishBuf` and `bytes` fields belong to the node's write path and come with it.
-54. **`segmented_node.go` is ported in two parts.** What stands on its own is here: `rangeBytes`,
-    `readSegmentRange`, `checkSegmentRange`, `ensureSegmentRange`, `writeSegmentRange`, `partialMarker`,
-    `clearAbandonedInit`, `abandonedFirstInit`. The rest are methods of `Node` that use its lock, its streams, its
-    limits and its publish queue (`openSegments`, `segmentRecord`, `segmentPrior`, `segmentRoll`, `segmentAppend`,
-    `segmentBatch`, `segmentCommit`, `segmentRetain`, `readSegmentPage`); they are ported with the node.
+    stops the log. Go's `publishBuf` and `bytes` are fields of the log here too, for the node's write path.
+54. **`segmented_node.go` is one module.** `rangeBytes`, `readSegmentRange`, `checkSegmentRange`,
+    `ensureSegmentRange`, `writeSegmentRange`, `partialMarker`, `clearAbandonedInit` and `abandonedFirstInit` came
+    with row 5. The methods of `Node` (`openSegments`, `segmentRecord`, `segmentPrior`, `segmentRoll`,
+    `segmentAppend`, `segmentBatch`, `segmentCommit`, `segmentRetain`, `readSegmentPage`) came with row 6, as
+    methods of the node's state that take the segment log beside it.
 55. **`PrepareIDFilters` for the log.** `SegLog::prepare_id_filters` is the body of the Go method after the node's own
-    checks (closed, not segmented). Go stops between segments when its context is cancelled; Rust has no context
-    here and runs to the end.
+    checks (closed, not segmented). Go stops between segments when its context is cancelled; the log asks its
+    caller before each segment, and the node answers from its context.
 56. **Errors.** `SegError` has `Corrupt` for Go's `CorruptLogError`, `CorruptLog` for `ErrCorruptLog` with other
     words, `Uncertain` for `errSegUncertain`, `Write` for "segment write: ", and `Failed` for the error a stopped
     log repeats. Texts are Go's, with Rust's wording where the system's own words appear.
+
+## The node
+
+57. **The node is shared behind an `Arc`.** Go's publish queue drains on a goroutine that outlives the call that
+    started it. Rust's drains on a thread, which needs the node to outlive the call too, so `Node::open` returns
+    `Arc<Node>` and `publish` is called on it. Every other method takes `&self`.
+58. **One condition wakes every waiter.** Go's stream holds a channel that the next change to its partition closes.
+    Rust keeps a count of changes for the node and a condition: any change wakes every waiter, and each looks at
+    its partition again, as Go's waiters do after their channel closes. A waiter never misses a change: it reads
+    the count while it holds the node's lock.
+59. **Two checks of later rows are ported now.** `openNodeFormat` calls `legacyOnly` and `upgradeRequired`
+    (`upgrade.go`, row 8) before it recovers a legacy journal, and a segmented store's retention runs behind the
+    checks at the head of `Retain` (`retention.go`, row 7). Both are ported as Go has them. `UpgradeJournal` and the
+    rewriting of a legacy journal are not.
+60. **Go's context is a deadline, a flag, or neither** (`node::Context`). Go's waiter wakes the moment its context
+    ends. Rust's sleeps until the deadline, and one that can be cancelled looks at the flag every 2 milliseconds,
+    because a cancellation cannot reach the node's condition. `ctx.Err()` is `Context::err`, with Go's two texts.
+61. **`Await` is `wait_for`.** `await` is a reserved word in Rust.
+62. **A stream exists once it holds something.** Go's `stream` makes an empty entry for any partition asked about
+    and removes it again in four places when it is still empty. Rust makes the entry when a record, a group or a
+    retention seed goes into it, so there is nothing to remove. For a segmented store Go keeps a pointer from the
+    stream to the partition's state in the log; Rust reads that state where Go follows the pointer.
+63. **A key or an ID that is not UTF-8.** Go's `Publish` refuses it with `ErrInvalid`. Rust takes `String`, which
+    cannot hold one, so the check has nothing to refuse. The driver never passes one in either engine: decoding the
+    request replaces such bytes first.
+64. **Where Go's map order decides, Rust goes by name.** Three places: which topic a reopened journal reports as
+    "removed or resized", which group of a retention seed is found to be there already, and which floor's fault
+    `Retain` reports. Go's answer there changes from run to run; the differential marks such requests `refuses`.
+65. **A frame refused during replay keeps its kind.** Go wraps the callback's error (`replay at N: %w`), so opening a
+    journal whose frame conflicts answers `conflict`. `JournalError::Replay` carries text only; the node keeps the
+    error its callback returned and gives its kinds to the error it reports.
+66. **`topology` is not computed.** Go's `Open` stores the SHA-256 of the configuration without the node's own name.
+    Only `peers.go` reads it (row 12), which brings it.
+67. **A segment is retired in one step, by the node alone.** In Go, `segLog.retire` forgets any segment and unlinks
+    its side files, and the loop in `segmentRetain` is what checks that a segment may go and moves the range file
+    first; nothing but the node's lock stands between another caller and those functions. In Rust everything in
+    the segment layer that changes a file is internal to the crate (`open_seg_log`, a scan that may truncate,
+    `create_segment`, the log's `start`, `append`, `roll`, `retire`, `write_segment_range` and the rest), and
+    `segmented_node::retire_segment` is one pass of that loop as one function: the oldest sealed segment, every
+    record below its floor, the range file moved and durable, the file removed, the directory synced, and only
+    then the log's `retire`. Asked for any other segment it changes nothing.
+68. **The visitor of `find_ids` gets a reader.** Go's visitor in `segmentPrior` calls `readLocatedRecord` on the log
+    it is being called from. Rust's log is borrowed for the visit, so the visitor is handed a `SegReader` that
+    reads from the active segment or opens a sealed one. No pin is taken: nothing can retire a segment during the
+    visit.
+69. **Where Go would stop the process.** `Read` dereferences the record of the entry at a location, and
+    `segmentRetain` indexes the log's states with a partition ID from a sealed index. An entry that is not a
+    record, or an ID the log does not define, is a nil dereference in Go. Rust returns an error for each.
+70. **`Fold` takes a codec.** Go's `Fold` is generic over the state and uses `encoding/json` on it. Rust's takes two
+    functions, one that writes the state and one that reads it. `Pipe` is as in Go.
+71. **`Notifications` hands out a subscription.** Go returns a channel and a release function. Rust returns a
+    `Subscription` with `fired`, `wait` and `release`; dropping it releases it, and a second release does nothing,
+    as Go's `sync.OnceFunc` makes sure of.
+72. **The publish queue's test hooks are not ported.** Go's queue has `now` and `yield`, which one of its tests sets
+    to drive `gather` without the clock. Rust's `gather` reads the clock and yields the thread. `write_queued`,
+    which decides how a group is written, is tested directly.
+73. **`close` returns no error.** Go joins the errors of closing the segment log, the journal and a replaced
+    journal file. Rust closes them by dropping them, which reports nothing. The file a legacy retention replaced
+    (`retired`) comes with row 7.
+74. **A journal file that holds only a marker is not "unrecovered".** A segmented store keeps its format marker in
+    `journal.v1` and never replays it. `Journal::check`, which `Retain` and a legacy batch ask as Go asks
+    `j.failed`, reports a failed write and nothing else. The first version reported note 48's refusal too, and
+    retention on a reopened segmented store was refused; the `store-kills` trace found it.
+75. **The zone of a time at the year edge** (note 43) is still as it was. Row 6 writes only records whose time
+    comes from the clock, in UTC. The first Rust path that writes again a record it read is legacy retention, row
+    7, and the exception that keeps the zone goes into `entry.rs` before that path does.
+76. **`verify` is row 8.** `VerifySegments` is in `backup.go`. The driver named row 5 for it before.
 
 ## Not yet known
 
@@ -362,10 +434,12 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
   `journal-go.txt`. The last two hold what `encoding/json` reads and writes and are guarded like the other such
   files, so `regenerate.sh` under 1.27.0 writes them again. Their inputs leave out the two things known to differ
   between the releases: invalid UTF-8, and base64 text given to a byte field that already has bytes.
-- **The store traces of the differential, and a request that dies.** Row 4's code is reached only from the node
-  (`open`, row 6). Until then the six store traces differ at `open`, and no kill step can be written for the
-  driver. `tests/journal.rs` kills a process at `journal.write` and at `journal.sync` and checks the kill line and
-  the journal it leaves.
+- **How calls are grouped under load.** Both engines write one caller's records in its order and give every
+  record one offset, and the tests check that for Rust. How many calls share a write depends on timing in both, and
+  is not compared: the differential sends one request at a time.
+- **Kill points of rows 7 to 10.** `store-kills` kills both engines at the points of an append, of a segmented
+  store's first initialisation and of its retention. Legacy retention, backup, migration and workflow commits have
+  points of their own, and their requests are not ported.
 - **Five rows were added by hand from Go 1.27.0's stated answers,** because that release is not on the machine that
   added them: the last row of `goquote-go.txt` (U+1FAE9) and the last four of `driver-requests-go.txt` (base64 text
   longer than the bytes a field holds). Their writers produce the same rows, last. Every other row of those files

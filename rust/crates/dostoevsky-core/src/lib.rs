@@ -3,6 +3,59 @@
 //! Phase 1 mirrors the Go engine module by module. Each module below names the Go file it mirrors and the
 //! row of the port in which it is filled in. See `rust/PORT-NOTES.md` for the full map.
 
+//!
+//! # The segment layer is the node's
+//!
+//! Everything in the segment layer that creates, extends, truncates, renames or removes a file is internal to
+//! this crate, and is called only by the node, which holds the directory's lock for as long as it is open. Code
+//! outside the crate can read what a log holds and cannot change it. What is public compiles:
+//!
+//! ```
+//! fn sealed(log: &dostoevsky_core::seglayer::SegLog) -> &[u64] {
+//!     log.ids()
+//! }
+//! ```
+//!
+//! and none of these do: opening a log (which removes leftovers and cuts a torn tail), creating a segment,
+//! appending, rolling, retiring a segment, and replacing the range file.
+//!
+//! ```compile_fail
+//! let _ = dostoevsky_core::seglayer::open_seg_log(std::path::Path::new("segments"));
+//! ```
+//!
+//! ```compile_fail
+//! let cp = dostoevsky_format::checkpoint3::Checkpoint3::default();
+//! let _ = dostoevsky_core::seglayer::create_segment(std::path::Path::new("segments"), 1, &cp);
+//! ```
+//!
+//! ```compile_fail
+//! let _ = dostoevsky_core::seglayer::scan_segment_core(std::path::Path::new("segments"), 1, true, None, None);
+//! ```
+//!
+//! ```compile_fail
+//! fn append(log: &mut dostoevsky_core::seglayer::SegLog) {
+//!     let _ = log.append(&[]);
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! fn roll(log: &mut dostoevsky_core::seglayer::SegLog) {
+//!     let _ = log.roll(&dostoevsky_format::checkpoint3::Checkpoint3::default());
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! fn retire(log: &mut dostoevsky_core::seglayer::SegLog) {
+//!     log.retire(1);
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! fn range(log: &dostoevsky_core::seglayer::SegLog) {
+//!     let _ = dostoevsky_core::segmented_node::write_segment_range(log, 1);
+//! }
+//! ```
+
 pub mod entry;
 pub mod errors;
 pub mod seam;
@@ -31,3 +84,8 @@ pub mod stream;
 pub mod sync;
 pub mod upgrade;
 pub mod workflow_log;
+
+#[cfg(test)]
+mod seglayer_tests;
+#[cfg(test)]
+mod seglayer_vector_tests;

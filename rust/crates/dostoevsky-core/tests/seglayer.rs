@@ -121,8 +121,16 @@ fn opening_removes_leftovers_and_refuses_a_gap() {
     // A segment that was being created when the process died, and a file that is not a segment.
     std::fs::write(dir.join(seg_tmp_name(5)), b"half a segment").unwrap();
     std::fs::write(dir.join("notes.txt"), b"x").unwrap();
+    // Go removes a staging file whatever bytes its name holds between "seg-" and ".tmp", and leaves any other
+    // name that is not UTF-8 alone.
+    use std::os::unix::ffi::OsStrExt;
+    let odd_staging = dir.join(std::ffi::OsStr::from_bytes(b"seg-\xff\xfe.tmp"));
+    let odd_other = dir.join(std::ffi::OsStr::from_bytes(b"seg-\xff.log"));
+    std::fs::write(&odd_staging, b"x").unwrap();
+    std::fs::write(&odd_other, b"x").unwrap();
     let log = open_seg_log(&dir).unwrap();
     assert!(!dir.join(seg_tmp_name(5)).exists() && dir.join("notes.txt").exists());
+    assert!(!odd_staging.exists() && odd_other.exists());
     assert_eq!((log.ids().to_vec(), log.active().unwrap().id()), (vec![1, 2, 3], 4));
     log.close();
     // A sealed segment gone from the middle.

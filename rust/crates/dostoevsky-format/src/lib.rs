@@ -5,6 +5,7 @@
 
 pub mod base64;
 pub mod crc32c;
+pub mod gobind;
 pub mod gojson;
 pub mod goquote;
 mod goquote_table;

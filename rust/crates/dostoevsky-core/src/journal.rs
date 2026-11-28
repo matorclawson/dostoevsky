@@ -50,8 +50,13 @@ pub enum JournalError {
     Failed(String),
     /// What recovery found in the file, with Go's text.
     Corrupt(String),
-    /// A payload that verifies but is not an entry. Go's text has the JSON decoder's own words after the prefix.
+    /// A payload that recovery verified and that is not an entry. Go's text has the JSON decoder's own words after
+    /// the prefix.
     Entry { at: u64, why: String },
+    /// A write to a journal that held frames when it was opened and has not been recovered. Where the next frame
+    /// goes is known only after `recover`, so a write before it would land on frames already acknowledged. Go has
+    /// no such error: its journal is internal and its one caller always recovers first.
+    NotRecovered,
     /// A callback of `recover` refused a frame.
     Replay { at: u64, why: String },
 }
@@ -73,6 +78,9 @@ impl std::fmt::Display for JournalError {
             JournalError::Failed(why) => write!(f, "journal write requires reopen: {why}"),
             JournalError::Corrupt(what) => f.write_str(what),
             JournalError::Entry { at, why } => write!(f, "frame at {at}: {why}"),
+            JournalError::NotRecovered => {
+                f.write_str("journal write before recovery: the journal holds frames and has not been recovered")
+            }
             JournalError::Replay { at, why } => write!(f, "replay at {at}: {why}"),
         }
     }
@@ -226,21 +234,24 @@ pub type OnEntry<'a> = dyn FnMut(Entry, Location) -> std::result::Result<(), Str
 
 pub struct Journal {
     /// The canonical `journal.v1`.
-    pub path: PathBuf,
+    path: PathBuf,
     file: File,
     _lock: File,
     /// Where the next frame goes: the end of the last frame that verified.
-    pub end: i64,
+    end: i64,
+    /// False for a journal that held bytes when it was opened, until `recover` has succeeded. Until then `end` is
+    /// not where the frames end, and nothing may be written.
+    recovered: bool,
     failed: Option<String>,
     /// The file holds at least one frame with the current signature.
-    pub fenced: bool,
+    fenced: bool,
     /// True once the file's size and metadata were made durable with a full sync. Until then appends use a full
     /// sync; afterwards a sync of the data.
     synced: bool,
     /// The incomplete tail recovery cut off, if any.
-    pub torn: Truncation,
+    torn: Truncation,
     /// How much of the file recovery reads at a time. Go's `replayChunk`, which its tests lower.
-    pub replay_chunk: usize,
+    replay_chunk: usize,
 }
 
 fn open_private(path: &Path) -> io::Result<File> {
@@ -268,11 +279,14 @@ pub fn open_journal(dir: &Path) -> Result<Journal> {
     let file = open_private(&path)?;
     lock_exclusive(&file).map_err(JournalError::Locked)?;
     File::open(dir).and_then(|d| d.sync_all())?;
+    // An empty file has nothing to recover and can be written at once.
+    let recovered = file.metadata()?.len() == 0;
     Ok(Journal {
         path,
         file,
         _lock: lock,
         end: 0,
+        recovered,
         failed: None,
         fenced: false,
         synced: false,
@@ -392,6 +406,36 @@ pub fn later_frames(file: &File, mut off: i64, size: i64) -> io::Result<usize> {
 }
 
 impl Journal {
+    /// The canonical `journal.v1`.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Where the next frame goes: the end of the last frame that verified. Zero until `recover` has run.
+    pub fn end(&self) -> i64 {
+        self.end
+    }
+
+    /// Whether the file holds at least one frame with the current signature.
+    pub fn fenced(&self) -> bool {
+        self.fenced
+    }
+
+    /// The incomplete tail recovery cut off, if any.
+    pub fn torn(&self) -> Truncation {
+        self.torn
+    }
+
+    /// Whether the journal can be written: it was empty when opened, or `recover` has succeeded.
+    pub fn recovered(&self) -> bool {
+        self.recovered
+    }
+
+    /// Sets how much of the file recovery reads at a time, at least one byte.
+    pub fn set_replay_chunk(&mut self, bytes: usize) {
+        self.replay_chunk = bytes.max(1);
+    }
+
     /// Appends one entry. Go's `append`.
     pub fn append(&mut self, e: &Entry) -> Result<Location> {
         self.append_within(e, 0)
@@ -412,9 +456,11 @@ impl Journal {
         Ok(loc)
     }
 
+    /// Refuses a write to a journal that has stopped, or that has frames and has not been recovered.
     fn check_failed(&self) -> Result<()> {
         match &self.failed {
             Some(why) => Err(JournalError::Failed(why.clone())),
+            None if !self.recovered => Err(JournalError::NotRecovered),
             None => Ok(()),
         }
     }
@@ -557,6 +603,7 @@ impl Journal {
         }
         sync_file(&self.file)?;
         self.synced = true;
+        self.recovered = true;
         Ok(())
     }
 

@@ -53,13 +53,13 @@ fn appends_are_read_back_and_recovered() {
     let _turn = turn();
     let dir = scratch("append").join("a/b/store");
     let mut journal = open_journal(&dir).unwrap();
-    assert!(!journal.fenced && journal.end == 0);
+    assert!(!journal.fenced() && journal.end() == 0);
     let first = journal.append(&record(0)).unwrap();
     let second = journal.append(&record(1)).unwrap();
     assert_eq!(first.at, FRAME_HEADER as i64);
     assert_eq!(second.at, first.at + first.size + FRAME_HEADER as i64);
-    assert_eq!(journal.end, second.at + second.size);
-    assert!(journal.fenced);
+    assert_eq!(journal.end(), second.at + second.size);
+    assert!(journal.fenced());
     assert_eq!(journal.read(first).unwrap(), record(0));
     assert_eq!(journal.read(second).unwrap(), record(1));
     assert!(journal
@@ -69,7 +69,7 @@ fn appends_are_read_back_and_recovered() {
         })
         .is_err());
     // The size cap: an append that would pass it is refused and changes nothing.
-    let room = journal.end + encode_frame(&record(2)).unwrap().len() as i64;
+    let room = journal.end() + encode_frame(&record(2)).unwrap().len() as i64;
     assert!(matches!(
         journal.append_within(&record(2), room - 1),
         Err(JournalError::Full)
@@ -80,6 +80,68 @@ fn appends_are_read_back_and_recovered() {
     let mode = std::os::unix::fs::MetadataExt::mode(&std::fs::metadata(dir.join("journal.v1")).unwrap());
     assert_eq!(mode & 0o777, 0o600);
     let _ = std::fs::remove_dir_all(scratch("append"));
+}
+
+#[test]
+fn a_journal_with_frames_refuses_writes_until_it_is_recovered() {
+    let _turn = turn();
+    let dir = scratch("unrecovered");
+    let mut journal = open_journal(&dir).unwrap();
+    assert!(journal.recovered(), "a new journal is empty and can be written at once");
+    let locations: Vec<_> = (0..3).map(|i| journal.append(&record(i)).unwrap()).collect();
+    journal.close();
+    let before = std::fs::read(dir.join("journal.v1")).unwrap();
+
+    // Opened again, the journal does not yet know where its frames end. A write now would start at byte 0.
+    let mut journal = open_journal(&dir).unwrap();
+    assert!(!journal.recovered() && journal.end() == 0);
+    for refused in [
+        journal.append(&record(9)).map(|_| ()),
+        journal.append_within(&record(9), 1 << 30).map(|_| ()),
+        journal.write_frames(&encode_frame(&record(9)).unwrap()),
+        journal.write_frames(b""),
+    ] {
+        let refused = refused.unwrap_err();
+        assert!(matches!(refused, JournalError::NotRecovered), "{refused}");
+    }
+    assert_eq!(
+        std::fs::read(dir.join("journal.v1")).unwrap(),
+        before,
+        "not one byte of the file changed"
+    );
+    // Reading does not need recovery, and every earlier frame is there.
+    for (i, loc) in locations.iter().enumerate() {
+        assert_eq!(journal.read(*loc).unwrap(), record(i as i64));
+    }
+
+    // A recovery that fails leaves the journal refusing writes.
+    let failed = journal.recover(None, &mut |_, _| Err("no".into())).unwrap_err();
+    assert_eq!(failed.to_string(), "replay at 0: no");
+    assert!(matches!(journal.append(&record(9)), Err(JournalError::NotRecovered)));
+    assert_eq!(std::fs::read(dir.join("journal.v1")).unwrap(), before);
+    journal.close();
+
+    // After a recovery that succeeds, the next frame goes after the last one.
+    let mut journal = open_journal(&dir).unwrap();
+    let mut seen = 0;
+    journal
+        .recover(None, &mut |_, _| {
+            seen += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert!(journal.recovered() && seen == 3 && journal.end() == before.len() as i64);
+    let fourth = journal.append(&record(3)).unwrap();
+    assert_eq!(fourth.at, before.len() as i64 + FRAME_HEADER as i64);
+    journal.close();
+    let after = std::fs::read(dir.join("journal.v1")).unwrap();
+    assert_eq!(
+        &after[..before.len()],
+        &before[..],
+        "the earlier frames are byte for byte what they were"
+    );
+    assert_eq!(entries(&dir), [record(0), record(1), record(2), record(3)]);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -116,13 +178,13 @@ fn a_failed_write_or_sync_stops_the_journal_until_it_is_opened_again() {
         let dir = scratch("failed");
         let mut journal = open_journal(&dir).unwrap();
         journal.append(&record(0)).unwrap();
-        let end = journal.end;
+        let end = journal.end();
         seam::arm(point, false, 0).unwrap();
         let refused = journal.append(&record(1)).unwrap_err();
         assert!(seam::disarm(), "{point} was reached");
         let text = format!("journal write requires reopen: injected failure at {point}");
         assert_eq!(refused.to_string(), text);
-        assert_eq!(journal.end, end, "the end does not move");
+        assert_eq!(journal.end(), end, "the end does not move");
         // The point is spent, and still nothing is accepted: what the file holds is not known.
         assert_eq!(journal.append(&record(2)).unwrap_err().to_string(), text);
         assert_eq!(journal.write_frames(b"x").unwrap_err().to_string(), text);

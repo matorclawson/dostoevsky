@@ -102,7 +102,7 @@ fn the_journal_matches_go() {
                 let file = unhex(f[4]);
                 let dir = scratch.store(&file);
                 let mut journal = open_journal(&dir).unwrap();
-                journal.replay_chunk = chunk;
+                journal.set_replay_chunk(chunk);
                 let calls = std::cell::RefCell::new(Vec::<String>::new());
                 let locations = std::cell::RefCell::new(Vec::<Location>::new());
                 let call = |text: String, loc: Location| -> Result<(), String> {
@@ -141,7 +141,7 @@ fn the_journal_matches_go() {
                 let head = f[..5].join(" ");
                 match outcome {
                     Ok(()) => {
-                        torn += usize::from(journal.torn.bytes > 0);
+                        torn += usize::from(journal.torn().bytes > 0);
                         let reads: Vec<String> = locations
                             .borrow()
                             .iter()
@@ -149,10 +149,10 @@ fn the_journal_matches_go() {
                             .collect();
                         format!(
                             "{head} -> ok {} {} {} {} {size} [{}] [{}]",
-                            journal.end,
-                            journal.fenced,
-                            journal.torn.at,
-                            journal.torn.bytes,
+                            journal.end(),
+                            journal.fenced(),
+                            journal.torn().at,
+                            journal.torn().bytes,
                             calls.join(","),
                             reads.join(",")
                         )
@@ -173,7 +173,7 @@ fn the_journal_matches_go() {
                         format!(
                             "{head} -> err {} {} {size} [{}]",
                             x(message.as_bytes()),
-                            journal.end,
+                            journal.end(),
                             calls.join(",")
                         )
                     }
@@ -208,7 +208,7 @@ fn the_journal_matches_go() {
                     std::fs::metadata(dir.join("journal.v1")).unwrap().len() as usize,
                     file.len()
                 );
-                format!("T {} -> {message} {}", f[1], journal.end)
+                format!("T {} -> {message} {}", f[1], journal.end())
             }
             other => panic!("unknown row {other}"),
         };

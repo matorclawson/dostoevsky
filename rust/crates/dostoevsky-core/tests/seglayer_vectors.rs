@@ -1,0 +1,403 @@
+//! The segment layer against the Go engine's own results (`rust/testdata/seglayer-go.txt`, written by
+//! `writeSegLayerVectors` in `rust/testdata/internal_vectors_test.go.txt`): segment names and headers, the scan of
+//! one segment file whole and damaged, and whole lives of a segment log, step by step, down to the bytes of every
+//! file in its directory.
+//!
+//! The named points are one per process, so this is the only test in the file.
+
+use dostoevsky_core::seam;
+use dostoevsky_core::seglayer::{
+    check_seg_header, last_frame_of, open_seg_log, parse_seg_name, scan_segment_core, seg_name, SegError, SegLog,
+    REPLAY_CHUNK,
+};
+use dostoevsky_core::segmented_node::{
+    abandoned_first_init, check_segment_range, partial_marker, range_bytes, SEGMENT_MARKER,
+};
+use dostoevsky_format::checkpoint3::read_checkpoint3;
+use dostoevsky_format::crc32c;
+use dostoevsky_format::frame3::{parse_record3, read_frame3, F3_RECORD};
+use dostoevsky_format::segindex::{encode_seg_index, IdxFooterInfo, SegIndex};
+use dostoevsky_format::{idfilter::filter_name, segindex::idx_name};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+
+fn unhex(field: &str) -> Vec<u8> {
+    let digits = field.trim_matches('-');
+    (0..digits.len() / 2)
+        .map(|i| u8::from_str_radix(&digits[2 * i..2 * i + 2], 16).unwrap())
+        .collect()
+}
+
+fn x(b: &[u8]) -> String {
+    format!("-{}-", b.iter().map(|b| format!("{b:02x}")).collect::<String>())
+}
+
+/// "ok", or "err" and the text, cut where Go's text depends on its map order.
+fn text(e: &SegError) -> String {
+    let mut message = e.to_string();
+    let words = "disagrees with the frames before it";
+    if let Some(at) = message.find(words) {
+        message.truncate(at + words.len());
+    }
+    format!("err {}", x(message.as_bytes()))
+}
+
+fn listing(dir: &Path) -> String {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    let files: Vec<String> = names
+        .iter()
+        .map(|name| {
+            let b = std::fs::read(dir.join(name)).unwrap();
+            format!("{name}:{}:{:08x}", b.len(), crc32c::checksum(&b))
+        })
+        .collect();
+    files.join(",")
+}
+
+struct Life {
+    dir: PathBuf,
+    log: Option<SegLog>,
+    filters: bool,
+    admission: bool,
+}
+
+impl Life {
+    fn open(&mut self) -> Result<(), SegError> {
+        self.log = None; // the old log's descriptors close first
+        let mut log = open_seg_log(&self.dir)?;
+        if self.filters {
+            log.enable_id_filters();
+        }
+        if self.admission {
+            log.enable_index_admission();
+        }
+        self.log = Some(log);
+        Ok(())
+    }
+}
+
+#[test]
+fn the_segment_layer_matches_go() {
+    let top = std::env::temp_dir().join(format!("dostoevsky-seglayer-vectors-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&top);
+    std::fs::create_dir_all(&top).unwrap();
+    let mut made = 0;
+    let mut new_dir = || {
+        made += 1;
+        let dir = top.join(made.to_string());
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    };
+    let mut life: Option<Life> = None;
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let (mut rebuilt, mut found_ids) = (0, 0);
+    for line in include_str!("../../../testdata/seglayer-go.txt")
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+    {
+        let f: Vec<&str> = line.split(' ').collect();
+        let n = |i: usize| f[i].parse::<u64>().unwrap();
+        let got = match f[0] {
+            "N" => {
+                let name = String::from_utf8(unhex(f[1])).unwrap();
+                let parsed = parse_seg_name(&name);
+                format!("N {} -> {} {}", f[1], parsed.unwrap_or(0), parsed.is_some())
+            }
+            "H" => {
+                let verdict = check_seg_header(&unhex(f[1])).map_or_else(|why| x(why.as_bytes()), |()| "--".into());
+                format!("H {} -> {verdict}", f[1])
+            }
+            "LF" => match last_frame_of(&unhex(f[2]), n(1) as i64) {
+                Ok((pos, crc)) => format!("LF {} {} -> {pos} {crc}", f[1], f[2]),
+                Err(_) => format!("LF {} {} -> short", f[1], f[2]),
+            },
+            "S" => {
+                let (id, may_truncate, chunk) = (n(1), f[2] == "true", n(3) as usize);
+                let dir = new_dir();
+                let path = dir.join(format!("seg-{id:016x}.log"));
+                std::fs::write(&path, unhex(f[4])).unwrap();
+                REPLAY_CHUNK.store(chunk, Ordering::Relaxed);
+                let idx = std::cell::RefCell::new(SegIndex::new(BTreeMap::new()));
+                let mut records = Vec::new();
+                let scanned = scan_segment_core(
+                    &dir,
+                    id,
+                    may_truncate,
+                    Some(&mut |rec, at, size| {
+                        idx.borrow_mut().observe(rec, at);
+                        records.push(format!("{at}:{size}:{}:{}", rec.partition, rec.offset));
+                        Ok(())
+                    }),
+                    Some(&mut |st| idx.borrow_mut().start_next = st.start_next()),
+                );
+                REPLAY_CHUNK.store(1 << 20, Ordering::Relaxed);
+                let size = std::fs::metadata(&path).unwrap().len();
+                let head = f[..5].join(" ");
+                match scanned {
+                    Err(e) => format!("{head} -> {} {size}", text(&e)),
+                    Ok((seg, st)) => {
+                        let footer = IdxFooterInfo {
+                            segment: id,
+                            size: seg.end() as u64,
+                            last_pos: seg.last_frame().0 as u64,
+                            last_crc: seg.last_frame().1,
+                        };
+                        format!(
+                            "{head} -> ok {} {} {} {} {} {} {size} {} [{}] {}",
+                            seg.data_start(),
+                            seg.end(),
+                            seg.torn().at,
+                            seg.torn().bytes,
+                            seg.last_frame().0,
+                            seg.last_frame().1,
+                            x(st.to_string().as_bytes()),
+                            records.join(","),
+                            x(&encode_seg_index(&idx.borrow(), footer))
+                        )
+                    }
+                }
+            }
+            "MARK" => format!("MARK {}", x(SEGMENT_MARKER.as_bytes())),
+            "RB" => format!("RB {} {} -> {}", f[1], f[2], x(&range_bytes(n(1), n(2)))),
+            "PM" => {
+                let dir = new_dir();
+                if f[2] == "true" {
+                    std::fs::create_dir(dir.join("segments")).unwrap();
+                }
+                format!("PM {} {} -> {}", f[1], f[2], partial_marker(&dir, &unhex(f[1])))
+            }
+            "CR" => {
+                let dir = new_dir();
+                if f[1] != "none" {
+                    std::fs::write(dir.join("RANGE"), unhex(f[1])).unwrap();
+                }
+                let at = f.iter().position(|w| *w == "->").unwrap();
+                for id in f[2..at].join(" ").trim_matches(['[', ']']).split_whitespace() {
+                    std::fs::write(dir.join(seg_name(id.parse().unwrap())), b"").unwrap();
+                }
+                let verdict = match check_segment_range(&dir) {
+                    Ok(()) => "ok".to_string(),
+                    Err(e) => {
+                        // The system's own words follow these; Go's and Rust's differ.
+                        let mut message = e.to_string();
+                        for cut in ["segment range: ", "required segment unavailable: "] {
+                            if let Some(i) = message.find(cut) {
+                                message.truncate(i + cut.len());
+                            }
+                        }
+                        format!("err {}", x(message.as_bytes()))
+                    }
+                };
+                format!("{} -> {verdict}", f[..at].join(" "))
+            }
+            "AF" => {
+                let dir = new_dir();
+                for file in f[1].split(',').filter(|file| !file.is_empty()) {
+                    let (name, data) = file.split_once('=').unwrap();
+                    if data == "dir" {
+                        std::fs::create_dir(dir.join(name)).unwrap();
+                    } else {
+                        std::fs::write(dir.join(name), unhex(data)).unwrap();
+                    }
+                }
+                format!("AF {} -> {}", f[1], abandoned_first_init(&dir).unwrap())
+            }
+            "LOG" => {
+                let mut new = Life {
+                    dir: new_dir(),
+                    log: None,
+                    filters: f[1] == "true",
+                    admission: f[2] == "true",
+                };
+                new.open().unwrap();
+                life = Some(new);
+                line.to_string()
+            }
+            step => {
+                let life = life.as_mut().expect("a LOG row comes first");
+                let dir = life.dir.clone();
+                if step == "reopen" {
+                    match life.open() {
+                        Err(e) => format!("reopen -> {}", text(&e)),
+                        Ok(()) => {
+                            let log = life.log.as_ref().unwrap();
+                            let active = log.active().unwrap();
+                            let ids: Vec<String> = log.ids().iter().map(u64::to_string).collect();
+                            format!(
+                                "reopen -> ok [{}] {} {} {} {}",
+                                ids.join(" "),
+                                active.id(),
+                                active.end(),
+                                active.torn().bytes,
+                                x(log.state().to_string().as_bytes())
+                            )
+                        }
+                    }
+                } else if step == "files" {
+                    format!("files -> {}", listing(&dir))
+                } else if step == "arm" {
+                    seam::arm(f[1], false, f[2].parse().unwrap()).unwrap();
+                    line.to_string()
+                } else if step == "disarm" {
+                    format!("disarm -> {}", seam::disarm())
+                } else if step == "rmidx" || step == "rmbloom" {
+                    let name = if step == "rmidx" {
+                        idx_name(n(1))
+                    } else {
+                        filter_name(n(1))
+                    };
+                    let _ = std::fs::remove_file(dir.join(name));
+                    line.to_string()
+                } else if step == "badidx" {
+                    let path = dir.join(idx_name(n(1)));
+                    let mut b = std::fs::read(&path).unwrap();
+                    let middle = b.len() / 2;
+                    b[middle] ^= 0x20;
+                    std::fs::write(&path, b).unwrap();
+                    line.to_string()
+                } else {
+                    let log = life.log.as_mut().expect("the log is open");
+                    match step {
+                        "start" | "roll" => {
+                            let (cp, _) = read_checkpoint3(&unhex(f[1])).unwrap();
+                            let done = if step == "start" { log.start(&cp) } else { log.roll(&cp) };
+                            format!(
+                                "{step} {} -> {}",
+                                f[1],
+                                done.map_or_else(|e| text(&e), |()| "ok".into())
+                            )
+                        }
+                        "append" => {
+                            let frames = unhex(f[1]);
+                            let base = log.active().unwrap().end();
+                            match log.append(&frames) {
+                                Err(e) => format!("append {} -> {}", f[1], text(&e)),
+                                Ok(()) => {
+                                    let mut at = 0;
+                                    while at < frames.len() {
+                                        let (typ, body, size) = read_frame3(&frames[at..]).unwrap();
+                                        if typ == F3_RECORD {
+                                            log.observe(&parse_record3(body).unwrap(), base + at as i64);
+                                        }
+                                        at += size;
+                                    }
+                                    let active = log.active().unwrap();
+                                    format!(
+                                        "append {} -> ok {} {} {}",
+                                        f[1],
+                                        active.end(),
+                                        active.last_frame().0,
+                                        active.last_frame().1
+                                    )
+                                }
+                            }
+                        }
+                        "locate" => match log.locate(n(1) as u32, n(2)) {
+                            Ok((id, pos)) => format!("locate {} {} -> {id} {pos}", f[1], f[2]),
+                            Err(e) => format!("locate {} {} -> {}", f[1], f[2], text(&e)),
+                        },
+                        "read" => match log.read_record(n(1) as u32, n(2)) {
+                            Ok(r) => format!(
+                                "read {} {} -> {} {} {} {} {} {}",
+                                f[1],
+                                f[2],
+                                r.partition,
+                                r.offset,
+                                r.time,
+                                x(&r.key),
+                                x(&r.id),
+                                x(&r.value)
+                            ),
+                            Err(e) => format!("read {} {} -> {}", f[1], f[2], text(&e)),
+                        },
+                        "find" => {
+                            let stop = f[4] == "true";
+                            let mut found = Vec::new();
+                            log.find_ids(n(1) as u32, &unhex(f[2]), n(3) as usize, &mut |seg, off, _| {
+                                found.push(format!("{seg}:{off}"));
+                                stop
+                            })
+                            .unwrap();
+                            found_ids += found.len();
+                            rebuilt = rebuilt.max(log.counters().2);
+                            format!(
+                                "{} -> [{}] {} {} {}",
+                                f[..5].join(" "),
+                                found.join(","),
+                                log.counters().0,
+                                log.counters().1,
+                                log.counters().2
+                            )
+                        }
+                        "retire" => {
+                            log.retire(n(1));
+                            line.to_string()
+                        }
+                        "pin" => format!("pin {} -> {}", f[1], log.pin(n(1))),
+                        "unpin" => {
+                            log.unpin(n(1));
+                            line.to_string()
+                        }
+                        "prepare" => {
+                            format!(
+                                "prepare -> {}",
+                                log.prepare_id_filters().map_or_else(|e| text(&e), |()| "ok".into())
+                            )
+                        }
+                        other => panic!("unknown step {other}"),
+                    }
+                }
+            }
+        };
+        assert!(
+            got == line,
+            "Go:   {}\nRust: {}",
+            &line[..line.len().min(900)],
+            &got[..got.len().min(900)]
+        );
+        let verdict = f.iter().position(|w| *w == "->").map_or("", |at| f[at + 1]);
+        let kind = match (f[0], verdict) {
+            ("S" | "append" | "roll" | "reopen" | "read" | "locate", "err") => format!("{} err", f[0]),
+            _ => f[0].to_string(),
+        };
+        *counts.entry(kind).or_default() += 1;
+    }
+    drop(life);
+    let _ = std::fs::remove_dir_all(&top);
+    for (kind, least) in [
+        ("N", 25),
+        ("H", 40),
+        ("LF", 60),
+        ("S", 90),
+        ("S err", 90),
+        ("LOG", 70),
+        ("append", 1000),
+        ("append err", 100),
+        ("roll", 300),
+        ("reopen", 200),
+        ("reopen err", 10),
+        ("read", 120),
+        ("read err", 100),
+        ("locate", 120),
+        ("locate err", 90),
+        ("find", 400),
+        ("retire", 100),
+        ("prepare", 100),
+        ("files", 200),
+        ("rmidx", 30),
+        ("badidx", 15),
+        ("rmbloom", 25),
+        ("pin", 50),
+    ] {
+        assert!(counts.get(kind).copied().unwrap_or(0) >= least, "{kind}: {counts:?}");
+    }
+    assert!(
+        rebuilt >= 2 && found_ids > 200,
+        "{rebuilt} indexes rebuilt in one life, {found_ids} IDs found"
+    );
+}

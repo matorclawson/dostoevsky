@@ -263,8 +263,20 @@ func (j *journal) read(loc location) (entry, error) {
 	if !validHeader(b[:20]) || int(binary.BigEndian.Uint32(b[8:])) != loc.size || binary.BigEndian.Uint32(b[12:]) != crc32.Checksum(b[20:], crcTable) {
 		return e, errors.New("journal checksum mismatch")
 	}
-	err := json.Unmarshal(b[20:], &e)
+	err := decodeEntry(b[20:], &e)
 	return e, err
+}
+
+// decodeEntry reads a frame's payload. A record's time is held in UTC, the zone the engine writes: a journal written by
+// something else may hold another one, and what is read from it, or written back from it, then says Z.
+func decodeEntry(payload []byte, e *entry) error {
+	if err := json.Unmarshal(payload, e); err != nil {
+		return err
+	}
+	if e.Record != nil {
+		e.Record.Time = e.Record.Time.UTC()
+	}
+	return nil
 }
 func validHeader(h []byte) bool {
 	return (bytes.Equal(h[:8], signature) || bytes.Equal(h[:8], signatureV1)) && binary.BigEndian.Uint32(h[16:]) == crc32.Checksum(h[:16], crcTable)
@@ -366,7 +378,7 @@ func (j *journal) recover(record func(Partition, int64, string, location) error,
 		}
 		if !done {
 			var e entry
-			if err = json.Unmarshal(payload, &e); err != nil {
+			if err = decodeEntry(payload, &e); err != nil {
 				return fmt.Errorf("frame at %d: %w", j.end, err)
 			}
 			if err = apply(e, loc); err != nil {

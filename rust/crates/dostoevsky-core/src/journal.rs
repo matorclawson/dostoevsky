@@ -53,6 +53,8 @@ pub enum JournalError {
     /// A payload that recovery verified and that is not an entry. Go's text has the JSON decoder's own words after
     /// the prefix.
     Entry { at: u64, why: String },
+    /// The same found by `read`, which gives the reason alone, as Go's `read` returns the decoder's error as it is.
+    Decode(String),
     /// A write to a journal that held frames when it was opened and has not been recovered. Where the next frame
     /// goes is known only after `recover`, so a write before it would land on frames already acknowledged. Go has
     /// no such error: its journal is internal and its one caller always recovers first.
@@ -78,6 +80,7 @@ impl std::fmt::Display for JournalError {
             JournalError::Failed(why) => write!(f, "journal write requires reopen: {why}"),
             JournalError::Corrupt(what) => f.write_str(what),
             JournalError::Entry { at, why } => write!(f, "frame at {at}: {why}"),
+            JournalError::Decode(why) => f.write_str(why),
             JournalError::NotRecovered => {
                 f.write_str("journal write before recovery: the journal holds frames and has not been recovered")
             }
@@ -501,10 +504,7 @@ impl Journal {
         {
             return Err(JournalError::Corrupt("journal checksum mismatch".into()));
         }
-        Entry::unmarshal(&b[FRAME_HEADER..]).map_err(|why| JournalError::Entry {
-            at: (loc.at - FRAME_HEADER as i64) as u64,
-            why,
-        })
+        Entry::unmarshal(&b[FRAME_HEADER..]).map_err(JournalError::Decode)
     }
 
     /// Reads the file from the start, frame by frame, and leaves `end` after the last frame that verifies. An

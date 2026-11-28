@@ -145,6 +145,34 @@ fn a_journal_with_frames_refuses_writes_until_it_is_recovered() {
 }
 
 #[test]
+fn read_gives_the_decoder_s_reason_alone() {
+    let _turn = turn();
+    let dir = scratch("read-decode");
+    std::fs::create_dir_all(&dir).unwrap();
+    // A frame whose checks pass and whose payload is not an entry.
+    let payload = br#"{"Record":{"Offset":"x"}}"#;
+    let mut frame = encode_frame(&record(0)).unwrap()[..8].to_vec();
+    frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    frame.extend_from_slice(&dostoevsky_format::crc32c::checksum(payload).to_be_bytes());
+    let header_check = dostoevsky_format::crc32c::checksum(&frame);
+    frame.extend_from_slice(&header_check.to_be_bytes());
+    frame.extend_from_slice(payload);
+    std::fs::write(dir.join("journal.v1"), &frame).unwrap();
+    let mut journal = open_journal(&dir).unwrap();
+    let loc = dostoevsky_core::journal::Location {
+        at: FRAME_HEADER as i64,
+        size: payload.len() as i64,
+    };
+    let from_read = journal.read(loc).unwrap_err();
+    assert!(matches!(from_read, JournalError::Decode(_)), "{from_read}");
+    assert!(!from_read.to_string().starts_with("frame at"), "{from_read}");
+    // Recovery names the frame, as Go's recovery does.
+    let from_recover = journal.recover(None, &mut |_, _| Ok(())).unwrap_err();
+    assert!(from_recover.to_string().starts_with("frame at 0: "), "{from_recover}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn one_process_holds_a_directory_at_a_time() {
     let _turn = turn();
     let dir = scratch("lock");

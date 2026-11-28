@@ -1,0 +1,6 @@
+machine: Linux x86_64, 2 processors
+rust: rustc 1.97.0 (2d8144b78 2026-07-07)
+go: go1.24.7 (go.mod pins go1.27.0)
+NOT_RUN: the pinned Go. These receipts were made with go1.24.7.
+NOT_RUN: the locked subtle crate. This build used a stand-in from a local path, on a machine with no registry.
+NOT_RUN: ARM64. This machine is x86_64.

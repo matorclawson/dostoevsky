@@ -271,11 +271,12 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
 
 ## The journal, the log state and the replayer
 
-37. **The log state reports the first fault in ascending order.** Go keeps partitions, groups and floors in maps.
-    Where several things are wrong at once (`retain` with several floors, `equal`, `checkpointFollows`) it reports
-    whichever its map order reaches, which differs from run to run, and in `retain` and `checkpointFollows` that can
-    also change which sentinel the error wraps. Rust's maps are ordered. The Go rows for these steps hold only what
-    does not depend on the order.
+37. **The log state reports the first fault in ascending order.** Go at `c194afd` keeps partitions, groups and floors
+    in maps. Where several things are wrong at once (`retain` with several floors, `equal`, `checkpointFollows`) it
+    reports whichever its map order reaches, which differs from run to run, and in `retain` and `checkpointFollows`
+    that can also change which sentinel the error wraps. Rust's maps are ordered. The ascending order is the rule
+    for both engines, including which sentinel is wrapped; Go is to follow it. The Go rows for these steps hold only
+    what does not depend on the order.
 38. **A step that fails leaves the log state as it was,** in both engines. The Rust test checks it after every
     failing step of the 19,276.
 39. **`ensure` with an error.** Go returns an ID and "created" beside the error (`pid, true, err`) when the ID it
@@ -288,21 +289,38 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     Unknown keys are ignored, as `json.Unmarshal` ignores them. A time is read as `Time.UnmarshalJSON` reads it,
     which takes the text between the quotes as it stands: a time written with a backslash escape is refused, although
     the string it spells is a valid time. The JSON reader marks such strings (`Value::Escaped`) for this one use.
-43. **The zone of a record's time is not carried.** Go keeps the zone a time was read with and writes it back. The Go
-    engine stamps every record in UTC, so its journals hold `Z` only. Rust keeps the instant; a time read in another
-    zone, which only a foreign writer produces, would be written back in UTC. The Go writer of the rows moves each
-    time to UTC before it writes one, so the rows do not show this difference.
+43. **The zone of a record's time is not carried.** A time is moved to UTC when it is read. That is the rule for
+    both engines; Go at `c194afd` still keeps the zone a time was read with and writes it back. Nothing either engine
+    writes itself is affected: both stamp records in UTC, so their journals hold `Z` only.
+
+    **One known difference remains, for journals of foreign writers only.** A time whose year in UTC falls outside 0
+    to 9999 cannot be written in UTC: `0000-01-01T00:00:00+00:01` is in year -1, `9999-12-31T23:59:59-00:01` in year
+    10000. For such a time Go keeps the zone it was written with, so the record stays readable and can be written
+    back. Rust holds no zone: it reads the record and refuses to write it (`MarshalError`). 14 rows of
+    `journal-entries-go.txt` are of this kind ("ok zoned"), at both edges, a nanosecond and a minute to either side;
+    the Go writer of the rows applies the rule itself. The Rust test requires that Rust reads each and refuses to
+    write it.
 44. **Journal errors.** `JournalError` has a variant for each thing Go's callers tell apart (`ErrIncompleteBackup`,
     `ErrJournalFull` and `ErrLimit`, the lock, an injected failure) and Go's text for what recovery finds. Two kinds
     of text differ: an error of the system has Rust's wording (`No such file or directory (os error 2)` where Go
-    says `open x: no such file or directory`), and a payload that verifies but does not bind has Rust's reason after
-    `frame at N: ` where Go has its JSON decoder's words.
+    says `open x: no such file or directory`), and a payload that verifies but does not bind has Rust's reason where
+    Go has its JSON decoder's words. Recovery puts `frame at N: ` before that reason and `read` does not, as in Go.
 45. **Go's replaceable functions are not ported.** `syncParent`, `syncFile`, `syncData`, `oneIdentity` and
     `replayChunk` are variables that Go's tests replace. Rust has the named points for the first three
     (`dirsync`, `journal.write`, `journal.sync`), a field for the last (`Journal::replay_chunk`), and no stand-in for
     a set-user-ID process.
 46. **`close`.** Go joins the errors of closing the two descriptors. Rust closes them when the journal is dropped
     and reports nothing; there is nothing to do about such an error at that point.
+48. **A journal that holds frames refuses writes until it is recovered.** `open_journal` leaves `end` at 0, as Go's
+    `openJournal` does, and `recover` moves it to the end of the last frame that verifies. Go's journal is internal
+    and its one caller recovers before it writes. Rust's is a public type, so it guards itself: its state is private
+    (`end()`, `fenced()`, `torn()`, `path()`), and `append`, `append_within` and `write_frames` on a journal that
+    held bytes when it was opened return `NotRecovered` until a `recover` has succeeded. An empty journal can be
+    written at once. A `recover` that fails leaves it refusing.
+49. **A journal that ends before its measured size.** `recover` measures the file and then reads it. A read that
+    finds no bytes where the size said there were some is an error in both engines (`EOF`, with `frame at N: `
+    before it when a frame's body is what is missing), and the file is left alone. A read that returns some bytes
+    and fewer than asked for is a torn tail, which is cut.
 
 ## Not yet known
 
@@ -314,10 +332,10 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
   (`open`, row 6). Until then the six store traces differ at `open`, and no kill step can be written for the
   driver. `tests/journal.rs` kills a process at `journal.write` and at `journal.sync` and checks the kill line and
   the journal it leaves.
-- **Six rows were added by hand from Go 1.27.0's stated answers,** because that release is not on the machine that
+- **Five rows were added by hand from Go 1.27.0's stated answers,** because that release is not on the machine that
   added them: the last row of `goquote-go.txt` (U+1FAE9) and the last four of `driver-requests-go.txt` (base64 text
-  longer than the bytes a field holds). Their writers produce the same rows, last. Every other row of every vector
-  file was written by Go 1.27.0 itself. The next run of `rust/testdata/regenerate.sh` under 1.27.0 confirms the six or
+  longer than the bytes a field holds). Their writers produce the same rows, last. Every other row of those files
+  was written by Go 1.27.0 itself. The next run of `rust/testdata/regenerate.sh` under 1.27.0 confirms the five or
   shows a difference.
 - **The lint gate on releases newer than the pinned one.** `sha256.rs` and `crc32c.rs` avoid `chunks_exact`, which
   newer lints object to; that could not be confirmed with a newer release.

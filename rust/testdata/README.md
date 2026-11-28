@@ -22,7 +22,7 @@ edited by hand. `regenerate.sh` writes them all again.
 | `segindex-go.txt` | the same | 801 | the segment index: 22 built record by record and asked up to the largest offset, 779 idx files read whole, cut or damaged |
 | `index-misc-go.txt` | the same | 92 | the admission sketch, 32 of them one ID driven up to and past the counter's limit and across each halving; the location index |
 | `logstate-go.txt` | the same | 19,276 | the log state and the replayer: 120 random walks over two states, with Go's answer to every step |
-| `journal-entries-go.txt` | the same, Go 1.24.7 for now | 5,548 | a journal frame's payload: whether `json.Unmarshal` accepts it and what `json.Marshal` writes for what it bound |
+| `journal-entries-go.txt` | the same, Go 1.24.7 for now | 5,579 | a journal frame's payload: whether `json.Unmarshal` accepts it and what `json.Marshal` writes for what it bound; 14 rows are times at the edges of years 0000 and 9999 that Go keeps in their zone and Rust refuses to write |
 | `journal-go.txt` | the same, Go 1.24.7 for now | 1,697 | the journal: frames encoded, 402 recoveries of files whole and damaged, `frameAt` and `laterFrames` |
 | `goquote-go.txt` | `quote_vectors.go`, **Go 1.27.0** | 665 | `strconv.Quote`, which is `%q` in Go's error texts |
 | `sha256-lengths.txt` | Python's `hashlib` | 200 | SHA-256 at lengths around the block boundaries |
@@ -42,7 +42,7 @@ release, because they depend on it, and `regenerate.sh` leaves them alone under 
   again; their inputs leave out what is known to differ between the releases;
 - `goquote-go.txt` and `goquote_table.rs`, which follow the release's Unicode tables.
 
-Six rows are the exception to "written by Go": the last row of `goquote-go.txt` and the last four of
+Five rows are the exception to "written by Go": the last row of `goquote-go.txt` and the last four of
 `driver-requests-go.txt` were added by hand from Go 1.27.0's stated answers. Their writers produce the same rows, so
 the next run under 1.27.0 confirms them or shows a difference.
 

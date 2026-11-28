@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func vx(b []byte) string { return "-" + hex.EncodeToString(b) + "-" }
@@ -487,6 +488,7 @@ func TestWriteRustVectors(t *testing.T) {
 
 	writeIndexVectors(t)
 	writeLogStateVectors(t)
+	writeEntryVectors(t)
 }
 
 // writeIndexVectors covers the segment index, the ID table and filter, the admission sketch and the location index.
@@ -797,7 +799,7 @@ func logMessage(err error) string {
 func writeLogStateVectors(t *testing.T) {
 	rng := rand.New(rand.NewSource(20261201))
 	var out vectorFile
-	topics := []string{"events", "orders", "a b", "", "\xff\xfe", "café"}
+	topics := []string{"events", "orders", "a b", "", "\xff\xfe", "caf\u00e9"}
 	groups := []string{"g", "h", "", "g\xff", "workers"}
 	states := map[string]*logState{}
 	replayers := map[string]*replayer3{}
@@ -844,10 +846,16 @@ func writeLogStateVectors(t *testing.T) {
 			return r.Frame(typ, body), false
 		}()
 		if panicked {
-			out.row("%s P %d %s -> panic -- %d %d %t", name, typ, vx(body), r.Checkpoints, r.Fences, r.InCheckpoint())
+			// Whether Go panics or reports a disagreement it reaches first depends on map order: one verdict for both.
+			out.row("%s P %d %s -> disagrees -- %d %d %t", name, typ, vx(body), r.Checkpoints, r.Fences, r.InCheckpoint())
 			return
 		}
-		out.row("%s P %d %s -> %s %s %d %d %t", name, typ, vx(body), logKinds(err), logMessage(err), r.Checkpoints, r.Fences, r.InCheckpoint())
+		kinds, message := logKinds(err), logMessage(err)
+		if err != nil && strings.Contains(err.Error(), "disagrees with the frames before it") {
+			// Which disagreement is reported, and so whether it wraps a second sentinel, depends on map order.
+			kinds, message = "disagrees", "--"
+		}
+		out.row("%s P %d %s -> %s %s %d %d %t", name, typ, vx(body), kinds, message, r.Checkpoints, r.Fences, r.InCheckpoint())
 	}
 	step := func(name string) {
 		st := states[name]
@@ -903,10 +911,8 @@ func writeLogStateVectors(t *testing.T) {
 				}
 			}
 			if faults > 1 {
-				for pid := range floors {
-					if len(floors) > 1 {
-						delete(floors, pid)
-					}
+				for _, pid := range slices.Sorted(maps.Keys(floors))[1:] {
+					delete(floors, pid)
 				}
 			}
 			var list []string
@@ -1018,16 +1024,26 @@ func writeLogStateVectors(t *testing.T) {
 		default:
 			out.row("%s X -> %s", name, map[bool]string{true: "ok", false: "err"}[st.equal(states[other[name]]) == nil])
 			// checkpointFollows dereferences a nil part and panics when the other state lacks an ID whose name here
-			// is the zero partition, the empty topic with number 0. The row then says "panic".
+			// is the zero partition, the empty topic with number 0. Whether it gets that far, or reports another
+			// difference it reaches first, depends on map order. So the row says "panic" whenever the panic is
+			// possible, whatever this run did.
 			follows := func() (verdict string) {
 				defer func() {
 					if recover() != nil {
-						verdict = "panic"
+						verdict = "err"
 					}
 				}()
 				return map[bool]string{true: "ok", false: "err"}[st.checkpointFollows(states[other[name]]) == nil]
 			}
-			out.row("%s F -> %s", name, follows())
+			verdict, theirs := follows(), states[other[name]]
+			if bytes.Equal(st.config, theirs.config) && len(st.byPID) == len(theirs.byPID) {
+				for pid, p := range st.byPID {
+					if p == (Partition{}) && theirs.parts[pid] == nil {
+						verdict = "panic"
+					}
+				}
+			}
+			out.row("%s F -> %s", name, verdict)
 		}
 		if rng.Intn(6) == 0 {
 			var next []string
@@ -1049,4 +1065,149 @@ func writeLogStateVectors(t *testing.T) {
 		}
 	}
 	out.write(t, "logstate-go.txt")
+}
+
+// writeEntryVectors writes journal-entries-go.txt: what json.Unmarshal makes of a journal frame's payload, and
+// what json.Marshal writes for the result.
+//
+//	payload err              Unmarshal refuses it
+//	payload ok output        Unmarshal accepts it; output is json.Marshal of the entry it bound
+//	payload ok marshalerr    it binds, and the entry cannot be written (a time outside years 0 to 9999)
+//
+// A record's time is moved to UTC before it is written, because the Rust engine does not carry the zone a time
+// was read with (the Go engine only ever writes UTC). No payload holds invalid UTF-8.
+func writeEntryVectors(t *testing.T) {
+	rng := rand.New(rand.NewSource(20261202))
+	var out vectorFile
+	seen := map[string]bool{}
+	one := func(payload []byte) {
+		if seen[string(payload)] || !utf8.Valid(payload) {
+			return
+		}
+		seen[string(payload)] = true
+		var e entry
+		if json.Unmarshal(payload, &e) != nil {
+			out.row("%s err", vx(payload))
+			return
+		}
+		if e.Record != nil {
+			e.Record.Time = e.Record.Time.UTC()
+		}
+		written, err := json.Marshal(e)
+		if err != nil {
+			out.row("%s ok marshalerr", vx(payload))
+			return
+		}
+		out.row("%s ok %s", vx(payload), vx(written))
+	}
+	text := func() string {
+		return []string{"", "events", "orders", "a b", "k<&>", "caf\u00e9 \u65e5\u672c", "line\nend\t\"q\"\\", "\u2028\u2029", "g"}[rng.Intn(9)]
+	}
+	data := func() []byte { return [][]byte{nil, {}, []byte("v"), []byte("value \x00\xff\xfe"), bytes.Repeat([]byte("ab"), 40)}[rng.Intn(5)] }
+	number := func() int64 { return []int64{0, 1, 2, 7, -1, math.MaxInt64, math.MinInt64, int64(rng.Intn(1000))}[rng.Intn(8)] }
+	stamp := func() time.Time {
+		return []time.Time{{}, time.Unix(0, 0).UTC(), time.Unix(1790000000, 0).UTC(), time.Unix(1790000000, 123000000).UTC(), time.Unix(1790000000, 1).UTC(),
+			time.Unix(1790000000, 999999999).UTC(), time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC), time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC),
+			time.Date(1600, 2, 29, 12, 0, 0, 500, time.UTC), time.Unix(rng.Int63n(4e9)-2e9, rng.Int63n(1e9)).UTC()}[rng.Intn(10)]
+	}
+	var valid [][]byte
+	for n := 0; n < 400; n++ {
+		var e entry
+		switch rng.Intn(6) {
+		case 0:
+			c := Config{Node: text()}
+			if rng.Intn(3) > 0 {
+				c.Nodes = []string{}
+				for i := rng.Intn(3); i > 0; i-- {
+					c.Nodes = append(c.Nodes, text())
+				}
+			}
+			if rng.Intn(3) > 0 {
+				c.Topics = map[string]int{}
+				for i := rng.Intn(4); i > 0; i-- {
+					c.Topics[text()] = int(number())
+				}
+			}
+			e.Config = &c
+		case 1, 2:
+			e.Record = &Record{Partition: Partition{text(), int(number())}, Message: Message{text(), data(), text()}, Offset: number(), Time: stamp()}
+		case 3:
+			s := retentionSeed{Partition: Partition{text(), int(number())}, Base: number()}
+			if rng.Intn(3) > 0 {
+				s.Groups = map[string]Position{}
+				for i := rng.Intn(4); i > 0; i-- {
+					s.Groups[text()] = Position{number(), data()}
+				}
+			}
+			e.Seed = &s
+		case 4:
+			c := checkpoint{Partition: Partition{text(), int(number())}, Group: text(), Position: Position{number(), data()}}
+			if rng.Intn(2) == 0 {
+				expected := number()
+				c.Expected = &expected
+			}
+			e.Check = &c
+		default:
+			e.Fence = int(number())
+			if rng.Intn(3) == 0 {
+				e.Record = &Record{Time: stamp()}
+				e.Check = &checkpoint{}
+				e.Seed = &retentionSeed{}
+				e.Config = &Config{}
+			}
+		}
+		payload, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		valid = append(valid, payload)
+		one(payload)
+	}
+	// Each written entry damaged in small ways.
+	swaps := []byte(`{}[]",:0123456789.eE-+ntZTzuU\ aAsSkK`)
+	for _, payload := range valid {
+		for n := 0; n < 14; n++ {
+			b := bytes.Clone(payload)
+			at := rng.Intn(len(b))
+			switch rng.Intn(5) {
+			case 0, 1:
+				b[at] = swaps[rng.Intn(len(swaps))]
+			case 2:
+				b = append(b[:at], b[at+1:]...)
+			case 3:
+				b = append(b[:at], append([]byte{swaps[rng.Intn(len(swaps))]}, b[at:]...)...)
+			default:
+				b = b[:at]
+			}
+			one(b)
+		}
+	}
+	// What the decoder accepts and refuses, by name.
+	record := func(member string) string { return `{"Record":{` + member + `}}` }
+	for _, s := range []string{``, ` `, `null`, ` null `, `{}`, `[]`, `1`, `"x"`, `true`, `{} `, `{}{}`, `{} x`, `{"Fence":1}`, `{"fence":2}`, `{"FENCE":3}`, `{"Fence":1.0}`,
+		`{"Fence":1e2}`, `{"Fence":"1"}`, `{"Fence":null}`, `{"Fence":1,"Fence":2}`, `{"Fence":1,"Fence":null}`, `{"Fence":9223372036854775808}`, `{"Fence":-0}`,
+		`{"Unknown":{"deep":[1,{"x":null}]},"Fence":4}`, `{"Record":null}`, `{"Record":{}}`, `{"Record":[]}`, `{"Record":1}`, `{"Record":{},"Record":null}`,
+		`{"Record":{"Topic":"a"},"Record":{"Key":"k"}}`, `{"Record":{"Topic":"a"},"Record":null,"Record":{"Key":"k"}}`, `{"record":{"topic":"t","NUMBER":3,"key":"k","Id":"i","OFFSET":9}}`,
+		`{"Record":{"\u212aey":"kelvin","Offset":1,"Off\u017fet":2}}`, `{"\u017feed":{"Ba\u017fe":5}}`, `{"Chec\u212a":{"Group":"g"}}`, `{"Record":{"Topic":1}}`,
+		`{"Record":{"Number":"1"}}`, `{"Record":{"Number":1.5}}`, `{"Record":{"Value":"aGk="}}`, `{"Record":{"Value":"aGk"}}`, `{"Record":{"Value":[104,105]}}`,
+		`{"Record":{"Value":[256]}}`, `{"Record":{"Value":null}}`, `{"Record":{"Value":""}}`, `{"Record":{"Value":[]}}`, `{"Record":{"Value":"aGk=","Value":[null,null,null]}}`,
+		`{"Record":{"Value":{}}}`, `{"Record":{"Unknown":1,"Topic":"t"}}`, `{"Record":{"Topic":"t","Topic":null}}`,
+		record(`"Time":"2026-11-28T10:00:00Z"`), record(`"Time":"2026-11-28T10:00:00.5Z"`), record(`"Time":"2026-11-28T10:00:00.123456789Z"`),
+		record(`"Time":"2026-11-28T10:00:00.1234567891Z"`), record(`"Time":"2026-11-28T10:00:00+02:00"`), record(`"Time":"2026-11-28T10:00:00-07:30"`),
+		record(`"Time":"2026-11-28t10:00:00z"`), record(`"Time":"2026-11-28 10:00:00Z"`), record(`"Time":"2026-11-28T10:00:00"`), record(`"Time":"2026-11-28T10:00:00\u005a"`),
+		record(`"Time":"2026-11-28T10:00:00Z\n"`), record(`"Time":"2026\/11\/28"`), record(`"Time":null`), record(`"Time":0`), record(`"Time":""`), record(`"Time":{}`),
+		record(`"Time":"0000-01-01T00:00:00Z"`), record(`"Time":"0000-01-01T00:00:00+01:00"`), record(`"Time":"9999-12-31T23:59:59-01:00"`), record(`"Time":"10000-01-01T00:00:00Z"`),
+		record(`"Time":"2026-02-29T00:00:00Z"`), record(`"Time":"2024-02-29T23:59:60Z"`), record(`"Time":"2026-11-28T24:00:00Z"`), record(`"Time":"0001-01-01T00:00:00Z"`),
+		record(`"Time":"2026-11-28T10:00:00Z","Time":null`), record(`"Time":"2026-11-28T10:00:00Z","Time":"2027-01-01T00:00:00Z"`), record(`"time":"2026-11-28T10:00:00Z"`),
+		`{"Config":{"Node":"a","Nodes":["a","b"],"Topics":{"events":1,"orders":3}}}`, `{"Config":{"Nodes":null,"Topics":null}}`, `{"Config":{"Nodes":[],"Topics":{}}}`,
+		`{"Config":{"Nodes":[null,"b"]}}`, `{"Config":{"Nodes":["a","b","c"],"Nodes":["z"],"Nodes":[null,null]}}`, `{"Config":{"Topics":{"a":1},"Topics":{"a":null,"b":2}}}`,
+		`{"Config":{"Topics":{"a":"1"}}}`, `{"Config":{"Topics":[]}}`, `{"Config":{"Nodes":{}}}`, `{"Config":{"Nodes":[1]}}`,
+		`{"Seed":{"Topic":"t","Number":1,"Base":4,"Groups":{"g":{"Next":5,"State":"cw=="},"h":{}}}}`, `{"Seed":{"Groups":null}}`, `{"Seed":{"Groups":{}}}`,
+		`{"Seed":{"Groups":{"g":null}}}`, `{"Seed":{"Groups":{"g":{"Next":1},"g":{"State":"cw=="}}}}`, `{"Seed":{"Groups":{"g":{"next":2,"STATE":[1,2]}}}}`, `{"Seed":{"Groups":{"g":1}}}`,
+		`{"Check":{"Expected":3,"Topic":"t","Number":1,"Group":"g","Next":5,"State":"cw=="}}`, `{"Check":{"Expected":null}}`, `{"Check":{"Expected":0}}`,
+		`{"Check":{"Expected":3,"Expected":null}}`, `{"Check":{"Expected":"3"}}`, `{"Check":{"Expected":1.0}}`, `{"Check":{"Expected":{}}}`, `{"Check":{"expected":7,"next":8}}`,
+		`{"Config":{},"Record":{},"Seed":{},"Check":{},"Fence":5}`, `{"Fence":1,"Record":{"Offset":18446744073709551615}}`, `{"Record":{"Offset":-9223372036854775808}}`} {
+		one([]byte(s))
+	}
+	out.write(t, "journal-entries-go.txt")
 }

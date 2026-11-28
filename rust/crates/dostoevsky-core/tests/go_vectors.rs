@@ -236,17 +236,10 @@ mod log_state {
                 "P" => {
                     let body = unhex(f[3]);
                     let (mut kinds, mut message, _) = outcome(replayer.frame(st, n(2) as u8, &body));
-                    if f[5] == "panic" && kinds.starts_with("cp") {
-                        panics += 1;
-                        (kinds, message) = ("panic".into(), "--".into());
-                    } else if kinds.starts_with("cp")
-                        && f[5].starts_with("cp")
-                        && message.contains(&x(b"disagrees")[1..18])
-                    {
-                        // A checkpoint that disagrees in several ways: Go reports whichever its map order reaches.
-                        let text = String::from_utf8_lossy(&unhex(f[6])).into_owned();
-                        assert!(text.contains("disagrees with the frames before it"), "{line}");
-                        (kinds, message) = (f[5].into(), x(text.as_bytes()));
+                    if kinds.starts_with("cp") && message.contains(&x(b"disagrees with the frames before it")[1..60]) {
+                        // Which disagreement Go reports depends on its map order, and one of them makes it panic,
+                        // so the row says only that the checkpoint disagrees.
+                        (kinds, message) = ("disagrees".into(), "--".into());
                     }
                     format!(
                         "{} -> {kinds} {message} {} {} {}",
@@ -304,7 +297,8 @@ mod log_state {
             ("F ok", 35),
             ("F err", 350),
             ("P ok", 2400),
-            ("P cp", 1200),
+            ("P cp", 1100),
+            ("P disagrees", 100),
             ("P frame", 190),
             ("P conflict", 60),
             ("P offset", 40),
@@ -317,4 +311,43 @@ mod log_state {
         }
         assert!(panics >= 3, "the rows hold the case where Go panics");
     }
+}
+
+#[test]
+fn journal_entries_read_and_write_as_in_go() {
+    use dostoevsky_core::entry::Entry;
+    let (mut written, mut refused, mut unwritable) = (0, 0, 0);
+    for line in rows(include_str!("../../../testdata/journal-entries-go.txt")) {
+        let f: Vec<&str> = line.split(' ').collect();
+        let payload = unhex(f[0]);
+        let got = match Entry::unmarshal(&payload) {
+            Err(_) => {
+                refused += 1;
+                "err".to_string()
+            }
+            Ok(e) => match e.marshal() {
+                Err(_) => {
+                    unwritable += 1;
+                    "ok marshalerr".to_string()
+                }
+                Ok(out) => {
+                    written += 1;
+                    // What was written reads back as the same entry and is written the same again.
+                    let again = Entry::unmarshal(&out).unwrap();
+                    assert_eq!(
+                        again.marshal().as_deref(),
+                        Ok(&out[..]),
+                        "{}",
+                        String::from_utf8_lossy(&payload)
+                    );
+                    format!("ok -{}-", out.iter().map(|b| format!("{b:02x}")).collect::<String>())
+                }
+            },
+        };
+        assert_eq!(got, f[1..].join(" "), "{}", String::from_utf8_lossy(&payload));
+    }
+    assert!(
+        written > 2000 && refused > 3000 && unwritable >= 2,
+        "{written} written, {refused} refused, {unwritable} that cannot be written"
+    );
 }

@@ -21,53 +21,22 @@ use std::fmt;
 /// Go refuses input nested deeper than this.
 pub const MAX_DEPTH: usize = 10_000;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     Null,
     Bool(bool),
     /// The literal as it appeared (or as it is to be written). Kept as text so that no reader rounds it.
     Number(String),
     String(String),
-    /// A string that was written with at least one backslash escape in the text it was parsed from. It is the
-    /// same string to every reader but one: Go's `time.Time` reads the text between the quotes as it stands, so
-    /// a time written with an escape is refused although the string it spells is a valid time. Only the parser
-    /// makes this variant.
-    Escaped(String),
     Array(Vec<Value>),
     /// Members in the order given. Go writes struct fields in declaration order and map keys sorted by bytes; the
     /// caller builds the order (see [`Value::map`]). After parsing, duplicate keys are all present.
     Object(Vec<(String, Value)>),
 }
 
-/// Two values are equal when they hold the same content: whether a string was written with an escape does not
-/// count.
-impl PartialEq for Value {
-    fn eq(&self, other: &Value) -> bool {
-        match (self, other) {
-            (Value::Null, Value::Null) => true,
-            (Value::Bool(a), Value::Bool(b)) => a == b,
-            (Value::Number(a), Value::Number(b)) => a == b,
-            (Value::String(a) | Value::Escaped(a), Value::String(b) | Value::Escaped(b)) => a == b,
-            (Value::Array(a), Value::Array(b)) => a == b,
-            (Value::Object(a), Value::Object(b)) => a == b,
-            _ => false,
-        }
-    }
-}
-
-impl Eq for Value {}
-
 impl Value {
     pub fn int(n: i64) -> Value {
         Value::Number(n.to_string())
-    }
-
-    /// The string, whichever way it was written.
-    pub fn as_str(&self) -> Option<&str> {
-        match self {
-            Value::String(s) | Value::Escaped(s) => Some(s),
-            _ => None,
-        }
     }
 
     pub fn text(s: impl Into<String>) -> Value {
@@ -240,7 +209,7 @@ pub fn write_value(out: &mut Vec<u8>, v: &Value, opts: WriteOptions) {
                 Value::Bool(true) => out.extend_from_slice(b"true"),
                 Value::Bool(false) => out.extend_from_slice(b"false"),
                 Value::Number(n) => out.extend_from_slice(n.as_bytes()),
-                Value::String(s) | Value::Escaped(s) => write_string(out, s.as_bytes(), opts),
+                Value::String(s) => write_string(out, s.as_bytes(), opts),
                 Value::Array(items) => {
                     out.push(b'[');
                     open.push(Open::Array(items.iter(), true));
@@ -413,17 +382,7 @@ impl Parser<'_> {
                         }
                     }
                 }
-                b'"' => {
-                    let start = self.at;
-                    let s = self.string()?;
-                    // The text held an escape exactly when it is longer than the string it spells, or when a
-                    // backslash is in it; a backslash is the only way either happens.
-                    if self.input[start..self.at].contains(&b'\\') {
-                        Value::Escaped(s)
-                    } else {
-                        Value::String(s)
-                    }
-                }
+                b'"' => Value::String(self.string()?),
                 b't' => self.literal(b"true", Value::Bool(true))?,
                 b'f' => self.literal(b"false", Value::Bool(false))?,
                 b'n' => self.literal(b"null", Value::Null)?,

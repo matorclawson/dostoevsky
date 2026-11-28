@@ -105,10 +105,7 @@ DIFFER  retention [segmented]: rust against go, 27 differences
         reply 11 (close): go {"ok":true} | rust {"ok":false,"error":"other","message":"dost-conform: no node is open"}
         reply 12 (open): go {"ok":true,"result":{"truncated_at":0,"truncated_bytes":0}} | rust {"ok":false,"error":"other","message":"dostoevsky: OpenSegmented is not ported yet (row 5)"}
         ... and 15 more
-DIFFER  seam-rearm [legacy]: rust against go, 3 differences
-        reply 2 (arm): go {"ok":true} | rust {"ok":false,"error":"other","message":"seam: point \"segment.write\" is armed and disarm has not reported it"}
-        reply 3 (arm): go {"ok":true} | rust {"ok":false,"error":"other","message":"seam: point \"segment.write\" is armed and disarm has not reported it"}
-        reply 6 (arm): go {"ok":true} | rust {"ok":false,"error":"other","message":"seam: point \"dirsync\" is armed and disarm has not reported it"}
+same    seam-rearm [legacy]: rust against go: 10 replies (10 identical as bytes), 0 files, 0 bytes
 same    seam-requests [legacy]: rust against go: 12 replies (12 identical as bytes), 0 files, 0 bytes
-30 comparisons: 7 different, 0 broken
+30 comparisons: 6 different, 0 broken
 exit status 1

@@ -1,4 +1,4 @@
-# written by go1.24.7 with rust/testdata/seam_vectors.go; do not edit
+# written by go1.27.0 with rust/testdata/seam_vectors.go; do not edit
 fix 1790000000000000000 1000 1
 now 1790000000000000000
 now 1790000000000001000

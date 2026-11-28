@@ -17,20 +17,26 @@ RUNNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "differential.
 DRIVER = """#!/usr/bin/env python3
 import sys, time
 replies = %r
+status = 0
 for line in sys.stdin.buffer:
     reply = replies.pop(0) if replies else b'{"ok":true}\\n'
     if reply == b"HANG":
         time.sleep(600)
     if reply == b"EXIT":
+        sys.stderr.write("stand-in: giving up" + chr(10))
         sys.exit(1)
+    if reply.startswith(b"LATE"):
+        status, reply = 3, reply[4:]  # answers, and exits with status 3 at the end of input
     if reply == b"DEAF":
         time.sleep(600)  # stops reading: the rest of the input fills the pipe
     sys.stdout.buffer.write(reply)
     sys.stdout.buffer.flush()
+sys.exit(status)
 """
 FIXED = b'{"ok":true}\n'  # the reply to fix_inputs, which the runner sends first
 ONE = {"about": "one request", "formats": ["legacy"], "requests": [{"op": "close"}]}
 
+UNFIXED = {"about": "the stand-in refuses fix_inputs", "formats": ["legacy"], "requests": [{"op": "close"}], "unfixed": True}
 LOOSE = {"about": "a refusal", "formats": ["legacy"], "requests": [{"op": "retain", "refuses": True}]}
 BIG = {"about": "more than a pipe holds", "formats": ["legacy"], "requests": [{"op": "publish", "value": "v" * 3000000}]}
 
@@ -60,6 +66,20 @@ CASES = [
     ("a reply that is not an object where one is needed", LOOSE, [b'{"ok":false,"error":"invalid"}\n'], [b'[]\n'], 2),
     ("a driver that stops reading its input", BIG, [b"DEAF"], [b"DEAF"], 2),
     ("streams: a driver that stops reading its input", {"about": "x", "streams": [{"about": "s", "input": "{}\n" + " " * 4000000}]}, [b"DEAF"], [b"DEAF"], 2),
+    ("bytes that answer no request", ONE, [b'{"ok":true}\n'], [b'{"ok":true}\n{"ok":true}\n'], 2),
+    ("a nonzero exit after every reply", ONE, [b'{"ok":true}\n'], [b'LATE{"ok":true}\n'], 2),
+    ("fix_inputs refused", UNFIXED, [], [], 2),
+    ("fix_inputs answered without ok", UNFIXED, [b'{"result":{}}\n'], [b'{"result":{}}\n'], 2),
+    ("only as a number", {"about": "x", "formats": ["legacy"], "requests": [{"op": "close", "only": 7}]}, [], [], 2),
+    ("refuses as text", {"about": "x", "formats": ["legacy"], "requests": [{"op": "close", "refuses": "yes"}]}, [], [], 2),
+    ("a value that is not text", {"about": "x", "formats": ["legacy"], "requests": [{"op": "publish", "value": 7}]}, [], [], 2),
+    ("items that are not objects", {"about": "x", "formats": ["legacy"], "requests": [{"op": "publish_batch", "items": [7]}]}, [], [], 2),
+    ("formats as text", {"about": "x", "formats": "legacy", "requests": [{"op": "close"}]}, [], [], 2),
+    ("a format given twice", {"about": "x", "formats": ["legacy", "legacy"], "requests": [{"op": "close"}]}, [], [], 2),
+    ("about that is not text", {"about": 7, "formats": ["legacy"], "requests": [{"op": "close"}]}, [], [], 2),
+    ("a trace that is a list", [], [], [], 2),
+    ("streams: input that is not text", {"about": "x", "streams": [{"about": "s", "input": 7}]}, [], [], 2),
+    ("streams: a negative count", {"about": "x", "streams": [{"about": "s", "input": "", "replies_before_end": -1}]}, [], [], 2),
     ("a format with no request", {"about": "x", "formats": ["legacy", "segmented"], "requests": [{"op": "close", "only": "legacy"}]}, [], [], 2),
     ("no requests", {"about": "x", "formats": ["legacy"], "requests": []}, [], [], 2),
     ("no formats", {"about": "x", "formats": [], "requests": [{"op": "close"}]}, [], [], 2),
@@ -79,11 +99,16 @@ def main():
             traces = os.path.join(top, "traces")
             os.mkdir(traces)
             with open(os.path.join(traces, "case.json"), "w") as f:
+                unfixed = isinstance(trace, dict) and trace.get("unfixed", False)
+                if unfixed:
+                    trace = {key: value for key, value in trace.items() if key != "unfixed"}
                 f.write("{" if trace is None else json.dumps(trace))
             engines = []
             for label, replies in (("first", first), ("second", second)):
                 path = os.path.join(top, label)
                 lead = [] if trace is None or "streams" in trace else [FIXED]
+                if unfixed:
+                    lead = [] if replies else [b'{"ok":false,"error":"other","message":"no"}\n']
                 with open(path, "w") as f:
                     f.write(DRIVER % (lead + replies))
                 os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
@@ -94,13 +119,36 @@ def main():
             print("%s  %s: status %d, want %d" % (verdict, name, done.returncode, want))
             if done.returncode != want:
                 print(done.stdout.decode(errors="replace") + done.stderr.decode(errors="replace"))
+    # What the runner says, not only how it ends.
+    with tempfile.TemporaryDirectory(prefix="differential-selftest-") as top:
+        traces = os.path.join(top, "traces")
+        os.mkdir(traces)
+        with open(os.path.join(traces, "case.json"), "w") as f:
+            json.dump(ONE, f)
+        paths = []
+        for label, replies in (("first", [FIXED, b'{"ok":true}\n']), ("second", [FIXED, b"EXIT"])):
+            paths.append(os.path.join(top, label))
+            with open(paths[-1], "w") as f:
+                f.write(DRIVER % replies)
+            os.chmod(paths[-1], os.stat(paths[-1]).st_mode | stat.S_IXUSR)
+        said = []
+        for extra, want, status in ((["--engine", "second=" + paths[1]], "stand-in: giving up", 2),
+                                    (["--engine", "again=" + paths[0], "--format", "segmented"], "skipped case: it names legacy and --format asks for segmented", 2)):
+            done = subprocess.run([sys.executable, RUNNER, "--traces", traces, "--deadline", "2", "--engine", "first=" + paths[0]] + extra, capture_output=True, timeout=120)
+            text = done.stdout.decode(errors="replace") + done.stderr.decode(errors="replace")
+            good = done.returncode == status and want in text
+            failed += not good
+            said.append(good)
+            print("%s  the runner says %r and ends with status %d" % ("ok  " if good else "FAIL", want, status))
+            if not good:
+                print(text)
     for arguments in (["--engine", "one=/bin/true"], ["--engine", "a=/bin/true", "--engine", "b=/bin/true", "--trace", "seam-requests", "--receipt", "/nonexistent/dir/receipt.json"],
                       ["--engine", "a=/bin/true", "--engine", "b=/bin/true", "--trace", "seam-requests", "--keep", "/proc/nonexistent/keep"], ["--engine", "a=/bin/true", "--engine", "b=/bin/true", "--trace", "no-such-trace"],
                       ["--engine", "a=/nonexistent/driver", "--engine", "b=/nonexistent/driver", "--trace", "seam-requests"]):
         done = subprocess.run([sys.executable, RUNNER] + arguments, capture_output=True, timeout=120)
         failed += done.returncode != 2
         print("%s  arguments %s: status %d, want 2" % ("ok  " if done.returncode == 2 else "FAIL", " ".join(arguments), done.returncode))
-    print("%d cases, %d failed" % (len(CASES) + 5, failed))
+    print("%d cases, %d failed" % (len(CASES) + 7, failed))
     sys.exit(1 if failed else 0)
 
 

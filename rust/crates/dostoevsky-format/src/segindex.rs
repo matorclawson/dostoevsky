@@ -118,7 +118,7 @@ impl IdTable {
 pub struct IdxPart {
     /// The partition's first offset in this segment and how many records it holds here.
     pub first: u64,
-    pub count: u64,
+    count: u64,
     /// Sparse entries: offset ...
     offs: Vec<u64>,
     /// ... and the position of that record's frame in the segment file.
@@ -131,9 +131,9 @@ pub struct SegIndex {
     pub footer: IdxFooterInfo,
     /// Every partition's next offset when the segment began (its start checkpoint).
     pub start_next: BTreeMap<u32, u64>,
-    pub parts: BTreeMap<u32, IdxPart>,
+    parts: BTreeMap<u32, IdxPart>,
     pub ids: IdTable,
-    pub records: u64,
+    records: u64,
     pub first_time: i64,
     pub last_time: i64,
 }

@@ -127,11 +127,14 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
      `{"value":"aGk=","value":"","value":[null]}` binds `value` to the one byte `h`. This is Go 1.27.0. Go 1.24.7 made
      a new array there and the answer was a zero byte; 23 of the 7,621 rows differ between the two releases, all of
      this kind.
+     Text longer than the bytes the field holds at that moment is written the same way: over the array, when the
+     array once held that many bytes, so that older bytes beyond the text remain; into zeros otherwise. The last four
+     rows hold Go 1.27.0's answers for this.
    - An unknown field, a value of the wrong type, a number outside the field's type, or an integer written with a
      fraction or exponent ends the driver with status 1 and no reply.
    - A request needs no newline: it is answered when its value is complete, and one may span lines.
 
-   `rust/testdata/driver-requests-go.txt` holds the Go driver's own binding of 7,621 inputs, written by Go 1.27.0
+   `rust/testdata/driver-requests-go.txt` holds the Go driver's own binding of 7,625 inputs, written by Go 1.27.0
    (`driver_vectors_test.go.txt`), and the Rust driver reproduces every row.
 8. **A Go error can wrap several sentinels,** and the Go driver reports the first match in a fixed order. Rust's
    `errors::Error` carries every kind it wraps and `Error::code` applies that order. The three workflow codes
@@ -232,9 +235,8 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     nanosecond inside and outside, and for 900 other instants.
 30. **`seal_frame3` checks its slice.** Go's `sealFrame3` is unexported and panics when fewer than 14 bytes follow
     `start`. The Rust function is public: it writes nothing and returns false.
-31. **The handshake's digest comparison is not guaranteed constant-time.** Go uses `subtle.ConstantTimeCompare`. Rust
-    has a loop over every byte, which the compiler is free to shorten. The `subtle` crate gives the guarantee and
-    replaces the loop when a registry can be reached (`DEPS.md`). The wire codec is not complete until then.
+31. **The handshake compares digests with the `subtle` crate.** Go uses `subtle.ConstantTimeCompare`; Rust uses
+    `ConstantTimeEq` from `subtle` 2.6.1, the workspace's one outside crate (`DEPS.md`).
 32. **Encoders leave the destination alone when they refuse.** Go's `AppendRequest`, `AppendReply` and `AppendHello`
     return `dst` unchanged with the error. The Rust ones append nothing. `wire-more-go.txt` holds Go's verdict and
     bytes for 5,577 calls of the three, and for 2,968 large inputs to the decoders, up to a body one byte beyond the
@@ -257,21 +259,13 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
 
 ## Not yet known
 
-- **Go 1.27.0** was not on the machine that wrote most of the vector files. Four come from Go 1.27.0:
-  `gojson-strings.txt`, `gojson-reader.txt`, `recordscan-go.txt` and `driver-requests-go.txt`. Thirteen come from Go
-  1.24.7: `seam-go.txt`, `wire-go.txt`, `wire-more-go.txt`, `goquote-go.txt`, `crc32c-go.txt`, `frame3-go.txt`,
-  `checkpoint3-go.txt`, `gotime-go.txt`, `base64-go.txt`, `frametime-go.txt`, `idtable-go.txt`, `segindex-go.txt` and
-  `index-misc-go.txt`, and so does `goquote_table.rs`. Their first line names the release. None of the thirteen holds
-  output of the JSON encoder or decoder; `goquote-go.txt` and the table follow the release's Unicode tables. They are
-  to be written again with 1.27.0 by `rust/testdata/regenerate.sh`, which needs a Go driver that has the seam
-  requests.
-- **Whether Go 1.27.0 keeps a byte field's array when base64 text is longer than it** (note 7). No row has text longer
-  than the bytes the field already holds followed by more `null` elements than both. Rust keeps the old bytes beyond
-  the text there, which is right unless Go makes a new array in that case.
-- **The point rules against a Go driver that has them.** The Go driver built here (`driver-seam-ops`) replaces an
-  armed point without a word and writes no kill line. So the `seam-rearm` trace differs against it in three replies,
-  exactly the three refusals, and the kill line is checked in Rust only. No ported module reaches a point through the
-  driver yet, so no trace has a request that dies.
+- **Six rows were added by hand from Go 1.27.0's stated answers,** because that release is not on the machine that
+  added them: the last row of `goquote-go.txt` (U+1FAE9) and the last four of `driver-requests-go.txt` (base64 text
+  longer than the bytes a field holds). Their writers produce the same rows, last. Every other row of every vector
+  file was written by Go 1.27.0 itself. The next run of `rust/testdata/regenerate.sh` under 1.27.0 confirms the six or
+  shows a difference.
+- **The kill line between two drivers.** No ported module reaches a point through the driver yet, so no trace has a
+  request that dies.
 - **The lint gate on releases newer than the pinned one.** `sha256.rs` and `crc32c.rs` avoid `chunks_exact`, which
   newer lints object to; that could not be confirmed with a newer release.
 - **Wire bytes of a server.** The differential driver compares stores and driver replies. Comparing wire bytes needs

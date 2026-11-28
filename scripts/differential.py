@@ -96,10 +96,24 @@ class Driver:
 
     def __init__(self, name, binary, root, deadline):
         self.name, self.deadline, self.buffer = name, deadline, b""
+        # What the driver writes to standard error goes to a file, so that it can never fill a pipe, and the end of
+        # it is quoted when the driver breaks a comparison.
+        self.errors = tempfile.TemporaryFile()
         try:
-            self.process = subprocess.Popen([os.path.abspath(binary)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=root, bufsize=0)
+            self.process = subprocess.Popen([os.path.abspath(binary)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors, cwd=root, bufsize=0)
         except OSError as e:
+            self.errors.close()
             raise Broken("the %s driver could not be started: %s" % (name, e))
+
+    def diagnostics(self):
+        """The end of what the driver wrote to standard error, as a clause for a message."""
+        self.errors.seek(0, os.SEEK_END)
+        size = self.errors.tell()
+        self.errors.seek(max(0, size - 600))
+        text = self.errors.read().decode(errors="replace").strip()
+        if not text:
+            return "; it wrote nothing to standard error"
+        return "; its standard error %s: %s" % ("ends" if size > 600 else "was", " | ".join(text.splitlines()))
 
     def send(self, data, what="its input"):
         """Writes all of data within the deadline. A driver that has stopped reading is reported, not waited for."""
@@ -156,7 +170,7 @@ class Driver:
         if self.process.poll() is None:
             self.process.kill()
             self.process.wait()
-        for pipe in (self.process.stdin, self.process.stdout):
+        for pipe in (self.process.stdin, self.process.stdout, self.errors):
             try:
                 pipe.close()
             except OSError:
@@ -196,7 +210,9 @@ def run(name, binary, requests, root, inputs, loose, deadline):
         if rest:
             raise Broken("the %s driver wrote %d bytes that answer no request" % (name, len(rest)))
         if status != 0:
-            raise Broken("the %s driver exited with status %d" % (name, status))
+            raise Broken("the %s driver answered every request and then exited with status %d" % (name, status))
+    except Broken as e:
+        raise Broken(str(e) + driver.diagnostics())
     finally:
         driver.stop()
     return replies
@@ -216,6 +232,8 @@ def run_stream(name, binary, stream, root, deadline):
             written += line
         rest, status = driver.finish()
         return written + rest, status
+    except Broken as e:
+        raise Broken(str(e) + driver.diagnostics())
     finally:
         driver.stop()
 
@@ -368,25 +386,40 @@ def usage(message):
 
 def check(trace_name, trace):
     """Refuses a trace that is not well formed, or that would compare nothing for a format it names."""
+    if not isinstance(trace.get("about"), str):
+        usage("trace %s: about wants text" % trace_name)
     if set(trace) == {"about", "streams"}:
         streams = trace["streams"]
         if not isinstance(streams, list) or not streams:
             usage("trace %s: no streams" % trace_name)
         for stream in streams:
-            if not isinstance(stream, dict) or not {"about", "input"} <= set(stream) or set(stream) - {"about", "input", "replies_before_end"} or not isinstance(stream["input"], str):
+            if not isinstance(stream, dict) or not {"about", "input"} <= set(stream) or set(stream) - {"about", "input", "replies_before_end"}:
                 usage("trace %s: a stream wants about, input and at most replies_before_end" % trace_name)
+            count = stream.get("replies_before_end", 0)
+            if not isinstance(stream["about"], str) or not isinstance(stream["input"], str) or isinstance(count, bool) or not isinstance(count, int) or count < 0:
+                usage("trace %s: a stream wants text for about and input, and a count that is not negative for replies_before_end" % trace_name)
         return
-    if set(trace) != {"about", "formats", "requests"} or not trace["formats"] or any(f not in FORMATS for f in trace["formats"]) or len(set(trace["formats"])) != len(trace["formats"]):
+    formats = trace.get("formats")
+    if set(trace) != {"about", "formats", "requests"} or not isinstance(formats, list) or not formats or any(not isinstance(f, str) or f not in FORMATS for f in formats) or len(set(formats)) != len(formats):
         usage("trace %s: want about, formats (%s, each once) and requests, or about and streams" % (trace_name, ", ".join(FORMATS)))
     if not isinstance(trace["requests"], list) or any(not isinstance(q, dict) or not isinstance(q.get("op"), str) for q in trace["requests"]):
         usage("trace %s: every request wants an op" % trace_name)
-    for fmt in trace["formats"]:
+    for q in trace["requests"]:
+        if "only" in q and (not isinstance(q["only"], str) or q["only"] not in formats):
+            usage("trace %s: a request is only for %r, which the trace does not name" % (trace_name, q["only"]))
+        for mark in ("refuses",):
+            if mark in q and not isinstance(q[mark], bool):
+                usage("trace %s: %s wants true or false" % (trace_name, mark))
+        for key in ("value", "state", "dir", "dest", "topic"):
+            if key in q and not isinstance(q[key], str):
+                usage("trace %s: %s in a request wants text" % (trace_name, key))
+        for item in q.get("items", []) if isinstance(q.get("items", []), list) else usage("trace %s: items wants a list" % trace_name):
+            if not isinstance(item, dict) or not isinstance(item.get("value", ""), str) or not isinstance(item.get("topic", ""), str):
+                usage("trace %s: an item wants an object with text for value and topic" % trace_name)
+    for fmt in formats:
         # "only" can leave a format the trace names with nothing to send, and two empty runs would compare as the same.
         if not any(q.get("only", fmt) == fmt for q in trace["requests"]):
             usage("trace %s: no request applies to the %s format it names" % (trace_name, fmt))
-    for q in trace["requests"]:
-        if "only" in q and q["only"] not in trace["formats"]:
-            usage("trace %s: a request is only for %s, which the trace does not name" % (trace_name, q["only"]))
 
 
 def compare_streams(base, other, stream):
@@ -445,7 +478,7 @@ def main():
     for name, binary in engines:
         if not os.access(binary, os.X_OK) or os.path.isdir(binary):
             usage("the %s driver is not a program that can be run: %s" % (name, binary))
-    receipt, different, broken, ran = [], 0, 0, 0
+    receipt, different, broken, ran, skipped = [], 0, 0, 0, 0
 
     def report(label, other, base, differences, summary):
         nonlocal different
@@ -484,8 +517,14 @@ def main():
                                     "status": {results[0][0]: results[0][2], other[0]: other[2]}, "replies": lines, "replies_identical_bytes": identical, "differences": len(differences)})
                     report(label, other[0], results[0][0], differences, "status %s, %d replies (%d identical as bytes)" % (results[0][2], lines, identical))
             continue
+        if args.format and not any(fmt in args.format for fmt in trace["formats"]):
+            print("skipped %s: it names %s and --format asks for %s" % (trace_name, ", ".join(trace["formats"]), ", ".join(args.format)))
+            skipped += 1
+            continue
         for fmt in trace["formats"]:
             if args.format and fmt not in args.format:
+                print("skipped %s [%s]: --format asks for %s" % (trace_name, fmt, ", ".join(args.format)))
+                skipped += 1
                 continue
             ran += 1
             label = "%s [%s]" % (trace_name, fmt)
@@ -515,10 +554,14 @@ def main():
             json.dump(receipt, f, indent=1)
             f.write("\n")
     if not ran:
-        usage("nothing ran")
-    print("%d comparisons: %d different, %d broken" % (len(receipt), different, broken))
+        usage("nothing ran: %d skipped" % skipped)
+    print("%d comparisons: %d different, %d broken%s" % (len(receipt), different, broken, ", %d skipped" % skipped if skipped else ""))
     sys.exit(2 if broken else 1 if different else 0)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError, OSError) as e:
+        # A mistake in a trace or in the runner is not a difference between engines.
+        usage("the runner could not go on: %s: %s" % (type(e).__name__, e))

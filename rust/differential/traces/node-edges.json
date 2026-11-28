@@ -1,0 +1,763 @@
+{
+ "about": "The node's answers at its edges: configurations it refuses, two nodes sharing partitions, limits, message IDs given again with the same and with other content, pages bounded by count and by bytes, commits that do and do not follow, a store opened with another layout and with a topic added, and a wildcard topic.",
+ "formats": [
+  "legacy",
+  "segmented"
+ ],
+ "requests": [
+  {
+   "op": "read",
+   "offset": 0
+  },
+  {
+   "op": "open",
+   "nodes": [
+    "a",
+    "a"
+   ],
+   "refuses": true
+  },
+  {
+   "op": "open",
+   "topics": {},
+   "refuses": true
+  },
+  {
+   "op": "open",
+   "topics": {
+    "bad name": 1
+   },
+   "refuses": true
+  },
+  {
+   "op": "open",
+   "topics": {
+    "events": 0
+   },
+   "refuses": true
+  },
+  {
+   "op": "open",
+   "topics": {
+    "events": 65537
+   },
+   "refuses": true
+  },
+  {
+   "op": "open",
+   "node": "z",
+   "refuses": true
+  },
+  {
+   "op": "open",
+   "topics": {
+    "events": 1,
+    "keyed": 4
+   },
+   "nodes": [
+    "a",
+    "b"
+   ]
+  },
+  {
+   "op": "open",
+   "topics": {
+    "events": 1,
+    "keyed": 4
+   },
+   "nodes": [
+    "a",
+    "b"
+   ]
+  },
+  {
+   "op": "publish",
+   "value": "e0"
+  },
+  {
+   "op": "publish",
+   "topic": "keyed",
+   "key": "k1",
+   "value": "x"
+  },
+  {
+   "op": "publish",
+   "topic": "keyed",
+   "key": "k2",
+   "value": "x"
+  },
+  {
+   "op": "publish",
+   "topic": "keyed",
+   "key": "k3",
+   "value": "x"
+  },
+  {
+   "op": "publish",
+   "topic": "keyed",
+   "key": "k4",
+   "value": "x"
+  },
+  {
+   "op": "publish",
+   "topic": "keyed",
+   "key": "k5",
+   "value": "x"
+  },
+  {
+   "op": "publish",
+   "topic": "keyed",
+   "key": "k6",
+   "value": "x"
+  },
+  {
+   "op": "publish",
+   "topic": "nowhere",
+   "value": "x"
+  },
+  {
+   "op": "read",
+   "topic": "keyed",
+   "partition": 1,
+   "offset": 0
+  },
+  {
+   "op": "read",
+   "topic": "keyed",
+   "partition": 9,
+   "offset": 0
+  },
+  {
+   "op": "read",
+   "topic": "keyed",
+   "partition": -1,
+   "offset": 0
+  },
+  {
+   "op": "position",
+   "topic": "keyed",
+   "partition": 1,
+   "group": "g"
+  },
+  {
+   "op": "commit_batch",
+   "topic": "keyed",
+   "partition": 1,
+   "group": "g",
+   "offset": 0,
+   "next": 1
+  },
+  {
+   "op": "publish_batch",
+   "items": [
+    {
+     "value": "p",
+     "id": "p"
+    },
+    {
+     "topic": "keyed",
+     "key": "k1",
+     "value": "q"
+    }
+   ]
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "topic": "keyed",
+     "partition": 1,
+     "floor": 0
+    }
+   ]
+  },
+  {
+   "op": "close"
+  },
+  {
+   "op": "close"
+  },
+  {
+   "op": "open",
+   "dir": "one",
+   "topics": {
+    "events": 1,
+    "keyed": 4
+   }
+  },
+  {
+   "op": "publish_batch",
+   "items": []
+  },
+  {
+   "op": "publish",
+   "value": ""
+  },
+  {
+   "op": "publish"
+  },
+  {
+   "op": "publish",
+   "value": "e2",
+   "id": "same",
+   "key": "k"
+  },
+  {
+   "op": "publish",
+   "value": "e2",
+   "id": "same",
+   "key": "k"
+  },
+  {
+   "op": "publish",
+   "value": "other",
+   "id": "same",
+   "key": "k"
+  },
+  {
+   "op": "publish",
+   "value": "e2",
+   "id": "same",
+   "key": "other"
+  },
+  {
+   "op": "publish_batch",
+   "items": [
+    {
+     "value": "b0",
+     "id": "b"
+    },
+    {
+     "value": "b0",
+     "id": "b"
+    },
+    {
+     "value": "b1"
+    },
+    {
+     "value": "e2",
+     "id": "same",
+     "key": "k"
+    }
+   ]
+  },
+  {
+   "op": "publish_batch",
+   "items": [
+    {
+     "value": "c0",
+     "id": "c"
+    },
+    {
+     "value": "c1",
+     "id": "c"
+    }
+   ]
+  },
+  {
+   "op": "publish_batch",
+   "items": [
+    {
+     "value": "d0"
+    },
+    {
+     "topic": "nowhere",
+     "value": "d1"
+    }
+   ]
+  },
+  {
+   "op": "publish",
+   "id": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+   "value": "x"
+  },
+  {
+   "op": "publish",
+   "key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+   "value": "x"
+  },
+  {
+   "op": "publish",
+   "id": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+   "key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+   "value": "x"
+  },
+  {
+   "op": "publish",
+   "topic": "keyed",
+   "key": "ключ",
+   "value": "юникод",
+   "id": "идентификатор"
+  },
+  {
+   "op": "read",
+   "offset": -1
+  },
+  {
+   "op": "read",
+   "offset": 0
+  },
+  {
+   "op": "read",
+   "offset": 1
+  },
+  {
+   "op": "read",
+   "offset": 2
+  },
+  {
+   "op": "read",
+   "offset": 99
+  },
+  {
+   "op": "read_batch",
+   "offset": 0,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "read_batch",
+   "offset": 2,
+   "records": 2,
+   "bytes": 1048576
+  },
+  {
+   "op": "read_batch",
+   "offset": 0,
+   "records": 100,
+   "bytes": 1
+  },
+  {
+   "op": "read_batch",
+   "offset": 2,
+   "records": 100,
+   "bytes": 3
+  },
+  {
+   "op": "read_batch",
+   "offset": 0,
+   "records": 0,
+   "bytes": 1048576
+  },
+  {
+   "op": "read_batch",
+   "offset": 0,
+   "records": 1,
+   "bytes": 0
+  },
+  {
+   "op": "read_batch",
+   "offset": -1,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "read_batch",
+   "offset": 99,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "read_batch",
+   "offset": 0,
+   "records": 100,
+   "bytes": 1048576,
+   "topic": "keyed",
+   "partition": 0
+  },
+  {
+   "op": "read_batch",
+   "offset": 0,
+   "records": 100,
+   "bytes": 1048576,
+   "topic": "keyed",
+   "partition": 1
+  },
+  {
+   "op": "read_batch",
+   "offset": 0,
+   "records": 100,
+   "bytes": 1048576,
+   "topic": "keyed",
+   "partition": 2
+  },
+  {
+   "op": "read_batch",
+   "offset": 0,
+   "records": 100,
+   "bytes": 1048576,
+   "topic": "keyed",
+   "partition": 3
+  },
+  {
+   "op": "position",
+   "group": "bad group"
+  },
+  {
+   "op": "position",
+   "group": "g"
+  },
+  {
+   "op": "commit_batch",
+   "group": "g",
+   "offset": 0,
+   "next": 0
+  },
+  {
+   "op": "commit_batch",
+   "group": "g",
+   "offset": -1,
+   "next": 1
+  },
+  {
+   "op": "commit_batch",
+   "group": "g",
+   "offset": 1,
+   "next": 2
+  },
+  {
+   "op": "commit_batch",
+   "group": "g",
+   "offset": 0,
+   "next": 99
+  },
+  {
+   "op": "commit_batch",
+   "group": "g",
+   "offset": 0,
+   "next": 1
+  },
+  {
+   "op": "position",
+   "group": "g"
+  },
+  {
+   "op": "commit_batch",
+   "group": "g",
+   "offset": 1,
+   "next": 2,
+   "state": ""
+  },
+  {
+   "op": "position",
+   "group": "g"
+  },
+  {
+   "op": "commit_batch",
+   "group": "g",
+   "offset": 2,
+   "next": 4,
+   "state": "s"
+  },
+  {
+   "op": "commit_batch",
+   "group": "g",
+   "offset": 2,
+   "next": 4,
+   "state": "s"
+  },
+  {
+   "op": "commit_batch",
+   "group": "h",
+   "offset": 0,
+   "next": 2,
+   "state": "h"
+  },
+  {
+   "op": "position",
+   "group": "g"
+  },
+  {
+   "op": "position",
+   "group": "h"
+  },
+  {
+   "op": "position",
+   "group": "none"
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "floor": 3
+    }
+   ],
+   "only": "segmented"
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "floor": 2
+    }
+   ],
+   "only": "segmented"
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "floor": 1
+    }
+   ],
+   "only": "segmented"
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "topic": "keyed",
+     "partition": 3,
+     "floor": 0
+    }
+   ],
+   "only": "segmented"
+  },
+  {
+   "op": "read",
+   "offset": 1,
+   "only": "segmented"
+  },
+  {
+   "op": "read_batch",
+   "offset": 0,
+   "records": 100,
+   "bytes": 1048576,
+   "only": "segmented"
+  },
+  {
+   "op": "read_batch",
+   "offset": 2,
+   "records": 100,
+   "bytes": 1048576,
+   "only": "segmented"
+  },
+  {
+   "op": "publish",
+   "value": "e2",
+   "id": "same",
+   "key": "k",
+   "only": "segmented"
+  },
+  {
+   "op": "nonsense"
+  },
+  {
+   "op": "close"
+  },
+  {
+   "op": "open",
+   "dir": "one",
+   "topics": {
+    "events": 1,
+    "keyed": 4
+   },
+   "nodes": [
+    "a",
+    "b"
+   ]
+  },
+  {
+   "op": "open",
+   "dir": "one",
+   "topics": {
+    "events": 2,
+    "keyed": 4
+   }
+  },
+  {
+   "op": "open",
+   "dir": "one",
+   "topics": {
+    "events": 1
+   }
+  },
+  {
+   "op": "open",
+   "dir": "one",
+   "topics": {
+    "events": 1,
+    "keyed": 4,
+    "more": 2
+   }
+  },
+  {
+   "op": "publish",
+   "topic": "more",
+   "key": "k",
+   "value": "m"
+  },
+  {
+   "op": "read_batch",
+   "offset": 0,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "position",
+   "group": "g"
+  },
+  {
+   "op": "position",
+   "group": "h"
+  },
+  {
+   "op": "publish",
+   "value": "e2",
+   "id": "same",
+   "key": "k"
+  },
+  {
+   "op": "close"
+  },
+  {
+   "op": "open",
+   "dir": "one",
+   "topics": {
+    "events": 1,
+    "keyed": 4
+   }
+  },
+  {
+   "op": "open",
+   "dir": "one",
+   "topics": {
+    "events": 1,
+    "keyed": 4,
+    "more": 2
+   }
+  },
+  {
+   "op": "read_batch",
+   "offset": 0,
+   "records": 100,
+   "bytes": 1048576,
+   "topic": "more",
+   "partition": 0
+  },
+  {
+   "op": "read_batch",
+   "offset": 0,
+   "records": 100,
+   "bytes": 1048576,
+   "topic": "more",
+   "partition": 1
+  },
+  {
+   "op": "close"
+  },
+  {
+   "op": "open",
+   "dir": "one",
+   "topics": {
+    "events": 1,
+    "keyed": 4,
+    "more": 2
+   },
+   "segmented": true,
+   "only": "legacy"
+  },
+  {
+   "op": "open",
+   "dir": "one",
+   "topics": {
+    "events": 1,
+    "keyed": 4,
+    "more": 2
+   },
+   "segmented": false,
+   "only": "segmented"
+  },
+  {
+   "op": "open",
+   "dir": "wild",
+   "topics": {
+    "*": 3
+   },
+   "nodes": [
+    "a"
+   ]
+  },
+  {
+   "op": "publish",
+   "topic": "anything",
+   "key": "k",
+   "value": "w"
+  },
+  {
+   "op": "publish",
+   "topic": "other-thing",
+   "key": "k2",
+   "value": "w"
+  },
+  {
+   "op": "publish",
+   "topic": "not a name",
+   "value": "w"
+  },
+  {
+   "op": "read_batch",
+   "offset": 0,
+   "records": 100,
+   "bytes": 1048576,
+   "topic": "anything",
+   "partition": 0
+  },
+  {
+   "op": "read_batch",
+   "offset": 0,
+   "records": 100,
+   "bytes": 1048576,
+   "topic": "anything",
+   "partition": 1
+  },
+  {
+   "op": "read_batch",
+   "offset": 0,
+   "records": 100,
+   "bytes": 1048576,
+   "topic": "anything",
+   "partition": 2
+  },
+  {
+   "op": "close"
+  },
+  {
+   "op": "open",
+   "dir": "wild",
+   "topics": {
+    "*": 3
+   },
+   "nodes": [
+    "a"
+   ]
+  },
+  {
+   "op": "read_batch",
+   "offset": 0,
+   "records": 100,
+   "bytes": 1048576,
+   "topic": "other-thing",
+   "partition": 0
+  },
+  {
+   "op": "read_batch",
+   "offset": 0,
+   "records": 100,
+   "bytes": 1048576,
+   "topic": "other-thing",
+   "partition": 1
+  },
+  {
+   "op": "read_batch",
+   "offset": 0,
+   "records": 100,
+   "bytes": 1048576,
+   "topic": "other-thing",
+   "partition": 2
+  },
+  {
+   "op": "close"
+  }
+ ]
+}

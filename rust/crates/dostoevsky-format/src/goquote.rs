@@ -47,9 +47,37 @@ pub fn quote(s: &str) -> String {
     out
 }
 
+/// Go's `%q` for a byte slice or a string that may not be valid UTF-8: each byte that is not part of a valid
+/// character is written as `\xNN`.
+pub fn quote_bytes(b: &[u8]) -> String {
+    let mut out = String::with_capacity(b.len() + 2);
+    out.push('"');
+    for chunk in b.utf8_chunks() {
+        let valid = quote(chunk.valid());
+        out.push_str(&valid[1..valid.len() - 1]);
+        for byte in chunk.invalid() {
+            out.push_str(&format!("\\x{byte:02x}"));
+        }
+    }
+    out.push('"');
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::quote;
+    use super::{quote, quote_bytes};
+
+    #[test]
+    fn bytes_that_are_not_text() {
+        assert_eq!(quote_bytes(b"g\xff\"\n"), r#""g\xff\"\n""#);
+        assert_eq!(quote_bytes("caf\u{e9}".as_bytes()), "\"caf\u{e9}\"");
+        assert_eq!(
+            quote_bytes(b"\xe2\x82"),
+            r#""\xe2\x82""#,
+            "a character cut short: each byte on its own"
+        );
+        assert_eq!(quote_bytes(b""), "\"\"");
+    }
 
     #[test]
     fn the_forms_by_name() {

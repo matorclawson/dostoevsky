@@ -486,6 +486,7 @@ func TestWriteRustVectors(t *testing.T) {
 	scans.write(t, "recordscan-go.txt")
 
 	writeIndexVectors(t)
+	writeLogStateVectors(t)
 }
 
 // writeIndexVectors covers the segment index, the ID table and filter, the admission sketch and the location index.
@@ -743,4 +744,309 @@ func writeIndexVectors(t *testing.T) {
 		misc.row("LOC [%s] [%s]", strings.Join(in, ","), strings.Join(out, ","))
 	}
 	misc.write(t, "index-misc-go.txt")
+}
+
+// logKinds names the sentinels an error wraps, or "plain" for none of them.
+func logKinds(err error) string {
+	if err == nil {
+		return "ok"
+	}
+	var kinds []string
+	for _, s := range []struct {
+		name string
+		err  error
+	}{{"short", errFrame3Short}, {"header", errFrame3Header}, {"checksum", errFrame3Checksum}, {"frame", errFrame3Invalid}, {"limit", ErrLimit},
+		{"torn", errCheckpointTorn}, {"cp", errCheckpointInvalid}, {"undefined", errLogUndefinedPartition}, {"offset", errLogOffset},
+		{"conflict", errLogConflict}, {"lagging", errLogLagging}, {"invalid", errLogInvalid}} {
+		if errors.Is(err, s.err) {
+			kinds = append(kinds, s.name)
+		}
+	}
+	if len(kinds) == 0 {
+		return "plain"
+	}
+	return strings.Join(kinds, "+")
+}
+
+func logMessage(err error) string {
+	if err == nil {
+		return "--"
+	}
+	return vx([]byte(err.Error()))
+}
+
+// writeLogStateVectors writes logstate-go.txt: two log states, "a" and "b", each with a replayer, driven through
+// random walks. One row per step: the state, the step, and what Go answered. "NEW" starts both afresh.
+//
+//	a D pid topic number -> kinds message            define
+//	a E topic number -> kinds message pid created    ensure
+//	a R pid offset -> kinds message                  applyRecord
+//	a C pid group next has expected state -> ...     applyCommit
+//	a T pid=floor,... -> kinds message               retain; with several floors at most one of them is at fault
+//	a G config                                       setConfig
+//	a N id segment -> stream                         snapshot, encoded
+//	a L stream -> kinds message                      readCheckpoint3 and load
+//	a X -> ok|err, a F -> ok|err                     equal and checkpointFollows against the other state
+//	a Q -> text empty                                String and empty
+//	a S next                                         startNextOf, as pid=next
+//	a W segment|-                                    the replayer's WantSegment
+//	a P type body -> kinds message checkpoints fences inside     the replayer's Frame
+//
+// Where Go's map order picks one of several faults, a row gives only what does not depend on it: X and F say ok or
+// err (F also "panic", see below), and T has at most one faulty floor.
+func writeLogStateVectors(t *testing.T) {
+	rng := rand.New(rand.NewSource(20261201))
+	var out vectorFile
+	topics := []string{"events", "orders", "a b", "", "\xff\xfe", "café"}
+	groups := []string{"g", "h", "", "g\xff", "workers"}
+	states := map[string]*logState{}
+	replayers := map[string]*replayer3{}
+	other := map[string]string{"a": "b", "b": "a"}
+	fresh := func() {
+		out.row("NEW")
+		for _, name := range []string{"a", "b"} {
+			states[name] = newLogState()
+			replayers[name] = newReplayer3(states[name])
+		}
+	}
+	pick := func(name string) uint32 {
+		st := states[name]
+		if len(st.byPID) > 0 && rng.Intn(8) > 0 {
+			pids := slices.Sorted(maps.Keys(st.byPID))
+			return pids[rng.Intn(len(pids))]
+		}
+		return []uint32{0, 1, 2, 3, 7, math.MaxUint32, math.MaxUint32 - 1}[rng.Intn(7)]
+	}
+	state := func() []byte { return [][]byte{nil, {}, []byte("s"), []byte("state \x00\xff")}[rng.Intn(4)] }
+	copyOf := func(st *logState) *logState {
+		c := newLogState()
+		if err := c.load(st.snapshot(0, 0)); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	frames := func(stream []byte) (typs []byte, bodies [][]byte) {
+		for len(stream) > 0 {
+			typ, body, n, err := readFrame3(stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			typs, bodies, stream = append(typs, typ), append(bodies, body), stream[n:]
+		}
+		return
+	}
+	play := func(name string, typ byte, body []byte) {
+		r := replayers[name]
+		// The last frame of a checkpoint goes through checkpointFollows, which can panic (see F below). The
+		// replayer has by then taken the checkpoint in hand and counted it, and the state is as it was.
+		err, panicked := func() (err error, panicked bool) {
+			defer func() { panicked = recover() != nil }()
+			return r.Frame(typ, body), false
+		}()
+		if panicked {
+			out.row("%s P %d %s -> panic -- %d %d %t", name, typ, vx(body), r.Checkpoints, r.Fences, r.InCheckpoint())
+			return
+		}
+		out.row("%s P %d %s -> %s %s %d %d %t", name, typ, vx(body), logKinds(err), logMessage(err), r.Checkpoints, r.Fences, r.InCheckpoint())
+	}
+	step := func(name string) {
+		st := states[name]
+		switch op := rng.Intn(100); {
+		case op < 10:
+			pid, p := pick(name), Partition{topics[rng.Intn(len(topics))], []int{0, 1, 7, math.MaxUint32}[rng.Intn(4)]}
+			err := st.define(pid, p)
+			out.row("%s D %d %s %d -> %s %s", name, pid, vx([]byte(p.Topic)), p.Number, logKinds(err), logMessage(err))
+		case op < 16:
+			p := Partition{topics[rng.Intn(len(topics))], rng.Intn(3)}
+			pid, created, err := st.ensure(p)
+			out.row("%s E %s %d -> %s %s %d %t", name, vx([]byte(p.Topic)), p.Number, logKinds(err), logMessage(err), pid, created)
+		case op < 40:
+			pid := pick(name)
+			offset := oddUint64(rng)
+			if ps := st.parts[pid]; ps != nil && rng.Intn(6) > 0 {
+				offset = uint64(ps.next)
+			}
+			err := st.applyRecord(pid, offset)
+			out.row("%s R %d %d -> %s %s", name, pid, offset, logKinds(err), logMessage(err))
+		case op < 55:
+			c := commit3{Partition: pick(name), Group: []byte(groups[rng.Intn(len(groups))]), State: state()}
+			if ps := st.parts[c.Partition]; ps != nil && rng.Intn(5) > 0 {
+				at := uint64(ps.groups[string(c.Group)].Next)
+				c.Next = at + uint64(rng.Intn(3))
+				if c.Next > uint64(ps.next) && rng.Intn(3) > 0 {
+					c.Next = uint64(ps.next)
+				}
+				if rng.Intn(2) == 0 {
+					c.HasExpected, c.Expected = true, at
+				} else if c.Next != at+1 && rng.Intn(3) > 0 {
+					c.HasExpected, c.Expected = true, at
+				}
+			} else {
+				c.Next, c.HasExpected, c.Expected = oddUint64(rng), rng.Intn(2) == 0, oddUint64(rng)
+			}
+			err := st.applyCommit(c)
+			out.row("%s C %d %s %d %t %d %s -> %s %s", name, c.Partition, vx(c.Group), c.Next, c.HasExpected, c.Expected, vx(c.State), logKinds(err), logMessage(err))
+		case op < 63:
+			floors := map[uint32]int64{}
+			for n := 1 + rng.Intn(3); n > 0; n-- {
+				pid := pick(name)
+				floor := []int64{0, 1, -1, math.MaxInt64, int64(rng.Intn(6))}[rng.Intn(5)]
+				if ps := st.parts[pid]; ps != nil && rng.Intn(4) > 0 {
+					floor = ps.base + int64(rng.Intn(int(min(ps.next-ps.base, 4))+1))
+				}
+				floors[pid] = floor
+			}
+			faults := 0
+			for pid, floor := range floors {
+				if copyOf(st).retain(map[uint32]int64{pid: floor}) != nil {
+					faults++
+				}
+			}
+			if faults > 1 {
+				for pid := range floors {
+					if len(floors) > 1 {
+						delete(floors, pid)
+					}
+				}
+			}
+			var list []string
+			for _, pid := range slices.Sorted(maps.Keys(floors)) {
+				list = append(list, fmt.Sprintf("%d=%d", pid, floors[pid]))
+			}
+			err := st.retain(floors)
+			message := logMessage(err)
+			if errors.Is(err, errLogLagging) {
+				message = "--" // which lagging group it names depends on map order
+			}
+			out.row("%s T %s -> %s %s", name, strings.Join(list, ","), logKinds(err), message)
+		case op < 66:
+			config := [][]byte{nil, []byte(`{"Node":"a"}`), []byte("x")}[rng.Intn(3)]
+			st.setConfig(config)
+			out.row("%s G %s", name, vx(config))
+		case op < 78:
+			// A snapshot, sometimes spoiled, loaded into the other state or replayed into it frame by frame.
+			cp := st.snapshot(rng.Uint64()%5, rng.Uint64()%3)
+			stream, err := appendCheckpoint3(nil, cp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out.row("%s N %d %d -> %s", name, cp.ID, cp.Segment, vx(stream))
+			switch spoil := rng.Intn(12); {
+			case spoil == 0 && len(cp.Partitions) > 0:
+				cp.Partitions = append(cp.Partitions, cp.Partitions[0])
+			case spoil == 1 && len(cp.Partitions) > 0:
+				cp.Partitions[0].Base = cp.Partitions[0].Next + 1
+			case spoil == 2 && len(cp.Partitions) > 0:
+				cp.Partitions = cp.Partitions[1:]
+			case spoil == 3 && len(cp.Groups) > 0:
+				cp.Groups[0].Next += 1 + uint64(rng.Intn(3))
+			case spoil == 4 && len(cp.Groups) > 0:
+				cp.Groups = append(cp.Groups, cp.Groups[len(cp.Groups)-1])
+			case spoil == 5:
+				cp.Groups = append(cp.Groups, cpGroup3{Partition: 99, Group: []byte("g")})
+			case spoil == 6 && len(cp.Partitions) > 0:
+				cp.Partitions[0].Next = 1 << 63
+			case spoil == 7 && len(cp.Topics) > 1:
+				cp.Topics[1].Topic, cp.Topics[1].Number = cp.Topics[0].Topic, cp.Topics[0].Number
+			case spoil == 8 && len(cp.Partitions) > 0 && cp.Partitions[0].Base < cp.Partitions[0].Next:
+				cp.Partitions[0].Base++ // a floor that rose: fine for a checkpoint that follows, unless a group lags
+			case spoil == 9:
+				cp.Config = []byte("other")
+			}
+			if stream, err = appendCheckpoint3(nil, cp); err != nil {
+				t.Fatal(err)
+			}
+			to := other[name]
+			if rng.Intn(2) == 0 {
+				got, _, err := readCheckpoint3(stream)
+				if err == nil {
+					err = states[to].load(got)
+				}
+				out.row("%s L %s -> %s %s", to, vx(stream), logKinds(err), logMessage(err))
+			} else {
+				if rng.Intn(3) == 0 {
+					want := cp.Segment + uint64(rng.Intn(2))
+					replayers[to].WantSegment = &want
+					out.row("%s W %d", to, want)
+				}
+				typs, bodies := frames(stream)
+				for i := range typs {
+					if rng.Intn(40) == 0 && len(bodies[i]) > 0 {
+						bodies[i] = bodies[i][:len(bodies[i])-1]
+					}
+					play(to, typs[i], bodies[i])
+				}
+				if rng.Intn(3) == 0 {
+					replayers[to].WantSegment = nil
+					out.row("%s W -", to)
+				}
+			}
+		case op < 94:
+			// One frame for the replayer: a record, a commit, a topic definition, a fence, or something that is none.
+			var f []byte
+			var err error
+			pid := pick(name)
+			ps := st.parts[pid]
+			switch rng.Intn(9) {
+			case 0, 1, 2:
+				r := record3{Partition: pid, Offset: oddUint64(rng), Time: int64(rng.Uint64()), Key: []byte("k"), ID: []byte("i"), Value: state()}
+				if ps != nil && rng.Intn(6) > 0 {
+					r.Offset = uint64(ps.next)
+				}
+				f, err = appendRecord3(nil, r)
+			case 3, 4:
+				c := commit3{Partition: pid, Group: []byte(groups[rng.Intn(len(groups))]), State: state(), Next: oddUint64(rng)}
+				if ps != nil && rng.Intn(5) > 0 {
+					c.Next = min(uint64(ps.groups[string(c.Group)].Next)+1, uint64(ps.next)+uint64(rng.Intn(2)))
+				}
+				f, err = appendCommit3(nil, c)
+			case 5, 6:
+				f, err = appendTopicDef3(nil, topicDef3{Partition: pid, Number: uint32(rng.Intn(3)), Topic: []byte(topics[rng.Intn(len(topics))])})
+			case 7:
+				f, err = appendFrame3(nil, f3Fence, [][]byte{nil, nil, []byte("x")}[rng.Intn(3)])
+			default:
+				f, err = appendFrame3(nil, []byte{0, 6, 7, 8, 9, 10, 200}[rng.Intn(7)], state())
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			typs, bodies := frames(f)
+			if rng.Intn(25) == 0 && len(bodies[0]) > 0 {
+				bodies[0] = bodies[0][:rng.Intn(len(bodies[0]))]
+			}
+			play(name, typs[0], bodies[0])
+		default:
+			out.row("%s X -> %s", name, map[bool]string{true: "ok", false: "err"}[st.equal(states[other[name]]) == nil])
+			// checkpointFollows dereferences a nil part and panics when the other state lacks an ID whose name here
+			// is the zero partition, the empty topic with number 0. The row then says "panic".
+			follows := func() (verdict string) {
+				defer func() {
+					if recover() != nil {
+						verdict = "panic"
+					}
+				}()
+				return map[bool]string{true: "ok", false: "err"}[st.checkpointFollows(states[other[name]]) == nil]
+			}
+			out.row("%s F -> %s", name, follows())
+		}
+		if rng.Intn(6) == 0 {
+			var next []string
+			m := startNextOf(st)
+			for _, pid := range slices.Sorted(maps.Keys(m)) {
+				next = append(next, fmt.Sprintf("%d=%d", pid, m[pid]))
+			}
+			out.row("%s Q -> %s %t", name, vx([]byte(st.String())), st.empty())
+			out.row("%s S [%s]", name, strings.Join(next, ","))
+		}
+	}
+	for walk := 0; walk < 120; walk++ {
+		fresh()
+		for n := 20 + rng.Intn(120); n > 0; n-- {
+			step([]string{"a", "b"}[rng.Intn(2)])
+		}
+		for _, name := range []string{"a", "b"} {
+			out.row("%s Q -> %s %t", name, vx([]byte(states[name].String())), states[name].empty())
+		}
+	}
+	out.write(t, "logstate-go.txt")
 }

@@ -274,7 +274,12 @@ func (s *logState) checkpointFollows(o *logState) error {
 			return fmt.Errorf("partition id %d is %v against %v", pid, p, o.byPID[pid])
 		}
 		a, b := s.parts[pid], o.parts[pid]
-		if b == nil || a.next != b.next || b.base < a.base || len(a.groups) != len(b.groups) {
+		// An id o does not define reads as the zero Partition above, so it passes that test when p is the zero
+		// Partition. The engine writes no such partition, but a segment's frames can describe one.
+		if b == nil {
+			return fmt.Errorf("partition id %d (%v) is not in the checkpoint", pid, p)
+		}
+		if a.next != b.next || b.base < a.base || len(a.groups) != len(b.groups) {
 			return fmt.Errorf("partition id %d (%v): next %d, floor %d here; the checkpoint says next %d, floor %d", pid, p, a.next, a.base, b.next, b.base)
 		}
 		if b.base > a.base {

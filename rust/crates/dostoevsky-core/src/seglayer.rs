@@ -33,6 +33,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::ops::Range;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -757,13 +758,15 @@ pub fn open_seg_log(dir: &Path) -> Result<SegLog> {
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     let mut ids = Vec::new();
     for entry in std::fs::read_dir(dir)? {
+        // A name is bytes, as in Go, where a string holds any bytes: a staging name that is not UTF-8 is a
+        // leftover like any other and is removed.
         let name = entry?.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if name.starts_with("seg-") && name.ends_with(".tmp") {
-            std::fs::remove_file(dir.join(name))?;
+        let bytes = name.as_bytes();
+        if bytes.starts_with(b"seg-") && bytes.ends_with(b".tmp") {
+            std::fs::remove_file(dir.join(&name))?;
             continue;
         }
-        ids.extend(parse_seg_name(name));
+        ids.extend(name.to_str().and_then(parse_seg_name));
     }
     ids.sort_unstable();
     for pair in ids.windows(2) {

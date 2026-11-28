@@ -1,1 +1,593 @@
-//! Mirrors `journal.go`. Row 4 of the port. Not ported yet.
+//! Mirrors `journal.go`, and `frameAt` and `laterFrames` of `repair.go`, which its recovery calls: the legacy
+//! store, one file `journal.v1` of JSON frames.
+//!
+//! A frame is 20 bytes of header and a payload: the signature (`DOST0002`; `DOST0001` from 0.2.x is read too), the
+//! payload's length and its CRC-32C, both big-endian, then the CRC-32C of those 16 bytes. The payload is the JSON
+//! of an [`Entry`].
+
+use crate::entry::Entry;
+use crate::seam;
+use crate::sync::{sync_dir, sync_file, sync_journal_data, SyncDirError};
+use dostoevsky_format::crc32c;
+use dostoevsky_format::recordscan::{RecordScanner, Scanned};
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::io::AsRawFd;
+use std::path::{Component, Path, PathBuf};
+
+pub const MAX_FRAME: usize = 4 << 20;
+pub const FRAME_HEADER: usize = 20;
+pub const SIGNATURE: &[u8; 8] = b"DOST0002";
+pub const SIGNATURE_V1: &[u8; 8] = b"DOST0001";
+
+/// What `frame_at` found. Go's `Damage` constants.
+pub const DAMAGE_NONE: &str = "";
+pub const DAMAGE_TORN_TAIL: &str = "torn-tail";
+pub const DAMAGE_HEADER: &str = "header";
+pub const DAMAGE_LENGTH: &str = "length";
+pub const DAMAGE_CHECKSUM: &str = "checksum";
+pub const DAMAGE_ENTRY: &str = "entry";
+
+#[derive(Debug)]
+pub enum JournalError {
+    /// The system refused something.
+    Io(io::Error),
+    /// A test's point fired.
+    Injected(seam::Injected),
+    /// Go's `ErrIncompleteBackup`: the directory holds `.journal.tmp` and no `journal.v1`.
+    IncompleteBackup(PathBuf),
+    /// Another process holds the directory. Go's "lock data directory".
+    Locked(io::Error),
+    /// Go's `ErrJournalFull`, which is also `ErrLimit`.
+    Full,
+    /// Go's `ErrLimit`: the entry is larger than a frame may be.
+    Limit,
+    /// The entry cannot be written as JSON.
+    Marshal(String),
+    /// An earlier write or sync failed. The journal refuses everything until it is opened again, because what
+    /// the file holds is not known. Go's "journal write requires reopen".
+    Failed(String),
+    /// What recovery found in the file, with Go's text.
+    Corrupt(String),
+    /// A payload that verifies but is not an entry. Go's text has the JSON decoder's own words after the prefix.
+    Entry { at: u64, why: String },
+    /// A callback of `recover` refused a frame.
+    Replay { at: u64, why: String },
+}
+
+impl std::fmt::Display for JournalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            JournalError::Io(e) => e.fmt(f),
+            JournalError::Injected(e) => e.fmt(f),
+            JournalError::IncompleteBackup(dir) => write!(
+                f,
+                "incomplete backup directory: {} holds .journal.tmp and no journal.v1",
+                dir.display()
+            ),
+            JournalError::Locked(e) => write!(f, "lock data directory: {e}"),
+            JournalError::Full => f.write_str("size limit exceeded: the journal is at its size cap"),
+            JournalError::Limit => f.write_str("size limit exceeded"),
+            JournalError::Marshal(why) => f.write_str(why),
+            JournalError::Failed(why) => write!(f, "journal write requires reopen: {why}"),
+            JournalError::Corrupt(what) => f.write_str(what),
+            JournalError::Entry { at, why } => write!(f, "frame at {at}: {why}"),
+            JournalError::Replay { at, why } => write!(f, "replay at {at}: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for JournalError {}
+
+impl From<io::Error> for JournalError {
+    fn from(e: io::Error) -> JournalError {
+        JournalError::Io(e)
+    }
+}
+
+impl From<SyncDirError> for JournalError {
+    fn from(e: SyncDirError) -> JournalError {
+        match e {
+            SyncDirError::Injected(e) => JournalError::Injected(e),
+            SyncDirError::Io(e) => JournalError::Io(e),
+        }
+    }
+}
+
+pub type Result<T> = std::result::Result<T, JournalError>;
+
+/// Where a frame's payload is: its position in the file and its length.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Location {
+    pub at: i64,
+    pub size: i64,
+}
+
+/// The incomplete tail that recovery cut off. Go's `Truncation`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Truncation {
+    pub at: i64,
+    pub bytes: i64,
+}
+
+mod sys {
+    extern "C" {
+        pub fn flock(fd: i32, operation: i32) -> i32;
+        pub fn access(path: *const std::ffi::c_char, mode: i32) -> i32;
+        pub fn getuid() -> u32;
+        pub fn geteuid() -> u32;
+        pub fn getgid() -> u32;
+        pub fn getegid() -> u32;
+    }
+    pub const LOCK_EX: i32 = 2;
+    pub const LOCK_NB: i32 = 4;
+    pub const W_OK: i32 = 2;
+    pub const EPERM: i32 = 1;
+    pub const EACCES: i32 = 13;
+    pub const EROFS: i32 = 30;
+}
+
+/// An exclusive advisory lock that does not wait. Go's `syscall.Flock(fd, LOCK_EX|LOCK_NB)`.
+fn lock_exclusive(file: &File) -> io::Result<()> {
+    // SAFETY: the descriptor is open for as long as `file` is borrowed, and flock takes two integers.
+    if unsafe { sys::flock(file.as_raw_fd(), sys::LOCK_EX | sys::LOCK_NB) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Go's `filepath.Clean` for an absolute path: no `.`, and each `..` taken with the name before it.
+fn clean(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn parent_of(p: &Path) -> Option<&Path> {
+    p.parent().filter(|parent| !parent.as_os_str().is_empty())
+}
+
+/// Whether the failure to sync `dir` can be passed over: this user cannot create entries in it, so no earlier
+/// start of this program left one unsynced. Go's `cannotHaveCreated`.
+fn cannot_have_created(dir: &Path, err: &io::Error) -> bool {
+    if err.raw_os_error() == Some(sys::EROFS) {
+        return true;
+    }
+    // access(2) answers for the real identity, not the one that opens files.
+    // SAFETY: the four calls take no arguments and cannot fail.
+    let one_identity = unsafe { sys::getuid() == sys::geteuid() && sys::getgid() == sys::getegid() };
+    if !one_identity {
+        return false;
+    }
+    let Ok(path) = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(dir.as_os_str())) else {
+        return false;
+    };
+    // SAFETY: `path` is a NUL-terminated string that lives across the call.
+    let denied = unsafe { sys::access(path.as_ptr(), sys::W_OK) } != 0
+        && matches!(
+            io::Error::last_os_error().raw_os_error(),
+            Some(sys::EACCES | sys::EPERM)
+        );
+    matches!(err.raw_os_error(), Some(sys::EACCES | sys::EPERM)) && denied
+}
+
+/// Creates `dir` and any missing parents, then syncs every directory above `dir` on the same file system, so
+/// that a crash of the host cannot lose the entry of a directory that holds acknowledged data. All levels are
+/// synced on every call, not only new ones: an earlier start may have stopped, or failed a sync, part of the way.
+/// A failed sync is passed over only where this user could not have created the entry. Go's `mkdirDurable`.
+pub fn mkdir_durable(dir: &Path) -> Result<()> {
+    let abs = clean(&std::path::absolute(dir)?);
+    let mut created = 0;
+    let mut p = abs.as_path();
+    while let Some(parent) = parent_of(p) {
+        match std::fs::metadata(p) {
+            Ok(_) => break,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        created += 1;
+        p = parent;
+    }
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&abs)?;
+    let real = std::fs::canonicalize(&abs)?;
+    let home = std::fs::metadata(&real)?.dev();
+    let mut level = 0;
+    let mut p = real.as_path();
+    while let Some(parent) = parent_of(p) {
+        if std::fs::metadata(parent)?.dev() != home {
+            break; // a mount point: nothing above it was created for this directory
+        }
+        match sync_dir(parent) {
+            Ok(()) => {}
+            Err(SyncDirError::Io(e)) if level >= created && cannot_have_created(parent, &e) => {}
+            Err(e) => return Err(e.into()),
+        }
+        level += 1;
+        p = parent;
+    }
+    Ok(())
+}
+
+/// What `recover` calls for a frame that is a plain record: what the scan found and where the payload is. An
+/// error stops the recovery; its text follows "replay at N: ".
+pub type OnRecord<'a> = dyn FnMut(Scanned<'_>, Location) -> std::result::Result<(), String> + 'a;
+/// What `recover` calls for every other frame.
+pub type OnEntry<'a> = dyn FnMut(Entry, Location) -> std::result::Result<(), String> + 'a;
+
+pub struct Journal {
+    /// The canonical `journal.v1`.
+    pub path: PathBuf,
+    file: File,
+    _lock: File,
+    /// Where the next frame goes: the end of the last frame that verified.
+    pub end: i64,
+    failed: Option<String>,
+    /// The file holds at least one frame with the current signature.
+    pub fenced: bool,
+    /// True once the file's size and metadata were made durable with a full sync. Until then appends use a full
+    /// sync; afterwards a sync of the data.
+    synced: bool,
+    /// The incomplete tail recovery cut off, if any.
+    pub torn: Truncation,
+    /// How much of the file recovery reads at a time. Go's `replayChunk`, which its tests lower.
+    pub replay_chunk: usize,
+}
+
+fn open_private(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)
+}
+
+/// Opens the journal of `dir`, creating the directory and the file as needed. One descriptor on `journal.lock`
+/// and one on the journal hold advisory locks for as long as the journal is open. Go's `openJournal`.
+pub fn open_journal(dir: &Path) -> Result<Journal> {
+    mkdir_durable(dir)?;
+    let path = dir.join("journal.v1");
+    if matches!(std::fs::metadata(&path), Err(e) if e.kind() == io::ErrorKind::NotFound)
+        && std::fs::metadata(dir.join(".journal.tmp")).is_ok()
+    {
+        return Err(JournalError::IncompleteBackup(dir.to_path_buf()));
+    }
+    let lock = open_private(&dir.join("journal.lock"))?;
+    lock_exclusive(&lock).map_err(JournalError::Locked)?;
+    let file = open_private(&path)?;
+    lock_exclusive(&file).map_err(JournalError::Locked)?;
+    File::open(dir).and_then(|d| d.sync_all())?;
+    Ok(Journal {
+        path,
+        file,
+        _lock: lock,
+        end: 0,
+        failed: None,
+        fenced: false,
+        synced: false,
+        torn: Truncation::default(),
+        replay_chunk: 1 << 20,
+    })
+}
+
+/// Appends the frame of `e` to `dst`, unless the payload is larger than a frame may be or `dst` would pass
+/// `limit` bytes. Go's `appendEncodedFrame`. On an error `dst` is as it was.
+pub fn append_encoded_frame(dst: &mut Vec<u8>, e: &Entry, limit: usize) -> Result<()> {
+    let payload = e.marshal().map_err(|e| JournalError::Marshal(e.0))?;
+    if payload.len() > MAX_FRAME || dst.len() + FRAME_HEADER + payload.len() > limit {
+        return Err(JournalError::Limit);
+    }
+    let start = dst.len();
+    dst.extend_from_slice(SIGNATURE);
+    dst.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    dst.extend_from_slice(&crc32c::checksum(&payload).to_be_bytes());
+    let header_crc = crc32c::checksum(&dst[start..start + 16]);
+    dst.extend_from_slice(&header_crc.to_be_bytes());
+    dst.extend_from_slice(&payload);
+    Ok(())
+}
+
+/// Go's `encodeFrame`.
+pub fn encode_frame(e: &Entry) -> Result<Vec<u8>> {
+    let mut frame = Vec::new();
+    append_encoded_frame(&mut frame, e, MAX_FRAME + FRAME_HEADER)?;
+    Ok(frame)
+}
+
+/// Whether 20 bytes are a frame header: a known signature and a header check that matches. Go's `validHeader`.
+pub fn valid_header(h: &[u8]) -> bool {
+    (&h[..8] == SIGNATURE || &h[..8] == SIGNATURE_V1) && be32(&h[16..]) == crc32c::checksum(&h[..16])
+}
+
+fn be32(b: &[u8]) -> u32 {
+    u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+}
+
+/// Go's `ReadAt`: fills the buffer from `at`, or reports how much the file had and that it ended.
+fn read_at(file: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
+    let mut done = 0;
+    while done < buf.len() {
+        match file.read_at(&mut buf[done..], at + done as u64) {
+            Ok(0) => break,
+            Ok(n) => done += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(done)
+}
+
+fn read_exact_at(file: &File, buf: &mut [u8], at: u64) -> io::Result<()> {
+    if read_at(file, buf, at)? < buf.len() {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(())
+}
+
+/// Checks the frame that starts at `off`. Returns the frame's whole length and no damage, or zero and the damage
+/// found there. Go's `frameAt`.
+pub fn frame_at(file: &File, off: i64, size: i64) -> io::Result<(i64, &'static str)> {
+    let mut h = [0u8; FRAME_HEADER];
+    if size - off < FRAME_HEADER as i64 {
+        return Ok((0, DAMAGE_TORN_TAIL));
+    }
+    read_exact_at(file, &mut h, off as u64)?;
+    if !valid_header(&h) {
+        return Ok((0, DAMAGE_HEADER));
+    }
+    let n = be32(&h[8..]) as usize;
+    if n > MAX_FRAME || n == 0 {
+        return Ok((0, DAMAGE_LENGTH));
+    }
+    let total = (FRAME_HEADER + n) as i64;
+    if off + total > size {
+        return Ok((0, DAMAGE_TORN_TAIL));
+    }
+    let mut payload = vec![0u8; n];
+    read_exact_at(file, &mut payload, off as u64 + FRAME_HEADER as u64)?;
+    if crc32c::checksum(&payload) != be32(&h[12..]) {
+        return Ok((0, DAMAGE_CHECKSUM));
+    }
+    if Entry::unmarshal(&payload).is_err() {
+        return Ok((0, DAMAGE_ENTRY));
+    }
+    Ok((total, DAMAGE_NONE))
+}
+
+/// Counts the frames that verify anywhere from `off` on, by looking for their signature. Go's `laterFrames`.
+pub fn later_frames(file: &File, mut off: i64, size: i64) -> io::Result<usize> {
+    let mark = &SIGNATURE[..7]; // both versions begin the same
+    let mut window = vec![0u8; 64 << 10];
+    let mut count = 0;
+    while off + mark.len() as i64 <= size {
+        let n = read_at(file, &mut window, off as u64)?;
+        let Some(i) = window[..n].windows(mark.len()).position(|w| w == mark) else {
+            if n < window.len() {
+                break;
+            }
+            off += (n - mark.len() + 1) as i64; // the mark may straddle two windows
+            continue;
+        };
+        off += i as i64;
+        let (total, damage) = frame_at(file, off, size)?;
+        if damage == DAMAGE_NONE {
+            count += 1;
+            off += total;
+        } else {
+            off += 1;
+        }
+    }
+    Ok(count)
+}
+
+impl Journal {
+    /// Appends one entry. Go's `append`.
+    pub fn append(&mut self, e: &Entry) -> Result<Location> {
+        self.append_within(e, 0)
+    }
+
+    /// Appends `e` unless that would take the journal past `ceiling` bytes (zero: no ceiling).
+    pub fn append_within(&mut self, e: &Entry, ceiling: i64) -> Result<Location> {
+        self.check_failed()?;
+        let frame = encode_frame(e)?;
+        if ceiling > 0 && self.end + frame.len() as i64 > ceiling {
+            return Err(JournalError::Full);
+        }
+        let loc = Location {
+            at: self.end + FRAME_HEADER as i64,
+            size: (frame.len() - FRAME_HEADER) as i64,
+        };
+        self.write_frames(&frame)?;
+        Ok(loc)
+    }
+
+    fn check_failed(&self) -> Result<()> {
+        match &self.failed {
+            Some(why) => Err(JournalError::Failed(why.clone())),
+            None => Ok(()),
+        }
+    }
+
+    /// Writes whole frames at the end and makes them durable. Any failure, a test's point included, leaves the
+    /// journal refusing every later call: what the file holds is then not known. Go's `writeFrames`.
+    pub fn write_frames(&mut self, frames: &[u8]) -> Result<()> {
+        self.check_failed()?;
+        let written = (|| -> Result<()> {
+            seam::at("journal.write").map_err(JournalError::Injected)?;
+            self.file.write_all_at(frames, self.end as u64)?;
+            seam::at("journal.sync").map_err(JournalError::Injected)?;
+            if self.synced {
+                sync_journal_data(&self.file)?;
+            } else {
+                sync_file(&self.file)?;
+                self.synced = true;
+            }
+            Ok(())
+        })();
+        if let Err(e) = written {
+            let why = e.to_string();
+            self.failed = Some(why.clone());
+            return Err(JournalError::Failed(why));
+        }
+        self.end += frames.len() as i64;
+        self.fenced = true;
+        Ok(())
+    }
+
+    /// Reads the entry whose payload is at `loc`, checking the frame around it. Go's `read`.
+    pub fn read(&self, loc: Location) -> Result<Entry> {
+        let mut b = vec![0u8; loc.size as usize + FRAME_HEADER];
+        read_exact_at(&self.file, &mut b, (loc.at - FRAME_HEADER as i64) as u64)?;
+        if !valid_header(&b[..FRAME_HEADER])
+            || be32(&b[8..]) as i64 != loc.size
+            || be32(&b[12..]) != crc32c::checksum(&b[FRAME_HEADER..])
+        {
+            return Err(JournalError::Corrupt("journal checksum mismatch".into()));
+        }
+        Entry::unmarshal(&b[FRAME_HEADER..]).map_err(|why| JournalError::Entry {
+            at: (loc.at - FRAME_HEADER as i64) as u64,
+            why,
+        })
+    }
+
+    /// Reads the file from the start, frame by frame, and leaves `end` after the last frame that verifies. An
+    /// incomplete last frame is cut off and reported in `torn`, unless frames that verify follow it: then nothing
+    /// is cut and the journal is refused. Anything else that does not verify is an error and the file is left
+    /// alone.
+    ///
+    /// A frame that is a plain record goes to `record`, when one is given, without being decoded in full; every
+    /// other frame is decoded and goes to `apply`. Go's `recover`.
+    pub fn recover(&mut self, mut record: Option<&mut OnRecord<'_>>, apply: &mut OnEntry<'_>) -> Result<()> {
+        let size = self.file.metadata()?.len() as i64;
+        if size == 0 {
+            return Ok(());
+        }
+        let mut buf: Vec<u8> = Vec::new();
+        let mut buf_at: i64 = 0;
+        let mut scan = RecordScanner::default();
+        while self.end < size {
+            let at = self.end;
+            let h = window(
+                &self.file,
+                &mut buf,
+                &mut buf_at,
+                self.replay_chunk,
+                size,
+                at,
+                FRAME_HEADER,
+            )?;
+            if h.len() < FRAME_HEADER {
+                break;
+            }
+            if !valid_header(h) {
+                return Err(JournalError::Corrupt(format!("invalid journal header at {at}")));
+            }
+            let n = be32(&h[8..]) as usize;
+            if n > MAX_FRAME || n == 0 {
+                return Err(JournalError::Corrupt(format!("invalid frame length at {at}")));
+            }
+            let loc = Location {
+                at: at + FRAME_HEADER as i64,
+                size: n as i64,
+            };
+            let next = loc.at + n as i64;
+            if next > size {
+                let later = later_frames(&self.file, at + 1, size)?;
+                if later > 0 {
+                    return Err(JournalError::Corrupt(format!(
+                        "frame at {at} announces more bytes than remain, yet {later} frames that verify follow: not truncating"
+                    )));
+                }
+                break;
+            }
+            let v2 = &h[..8] == SIGNATURE;
+            let want_crc = be32(&h[12..]);
+            let frame = window(
+                &self.file,
+                &mut buf,
+                &mut buf_at,
+                self.replay_chunk,
+                size,
+                at,
+                FRAME_HEADER + n,
+            )?;
+            if frame.len() < FRAME_HEADER + n {
+                return Err(JournalError::Corrupt(format!("frame at {at}: unexpected EOF")));
+            }
+            let payload = &frame[FRAME_HEADER..];
+            if crc32c::checksum(payload) != want_crc {
+                return Err(JournalError::Corrupt(format!(
+                    "frame at {at}: journal checksum mismatch"
+                )));
+            }
+            let replay = |why| JournalError::Replay { at: at as u64, why };
+            let scanned = match record.as_mut() {
+                Some(_) => scan.scan(payload),
+                None => None,
+            };
+            match (scanned, record.as_mut()) {
+                (Some(found), Some(record)) => record(found, loc).map_err(replay)?,
+                _ => {
+                    let e = Entry::unmarshal(payload).map_err(|why| JournalError::Entry { at: at as u64, why })?;
+                    apply(e, loc).map_err(replay)?;
+                }
+            }
+            if v2 {
+                self.fenced = true;
+            }
+            self.end = next;
+        }
+        if self.end != size {
+            self.torn = Truncation {
+                at: self.end,
+                bytes: size - self.end,
+            };
+            self.file.set_len(self.end as u64)?;
+        }
+        sync_file(&self.file)?;
+        self.synced = true;
+        Ok(())
+    }
+
+    /// Closes the journal and gives up its locks. Go's `close`; the descriptors close when the value is dropped.
+    pub fn close(self) {}
+}
+
+/// The `need` bytes at `at`, or as many as the file has, read through a buffer of at least `chunk` bytes.
+fn window<'a>(
+    file: &File,
+    buf: &'a mut Vec<u8>,
+    buf_at: &mut i64,
+    chunk: usize,
+    size: i64,
+    at: i64,
+    need: usize,
+) -> io::Result<&'a [u8]> {
+    if at >= *buf_at && at + need as i64 <= *buf_at + buf.len() as i64 {
+        let from = (at - *buf_at) as usize;
+        return Ok(&buf[from..from + need]);
+    }
+    let want = (chunk.max(need) as i64).min(size - at) as usize;
+    buf.resize(want, 0);
+    *buf_at = at;
+    match read_at(file, buf, at as u64) {
+        Ok(n) => buf.truncate(n),
+        Err(e) => {
+            buf.clear();
+            return Err(e);
+        }
+    }
+    let have = need.min(buf.len());
+    Ok(&buf[..have])
+}

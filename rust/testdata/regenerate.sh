@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Writes every vector file in this directory again with the Go toolchain on the PATH. Run from anywhere.
 #
-# Three files are written only by Go 1.27.0, because they hold what that release's JSON encoder writes: the two JSON
-# files, which define a format, and the record scanner's rows, whose inputs are built with the encoder. Any other
-# release leaves them alone and says so.
+# Six files are written only by Go 1.27.0, because they hold what depends on the release:
+#   - what its JSON encoder writes: the two JSON files, which define a format, and the record scanner's rows, whose
+#     inputs are built with the encoder;
+#   - how its JSON decoder binds a request: the driver's rows;
+#   - its Unicode tables: the quoting rows and the table of printable characters.
+# Any other release leaves them alone and says so.
 #
 # Nothing is written into the checkout until every writer has succeeded and every expected file is there. The two
 # writers that must be compiled inside a package are given to the Go tool as an overlay, so no file is added to or
@@ -60,7 +63,7 @@ fi
 
 for name in $expected; do
  case "$name" in
- gojson-strings.txt | gojson-reader.txt | recordscan-go.txt)
+ gojson-strings.txt | gojson-reader.txt | recordscan-go.txt | driver-requests-go.txt | goquote-go.txt)
   if [ "$version" != go1.27.0 ]; then
    echo "left $name alone: this is $version, it needs go1.27.0"
    continue
@@ -69,4 +72,8 @@ for name in $expected; do
  esac
  cp "$new/out/$name" "$here/$name"
 done
-cp "$new/src/goquote_table.rs" "$root/rust/crates/dostoevsky-format/src/goquote_table.rs"
+if [ "$version" = go1.27.0 ]; then
+ cp "$new/src/goquote_table.rs" "$root/rust/crates/dostoevsky-format/src/goquote_table.rs"
+else
+ echo "left goquote_table.rs alone: this is $version, it needs go1.27.0"
+fi

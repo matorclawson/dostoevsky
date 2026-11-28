@@ -230,8 +230,9 @@ fn bind_config(c: &mut Config, v: &Value) -> Decoded<()> {
     Ok(())
 }
 
-/// Go's `Time.UnmarshalJSON`: `null` leaves the time alone; a string is read as the text between its quotes
-/// stands, so one written with an escape is refused; anything else is refused.
+/// Go 1.27.0 binding a JSON value to a `time.Time`: `null` leaves the time alone; a string is decoded like any
+/// other, escapes included, and then read as RFC 3339; anything else is refused. (Go 1.24.7 read the text between
+/// the quotes as it stood, so it refused a time written with an escape.)
 fn set_time(to: &mut Instant, v: &Value) -> Decoded<()> {
     match v {
         Value::Null => Ok(()),
@@ -242,7 +243,6 @@ fn set_time(to: &mut Instant, v: &Value) -> Decoded<()> {
             }
             None => Err(format!("parsing time {text:?}")),
         },
-        Value::Escaped(text) => Err(format!("parsing time {text:?}: written with an escape")),
         _ => Err("Time.UnmarshalJSON: input is not a JSON string".into()),
     }
 }

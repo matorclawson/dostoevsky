@@ -40,10 +40,15 @@ Linux, Python 3.10 or later, standard library only. The engines are driven throu
 - `--receipt FILE` writes the counts of every comparison as JSON. `--keep DIR` keeps the directories for inspection.
   `--traces DIR` reads traces from another directory.
 
+- **What a driver wrote to standard error** is kept, and its end is quoted when the driver breaks a comparison.
+- **A trace or format left out by `--format`** is reported as skipped and counted in the last line.
+
 `scripts/differential_selftest.py` runs the runner against stand-in drivers whose replies are known and checks the
-status it ends with, in 38 cases: 13 kinds of reply pair that must or must not count as a difference, a driver that
-hangs, one that stops, one that stops reading, seven replies to a request that must be refused, every malformed trace,
-and paths that cannot be written. `make differential` runs it first.
+status it ends with, in 54 cases: 13 kinds of reply pair that must or must not count as a difference; a driver that
+hangs, stops, stops reading, writes bytes that answer no request, exits with a nonzero status after its replies, or
+refuses `fix_inputs`; seven replies to a request that must be refused; every malformed trace; paths that cannot be
+written; and what the runner says about a driver's standard error and a skipped trace. `make differential` runs it
+first.
 
 ## Traces
 

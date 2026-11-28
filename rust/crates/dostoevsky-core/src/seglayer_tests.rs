@@ -3,9 +3,9 @@
 
 #![cfg(unix)]
 
-use dostoevsky_core::logstate::{LogState, Partition};
-use dostoevsky_core::seam;
-use dostoevsky_core::seglayer::{open_seg_log, seg_name, seg_tmp_name, SegError};
+use crate::logstate::{LogState, Partition};
+use crate::seam;
+use crate::seglayer::{open_seg_log, seg_name, seg_tmp_name, SegError};
 use dostoevsky_format::frame3::{append_record3, Record3};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -72,6 +72,7 @@ fn child_appends_with_a_kill_point() {
 
 #[test]
 fn a_process_killed_at_a_segment_point_leaves_a_log_that_opens() {
+    let _turn = crate::seam::test_turn();
     let second = records(3, 6).len() as i64;
     // The point, the records the log holds afterwards, and the bytes opening cuts off.
     for (point, held, cut) in [
@@ -82,7 +83,11 @@ fn a_process_killed_at_a_segment_point_leaves_a_log_that_opens() {
     ] {
         let dir = scratch(&format!("kill-{point}"));
         let child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "child_appends_with_a_kill_point", "--test-threads=1"])
+            .args([
+                "--exact",
+                "seglayer_tests::child_appends_with_a_kill_point",
+                "--test-threads=1",
+            ])
             .env(CHILD, format!("{point}={}", dir.display()))
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -103,6 +108,7 @@ fn a_process_killed_at_a_segment_point_leaves_a_log_that_opens() {
 
 #[test]
 fn opening_removes_leftovers_and_refuses_a_gap() {
+    let _turn = crate::seam::test_turn();
     let dir = scratch("open");
     let mut log = open_seg_log(&dir).unwrap();
     assert!(log.active().is_none() && log.state().is_empty());
@@ -141,5 +147,82 @@ fn opening_removes_leftovers_and_refuses_a_gap() {
         "dostoevsky: the log is corrupt: a committed segment failed validation: segment 2: the segment is missing \
          (segments 1 and 3 are present)"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every file of a directory with its bytes.
+fn snapshot(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap())
+        .map(|e| (e.file_name().into_string().unwrap(), std::fs::read(e.path()).unwrap()))
+        .collect()
+}
+
+#[test]
+fn a_segment_that_may_not_be_retired_keeps_every_file() {
+    let _turn = crate::seam::test_turn();
+    use crate::segmented_node::{range_bytes, retire_segment, write_segment_range};
+    let dir = scratch("retire");
+    let mut log = open_seg_log(&dir).unwrap();
+    let mut st = state();
+    log.start(&st.snapshot(1, 0)).unwrap();
+    for round in 0..2u64 {
+        let frames = records(round * 3, round * 3 + 3);
+        let start = log.active().unwrap().end();
+        log.append(&frames).unwrap();
+        // The node tells the index about each record it appended, and where.
+        let mut at = 0;
+        while at < frames.len() {
+            let (_, body, n) = dostoevsky_format::frame3::read_frame3(&frames[at..]).unwrap();
+            log.observe(
+                &dostoevsky_format::frame3::parse_record3(body).unwrap(),
+                start + at as i64,
+            );
+            at += n;
+        }
+        for offset in round * 3..round * 3 + 3 {
+            st.apply_record(0, offset).unwrap();
+            log.state.apply_record(0, offset).unwrap();
+        }
+        log.roll(&st.snapshot(round + 2, 0)).unwrap();
+    }
+    // Segment 1 holds offsets 0 to 2, segment 2 holds 3 to 5, segment 3 is active.
+    assert_eq!((log.ids().to_vec(), log.active().unwrap().id()), (vec![1, 2], 3));
+    write_segment_range(&log, 1).unwrap();
+    let whole = snapshot(&dir);
+    let floor = |log: &mut crate::seglayer::SegLog, at: i64| log.state.part_mut(0).unwrap().base = at;
+    // Not the oldest sealed segment, the active segment, and a segment there is not.
+    for id in [2, 3, 9] {
+        floor(&mut log, 6);
+        assert_eq!(retire_segment(&mut log, id).unwrap(), None, "segment {id}");
+        assert_eq!(snapshot(&dir), whole, "segment {id}: every file is in place");
+        assert_eq!(log.ids(), [1, 2]);
+    }
+    // The oldest, while a record in it is at or above the floor.
+    for at in [0, 1, 2] {
+        floor(&mut log, at);
+        assert_eq!(retire_segment(&mut log, 1).unwrap(), None, "floor {at}");
+        assert_eq!(snapshot(&dir), whole, "floor {at}: every file is in place");
+        assert_eq!(log.ids(), [1, 2]);
+    }
+    assert!(log.failed().is_none());
+    // Below the floor in whole, it goes: the range file first, then the segment and its side files.
+    floor(&mut log, 3);
+    let size = whole[&seg_name(1)].len() as i64;
+    assert_eq!(retire_segment(&mut log, 1).unwrap(), Some(size));
+    let left = snapshot(&dir);
+    assert!(
+        left.keys().all(|name| !name.starts_with("seg-0000000000000001")),
+        "{:?}",
+        left.keys()
+    );
+    assert_eq!(left["RANGE"], range_bytes(2, 3));
+    assert_eq!(left[&seg_name(2)], whole[&seg_name(2)]);
+    assert_eq!(log.ids(), [2]);
+    // The next one is not below the floor.
+    assert_eq!(retire_segment(&mut log, 2).unwrap(), None);
+    assert_eq!(snapshot(&dir), left);
+    log.close();
     let _ = std::fs::remove_dir_all(&dir);
 }

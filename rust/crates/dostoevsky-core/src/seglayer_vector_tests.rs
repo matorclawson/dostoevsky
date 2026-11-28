@@ -5,14 +5,12 @@
 //!
 //! The named points are one per process, so this is the only test in the file.
 
-use dostoevsky_core::seam;
-use dostoevsky_core::seglayer::{
+use crate::seam;
+use crate::seglayer::{
     check_seg_header, last_frame_of, open_seg_log, parse_seg_name, scan_segment_core, seg_name, SegError, SegLog,
     REPLAY_CHUNK,
 };
-use dostoevsky_core::segmented_node::{
-    abandoned_first_init, check_segment_range, partial_marker, range_bytes, SEGMENT_MARKER,
-};
+use crate::segmented_node::{abandoned_first_init, check_segment_range, partial_marker, range_bytes, SEGMENT_MARKER};
 use dostoevsky_format::checkpoint3::read_checkpoint3;
 use dostoevsky_format::crc32c;
 use dostoevsky_format::frame3::{parse_record3, read_frame3, F3_RECORD};
@@ -83,6 +81,7 @@ impl Life {
 
 #[test]
 fn the_segment_layer_matches_go() {
+    let _turn = crate::seam::test_turn();
     let top = std::env::temp_dir().join(format!("dostoevsky-seglayer-vectors-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&top);
     std::fs::create_dir_all(&top).unwrap();
@@ -346,7 +345,8 @@ fn the_segment_layer_matches_go() {
                         "prepare" => {
                             format!(
                                 "prepare -> {}",
-                                log.prepare_id_filters().map_or_else(|e| text(&e), |()| "ok".into())
+                                log.prepare_id_filters(&mut || true)
+                                    .map_or_else(|e| text(&e), |_| "ok".into())
                             )
                         }
                         other => panic!("unknown step {other}"),

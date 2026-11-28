@@ -75,7 +75,7 @@ pub fn check_segment_range(dir: &Path) -> Result<()> {
 }
 
 /// Writes `RANGE` again unless it already names `first` and the active segment. Go's `ensureSegmentRange`.
-pub fn ensure_segment_range(log: &SegLog, first: u64) -> Result<()> {
+pub(crate) fn ensure_segment_range(log: &SegLog, first: u64) -> Result<()> {
     let active = log.active.as_ref().ok_or(SegError::NotStarted)?.id;
     if read_segment_range(&log.dir)? == range_bytes(first, active) {
         return Ok(());
@@ -85,7 +85,7 @@ pub fn ensure_segment_range(log: &SegLog, first: u64) -> Result<()> {
 
 /// Writes `RANGE` for `first` and the active segment: a temporary file, synced, then renamed over the old one,
 /// with the point `range.publish` between the two, and the directory synced. Go's `writeSegmentRange`.
-pub fn write_segment_range(log: &SegLog, first: u64) -> Result<()> {
+pub(crate) fn write_segment_range(log: &SegLog, first: u64) -> Result<()> {
     let active = log.active.as_ref().ok_or(SegError::NotStarted)?.id;
     let tmp = log.dir.join("RANGE.tmp");
     let mut file = std::fs::OpenOptions::new()
@@ -122,7 +122,7 @@ pub fn partial_marker(dir: &Path, b: &[u8]) -> bool {
 /// Undoes a first initialisation that was abandoned: empties the marker, then removes the segment directory
 /// `path` inside `dir`, syncing at each step so that a crash in the middle leaves a state this can undo again.
 /// Go's `clearAbandonedInit`.
-pub fn clear_abandoned_init(marker: &File, dir: &Path, path: &Path) -> Result<()> {
+pub(crate) fn clear_abandoned_init(marker: &File, dir: &Path, path: &Path) -> Result<()> {
     marker.set_len(0)?;
     marker.sync_all()?;
     match std::fs::remove_file(path.join("RANGE")) {
@@ -772,17 +772,13 @@ impl Node {
             return Err(invalid());
         }
         n.with_log(|_, log| {
-            log.check_failed().map_err(from_seg)?;
-            for id in log.ids.clone() {
-                ctx.err()?;
-                if let Ok(f) = log.read_filter(id) {
-                    log.filters.get_or_insert_with(Default::default).put(id, f);
-                    continue;
-                }
-                let x = log.sealed_index(id).map_err(from_seg)?;
-                log.remember_filter(id, &x).map_err(from_io)?;
-            }
-            Ok(())
+            let mut ended = Ok(());
+            log.prepare_id_filters(&mut || {
+                ended = ctx.err();
+                ended.is_ok()
+            })
+            .map_err(from_seg)?;
+            ended
         })
     }
 }

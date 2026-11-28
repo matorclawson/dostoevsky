@@ -283,7 +283,7 @@ fn sync_directory(dir: &Path) -> io::Result<()> {
 
 /// Makes segment `id` with `cp` as its start checkpoint: written under a temporary name, synced, renamed into
 /// place, and the directory synced. Go's `createSegment`.
-pub fn create_segment(dir: &Path, id: u64, cp: &Checkpoint3) -> Result<Segment> {
+pub(crate) fn create_segment(dir: &Path, id: u64, cp: &Checkpoint3) -> Result<Segment> {
     let mut cp = cp.clone();
     cp.segment = id;
     let mut data = seg_header();
@@ -495,7 +495,7 @@ pub type OnStart<'a> = dyn FnMut(&LogState) + 'a;
 /// that is not a whole frame, or a retention checkpoint that is not complete, is cut off when `may_truncate` is
 /// set, which is right for the active segment only; in a sealed one it is corruption. Anything else that does not
 /// verify is corruption. Go's `scanSegmentCore`.
-pub fn scan_segment_core(
+pub(crate) fn scan_segment_core(
     dir: &Path,
     id: u64,
     may_truncate: bool,
@@ -596,7 +596,8 @@ pub fn scan_segment_core(
 }
 
 /// Go's `scanSegment`: the active segment, whose torn tail is cut.
-pub fn scan_segment(dir: &Path, id: u64, on_record: Option<&mut OnRecord<'_>>) -> Result<(Segment, LogState)> {
+#[allow(dead_code)] // its callers are backup and verification, which come with row 8
+pub(crate) fn scan_segment(dir: &Path, id: u64, on_record: Option<&mut OnRecord<'_>>) -> Result<(Segment, LogState)> {
     scan_segment_core(dir, id, true, on_record, None)
 }
 
@@ -761,7 +762,7 @@ fn start_index(st: &LogState) -> SegIndex {
 /// Opens the log in `dir`, creating the directory. Leftover temporary segments are removed, the IDs must be
 /// contiguous, and the highest segment is replayed and its torn tail cut. With no segment the log is empty and
 /// waits for `start`. Go's `openSegLog`.
-pub fn open_seg_log(dir: &Path) -> Result<SegLog> {
+pub(crate) fn open_seg_log(dir: &Path) -> Result<SegLog> {
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     let mut ids = Vec::new();
     for entry in std::fs::read_dir(dir)? {
@@ -872,7 +873,7 @@ impl SegLog {
     }
 
     /// Turns on the ID filters: from here on a sealed segment gets a filter in memory and a filter file.
-    pub fn enable_id_filters(&mut self) {
+    pub(crate) fn enable_id_filters(&mut self) {
         self.filters.get_or_insert_with(IdFilterCache::default);
     }
 
@@ -895,7 +896,7 @@ impl SegLog {
     }
 
     /// Creates the first segment of an empty log, with `cp` as its start checkpoint.
-    pub fn start(&mut self, cp: &Checkpoint3) -> Result<()> {
+    pub(crate) fn start(&mut self, cp: &Checkpoint3) -> Result<()> {
         if self.active.is_some() || !self.ids.is_empty() {
             return Err(SegError::AlreadyStarted);
         }
@@ -908,14 +909,14 @@ impl SegLog {
     }
 
     /// Tells the active segment's index about a record that was appended at `pos`.
-    pub fn observe(&mut self, rec: &Record3<'_>, pos: i64) {
+    pub(crate) fn observe(&mut self, rec: &Record3<'_>, pos: i64) {
         if let Some(idx) = self.idx.as_mut() {
             idx.observe(rec, pos);
         }
     }
 
     /// Appends whole frames to the active segment and syncs them. A failure stops the log.
-    pub fn append(&mut self, frames: &[u8]) -> Result<()> {
+    pub(crate) fn append(&mut self, frames: &[u8]) -> Result<()> {
         self.check_failed()?;
         let Some(active) = self.active.as_mut() else {
             return Err(SegError::NotStarted);
@@ -926,7 +927,7 @@ impl SegLog {
     /// Seals the active segment and starts the next one with `cp` as its start checkpoint. The sealed segment's
     /// index goes into the cache and into its index file; a failure to write that file is recorded and is not an
     /// error, because the file is a hint.
-    pub fn roll(&mut self, cp: &Checkpoint3) -> Result<()> {
+    pub(crate) fn roll(&mut self, cp: &Checkpoint3) -> Result<()> {
         self.check_failed()?;
         let Some(old_id) = self.active.as_ref().map(|s| s.id) else {
             return Err(SegError::NotStarted);
@@ -962,7 +963,7 @@ impl SegLog {
     }
 
     /// Closes the log. Go's `close`; the descriptor closes when the value is dropped.
-    pub fn close(self) {}
+    pub(crate) fn close(self) {}
 
     /// Writes a hint file beside the segments: under a temporary name, synced, renamed, the directory synced.
     fn write_hint(&self, name: &str, data: &[u8]) -> io::Result<()> {
@@ -1009,7 +1010,7 @@ impl SegLog {
     }
 
     /// Turns on admission by frequency for the index cache. Go's `EnableIndexAdmission`, for the log.
-    pub fn enable_index_admission(&mut self) {
+    pub(crate) fn enable_index_admission(&mut self) {
         if self.frequency.is_none() {
             self.frequency = Some(IndexFrequency::default());
             while !self.cache_order.is_empty() && self.cache_id_bytes > IDX_CACHE_ID_BYTES - FREQUENCY_CHARGE {
@@ -1123,7 +1124,7 @@ impl SegLog {
     }
 
     /// A sealed segment's index: from the cache, else from its file, else rebuilt from the segment.
-    pub fn sealed_index(&mut self, id: u64) -> Result<Arc<SegIndex>> {
+    pub(crate) fn sealed_index(&mut self, id: u64) -> Result<Arc<SegIndex>> {
         if let Some(frequency) = self.frequency.as_mut() {
             frequency.observe(id);
         }
@@ -1142,7 +1143,7 @@ impl SegLog {
 
     /// The segment that holds the record and where to start reading for it: the position of the nearest indexed
     /// record at or before it. Go's `locate`.
-    pub fn locate(&mut self, pid: u32, off: u64) -> Result<(u64, i64)> {
+    pub(crate) fn locate(&mut self, pid: u32, off: u64) -> Result<(u64, i64)> {
         if let Some(idx) = self.idx.as_ref().filter(|idx| off >= idx.first(pid)) {
             return match idx.find(pid, off) {
                 Some(pos) => Ok((self.active.as_ref().expect("an index has a segment").id, pos)),
@@ -1170,12 +1171,12 @@ impl SegLog {
     }
 
     /// Registers a reader of a sealed segment. False when the segment was retired.
-    pub fn pin(&mut self, id: u64) -> bool {
+    pub(crate) fn pin(&mut self, id: u64) -> bool {
         self.pins.acquire(id)
     }
 
     /// A reader is done; a retired segment's files go with its last reader.
-    pub fn unpin(&mut self, id: u64) {
+    pub(crate) fn unpin(&mut self, id: u64) {
         if self.pins.release(id) {
             self.remove_segment_files(id);
         }
@@ -1188,7 +1189,7 @@ impl SegLog {
     }
 
     /// Takes a sealed segment out of the log. Its files go now, or when its last reader is done.
-    pub fn retire(&mut self, id: u64) {
+    pub(crate) fn retire(&mut self, id: u64) {
         if let Some(filters) = self.filters.as_mut() {
             filters.remove(id);
         }
@@ -1202,13 +1203,13 @@ impl SegLog {
         }
     }
 
-    pub fn read_record(&mut self, pid: u32, off: u64) -> Result<OwnedRecord> {
+    pub(crate) fn read_record(&mut self, pid: u32, off: u64) -> Result<OwnedRecord> {
         let (id, pos) = self.locate(pid, off)?;
         self.read_located_record(id, pos, pid, off)
     }
 
     /// Reads forward from `pos` in segment `id` to the record of partition `pid` at offset `off`.
-    pub fn read_located_record(&mut self, id: u64, pos: i64, pid: u32, off: u64) -> Result<OwnedRecord> {
+    pub(crate) fn read_located_record(&mut self, id: u64, pos: i64, pid: u32, off: u64) -> Result<OwnedRecord> {
         if let Some(active) = self.active.as_ref().filter(|a| a.id == id) {
             return read_record_in(&active.file, active.end, id, pos, pid, off);
         }
@@ -1224,7 +1225,7 @@ impl SegLog {
     }
 
     /// Writes a sealed segment's filter file and keeps the filter in memory. Go's `rememberFilter`.
-    pub fn remember_filter(&mut self, id: u64, x: &SegIndex) -> io::Result<()> {
+    pub(crate) fn remember_filter(&mut self, id: u64, x: &SegIndex) -> io::Result<()> {
         let filter = make_id_filter(&x.ids);
         let info = x.footer;
         let mut b = b"DOSTBLM2".to_vec();
@@ -1266,11 +1267,15 @@ impl SegLog {
         Ok(IdFilter(b[36..end].to_vec()))
     }
 
-    /// Loads every sealed segment's filter, from its file or else from its index, writing the file then. Go's
-    /// `PrepareIDFilters`, for the log; the node checks that it is open and that the log is whole.
-    pub fn prepare_id_filters(&mut self) -> Result<()> {
+    /// Loads every sealed segment's filter, from its file or else from its index, writing the file then. Before
+    /// each segment it asks `go_on`, and stops with `false` when that says no. Go's `PrepareIDFilters`, for the
+    /// log; the node checks that it is open, and its context between segments.
+    pub(crate) fn prepare_id_filters(&mut self, go_on: &mut dyn FnMut() -> bool) -> Result<bool> {
         self.check_failed()?;
         for id in self.ids.clone() {
+            if !go_on() {
+                return Ok(false);
+            }
             if let Ok(f) = self.read_filter(id) {
                 self.filters.get_or_insert_with(IdFilterCache::default).put(id, f);
                 continue;
@@ -1279,14 +1284,14 @@ impl SegLog {
             self.filters.get_or_insert_with(IdFilterCache::default);
             self.remember_filter(id, &x)?;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Visits every record whose message ID hashes as `id` does in partition `pid`: the active segment first, then
     /// the newest `window` sealed segments from the newest back. `visit` gets the segment, the offset and the
     /// index it came from, and returns true to stop. A filter that says the ID is not in a segment spares the
     /// lookup in its index. Go's `findIDs`.
-    pub fn find_ids(
+    pub(crate) fn find_ids(
         &mut self,
         pid: u32,
         id: &[u8],

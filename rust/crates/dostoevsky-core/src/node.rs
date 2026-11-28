@@ -776,7 +776,12 @@ impl Node {
         n.closed = true;
         n.signal();
         n.closed_size = match n.segments.take() {
-            Some(log) => held(log.into_inner()).bytes,
+            Some(log) => {
+                let log = held(log.into_inner());
+                let bytes = log.bytes;
+                log.close();
+                bytes
+            }
             None => n.journal().end(),
         };
         n.j = None;

@@ -7,6 +7,7 @@ package dostoevsky
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func vx(b []byte) string { return "-" + hex.EncodeToString(b) + "-" }
@@ -486,6 +488,9 @@ func TestWriteRustVectors(t *testing.T) {
 	scans.write(t, "recordscan-go.txt")
 
 	writeIndexVectors(t)
+	writeLogStateVectors(t)
+	writeEntryVectors(t)
+	writeJournalVectors(t)
 }
 
 // writeIndexVectors covers the segment index, the ID table and filter, the admission sketch and the location index.
@@ -743,4 +748,777 @@ func writeIndexVectors(t *testing.T) {
 		misc.row("LOC [%s] [%s]", strings.Join(in, ","), strings.Join(out, ","))
 	}
 	misc.write(t, "index-misc-go.txt")
+}
+
+// logKinds names the sentinels an error wraps, or "plain" for none of them.
+func logKinds(err error) string {
+	if err == nil {
+		return "ok"
+	}
+	var kinds []string
+	for _, s := range []struct {
+		name string
+		err  error
+	}{{"short", errFrame3Short}, {"header", errFrame3Header}, {"checksum", errFrame3Checksum}, {"frame", errFrame3Invalid}, {"limit", ErrLimit},
+		{"torn", errCheckpointTorn}, {"cp", errCheckpointInvalid}, {"undefined", errLogUndefinedPartition}, {"offset", errLogOffset},
+		{"conflict", errLogConflict}, {"lagging", errLogLagging}, {"invalid", errLogInvalid}} {
+		if errors.Is(err, s.err) {
+			kinds = append(kinds, s.name)
+		}
+	}
+	if len(kinds) == 0 {
+		return "plain"
+	}
+	return strings.Join(kinds, "+")
+}
+
+func logMessage(err error) string {
+	if err == nil {
+		return "--"
+	}
+	return vx([]byte(err.Error()))
+}
+
+// writeLogStateVectors writes logstate-go.txt: two log states, "a" and "b", each with a replayer, driven through
+// random walks. One row per step: the state, the step, and what Go answered. "NEW" starts both afresh.
+//
+//	a D pid topic number -> kinds message            define
+//	a E topic number -> kinds message pid created    ensure
+//	a R pid offset -> kinds message                  applyRecord
+//	a C pid group next has expected state -> ...     applyCommit
+//	a T pid=floor,... -> kinds message               retain; with several floors at most one of them is at fault
+//	a G config                                       setConfig
+//	a N id segment -> stream                         snapshot, encoded
+//	a L stream -> kinds message                      readCheckpoint3 and load
+//	a X -> ok|err, a F -> ok|err                     equal and checkpointFollows against the other state
+//	a Q -> text empty                                String and empty
+//	a S next                                         startNextOf, as pid=next
+//	a W segment|-                                    the replayer's WantSegment
+//	a P type body -> kinds message checkpoints fences inside     the replayer's Frame
+//
+// Where Go's map order picks one of several faults, a row gives only what does not depend on it: X and F say ok or
+// err (F also "panic", see below), and T has at most one faulty floor.
+func writeLogStateVectors(t *testing.T) {
+	rng := rand.New(rand.NewSource(20261201))
+	var out vectorFile
+	topics := []string{"events", "orders", "a b", "", "\xff\xfe", "caf\u00e9"}
+	groups := []string{"g", "h", "", "g\xff", "workers"}
+	states := map[string]*logState{}
+	replayers := map[string]*replayer3{}
+	other := map[string]string{"a": "b", "b": "a"}
+	fresh := func() {
+		out.row("NEW")
+		for _, name := range []string{"a", "b"} {
+			states[name] = newLogState()
+			replayers[name] = newReplayer3(states[name])
+		}
+	}
+	pick := func(name string) uint32 {
+		st := states[name]
+		if len(st.byPID) > 0 && rng.Intn(8) > 0 {
+			pids := slices.Sorted(maps.Keys(st.byPID))
+			return pids[rng.Intn(len(pids))]
+		}
+		return []uint32{0, 1, 2, 3, 7, math.MaxUint32, math.MaxUint32 - 1}[rng.Intn(7)]
+	}
+	state := func() []byte { return [][]byte{nil, {}, []byte("s"), []byte("state \x00\xff")}[rng.Intn(4)] }
+	copyOf := func(st *logState) *logState {
+		c := newLogState()
+		if err := c.load(st.snapshot(0, 0)); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	frames := func(stream []byte) (typs []byte, bodies [][]byte) {
+		for len(stream) > 0 {
+			typ, body, n, err := readFrame3(stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			typs, bodies, stream = append(typs, typ), append(bodies, body), stream[n:]
+		}
+		return
+	}
+	play := func(name string, typ byte, body []byte) {
+		r := replayers[name]
+		// The last frame of a checkpoint goes through checkpointFollows, which can panic (see F below). The
+		// replayer has by then taken the checkpoint in hand and counted it, and the state is as it was.
+		err, panicked := func() (err error, panicked bool) {
+			defer func() { panicked = recover() != nil }()
+			return r.Frame(typ, body), false
+		}()
+		if panicked {
+			// Whether Go panics or reports a disagreement it reaches first depends on map order: one verdict for both.
+			out.row("%s P %d %s -> disagrees -- %d %d %t", name, typ, vx(body), r.Checkpoints, r.Fences, r.InCheckpoint())
+			return
+		}
+		kinds, message := logKinds(err), logMessage(err)
+		if err != nil && strings.Contains(err.Error(), "disagrees with the frames before it") {
+			// Which disagreement is reported, and so whether it wraps a second sentinel, depends on map order.
+			kinds, message = "disagrees", "--"
+		}
+		out.row("%s P %d %s -> %s %s %d %d %t", name, typ, vx(body), kinds, message, r.Checkpoints, r.Fences, r.InCheckpoint())
+	}
+	step := func(name string) {
+		st := states[name]
+		switch op := rng.Intn(100); {
+		case op < 10:
+			pid, p := pick(name), Partition{topics[rng.Intn(len(topics))], []int{0, 1, 7, math.MaxUint32}[rng.Intn(4)]}
+			err := st.define(pid, p)
+			out.row("%s D %d %s %d -> %s %s", name, pid, vx([]byte(p.Topic)), p.Number, logKinds(err), logMessage(err))
+		case op < 16:
+			p := Partition{topics[rng.Intn(len(topics))], rng.Intn(3)}
+			pid, created, err := st.ensure(p)
+			out.row("%s E %s %d -> %s %s %d %t", name, vx([]byte(p.Topic)), p.Number, logKinds(err), logMessage(err), pid, created)
+		case op < 40:
+			pid := pick(name)
+			offset := oddUint64(rng)
+			if ps := st.parts[pid]; ps != nil && rng.Intn(6) > 0 {
+				offset = uint64(ps.next)
+			}
+			err := st.applyRecord(pid, offset)
+			out.row("%s R %d %d -> %s %s", name, pid, offset, logKinds(err), logMessage(err))
+		case op < 55:
+			c := commit3{Partition: pick(name), Group: []byte(groups[rng.Intn(len(groups))]), State: state()}
+			if ps := st.parts[c.Partition]; ps != nil && rng.Intn(5) > 0 {
+				at := uint64(ps.groups[string(c.Group)].Next)
+				c.Next = at + uint64(rng.Intn(3))
+				if c.Next > uint64(ps.next) && rng.Intn(3) > 0 {
+					c.Next = uint64(ps.next)
+				}
+				if rng.Intn(2) == 0 {
+					c.HasExpected, c.Expected = true, at
+				} else if c.Next != at+1 && rng.Intn(3) > 0 {
+					c.HasExpected, c.Expected = true, at
+				}
+			} else {
+				c.Next, c.HasExpected, c.Expected = oddUint64(rng), rng.Intn(2) == 0, oddUint64(rng)
+			}
+			err := st.applyCommit(c)
+			out.row("%s C %d %s %d %t %d %s -> %s %s", name, c.Partition, vx(c.Group), c.Next, c.HasExpected, c.Expected, vx(c.State), logKinds(err), logMessage(err))
+		case op < 63:
+			floors := map[uint32]int64{}
+			for n := 1 + rng.Intn(3); n > 0; n-- {
+				pid := pick(name)
+				floor := []int64{0, 1, -1, math.MaxInt64, int64(rng.Intn(6))}[rng.Intn(5)]
+				if ps := st.parts[pid]; ps != nil && rng.Intn(4) > 0 {
+					floor = ps.base + int64(rng.Intn(int(min(ps.next-ps.base, 4))+1))
+				}
+				floors[pid] = floor
+			}
+			faults := 0
+			for pid, floor := range floors {
+				if copyOf(st).retain(map[uint32]int64{pid: floor}) != nil {
+					faults++
+				}
+			}
+			if faults > 1 {
+				for _, pid := range slices.Sorted(maps.Keys(floors))[1:] {
+					delete(floors, pid)
+				}
+			}
+			var list []string
+			for _, pid := range slices.Sorted(maps.Keys(floors)) {
+				list = append(list, fmt.Sprintf("%d=%d", pid, floors[pid]))
+			}
+			err := st.retain(floors)
+			message := logMessage(err)
+			if errors.Is(err, errLogLagging) {
+				message = "--" // which lagging group it names depends on map order
+			}
+			out.row("%s T %s -> %s %s", name, strings.Join(list, ","), logKinds(err), message)
+		case op < 66:
+			config := [][]byte{nil, []byte(`{"Node":"a"}`), []byte("x")}[rng.Intn(3)]
+			st.setConfig(config)
+			out.row("%s G %s", name, vx(config))
+		case op < 78:
+			// A snapshot, sometimes spoiled, loaded into the other state or replayed into it frame by frame.
+			cp := st.snapshot(rng.Uint64()%5, rng.Uint64()%3)
+			stream, err := appendCheckpoint3(nil, cp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out.row("%s N %d %d -> %s", name, cp.ID, cp.Segment, vx(stream))
+			switch spoil := rng.Intn(12); {
+			case spoil == 0 && len(cp.Partitions) > 0:
+				cp.Partitions = append(cp.Partitions, cp.Partitions[0])
+			case spoil == 1 && len(cp.Partitions) > 0:
+				cp.Partitions[0].Base = cp.Partitions[0].Next + 1
+			case spoil == 2 && len(cp.Partitions) > 0:
+				cp.Partitions = cp.Partitions[1:]
+			case spoil == 3 && len(cp.Groups) > 0:
+				cp.Groups[0].Next += 1 + uint64(rng.Intn(3))
+			case spoil == 4 && len(cp.Groups) > 0:
+				cp.Groups = append(cp.Groups, cp.Groups[len(cp.Groups)-1])
+			case spoil == 5:
+				cp.Groups = append(cp.Groups, cpGroup3{Partition: 99, Group: []byte("g")})
+			case spoil == 6 && len(cp.Partitions) > 0:
+				cp.Partitions[0].Next = 1 << 63
+			case spoil == 7 && len(cp.Topics) > 1:
+				cp.Topics[1].Topic, cp.Topics[1].Number = cp.Topics[0].Topic, cp.Topics[0].Number
+			case spoil == 8 && len(cp.Partitions) > 0 && cp.Partitions[0].Base < cp.Partitions[0].Next:
+				cp.Partitions[0].Base++ // a floor that rose: fine for a checkpoint that follows, unless a group lags
+			case spoil == 9:
+				cp.Config = []byte("other")
+			}
+			if stream, err = appendCheckpoint3(nil, cp); err != nil {
+				t.Fatal(err)
+			}
+			to := other[name]
+			if rng.Intn(2) == 0 {
+				got, _, err := readCheckpoint3(stream)
+				if err == nil {
+					err = states[to].load(got)
+				}
+				out.row("%s L %s -> %s %s", to, vx(stream), logKinds(err), logMessage(err))
+			} else {
+				if rng.Intn(3) == 0 {
+					want := cp.Segment + uint64(rng.Intn(2))
+					replayers[to].WantSegment = &want
+					out.row("%s W %d", to, want)
+				}
+				typs, bodies := frames(stream)
+				for i := range typs {
+					if rng.Intn(40) == 0 && len(bodies[i]) > 0 {
+						bodies[i] = bodies[i][:len(bodies[i])-1]
+					}
+					play(to, typs[i], bodies[i])
+				}
+				if rng.Intn(3) == 0 {
+					replayers[to].WantSegment = nil
+					out.row("%s W -", to)
+				}
+			}
+		case op < 94:
+			// One frame for the replayer: a record, a commit, a topic definition, a fence, or something that is none.
+			var f []byte
+			var err error
+			pid := pick(name)
+			ps := st.parts[pid]
+			switch rng.Intn(9) {
+			case 0, 1, 2:
+				r := record3{Partition: pid, Offset: oddUint64(rng), Time: int64(rng.Uint64()), Key: []byte("k"), ID: []byte("i"), Value: state()}
+				if ps != nil && rng.Intn(6) > 0 {
+					r.Offset = uint64(ps.next)
+				}
+				f, err = appendRecord3(nil, r)
+			case 3, 4:
+				c := commit3{Partition: pid, Group: []byte(groups[rng.Intn(len(groups))]), State: state(), Next: oddUint64(rng)}
+				if ps != nil && rng.Intn(5) > 0 {
+					c.Next = min(uint64(ps.groups[string(c.Group)].Next)+1, uint64(ps.next)+uint64(rng.Intn(2)))
+				}
+				f, err = appendCommit3(nil, c)
+			case 5, 6:
+				f, err = appendTopicDef3(nil, topicDef3{Partition: pid, Number: uint32(rng.Intn(3)), Topic: []byte(topics[rng.Intn(len(topics))])})
+			case 7:
+				f, err = appendFrame3(nil, f3Fence, [][]byte{nil, nil, []byte("x")}[rng.Intn(3)])
+			default:
+				f, err = appendFrame3(nil, []byte{0, 6, 7, 8, 9, 10, 200}[rng.Intn(7)], state())
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			typs, bodies := frames(f)
+			if rng.Intn(25) == 0 && len(bodies[0]) > 0 {
+				bodies[0] = bodies[0][:rng.Intn(len(bodies[0]))]
+			}
+			play(name, typs[0], bodies[0])
+		default:
+			out.row("%s X -> %s", name, map[bool]string{true: "ok", false: "err"}[st.equal(states[other[name]]) == nil])
+			// checkpointFollows dereferences a nil part and panics when the other state lacks an ID whose name here
+			// is the zero partition, the empty topic with number 0. Whether it gets that far, or reports another
+			// difference it reaches first, depends on map order. So the row says "panic" whenever the panic is
+			// possible, whatever this run did.
+			follows := func() (verdict string) {
+				defer func() {
+					if recover() != nil {
+						verdict = "err"
+					}
+				}()
+				return map[bool]string{true: "ok", false: "err"}[st.checkpointFollows(states[other[name]]) == nil]
+			}
+			verdict, theirs := follows(), states[other[name]]
+			if bytes.Equal(st.config, theirs.config) && len(st.byPID) == len(theirs.byPID) {
+				for pid, p := range st.byPID {
+					if p == (Partition{}) && theirs.parts[pid] == nil {
+						verdict = "panic"
+					}
+				}
+			}
+			out.row("%s F -> %s", name, verdict)
+		}
+		if rng.Intn(6) == 0 {
+			var next []string
+			m := startNextOf(st)
+			for _, pid := range slices.Sorted(maps.Keys(m)) {
+				next = append(next, fmt.Sprintf("%d=%d", pid, m[pid]))
+			}
+			out.row("%s Q -> %s %t", name, vx([]byte(st.String())), st.empty())
+			out.row("%s S [%s]", name, strings.Join(next, ","))
+		}
+	}
+	for walk := 0; walk < 120; walk++ {
+		fresh()
+		for n := 20 + rng.Intn(120); n > 0; n-- {
+			step([]string{"a", "b"}[rng.Intn(2)])
+		}
+		for _, name := range []string{"a", "b"} {
+			out.row("%s Q -> %s %t", name, vx([]byte(states[name].String())), states[name].empty())
+		}
+	}
+	out.write(t, "logstate-go.txt")
+}
+
+// writeEntryVectors writes journal-entries-go.txt: what json.Unmarshal makes of a journal frame's payload, and
+// what json.Marshal writes for the result.
+//
+//	payload err              Unmarshal refuses it
+//	payload ok output        Unmarshal accepts it; output is json.Marshal of the entry it bound
+//	payload ok marshalerr    it binds, and the entry cannot be written
+//	payload ok zoned output  it binds; the time's year in UTC is outside 0 to 9999, so the time keeps its zone and
+//	                         output is the entry written with it. The Rust engine holds no zone and refuses to
+//	                         write such a time: a known difference, for journals of foreign writers only
+//
+// A record's time is moved to UTC when it is read, as long as its year in UTC stays within 0 to 9999; otherwise it
+// keeps the zone it was written with, so that the record stays readable. No payload holds invalid UTF-8.
+func writeEntryVectors(t *testing.T) {
+	rng := rand.New(rand.NewSource(20261202))
+	var out vectorFile
+	seen := map[string]bool{}
+	one := func(payload []byte) {
+		if seen[string(payload)] || !utf8.Valid(payload) {
+			return
+		}
+		seen[string(payload)] = true
+		var e entry
+		if json.Unmarshal(payload, &e) != nil {
+			out.row("%s err", vx(payload))
+			return
+		}
+		zoned := false
+		if e.Record != nil {
+			if utc := e.Record.Time.UTC(); utc.Year() >= 0 && utc.Year() <= 9999 {
+				e.Record.Time = utc
+			} else {
+				zoned = true
+			}
+		}
+		written, err := json.Marshal(e)
+		switch {
+		case err != nil:
+			out.row("%s ok marshalerr", vx(payload))
+		case zoned:
+			out.row("%s ok zoned %s", vx(payload), vx(written))
+		default:
+			out.row("%s ok %s", vx(payload), vx(written))
+		}
+	}
+	text := func() string {
+		return []string{"", "events", "orders", "a b", "k<&>", "caf\u00e9 \u65e5\u672c", "line\nend\t\"q\"\\", "\u2028\u2029", "g"}[rng.Intn(9)]
+	}
+	data := func() []byte { return [][]byte{nil, {}, []byte("v"), []byte("value \x00\xff\xfe"), bytes.Repeat([]byte("ab"), 40)}[rng.Intn(5)] }
+	number := func() int64 { return []int64{0, 1, 2, 7, -1, math.MaxInt64, math.MinInt64, int64(rng.Intn(1000))}[rng.Intn(8)] }
+	stamp := func() time.Time {
+		return []time.Time{{}, time.Unix(0, 0).UTC(), time.Unix(1790000000, 0).UTC(), time.Unix(1790000000, 123000000).UTC(), time.Unix(1790000000, 1).UTC(),
+			time.Unix(1790000000, 999999999).UTC(), time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC), time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC),
+			time.Date(1600, 2, 29, 12, 0, 0, 500, time.UTC), time.Unix(rng.Int63n(4e9)-2e9, rng.Int63n(1e9)).UTC()}[rng.Intn(10)]
+	}
+	var valid [][]byte
+	for n := 0; n < 400; n++ {
+		var e entry
+		switch rng.Intn(6) {
+		case 0:
+			c := Config{Node: text()}
+			if rng.Intn(3) > 0 {
+				c.Nodes = []string{}
+				for i := rng.Intn(3); i > 0; i-- {
+					c.Nodes = append(c.Nodes, text())
+				}
+			}
+			if rng.Intn(3) > 0 {
+				c.Topics = map[string]int{}
+				for i := rng.Intn(4); i > 0; i-- {
+					c.Topics[text()] = int(number())
+				}
+			}
+			e.Config = &c
+		case 1, 2:
+			e.Record = &Record{Partition: Partition{text(), int(number())}, Message: Message{text(), data(), text()}, Offset: number(), Time: stamp()}
+		case 3:
+			s := retentionSeed{Partition: Partition{text(), int(number())}, Base: number()}
+			if rng.Intn(3) > 0 {
+				s.Groups = map[string]Position{}
+				for i := rng.Intn(4); i > 0; i-- {
+					s.Groups[text()] = Position{number(), data()}
+				}
+			}
+			e.Seed = &s
+		case 4:
+			c := checkpoint{Partition: Partition{text(), int(number())}, Group: text(), Position: Position{number(), data()}}
+			if rng.Intn(2) == 0 {
+				expected := number()
+				c.Expected = &expected
+			}
+			e.Check = &c
+		default:
+			e.Fence = int(number())
+			if rng.Intn(3) == 0 {
+				e.Record = &Record{Time: stamp()}
+				e.Check = &checkpoint{}
+				e.Seed = &retentionSeed{}
+				e.Config = &Config{}
+			}
+		}
+		payload, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		valid = append(valid, payload)
+		one(payload)
+	}
+	// Each written entry damaged in small ways.
+	swaps := []byte(`{}[]",:0123456789.eE-+ntZTzuU\ aAsSkK`)
+	for _, payload := range valid {
+		for n := 0; n < 14; n++ {
+			b := bytes.Clone(payload)
+			at := rng.Intn(len(b))
+			switch rng.Intn(5) {
+			case 0, 1:
+				b[at] = swaps[rng.Intn(len(swaps))]
+			case 2:
+				b = append(b[:at], b[at+1:]...)
+			case 3:
+				b = append(b[:at], append([]byte{swaps[rng.Intn(len(swaps))]}, b[at:]...)...)
+			default:
+				b = b[:at]
+			}
+			one(b)
+		}
+	}
+	// What the decoder accepts and refuses, by name.
+	record := func(member string) string { return `{"Record":{` + member + `}}` }
+	for _, s := range []string{``, ` `, `null`, ` null `, `{}`, `[]`, `1`, `"x"`, `true`, `{} `, `{}{}`, `{} x`, `{"Fence":1}`, `{"fence":2}`, `{"FENCE":3}`, `{"Fence":1.0}`,
+		`{"Fence":1e2}`, `{"Fence":"1"}`, `{"Fence":null}`, `{"Fence":1,"Fence":2}`, `{"Fence":1,"Fence":null}`, `{"Fence":9223372036854775808}`, `{"Fence":-0}`,
+		`{"Unknown":{"deep":[1,{"x":null}]},"Fence":4}`, `{"Record":null}`, `{"Record":{}}`, `{"Record":[]}`, `{"Record":1}`, `{"Record":{},"Record":null}`,
+		`{"Record":{"Topic":"a"},"Record":{"Key":"k"}}`, `{"Record":{"Topic":"a"},"Record":null,"Record":{"Key":"k"}}`, `{"record":{"topic":"t","NUMBER":3,"key":"k","Id":"i","OFFSET":9}}`,
+		`{"Record":{"\u212aey":"kelvin","Offset":1,"Off\u017fet":2}}`, `{"\u017feed":{"Ba\u017fe":5}}`, `{"Chec\u212a":{"Group":"g"}}`, `{"Record":{"Topic":1}}`,
+		`{"Record":{"Number":"1"}}`, `{"Record":{"Number":1.5}}`, `{"Record":{"Value":"aGk="}}`, `{"Record":{"Value":"aGk"}}`, `{"Record":{"Value":[104,105]}}`,
+		`{"Record":{"Value":[256]}}`, `{"Record":{"Value":null}}`, `{"Record":{"Value":""}}`, `{"Record":{"Value":[]}}`, `{"Record":{"Value":"aGk=","Value":[null,null,null]}}`,
+		`{"Record":{"Value":{}}}`, `{"Record":{"Unknown":1,"Topic":"t"}}`, `{"Record":{"Topic":"t","Topic":null}}`,
+		record(`"Time":"2026-11-28T10:00:00Z"`), record(`"Time":"2026-11-28T10:00:00.5Z"`), record(`"Time":"2026-11-28T10:00:00.123456789Z"`),
+		record(`"Time":"2026-11-28T10:00:00.1234567891Z"`), record(`"Time":"2026-11-28T10:00:00+02:00"`), record(`"Time":"2026-11-28T10:00:00-07:30"`),
+		record(`"Time":"2026-11-28t10:00:00z"`), record(`"Time":"2026-11-28 10:00:00Z"`), record(`"Time":"2026-11-28T10:00:00"`), record(`"Time":"2026-11-28T10:00:00\u005a"`),
+		record(`"Time":"2026-11-28T10:00:00Z\n"`), record(`"Time":"2026\/11\/28"`), record(`"Time":null`), record(`"Time":0`), record(`"Time":""`), record(`"Time":{}`),
+		record(`"Time":"0000-01-01T00:00:00Z"`), record(`"Time":"0000-01-01T00:00:00+01:00"`), record(`"Time":"9999-12-31T23:59:59-01:00"`), record(`"Time":"10000-01-01T00:00:00Z"`),
+		record(`"Time":"2026-02-29T00:00:00Z"`), record(`"Time":"2024-02-29T23:59:60Z"`), record(`"Time":"2026-11-28T24:00:00Z"`), record(`"Time":"0001-01-01T00:00:00Z"`),
+		record(`"Time":"2026-11-28T10:00:00Z","Time":null`), record(`"Time":"2026-11-28T10:00:00Z","Time":"2027-01-01T00:00:00Z"`), record(`"time":"2026-11-28T10:00:00Z"`),
+		`{"Config":{"Node":"a","Nodes":["a","b"],"Topics":{"events":1,"orders":3}}}`, `{"Config":{"Nodes":null,"Topics":null}}`, `{"Config":{"Nodes":[],"Topics":{}}}`,
+		`{"Config":{"Nodes":[null,"b"]}}`, `{"Config":{"Nodes":["a","b","c"],"Nodes":["z"],"Nodes":[null,null]}}`, `{"Config":{"Topics":{"a":1},"Topics":{"a":null,"b":2}}}`,
+		`{"Config":{"Topics":{"a":"1"}}}`, `{"Config":{"Topics":[]}}`, `{"Config":{"Nodes":{}}}`, `{"Config":{"Nodes":[1]}}`,
+		`{"Seed":{"Topic":"t","Number":1,"Base":4,"Groups":{"g":{"Next":5,"State":"cw=="},"h":{}}}}`, `{"Seed":{"Groups":null}}`, `{"Seed":{"Groups":{}}}`,
+		`{"Seed":{"Groups":{"g":null}}}`, `{"Seed":{"Groups":{"g":{"Next":1},"g":{"State":"cw=="}}}}`, `{"Seed":{"Groups":{"g":{"next":2,"STATE":[1,2]}}}}`, `{"Seed":{"Groups":{"g":1}}}`,
+		`{"Check":{"Expected":3,"Topic":"t","Number":1,"Group":"g","Next":5,"State":"cw=="}}`, `{"Check":{"Expected":null}}`, `{"Check":{"Expected":0}}`,
+		`{"Check":{"Expected":3,"Expected":null}}`, `{"Check":{"Expected":"3"}}`, `{"Check":{"Expected":1.0}}`, `{"Check":{"Expected":{}}}`, `{"Check":{"expected":7,"next":8}}`,
+		`{"Config":{},"Record":{},"Seed":{},"Check":{},"Fence":5}`, `{"Fence":1,"Record":{"Offset":18446744073709551615}}`, `{"Record":{"Offset":-9223372036854775808}}`} {
+		one([]byte(s))
+	}
+	// Both edges of the years a time can be written with, a minute to either side of each in a zone one minute off
+	// UTC. These are last, so that the rows before them keep their places.
+	for _, at := range []string{"0000-01-01T00:00:00Z", "0000-01-01T00:00:00+00:01", "0000-01-01T00:00:59.999999999+00:01", "0000-01-01T00:01:00+00:01",
+		"0000-01-01T00:00:00-00:01", "0000-01-01T13:59:59+14:00", "0000-01-01T14:00:00+14:00", "0000-06-01T00:00:00+14:00",
+		"9999-12-31T23:59:59.999999999Z", "9999-12-31T23:59:59.999999999-00:01", "9999-12-31T23:59:00-00:01", "9999-12-31T23:58:59.999999999-00:01",
+		"9999-12-31T23:59:59.999999999+00:01", "9999-12-31T12:00:00-12:00", "9999-12-31T11:59:59.999999999-12:00", "9999-06-01T00:00:00-12:00"} {
+		one([]byte(record(`"Time":"` + at + `"`)))
+		one([]byte(record(`"Topic":"events","Offset":7,"Time":"` + at + `"`)))
+	}
+	out.write(t, "journal-entries-go.txt")
+}
+
+// writeJournalVectors writes journal-go.txt: the legacy journal's frames, its recovery and the two scans recovery
+// leans on.
+//
+//	A payload limit prefix -> frame|limit     appendEncodedFrame of the entry the payload binds to, onto a
+//	                                          destination that already holds prefix bytes
+//	J chunk scan fail file -> ok end fenced torn-at torn-bytes size [calls] [reads]
+//	J chunk scan fail file -> err message end size [calls]
+//	                                          recover on a journal.v1 with those bytes: replayChunk, whether a record
+//	                                          callback is given, and which call fails (-1: none). calls are what the
+//	                                          callbacks saw; size is the file's afterwards; reads are read() of
+//	                                          every location, written again
+//	F file off -> total damage                frameAt
+//	L file off -> count                       laterFrames
+//
+// A message that ends in the JSON decoder's own words is cut after "frame at N: ".
+func writeJournalVectors(t *testing.T) {
+	rng := rand.New(rand.NewSource(20261203))
+	var out vectorFile
+	text := func() string { return []string{"", "events", "orders", "k<&>", "caf\u00e9", "id-1", "a b"}[rng.Intn(7)] }
+	data := func() []byte { return [][]byte{nil, {}, []byte("v"), []byte("value \x00\xff"), bytes.Repeat([]byte("ab"), 30)}[rng.Intn(5)] }
+	stamp := func() time.Time { return time.Unix(1790000000+rng.Int63n(1000), []int64{0, 1, 500000000, 123456789}[rng.Intn(4)]).UTC() }
+	entryOf := func() entry {
+		switch rng.Intn(10) {
+		case 0:
+			return entry{Config: &Config{Node: "a", Nodes: []string{"a"}, Topics: map[string]int{"events": 1, "orders": 2}}}
+		case 1:
+			return entry{Seed: &retentionSeed{Partition: Partition{text(), rng.Intn(3)}, Base: int64(rng.Intn(9)), Groups: map[string]Position{"g": {int64(rng.Intn(9)), data()}}}}
+		case 2:
+			c := checkpoint{Partition: Partition{text(), rng.Intn(3)}, Group: text(), Position: Position{int64(rng.Intn(9)), data()}}
+			if rng.Intn(2) == 0 {
+				expected := int64(rng.Intn(9))
+				c.Expected = &expected
+			}
+			return entry{Check: &c}
+		case 3:
+			return entry{Fence: 1}
+		default:
+			return entry{Record: &Record{Partition: Partition{text(), rng.Intn(3)}, Message: Message{text(), data(), text()}, Offset: int64(rng.Intn(100)), Time: stamp()}}
+		}
+	}
+	raw := func(sig []byte, payload []byte, length uint32) []byte {
+		h := make([]byte, 20)
+		copy(h, sig)
+		binary.BigEndian.PutUint32(h[8:], length)
+		binary.BigEndian.PutUint32(h[12:], crc32.Checksum(payload, crcTable))
+		binary.BigEndian.PutUint32(h[16:], crc32.Checksum(h[:16], crcTable))
+		return append(h, payload...)
+	}
+	frameOf := func(e entry) []byte {
+		f, err := encodeFrame(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	// appendEncodedFrame.
+	for n := 0; n < 150; n++ {
+		payload, _ := json.Marshal(entryOf())
+		var e entry
+		if err := json.Unmarshal(payload, &e); err != nil {
+			t.Fatal(err)
+		}
+		prefix := rng.Intn(3) * 7
+		limit := []int{maxFrame + 20, prefix + 20 + len(payload), prefix + 20 + len(payload) - 1, 0, 19}[rng.Intn(5)]
+		f, err := appendEncodedFrame(bytes.Repeat([]byte("p"), prefix), e, limit)
+		if errors.Is(err, ErrLimit) {
+			out.row("A %s %d %d -> limit", vx(payload), limit, prefix)
+		} else if err != nil {
+			t.Fatal(err)
+		} else {
+			out.row("A %s %d %d -> %s", vx(payload), limit, prefix, vx(f[prefix:]))
+		}
+	}
+	{
+		big := entry{Record: &Record{Message: Message{Value: make([]byte, 3<<20)}}}
+		payload, _ := json.Marshal(big)
+		_, err := appendEncodedFrame(nil, big, maxFrame+20)
+		out.row("# a record whose value is 3 MiB is %d bytes of JSON; over the frame limit: %t", len(payload), errors.Is(err, ErrLimit))
+	}
+
+	dir := t.TempDir()
+	runs := 0
+	recoverRow := func(file []byte, chunk int, scan bool, fail int) {
+		runs++
+		store := filepath.Join(dir, fmt.Sprint(runs))
+		if err := os.MkdirAll(store, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(store, "journal.v1"), file, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		j, err := openJournal(store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer j.close()
+		old := replayChunk
+		replayChunk = chunk
+		defer func() { replayChunk = old }()
+		var calls []string
+		var locs []location
+		call := func(line string, loc location) error {
+			if len(calls) == fail {
+				calls = append(calls, "X")
+				return errors.New("boom")
+			}
+			calls, locs = append(calls, line), append(locs, loc)
+			return nil
+		}
+		var record func(Partition, int64, string, location) error
+		if scan {
+			record = func(p Partition, offset int64, id string, loc location) error {
+				return call(fmt.Sprintf("R:%s:%d:%d:%s:%d:%d", vx([]byte(p.Topic)), p.Number, offset, vx([]byte(id)), loc.at, loc.size), loc)
+			}
+		}
+		err = j.recover(record, func(e entry, loc location) error {
+			if e.Record != nil {
+				e.Record.Time = e.Record.Time.UTC()
+			}
+			written, err := json.Marshal(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return call(fmt.Sprintf("E:%s:%d:%d", vx(written), loc.at, loc.size), loc)
+		})
+		info, statErr := os.Stat(filepath.Join(store, "journal.v1"))
+		if statErr != nil {
+			t.Fatal(statErr)
+		}
+		head := fmt.Sprintf("J %d %t %d %s", chunk, scan, fail, vx(file))
+		if err != nil {
+			message := err.Error()
+			// A payload that verifies and does not bind: the rest of the text is the JSON decoder's.
+			if strings.HasPrefix(message, "frame at ") && !strings.Contains(message, "journal checksum mismatch") && !strings.Contains(message, "announces") && !strings.Contains(message, "unexpected EOF") {
+				message = message[:strings.Index(message, ": ")+2]
+			}
+			out.row("%s -> err %s %d %d [%s]", head, vx([]byte(message)), j.end, info.Size(), strings.Join(calls, ","))
+			return
+		}
+		var reads []string
+		for _, loc := range locs {
+			e, err := j.read(loc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e.Record != nil {
+				e.Record.Time = e.Record.Time.UTC()
+			}
+			written, _ := json.Marshal(e)
+			reads = append(reads, vx(written))
+		}
+		out.row("%s -> ok %d %t %d %d %d [%s] [%s]", head, j.end, j.fenced, j.torn.At, j.torn.Bytes, info.Size(), strings.Join(calls, ","), strings.Join(reads, ","))
+	}
+	scanRows := func(file []byte) {
+		path := filepath.Join(dir, "scan")
+		if err := os.WriteFile(path, file, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		size := int64(len(file))
+		for _, off := range []int64{0, 1, 19, 20, int64(rng.Intn(len(file) + 1)), size - 20, size - 1, size} {
+			if off < 0 || off > size {
+				continue
+			}
+			total, damage, err := frameAt(f, off, size)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out.row("F %s %d -> %d %s", vx(file), off, total, vx([]byte(damage)))
+			count, err := laterFrames(f, off, size)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out.row("L %s %d -> %d", vx(file), off, count)
+		}
+	}
+	chunks := []int{1 << 20, 1 << 20, 64, 100, 21, 1}
+	for n := 0; n < 260; n++ {
+		var file []byte
+		var starts []int
+		for i := rng.Intn(9); i > 0; i-- {
+			starts = append(starts, len(file))
+			f := frameOf(entryOf())
+			if rng.Intn(12) == 0 {
+				f = raw(signatureV1, f[20:], uint32(len(f)-20))
+			}
+			file = append(file, f...)
+		}
+		whole := len(file)
+		switch damage := rng.Intn(16); {
+		case damage == 0 && whole > 0:
+			file = file[:rng.Intn(whole)]
+		case damage == 1 && whole > 0:
+			file = file[:whole-1-rng.Intn(min(whole, 25))]
+		case damage == 2:
+			file = append(file, make([]byte, 1+rng.Intn(60))...)
+		case damage == 3:
+			file = append(file, []byte("garbage that is not a frame at all")[:1+rng.Intn(33)]...)
+		case damage == 4 && whole > 0:
+			file[rng.Intn(whole)] ^= 1 << rng.Intn(8)
+		case damage == 5 && len(starts) > 0:
+			at := starts[rng.Intn(len(starts))]
+			file[at+rng.Intn(20)] ^= 0x40
+		case damage == 6 && len(starts) > 0:
+			// A header that verifies and announces a length that is wrong: too long, zero, or past the limit.
+			at := starts[rng.Intn(len(starts))]
+			n := int(binary.BigEndian.Uint32(file[at+8:]))
+			payload := file[at+20 : at+20+n]
+			length := []uint32{uint32(n) + 1 + uint32(rng.Intn(4000)), 0, maxFrame + 1, math.MaxUint32, uint32(n) - 1}[rng.Intn(5)]
+			copy(file[at:], raw(signature, payload, length)[:20])
+		case damage == 7:
+			// A payload whose checksum matches and that is not an entry.
+			file = append(file, raw(signature, [][]byte{[]byte(`[]`), []byte(`{"Record":{"Offset":"x"}}`), []byte(`{"Record":`), []byte(`x`), []byte(`{"Record":{"Time":"never"}}`)}[rng.Intn(5)], 0)...)
+			n := len(file)
+			_ = n
+		case damage == 8:
+			file = append(file, raw([]byte("DOST0003"), []byte(`{"Fence":1}`), 11)...)
+		case damage == 9:
+			file = append(file, raw(signature, []byte(`{"Fence":1}`), 11)[:20]...)
+		case damage == 10:
+			// A frame cut short, then frames that verify: nothing may be cut.
+			f := frameOf(entryOf())
+			file = append(file, f[:20+rng.Intn(len(f)-20)]...)
+			for i := 1 + rng.Intn(2); i > 0; i-- {
+				file = append(file, frameOf(entryOf())...)
+			}
+		}
+		if n%16 == 7 {
+			// The payload that is not an entry needs its real length in the header.
+			payload := [][]byte{[]byte(`[]`), []byte(`{"Record":{"Offset":"x"}}`), []byte(`{"Record":`), []byte(`{"Record":{"Time":"never"}}`), []byte(`null`), []byte(`{"Unknown":[1,2,{"x":null}]}`)}[rng.Intn(6)]
+			file = append(file, raw(signature, payload, uint32(len(payload)))...)
+			if rng.Intn(2) == 0 {
+				file = append(file, frameOf(entryOf())...)
+			}
+		}
+		chunk := chunks[rng.Intn(len(chunks))]
+		recoverRow(file, chunk, true, -1)
+		if rng.Intn(3) == 0 {
+			recoverRow(file, chunks[rng.Intn(len(chunks))], false, -1)
+		}
+		if rng.Intn(5) == 0 {
+			recoverRow(file, chunk, rng.Intn(2) == 0, rng.Intn(4))
+		}
+		if len(file) > 0 && rng.Intn(3) == 0 {
+			scanRows(file)
+		}
+	}
+	recoverRow(nil, 1<<20, true, -1)
+	// The scan for later frames reads 64 KiB at a time: frames beyond the first window, and a signature that
+	// straddles two windows.
+	for _, lead := range []int{64<<10 - 3, 64 << 10, 64<<10 + 5, 3 * (64 << 10)} {
+		file := append(bytes.Repeat([]byte{0}, lead), frameOf(entry{Fence: 1})...)
+		file = append(file, frameOf(entry{Record: &Record{Partition: Partition{"events", 0}, Offset: 1, Time: stamp()}})...)
+		path := filepath.Join(dir, "far")
+		if err := os.WriteFile(path, file, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, off := range []int64{0, 1, int64(lead) - 7, int64(lead), int64(lead) + 1} {
+			count, err := laterFrames(f, off, int64(len(file)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out.row("L zeros:%d+%s %d -> %d", lead, vx(file[lead:]), off, count)
+		}
+		f.Close()
+		// A torn first frame with those frames far behind it: recovery must refuse to cut.
+		torn := append(frameOf(entry{Fence: 1})[:25], file...)
+		store := filepath.Join(dir, fmt.Sprint("far", lead))
+		os.MkdirAll(store, 0o700)
+		os.WriteFile(filepath.Join(store, "journal.v1"), torn, 0o600)
+		j, err := openJournal(store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = j.recover(nil, func(entry, location) error { return nil })
+		out.row("T zeros:%d+%s -> %s %d", lead, vx(file[lead:]), logMessage(err), j.end)
+		j.close()
+	}
+	out.write(t, "journal-go.txt")
 }

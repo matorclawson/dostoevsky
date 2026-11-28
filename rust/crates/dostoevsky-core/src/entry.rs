@@ -1,0 +1,307 @@
+//! The content of a frame of the legacy journal: Go's `entry` and the types it points to (`journal.go`, `node.go`,
+//! `retention.go`), with `json.Marshal` and `json.Unmarshal` for them.
+//!
+//! Writing follows Go's encoder: fields in declaration order, embedded structs flattened in place, a nil slice or
+//! map as `null`, bytes as base64, a pointer left out when nil. Reading follows Go's decoder as `gobind` describes
+//! it, with unknown keys ignored, because that is what decides whether Go accepts a frame and what it then holds.
+//!
+//! One thing is not carried: the zone of a record's time. Go keeps the zone a time was written with and writes it
+//! back; the engine itself always writes UTC. A journal with times in another zone, which only a foreign writer
+//! produces, is read correctly here, and its times would be written back in UTC.
+
+use dostoevsky_format::frame3::ZERO_INSTANT;
+use dostoevsky_format::gobind::{
+    field_of, members, set_bytes, set_int, set_list, set_map, set_string, wrong, Decoded, Slice,
+};
+use dostoevsky_format::gojson::{self, Value, WriteOptions};
+use dostoevsky_format::gotime::{self, Instant};
+
+/// Go's `Config`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Config {
+    pub node: String,
+    pub nodes: Slice<String>,
+    /// Topic names and their partition counts; `None` is Go's nil map.
+    pub topics: Option<Vec<(String, i64)>>,
+}
+
+/// Go's `Record`: a `Partition`, a `Message`, the offset and the time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Record {
+    pub topic: String,
+    pub number: i64,
+    pub key: String,
+    pub value: Slice<u8>,
+    pub id: String,
+    pub offset: i64,
+    pub time: Instant,
+}
+
+impl Default for Record {
+    /// Go's zero `time.Time` is the first instant of year 1, not of 1970.
+    fn default() -> Record {
+        Record {
+            topic: String::new(),
+            number: 0,
+            key: String::new(),
+            value: Slice::default(),
+            id: String::new(),
+            offset: 0,
+            time: ZERO_INSTANT,
+        }
+    }
+}
+
+/// Go's `Position`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Position {
+    pub next: i64,
+    pub state: Slice<u8>,
+}
+
+/// Go's `retentionSeed`: where a partition starts after retention rewrote the journal, and its groups.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RetentionSeed {
+    pub topic: String,
+    pub number: i64,
+    pub base: i64,
+    pub groups: Option<Vec<(String, Position)>>,
+}
+
+/// Go's `checkpoint`: a group's commit.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Checkpoint {
+    pub expected: Option<i64>,
+    pub topic: String,
+    pub number: i64,
+    pub group: String,
+    pub next: i64,
+    pub state: Slice<u8>,
+}
+
+/// Go's `entry`. A frame holds one of the four, or a fence.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Entry {
+    pub config: Option<Config>,
+    pub record: Option<Record>,
+    pub seed: Option<RetentionSeed>,
+    pub check: Option<Checkpoint>,
+    /// The marker frame written when 0.3.0 first opens a 0.2.x journal.
+    pub fence: i64,
+}
+
+fn object(members: Vec<(&str, Value)>) -> Value {
+    Value::Object(members.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+}
+
+fn position_value(p: &Position) -> Value {
+    object(vec![
+        ("Next", Value::int(p.next)),
+        ("State", Value::bytes(p.state.get())),
+    ])
+}
+
+/// Why an entry cannot be written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarshalError(pub String);
+
+impl Entry {
+    /// Go's `json.Marshal(e)`. It fails only for a record whose time has a year outside 0 to 9999.
+    pub fn marshal(&self) -> Result<Vec<u8>, MarshalError> {
+        let mut top = Vec::new();
+        if let Some(c) = &self.config {
+            let nodes = match c.nodes.get() {
+                None => Value::Null,
+                Some(nodes) => Value::Array(nodes.iter().map(|n| Value::text(n.as_str())).collect()),
+            };
+            let topics = match &c.topics {
+                None => Value::Null,
+                Some(topics) => Value::map(topics.iter().map(|(k, n)| (k.clone(), Value::int(*n))).collect()),
+            };
+            top.push((
+                "Config",
+                object(vec![
+                    ("Node", Value::text(c.node.as_str())),
+                    ("Nodes", nodes),
+                    ("Topics", topics),
+                ]),
+            ));
+        }
+        if let Some(r) = &self.record {
+            let time = gotime::format_rfc3339_utc(r.time).ok_or_else(|| {
+                MarshalError(
+                    "json: error calling MarshalJSON for type time.Time: Time.MarshalJSON: year outside of range [0,9999]"
+                        .into(),
+                )
+            })?;
+            top.push((
+                "Record",
+                object(vec![
+                    ("Topic", Value::text(r.topic.as_str())),
+                    ("Number", Value::int(r.number)),
+                    ("Key", Value::text(r.key.as_str())),
+                    ("Value", Value::bytes(r.value.get())),
+                    ("ID", Value::text(r.id.as_str())),
+                    ("Offset", Value::int(r.offset)),
+                    ("Time", Value::text(time)),
+                ]),
+            ));
+        }
+        if let Some(s) = &self.seed {
+            let groups = match &s.groups {
+                None => Value::Null,
+                Some(groups) => Value::map(groups.iter().map(|(k, p)| (k.clone(), position_value(p))).collect()),
+            };
+            top.push((
+                "Seed",
+                object(vec![
+                    ("Topic", Value::text(s.topic.as_str())),
+                    ("Number", Value::int(s.number)),
+                    ("Base", Value::int(s.base)),
+                    ("Groups", groups),
+                ]),
+            ));
+        }
+        if let Some(c) = &self.check {
+            let mut fields = Vec::new();
+            if let Some(expected) = c.expected {
+                fields.push(("Expected", Value::int(expected)));
+            }
+            fields.extend([
+                ("Topic", Value::text(c.topic.as_str())),
+                ("Number", Value::int(c.number)),
+                ("Group", Value::text(c.group.as_str())),
+                ("Next", Value::int(c.next)),
+                ("State", Value::bytes(c.state.get())),
+            ]);
+            top.push(("Check", object(fields)));
+        }
+        if self.fence != 0 {
+            top.push(("Fence", Value::int(self.fence)));
+        }
+        let mut out = Vec::new();
+        gojson::write_value(&mut out, &object(top), WriteOptions::default());
+        Ok(out)
+    }
+
+    /// Go's `json.Unmarshal(payload, &e)` into a zero entry: the text must be one JSON value and nothing else, and
+    /// it must bind. The error is Go's verdict, not its text.
+    pub fn unmarshal(payload: &[u8]) -> Decoded<Entry> {
+        let value = gojson::parse(payload).map_err(|e| format!("{e:?}"))?;
+        let mut e = Entry::default();
+        bind_entry(&mut e, &value)?;
+        Ok(e)
+    }
+}
+
+/// A field that is a pointer to a struct: `null` makes it nil, anything else binds into what is there or into a
+/// new zero value.
+fn pointer<T: Default>(to: &mut Option<T>, v: &Value, bind: impl Fn(&mut T, &Value) -> Decoded<()>) -> Decoded<()> {
+    if matches!(v, Value::Null) {
+        *to = None;
+        return Ok(());
+    }
+    bind(to.get_or_insert_with(T::default), v)
+}
+
+fn bind_entry(e: &mut Entry, v: &Value) -> Decoded<()> {
+    for (key, v) in members(v, "entry")?.unwrap_or_default() {
+        match field_of(key, &["Config", "Record", "Seed", "Check", "Fence"]) {
+            Some("Config") => pointer(&mut e.config, v, bind_config)?,
+            Some("Record") => pointer(&mut e.record, v, bind_record)?,
+            Some("Seed") => pointer(&mut e.seed, v, bind_seed)?,
+            Some("Check") => pointer(&mut e.check, v, bind_check)?,
+            Some("Fence") => set_int(&mut e.fence, "Fence", v)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn bind_config(c: &mut Config, v: &Value) -> Decoded<()> {
+    for (key, v) in members(v, "Config")?.unwrap_or_default() {
+        match field_of(key, &["Node", "Nodes", "Topics"]) {
+            Some("Node") => set_string(&mut c.node, "Node", v)?,
+            Some("Nodes") => set_list(&mut c.nodes, "Nodes", v, |s, v| set_string(s, "Nodes", v))?,
+            Some("Topics") => set_map(&mut c.topics, "Topics", v, |n, v| set_int(n, "Topics", v))?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Go's `Time.UnmarshalJSON`: `null` leaves the time alone; a string is read as the text between its quotes
+/// stands, so one written with an escape is refused; anything else is refused.
+fn set_time(to: &mut Instant, v: &Value) -> Decoded<()> {
+    match v {
+        Value::Null => Ok(()),
+        Value::String(text) => match gotime::parse_rfc3339(text.as_bytes()) {
+            Some(t) => {
+                *to = t;
+                Ok(())
+            }
+            None => Err(format!("parsing time {text:?}")),
+        },
+        Value::Escaped(text) => Err(format!("parsing time {text:?}: written with an escape")),
+        _ => Err("Time.UnmarshalJSON: input is not a JSON string".into()),
+    }
+}
+
+fn bind_record(r: &mut Record, v: &Value) -> Decoded<()> {
+    for (key, v) in members(v, "Record")?.unwrap_or_default() {
+        match field_of(key, &["Topic", "Number", "Key", "Value", "ID", "Offset", "Time"]) {
+            Some("Topic") => set_string(&mut r.topic, "Topic", v)?,
+            Some("Number") => set_int(&mut r.number, "Number", v)?,
+            Some("Key") => set_string(&mut r.key, "Key", v)?,
+            Some("Value") => set_bytes(&mut r.value, "Value", v)?,
+            Some("ID") => set_string(&mut r.id, "ID", v)?,
+            Some("Offset") => set_int(&mut r.offset, "Offset", v)?,
+            Some("Time") => set_time(&mut r.time, v)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn bind_position(p: &mut Position, v: &Value) -> Decoded<()> {
+    for (key, v) in members(v, "Position")?.unwrap_or_default() {
+        match field_of(key, &["Next", "State"]) {
+            Some("Next") => set_int(&mut p.next, "Next", v)?,
+            Some("State") => set_bytes(&mut p.state, "State", v)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn bind_seed(s: &mut RetentionSeed, v: &Value) -> Decoded<()> {
+    for (key, v) in members(v, "Seed")?.unwrap_or_default() {
+        match field_of(key, &["Topic", "Number", "Base", "Groups"]) {
+            Some("Topic") => set_string(&mut s.topic, "Topic", v)?,
+            Some("Number") => set_int(&mut s.number, "Number", v)?,
+            Some("Base") => set_int(&mut s.base, "Base", v)?,
+            Some("Groups") => set_map(&mut s.groups, "Groups", v, bind_position)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn bind_check(c: &mut Checkpoint, v: &Value) -> Decoded<()> {
+    for (key, v) in members(v, "Check")?.unwrap_or_default() {
+        match field_of(key, &["Expected", "Topic", "Number", "Group", "Next", "State"]) {
+            Some("Expected") => match v {
+                Value::Null => c.expected = None,
+                Value::Number(_) => set_int(c.expected.get_or_insert(0), "Expected", v)?,
+                _ => return wrong("Expected", v, "int64"),
+            },
+            Some("Topic") => set_string(&mut c.topic, "Topic", v)?,
+            Some("Number") => set_int(&mut c.number, "Number", v)?,
+            Some("Group") => set_string(&mut c.group, "Group", v)?,
+            Some("Next") => set_int(&mut c.next, "Next", v)?,
+            Some("State") => set_bytes(&mut c.state, "State", v)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}

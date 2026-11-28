@@ -726,14 +726,14 @@ mod tests {
     fn num(v: &Value, key: &str) -> u64 {
         match member(v, key) {
             None | Some(Value::Null) => 0,
-            Some(Value::Number(n)) | Some(Value::String(n)) => n.parse().unwrap(),
+            Some(Value::Number(n)) | Some(Value::String(n)) | Some(Value::Escaped(n)) => n.parse().unwrap(),
             Some(other) => panic!("not a number: {other:?}"),
         }
     }
 
     fn text<'a>(v: &'a Value, key: &str) -> &'a str {
         match member(v, key) {
-            Some(Value::String(s)) => s,
+            Some(Value::String(s)) | Some(Value::Escaped(s)) => s,
             None | Some(Value::Null) => "",
             Some(other) => panic!("not text: {other:?}"),
         }

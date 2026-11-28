@@ -21,6 +21,7 @@ pub mod peers;
 pub mod publish_batch;
 pub mod publish_queue;
 pub mod repair;
+pub mod replay;
 pub mod retention;
 pub mod seglayer;
 pub mod segmented_node;

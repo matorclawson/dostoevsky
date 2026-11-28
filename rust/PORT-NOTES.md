@@ -288,9 +288,10 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
 41. **The replayer returns what it applied** (`Applied::Record`, `Applied::Commit`, `Applied::Checkpoint`) where Go
     calls `OnRecord` and `OnCommit`. The order is the same: the state is advanced first.
 42. **A journal entry is written and read as Go's JSON writes and reads it** (`entry.rs`, note 7 for the reading).
-    Unknown keys are ignored, as `json.Unmarshal` ignores them. A time is read as `Time.UnmarshalJSON` reads it,
-    which takes the text between the quotes as it stands: a time written with a backslash escape is refused, although
-    the string it spells is a valid time. The JSON reader marks such strings (`Value::Escaped`) for this one use.
+    Unknown keys are ignored, as `json.Unmarshal` ignores them. A time is a string like any other: its escapes are
+    decoded, and the result is read as RFC 3339. That is Go 1.27.0. Go 1.24.7 read the text between the quotes as it
+    stood and so refused a time written with an escape, such as `"2026-11-28T10:00:00\u005a"`; that is the one row of
+    `journal-entries-go.txt` on which the two releases differ.
 43. **The zone of a record's time is not carried.** A time is moved to UTC when it is read. That is the rule for
     both engines; Go at `c194afd` still keeps the zone a time was read with and writes it back. Nothing either engine
     writes itself is affected: both stamp records in UTC, so their journals hold `Z` only.
@@ -355,6 +356,8 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
 ## Not yet known
 
 - **`seglayer-go.txt` was written with Go 1.24.7.** It holds no JSON and is not guarded.
+- **One row of `journal-entries-go.txt` was set by hand to Go 1.27.0's stated answer:** the time written with an
+  escape (note 42). The rest of the file is what Go 1.24.7 wrote, and Go 1.27.0 writes the same for every other row.
 - **Row 4's three vector files were written with Go 1.24.7:** `logstate-go.txt`, `journal-entries-go.txt` and
   `journal-go.txt`. The last two hold what `encoding/json` reads and writes and are guarded like the other such
   files, so `regenerate.sh` under 1.27.0 writes them again. Their inputs leave out the two things known to differ

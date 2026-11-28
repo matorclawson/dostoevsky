@@ -31,6 +31,20 @@ nothing else, dies by SIGKILL, and the log it leaves opens with three records af
 `segment.sync`, and four after `workflow.mid_append`, where half an append reached the file and opening cuts the torn
 frame. `range.publish` is in the code and has no test yet: `write_segment_range` is first called by the node.
 
+## NOT_RUN
+
+Two failure paths of the segment layer are ported and no test runs them, because nothing can make them fail without
+Go's file-system interface (`PORT-NOTES.md`, note 50), and no named point stands at either place in either engine:
+
+| Path | Where | What it should do |
+| --- | --- | --- |
+| NOT_RUN: the rename of a new segment into place fails | `create_segment` | the temporary file is removed, the log stops with the error |
+| NOT_RUN: the sync of the directory after that rename fails | `create_segment` | the log stops with `Uncertain`: whether the segment survives a crash is not known |
+
+The same two steps in `write_hint` (an index or filter file) are NOT_RUN as well; there a failure is recorded and is
+not an error. A named point at these places would need a new name in the Go engine's list of points as well as here,
+so none was added.
+
 ## Not done
 
 - **The node's part of `segmented_node.go`** (`PORT-NOTES.md`, note 54): it is methods of the node, row 6.

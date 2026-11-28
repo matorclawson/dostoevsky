@@ -145,6 +145,15 @@ impl LogState {
         self.parts.get(&pid)
     }
 
+    pub(crate) fn part_mut(&mut self, pid: u32) -> Option<&mut PartState> {
+        self.parts.get_mut(&pid)
+    }
+
+    /// The ID the next new partition gets.
+    pub(crate) fn next_pid(&self) -> u32 {
+        self.next_pid
+    }
+
     /// Every partition ID with its state, in ascending order.
     pub fn parts(&self) -> impl Iterator<Item = (u32, &PartState)> {
         self.parts.iter().map(|(pid, ps)| (*pid, ps))

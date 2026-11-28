@@ -223,7 +223,7 @@ pub fn corrupt_log(what: impl Into<String>) -> SegError {
     SegError::CorruptLog(what.into())
 }
 
-fn corrupt<T>(segment: u64, offset: i64, reason: impl std::fmt::Display) -> Result<T> {
+pub(crate) fn corrupt<T>(segment: u64, offset: i64, reason: impl std::fmt::Display) -> Result<T> {
     Err(SegError::Corrupt(CorruptLogError {
         segment,
         offset,
@@ -316,6 +316,10 @@ pub fn create_segment(dir: &Path, id: u64, cp: &Checkpoint3) -> Result<Segment> 
 }
 
 impl Segment {
+    pub(crate) fn file(&self) -> &File {
+        &self.file
+    }
+
     pub fn id(&self) -> u64 {
         self.id
     }
@@ -364,7 +368,7 @@ impl Segment {
     }
 }
 
-fn read_full_at(file: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
+pub(crate) fn read_full_at(file: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
     let mut done = 0;
     while done < buf.len() {
         match file.read_at(&mut buf[done..], at + done as u64) {
@@ -377,7 +381,7 @@ fn read_full_at(file: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
     Ok(done)
 }
 
-enum NextError {
+pub(crate) enum NextError {
     Frame(Frame3Error),
     Io(io::Error),
 }
@@ -392,17 +396,17 @@ impl std::fmt::Display for NextError {
 }
 
 /// Reads frames through a buffer. Go's `frameReader`.
-struct FrameReader<'f> {
+pub(crate) struct FrameReader<'f> {
     file: &'f File,
     size: i64,
-    buf: Vec<u8>,
+    pub(crate) buf: Vec<u8>,
     buf_at: i64,
     /// Zero for [`REPLAY_CHUNK`].
     chunk: usize,
 }
 
 impl<'f> FrameReader<'f> {
-    fn new(file: &'f File, size: i64, chunk: usize) -> FrameReader<'f> {
+    pub(crate) fn new(file: &'f File, size: i64, chunk: usize) -> FrameReader<'f> {
         FrameReader {
             file,
             size,
@@ -437,7 +441,7 @@ impl<'f> FrameReader<'f> {
     }
 
     /// The frame at `off`: its type, where its body lies in the buffer, and its whole length.
-    fn next(&mut self, off: i64) -> std::result::Result<(u8, Range<usize>, usize), NextError> {
+    pub(crate) fn next(&mut self, off: i64) -> std::result::Result<(u8, Range<usize>, usize), NextError> {
         if off < self.buf_at || off >= self.buf_at + self.buf.len() as i64 {
             self.fill(off, self.chunk())?;
         }
@@ -712,10 +716,13 @@ pub struct OwnedRecord {
     pub value: Vec<u8>,
 }
 
-/// A directory of segments. Go's `segLog`. Two of its fields belong to the node's write path and come with the
-/// node: `publishBuf`, its scratch for encoding frames, and `bytes`, the size of the store it keeps for the cap.
+/// A directory of segments. Go's `segLog`.
 #[derive(Debug)]
 pub struct SegLog {
+    /// The node's scratch for encoding the frames of a publication. Go's `publishBuf`.
+    pub(crate) publish_buf: Vec<u8>,
+    /// The size of every segment file together, which the node keeps for its cap. Go's `bytes`.
+    pub(crate) bytes: i64,
     /// Set by the node when it uses ID filters.
     pub(crate) filters: Option<IdFilterCache>,
     /// Exact lookups of an ID in a sealed segment's index.
@@ -782,6 +789,8 @@ pub fn open_seg_log(dir: &Path) -> Result<SegLog> {
         }
     }
     let mut log = SegLog {
+        publish_buf: Vec::new(),
+        bytes: 0,
         filters: None,
         id_probes: 0,
         index_loads: 0,
@@ -867,14 +876,14 @@ impl SegLog {
         self.filters.get_or_insert_with(IdFilterCache::default);
     }
 
-    fn check_failed(&self) -> Result<()> {
+    pub(crate) fn check_failed(&self) -> Result<()> {
         match &self.failed {
             Some(e) => Err(SegError::Failed(e.clone())),
             None => Ok(()),
         }
     }
 
-    fn fail(&mut self, e: SegError) -> SegError {
+    pub(crate) fn fail(&mut self, e: SegError) -> SegError {
         let e = Arc::new(e);
         self.failed = Some(e.clone());
         SegError::Failed(e)
@@ -1282,13 +1291,17 @@ impl SegLog {
         pid: u32,
         id: &[u8],
         window: usize,
-        visit: &mut dyn FnMut(u64, u64, &SegIndex) -> bool,
+        visit: &mut dyn FnMut(u64, u64, &SegIndex, &SegReader<'_>) -> bool,
     ) -> Result<()> {
         let h = id_hash(pid, id);
         let mut stop = false;
         if let (Some(idx), Some(active)) = (self.idx.as_ref(), self.active.as_ref()) {
+            let reader = SegReader {
+                dir: &self.dir,
+                active: Some(active),
+            };
             idx.ids.lookup(h, |off| {
-                stop = visit(active.id, off, idx);
+                stop = visit(active.id, off, idx, &reader);
                 stop
             });
             if stop {
@@ -1327,8 +1340,12 @@ impl SegLog {
             if self.filters.as_ref().is_some_and(|f| f.get(ids[k]).is_none()) {
                 let _ = self.remember_filter(ids[k], &x);
             }
+            let reader = SegReader {
+                dir: &self.dir,
+                active: self.active.as_ref(),
+            };
             x.ids.lookup(h, |off| {
-                stop = visit(ids[k], off, &x);
+                stop = visit(ids[k], off, &x, &reader);
                 stop
             });
             if stop {
@@ -1336,6 +1353,25 @@ impl SegLog {
             }
         }
         Ok(())
+    }
+}
+
+/// Reads records for a visitor of [`SegLog::find_ids`], which holds the log while it visits. Go's visitor calls
+/// `readLocatedRecord` on the log itself; a segment cannot be retired during the visit, so no pin is taken.
+pub struct SegReader<'a> {
+    dir: &'a Path,
+    active: Option<&'a Segment>,
+}
+
+impl SegReader<'_> {
+    /// Reads forward from `pos` in segment `id` to the record of partition `pid` at offset `off`.
+    pub fn read(&self, id: u64, pos: i64, pid: u32, off: u64) -> Result<OwnedRecord> {
+        if let Some(active) = self.active.filter(|a| a.id == id) {
+            return read_record_in(&active.file, active.end, id, pos, pid, off);
+        }
+        let file = File::open(self.dir.join(seg_name(id)))?;
+        let size = file.metadata()?.len() as i64;
+        read_record_in(&file, size, id, pos, pid, off)
     }
 }
 

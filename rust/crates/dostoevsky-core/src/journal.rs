@@ -429,6 +429,20 @@ impl Journal {
         self.torn
     }
 
+    /// The open file, for the node: a segmented store keeps its format marker at the start of it.
+    pub(crate) fn file(&self) -> &File {
+        &self.file
+    }
+
+    /// The error every write gets from a journal that has stopped, if it has. Go's `j.failed`. A segmented
+    /// store's journal file holds its marker and is never recovered; that is not a failure.
+    pub(crate) fn check(&self) -> Result<()> {
+        match &self.failed {
+            Some(why) => Err(JournalError::Failed(why.clone())),
+            None => Ok(()),
+        }
+    }
+
     /// Whether the journal can be written: it was empty when opened, or `recover` has succeeded.
     pub fn recovered(&self) -> bool {
         self.recovered
@@ -653,6 +667,7 @@ mod tests {
 
     #[test]
     fn a_file_that_ends_before_its_size_is_an_error_not_a_torn_tail() {
+        let _turn = crate::seam::test_turn();
         let path = std::env::temp_dir().join(format!("dostoevsky-journal-window-{}", std::process::id()));
         std::fs::write(&path, [7u8; 10]).unwrap();
         let file = std::fs::File::open(&path).unwrap();

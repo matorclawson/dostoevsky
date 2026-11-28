@@ -38,6 +38,12 @@ cat > "$new/overlay.json" <<OVERLAY
  "$root/cmd/dost-conform/zz_rust_vectors_test.go": "$new/src/driver_test.go"
 }}
 OVERLAY
+# The writers must build with the language version go.mod declares, whatever toolchain runs them: vet reports a
+# library call that is newer than that, where a newer toolchain alone would let it through or stop later.
+go vet -overlay "$new/overlay.json" . ./cmd/dost-conform
+for program in rust/testdata/*.go; do
+ go vet "$program"
+done
 DOST_RUST_VECTORS="$new/out" go test -overlay "$new/overlay.json" -count=1 -run '^TestWriteRustVectors$' -v . | grep -E 'rows|^ok|FAIL|SKIP'
 DOST_RUST_VECTORS="$new/out" go test -overlay "$new/overlay.json" -count=1 -run '^TestWriteRustDriverVectors$' -v ./cmd/dost-conform | grep -E 'rows|^ok|FAIL|SKIP'
 

@@ -6,6 +6,7 @@ package dostoevsky
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -753,6 +754,17 @@ func writeIndexVectors(t *testing.T) {
 	misc.write(t, "index-misc-go.txt")
 }
 
+// sortedKeys returns a map's keys in ascending order. The module's language version is go1.22, which has neither
+// slices.Sorted nor maps.Keys.
+func sortedKeys[K cmp.Ordered, V any](m map[K]V) []K {
+	keys := make([]K, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
 // logKinds names the sentinels an error wraps, or "plain" for none of them.
 func logKinds(err error) string {
 	if err == nil {
@@ -819,7 +831,7 @@ func writeLogStateVectors(t *testing.T) {
 	pick := func(name string) uint32 {
 		st := states[name]
 		if len(st.byPID) > 0 && rng.Intn(8) > 0 {
-			pids := slices.Sorted(maps.Keys(st.byPID))
+			pids := sortedKeys(st.byPID)
 			return pids[rng.Intn(len(pids))]
 		}
 		return []uint32{0, 1, 2, 3, 7, math.MaxUint32, math.MaxUint32 - 1}[rng.Intn(7)]
@@ -916,12 +928,12 @@ func writeLogStateVectors(t *testing.T) {
 				}
 			}
 			if faults > 1 {
-				for _, pid := range slices.Sorted(maps.Keys(floors))[1:] {
+				for _, pid := range sortedKeys(floors)[1:] {
 					delete(floors, pid)
 				}
 			}
 			var list []string
-			for _, pid := range slices.Sorted(maps.Keys(floors)) {
+			for _, pid := range sortedKeys(floors) {
 				list = append(list, fmt.Sprintf("%d=%d", pid, floors[pid]))
 			}
 			err := st.retain(floors)
@@ -1053,7 +1065,7 @@ func writeLogStateVectors(t *testing.T) {
 		if rng.Intn(6) == 0 {
 			var next []string
 			m := startNextOf(st)
-			for _, pid := range slices.Sorted(maps.Keys(m)) {
+			for _, pid := range sortedKeys(m) {
 				next = append(next, fmt.Sprintf("%d=%d", pid, m[pid]))
 			}
 			out.row("%s Q -> %s %t", name, vx([]byte(st.String())), st.empty())
@@ -1625,7 +1637,7 @@ func writeSegLayerVectors(t *testing.T) {
 		next := copyOf(st)
 		var frames []byte
 		var err error
-		pids := slices.Sorted(maps.Keys(next.byPID))
+		pids := sortedKeys(next.byPID)
 		for ; count > 0; count-- {
 			pid := pids[rng.Intn(len(pids))]
 			ps := next.parts[pid]
@@ -1664,7 +1676,7 @@ func writeSegLayerVectors(t *testing.T) {
 				if frames, err = appendTopicDef3(frames, topicDef3{Partition: pid, Number: uint32(p.Number), Topic: []byte(p.Topic)}); err != nil {
 					t.Fatal(err)
 				}
-				pids = slices.Sorted(maps.Keys(next.byPID))
+				pids = sortedKeys(next.byPID)
 			case op < 19 && segment != 0:
 				// A retention checkpoint in the middle of a segment: a floor rises as far as its groups allow.
 				floor := ps.base
@@ -1899,7 +1911,7 @@ func writeSegLayerVectors(t *testing.T) {
 				stream, _ := appendCheckpoint3(nil, cp)
 				out.row("roll %s -> %s", vx(stream), text(l.roll(cp)))
 			case op < 64:
-				pids := slices.Sorted(maps.Keys(st.byPID))
+				pids := sortedKeys(st.byPID)
 				pid := pids[rng.Intn(len(pids))]
 				off := uint64(rng.Int63n(st.parts[pid].next + 1))
 				if rng.Intn(8) == 0 {
@@ -1924,7 +1936,7 @@ func writeSegLayerVectors(t *testing.T) {
 					}
 				}
 			case op < 76:
-				pids := slices.Sorted(maps.Keys(st.byPID))
+				pids := sortedKeys(st.byPID)
 				pid, id := pids[rng.Intn(len(pids))], ids[rng.Intn(len(ids))]
 				window, stop := []int{0, 1, 2, 5, 1000}[rng.Intn(5)], rng.Intn(3) == 0
 				var found []string

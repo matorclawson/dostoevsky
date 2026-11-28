@@ -1,0 +1,344 @@
+# Port notes
+
+Phase 1 of the Rust engine is a faithful port of the Go engine: the same on-disk bytes, the same wire bytes, the same
+error codes, the same results on the conformance suite. This file records how the Rust code maps to the Go code, each
+Go behavior the port keeps on purpose, each it changes, and what is not yet known.
+
+## State
+
+| Row | What | State |
+| ---: | --- | --- |
+| 0 | Workspace, layout, JSON as Go writes and reads it, the test seam, the conformance driver, the differential driver | Done |
+| 1 | Wire codec | Done |
+| 2 | Segment frames, checkpoints, the record scanner | Done |
+| 3 | Index sidecars and ID structures | Done, except what acts on the segment layer or the stream (note 24) |
+| 4 | The journal, the log state, the sync primitives, the replayer | Done. Nothing calls them yet: the node that opens a store is row 6, so the driver's `open` still answers "not ported" and no store trace of the differential is reachable |
+| 5 to 14 | Everything from the segment layer on | Not started |
+
+No engine request works yet. The Rust driver answers each one with the error `other` and names the row that brings it.
+
+## Map from Go to Rust
+
+One Rust module per Go file, with the same name, so the two can be read side by side. A module that is still a stub
+says so in its first line and names its row.
+
+| Row | Go | Crate | Module | State |
+| ---: | --- | --- | --- | --- |
+| 0 | `cmd/dost-conform/main.go`, `workflow.go` | `dostoevsky-cli` | `conform`, binary `dost-conform` | ported; engine calls answer "not ported" |
+| 0 | `internal/seam/seam.go` | `dostoevsky-core` | `seam` | ported |
+| 0 | `internal/seam/points.go` | `dostoevsky-core` | `seam` (`POINTS`, `arm`, `disarm`, `due`, `fire`, `at`) | ported; no ported module reaches a point yet |
+| 0 | the sentinel errors in `node.go` and its neighbours | `dostoevsky-core` | `errors` | ported |
+| 0 | `encoding/json` as the engine uses it | `dostoevsky-format` | `gojson`, `base64` | ported for strings, integers and bytes |
+| 0 | `strconv.Quote`, as `%q` in error texts | `dostoevsky-format` | `goquote` | ported, for text and for bytes that are not UTF-8 |
+| 0, 4 | `encoding/json` binding a value to a struct | `dostoevsky-format` | `gobind` | ported for the driver's request and the journal's entry |
+| 1 | `wire/wire.go` | `dostoevsky-wire` | `wire` | ported |
+| 2 | `frame3.go` | `dostoevsky-format` | `frame3` | ported |
+| 2 | `checkpoint3.go` (format half) | `dostoevsky-format` | `checkpoint3` | ported |
+| 2 | `recordscan.go` | `dostoevsky-format` | `recordscan` | ported |
+| 2 | `crcTable` in `journal.go` | `dostoevsky-format` | `crc32c` | ported |
+| 2 | `Time.UnmarshalJSON` | `dostoevsky-format` | `gotime` | ported (reading) |
+| 3 | `admission.go` (the sketch) | `dostoevsky-core` | `admission` | ported |
+| 5 | `admission.go` (admission and eviction) | `dostoevsky-core` | with `seglayer` | not started |
+| 3 | `id_index.go` (the index) | `dostoevsky-core` | `id_index` | ported |
+| 6 | `id_index.go` (`storedID`) | `dostoevsky-core` | with `stream` | not started |
+| 3 | `idfilter.go` (the filter) | `dostoevsky-format` | `idfilter` | ported |
+| 5 | `idfilter.go` (the cache, the `.bloom` file, `PrepareIDFilters`) | `dostoevsky-core` | with `seglayer` | not started |
+| 3 | `location_index.go` | `dostoevsky-core` | `location_index` | ported |
+| 3 | `segindex.go` | `dostoevsky-format` | `segindex` | ported |
+| 4 | `journal.go`; `frameAt` and `laterFrames` of `repair.go` | `dostoevsky-core` | `journal` | ported |
+| 4 | `entry` and the types it points to (`journal.go`, `node.go`, `retention.go`) | `dostoevsky-core` | `entry` | ported |
+| 4 | `logstate.go`; `startNextOf` of `segindex.go` | `dostoevsky-core` | `logstate` | ported |
+| 4 | `sync_linux.go`, `sync_other.go`; `syncDir` of `backup.go` | `dostoevsky-core` | `sync` | ported |
+| 5 | `seglayer.go` | `dostoevsky-core` | `seglayer` | stub |
+| 5 | `segmented_node.go` | `dostoevsky-core` | `segmented_node` | stub |
+| 6 | `batch.go` | `dostoevsky-core` | `batch` | stub |
+| 6 | `cap.go` | `dostoevsky-core` | `cap` | stub |
+| 6 | `node.go` | `dostoevsky-core` | `node` | stub |
+| 6 | `notify.go` | `dostoevsky-core` | `notify` | stub |
+| 6 | `publish_batch.go` | `dostoevsky-core` | `publish_batch` | stub |
+| 6 | `publish_queue.go` | `dostoevsky-core` | `publish_queue` | stub |
+| 6 | `stream.go` | `dostoevsky-core` | `stream` | stub |
+| 7 | `retention.go` | `dostoevsky-core` | `retention` | stub |
+| 8 | `backup.go` | `dostoevsky-core` | `backup` | stub |
+| 8 | `migration.go` | `dostoevsky-core` | `migration` | stub |
+| 8 | `repair.go` | `dostoevsky-core` | `repair` | stub |
+| 8 | `upgrade.go` | `dostoevsky-core` | `upgrade` | stub |
+| 9 | `workflow_log.go` | `dostoevsky-core` | `workflow_log` | stub |
+| 10 | `workflow/store.go` | `dostoevsky-workflow` | `store` | stub |
+| 11 | `wireserver/conn.go` | `dostoevsky-server` | `conn` | stub |
+| 11 | `wireserver/pool.go` | `dostoevsky-server` | `pool` | stub |
+| 11 | `wireserver/sequencer.go` | `dostoevsky-server` | `sequencer` | stub |
+| 11 | `wireserver/server.go` | `dostoevsky-server` | `server` | stub |
+| 12 | `clienthttp/handler.go` | `dostoevsky-server` | `clienthttp` | stub |
+| 12 | `peers.go` | `dostoevsky-core` | `peers` | stub |
+| 13 | `sketch/hll.go` | `dostoevsky-core` | `sketch::hll` | stub |
+| 13 | `sketch/hot_topics.go` | `dostoevsky-core` | `sketch::hot_topics` | stub |
+| 13 | `sketch/latency.go` | `dostoevsky-core` | `sketch::latency` | stub |
+| 4 | `checkpoint3.go` (the replayer) | `dostoevsky-core` | `replay` | ported |
+| 8 | `cmd/dost-repair`, `cmd/dost-storage` | `dostoevsky-cli` | binaries of the same names | not started |
+| 11 | `cmd/dostoevsky-server` | `dostoevsky-server` | binary of the same name | not started |
+| 12 | `cmd/dostoevsky-gateway` | `dostoevsky-server` | binary of the same name | not started |
+| 14 | (none) | `dostoevsky-py`, `dostoevsky-node` | | empty |
+
+`peers` and the `sketch` package are in `dostoevsky-core`. `clienthttp` and the gateway binary are in
+`dostoevsky-server`. Not ported in phase 1: `cmd/plots`, `cmd/sketchreport`, `examples/`, `benchmarks/`, the existing
+clients. `benchmarks/rustcore` is a frozen record of an earlier prototype: it lies outside `rust/`, is not a workspace
+member, and the gates do not touch it.
+
+Where a Go file mixes encoding with file access, the encoding goes to `dostoevsky-format` and the file access to
+`dostoevsky-core`. The placement of the row 4 files in the table is provisional until they are ported.
+
+## What Go does, and what Rust does
+
+### The JSON encoding
+
+1. **The format is the output of Go 1.27.0's `encoding/json`.** Go writes `<`, `>` and `&` as `\u003c`, `\u003e`,
+   `\u0026`; U+2028 and U+2029 as escapes; control bytes as `\b`, `\f`, `\n`, `\r`, `\t` or `\u00XX`; struct fields in
+   declaration order and map keys sorted by bytes. Rust (`gojson`) writes the same bytes. Checked against 2,075 strings
+   written by Go 1.27.0.
+2. **Invalid UTF-8.** Go 1.27.0 writes each invalid byte as the three bytes EF BF BD; earlier releases wrote the six
+   characters `\ufffd`. Rust writes the 1.27.0 form and reads both. Go replaces one invalid byte at a time; Rust's own
+   lossy conversion replaces a whole invalid sequence at once, so `gojson` does not use it.
+3. **What Go's decoder accepts.** Invalid UTF-8 inside strings, unpaired surrogate escapes (replaced by U+FFFD, and what
+   follows read again on its own), duplicate keys (the last wins), and nesting up to 10,000. Rust accepts the same and
+   refuses the same. Checked against 1,595 inputs through Go 1.27.0's decoder.
+4. **Nesting to 10,000 must not overflow the stack.** Go's stacks grow; a Rust thread's does not. The reader, the
+   writer and the destructor of `gojson::Value` keep their own stacks.
+5. **A nil byte slice and an empty one differ on the wire.** Go writes a nil `[]byte` as `null` and an empty one as
+   `""`. Rust carries such fields as `Option<Vec<u8>>`, and each ported function returns the same one of the two as Go.
+   Checkpoints turn an empty group state into nil (`cloneState`); `CpGroup3::state` is `None` for empty.
+6. **Times.** Go's `Time.UnmarshalJSON` accepts more than RFC 3339: an hour of one digit, a comma before the fraction
+   of a second, a zone offset of up to 24 hours and 60 minutes. The stricter checks in the Go source are switched off.
+   Rust (`gotime`) accepts exactly the same inputs. Checked against 5,318 inputs. Writing times, and floating-point
+   numbers, are added in the row that first needs them.
+
+### The driver
+
+7. **Requests are bound as Go's decoder binds the request struct,** and that is more than "the last value wins".
+   - A key matches a field by exact name, else by its folded name: ASCII letters without regard to case, and also
+     U+017F (long s) for `s` and U+212A (the kelvin sign) for `k`, which share a case-folding orbit with them.
+   - `null` leaves a field as it is; for a slice or a map it makes the field nil. `null` for the whole request gives
+     the zero request, which is then run and answered like any other.
+   - A `[]byte` field takes base64 text or an array of numbers from 0 to 255.
+   - A key given twice is bound twice, onto what the first left. Go decodes an array into the slice the field already
+     holds, element over element, without clearing them, and cuts the slice to the new length without dropping what
+     lay beyond. So in `{"nodes":["a","b","c"],"nodes":["z"],"nodes":[null,null]}` the field ends as `["z","b"]`. A
+     map keeps its earlier entries; each new value starts from zero. `conform::Slice` carries the elements beyond the
+     length for this.
+   - Base64 text given to a `[]byte` field that already has bytes is written over the start of them, and the field is
+     cut to the decoded length. What lay beyond stays and comes back with a later `null` element:
+     `{"value":"aGk=","value":"","value":[null]}` binds `value` to the one byte `h`. This is Go 1.27.0. Go 1.24.7 made
+     a new array there and the answer was a zero byte; 23 of the 7,621 rows differ between the two releases, all of
+     this kind.
+     Text longer than the bytes the field holds at that moment is written the same way: over the array, when the
+     array once held that many bytes, so that older bytes beyond the text remain; into zeros otherwise. The last four
+     rows hold Go 1.27.0's answers for this.
+   - An unknown field, a value of the wrong type, a number outside the field's type, or an integer written with a
+     fraction or exponent ends the driver with status 1 and no reply.
+   - A request needs no newline: it is answered when its value is complete, and one may span lines.
+
+   `rust/testdata/driver-requests-go.txt` holds the Go driver's own binding of 7,625 inputs, written by Go 1.27.0
+   (`driver_vectors_test.go.txt`), and the Rust driver reproduces every row.
+8. **A Go error can wrap several sentinels,** and the Go driver reports the first match in a fixed order. Rust's
+   `errors::Error` carries every kind it wraps and `Error::code` applies that order. The three workflow codes
+   (`start_conflict`, `stale`, `missing`) join with the workflow layer.
+9. **`fix_inputs` must come before anything is opened.** Go's `seam.Fix` is not safe while a node or store is in use.
+   The Rust driver refuses `fix_inputs` once a node or store is open.
+
+### The seam
+
+10. **Clock and random source follow Go's `internal/seam`.** The k-th reading after `fix` (k from 0) is
+    `start + k * step`; `advance` moves the clock without counting as a reading; random bytes are
+    SHA-256(seed || counter) blocks with seed and counter as 8 bytes little-endian, and what is left of a request's last
+    block is not used again. Checked against 20 readings and 32 requests made of the Go package.
+11. **Write order.** Where Go writes partitions and consumer groups it holds in maps (legacy retention, the legacy
+    export of a segmented store, migration), it writes partitions ordered by topic and then number, and groups by name.
+    Checkpoints order partitions by their stored identifier. Rust must write in these orders; a Go map written in map
+    order anywhere else is a defect to report, not a behavior to copy. Nothing ported so far writes from a map.
+12. **Named points.** Go's `internal/seam/points.go` lists 18 points. `Arm` refuses a name that is not in the list. An
+    armed point fires exactly once, the first time it is reached after `skip` earlier times; `skip` is signed, and with
+    a negative value the point never fires. `Disarm` reports whether the point fired. A point that does work before it
+    fires calls `Due`, then `Fire`; every other point calls `At`. Rust's `seam` carries the same list and the same
+    functions (`due`, `fire`, `at`), and the driver's `arm` and `disarm` reply as Go's do. Each ported module must
+    reach each point at the boundary its Go counterpart does; nothing ported so far contains one.
+
+    Two more rules of the point contract:
+    - **A kill point writes one line to standard error before the process dies:** `seam: killing at <point>, pass <n>`,
+      with n = skip + 1, then SIGKILL. `seam::kill_line` builds it, and a test starts a process that dies this way
+      and checks the line and the signal.
+    - **A point stays armed until `disarm`,** whether it has fired or not, and `arm` is refused meanwhile. The order
+      and the texts are Go's. A name that is not a point is refused first: `seam: no point is named "<name>"`. Then
+      the armed point refuses: `seam: point "<armed>" is armed and disarm has not reported it`, which names the point
+      that is armed, not the one asked for. Both are the error `other`; only the code is compared between engines.
+13. **The system's random source.** Unset, Go reads `crypto/rand`; Rust reads `/dev/urandom`. Platforms without that
+    file need another source before the workflow layer can run there.
+
+### The wire codec
+
+14. **Names, keys and message IDs are bytes.** They are Go strings, checked for UTF-8 only where the protocol says so.
+    Rust uses byte slices for the same reason. A decoder returns what it decoded together with its verdict, as the Go
+    functions do: a refused request still carries the ID its ERROR must answer.
+15. **`io.ReadFull` tells an input that ended before a part of the HELLO from one that ended inside it.** Rust's
+    `read_exact` does not, so `read_hello` reads in its own loop and reports `Eof` or `UnexpectedEof` as Go would.
+
+### Frames and checkpoints
+
+16. **`checkpoint3.go` is split.** Its encoding (frames, the builder, `readCheckpoint3`) is in `dostoevsky-format`. Its
+    replayer applies frames to the log state, so it is ported with `logstate`, in `dostoevsky-core`, in row 4.
+17. **Record times.** Go carries a `time.Time` and converts at the frame, refusing an instant outside what an i64 of
+    nanoseconds holds. Rust carries the nanoseconds, so such a time cannot be formed and there is nothing to refuse.
+    `i64::MIN` stands for Go's zero time, as in the frame.
+18. **The scanner's integer reader wraps on overflow.** Go's `canonicalUint` multiplies before it checks the digit
+    count, and Go integers wrap. Rust uses wrapping arithmetic there; ordinary arithmetic panicked on a 19-digit number.
+19. **Error texts.** Only error codes are compared between engines. The frame and checkpoint errors nevertheless carry
+    Go's texts word for word, and the vectors check them.
+
+### The build
+
+20. **The source release copies `rust/` as it stands** (`scripts/release.sh`; a test requires every top-level directory
+    to be listed). Cargo's build output therefore goes to `.dev/rust-target`, outside `rust/`.
+21. **Fuzz targets.** `wire_test.go` and `frame3_test.go` have Go fuzz targets. Rust has none yet. In their place the
+    tests replay the Go functions' own results on inputs damaged in many small ways (7,998 wire frames; 4,018 frame
+    rows; 535 checkpoint streams; 801 segment index rows), and its results on large inputs and at the limits
+    (`wire-more-go.txt`, `driver-requests-go.txt`, `frametime-go.txt`).
+
+## Observed in the Go engine
+
+22. **Without the seam, two runs of the Go engine differ in more than record times.** The differential driver, run
+    with the Go engine against itself, shows differences in the legacy journal and the segment logs, and also in the
+    `.idx` and `.bloom` sidecars and in a backup's `journal.v1`. **With the seam fixed they all vanish:** with a Go
+    driver that serves `fix_inputs`, the Go engine against itself is identical in every trace, replies and files, in
+    six runs out of six (`receipts/seam/`).
+23. **A case without a `switch` step never runs its second engine.** The runner counts a case once per ordered pair of
+    engines, and uses the second only after a `switch`. `incomplete-backup-directory` has none, so its pairing "Go then
+    Rust" is the Go engine alone and passes whatever the Rust driver does. Two of the 28 passes of a run with both
+    drivers are of this kind (`receipts/seam/conformance-pairings.txt`).
+
+47. **`checkpointFollows` can panic** (`logstate.go`, the message at its first `return` inside the loop). It tests `b
+    == nil || ...` and then formats `b.next` and `b.base`. `b` is nil when the checkpoint's state lacks one of this
+    state's partition IDs, and the check before it does not catch that when this ID's name is the zero partition, the
+    empty topic with number 0: the missing name reads as the zero partition and compares equal. The replayer calls
+    `checkpointFollows` for every checkpoint that arrives into a state that is not empty, and neither a topic
+    definition nor a checkpoint is checked for an empty topic on the way in, so a segment whose frames verify can
+    bring it about. Whether it panics or reports another difference first depends on map order. Rust returns an error.
+    `logstate-go.txt` has five steps where the panic is possible.
+
+## Index structures
+
+24. **Three of the five files are split.** `segindex.go` and `location_index.go` are ported whole, apart from
+    `startNextOf`, which reads the log state and comes with it. Of `idfilter.go` the filter is ported; its cache, the
+    `.bloom` side file and `PrepareIDFilters` are methods of the segment layer and come with it. Of `id_index.go` the
+    index is ported; `storedID` reads the journal and comes with the stream. Of `admission.go` the sketch is ported;
+    admission and eviction act on the segment layer's cache and come with it.
+25. **The ID table visits entries in Go's order.** A lookup stops at the first entry the caller confirms, so the order
+    in which equal hashes are visited is behavior. Rust uses Go's slot function, growth rule and probe order; `each`
+    and `lookup` are checked to visit in the same order as Go's.
+26. **Partitions are held in maps and written sorted.** Go's index holds partitions in maps and sorts the keys when it
+    writes the idx file. Rust holds them in ordered maps. The bytes are the same.
+27. **The producer-ID fingerprint is seeded per process in both engines.** Go uses `maphash.MakeSeed`; Rust seeds its
+    hasher once per process. The fingerprint is never stored, so the two need not agree.
+28. **The location index stores a negative gap as a large unsigned number,** and adding it back wraps to the right
+    address. Rust uses wrapping arithmetic there, as Go's integers do.
+
+29. **The time field of a frame.** Go carries a `time.Time` and converts at the frame (`timeToNanos`,
+    `nanosToTime`): the zero time is the reserved value, the smallest i64; an instant outside what an i64 of
+    nanoseconds holds is refused. Rust carries the nanoseconds and converts where a time arrives as text, with
+    `frame3::time_to_nanos` and `nanos_to_time`. `frametime-go.txt` holds Go's answers at both ends of the range, one
+    nanosecond inside and outside, and for 900 other instants.
+30. **`seal_frame3` checks its slice.** Go's `sealFrame3` is unexported and panics when fewer than 14 bytes follow
+    `start`. The Rust function is public: it writes nothing and returns false.
+31. **The handshake compares digests with the `subtle` crate.** Go uses `subtle.ConstantTimeCompare`; Rust uses
+    `ConstantTimeEq` from `subtle` 2.6.1, the workspace's one outside crate (`DEPS.md`).
+32. **Encoders leave the destination alone when they refuse.** Go's `AppendRequest`, `AppendReply` and `AppendHello`
+    return `dst` unchanged with the error. The Rust ones append nothing. `wire-more-go.txt` holds Go's verdict and
+    bytes for 5,577 calls of the three, and for 2,968 large inputs to the decoders, up to a body one byte beyond the
+    maximum.
+
+33. **Names in error texts are quoted as Go's `%q` quotes them.** Go writes a control character as `\x01` and a line
+    end as `\n`; Rust's `{:?}` writes `\u{1}`. `dostoevsky-format::goquote::quote` is `strconv.Quote` for valid UTF-8.
+    Which characters beyond ASCII are printed as they are comes from a table Go writes (`goquote_table.rs`, by
+    `rust/testdata/quote_table.go`): the standard library's own notion differs, it escapes combining marks. The table
+    follows the Unicode tables of the Go release that wrote it.
+34. **CRC-32C says which implementation it uses.** `crc32c::backend` returns `sse4.2`, `armv8-crc` or `table`, by the
+    same checks as `update`. The test that replays Go's CRC rows prints it.
+35. **A decoded segment index carries its footer.** Go's `decodeSegIndex` returns the footer beside the index, and the
+    loader assigns it to the index after one more check. Rust's `decode_seg_index` sets it on the index it returns,
+    so no decoded index holds an empty footer.
+36. **The ID table loses the largest offset, in both engines.** It stores an offset plus one and reads zero as an
+    empty slot, so an offset of 2^64 - 1 wraps to zero: the entry is counted and never found. Go's integers wrap;
+    Rust uses wrapping addition there, and 19 rows of `idtable-go.txt` hold Go's answers for such tables. A record
+    offset cannot reach that value in a real store (offsets fit an int64).
+
+## The journal, the log state and the replayer
+
+37. **The log state reports the first fault in ascending order.** Go at `c194afd` keeps partitions, groups and floors
+    in maps. Where several things are wrong at once (`retain` with several floors, `equal`, `checkpointFollows`) it
+    reports whichever its map order reaches, which differs from run to run, and in `retain` and `checkpointFollows`
+    that can also change which sentinel the error wraps. Rust's maps are ordered. The ascending order is the rule
+    for both engines, including which sentinel is wrapped; Go is to follow it. The Go rows for these steps hold only
+    what does not depend on the order.
+38. **A step that fails leaves the log state as it was,** in both engines. The Rust test checks it after every
+    failing step of the 19,276.
+39. **`ensure` with an error.** Go returns an ID and "created" beside the error (`pid, true, err`) when the ID it
+    picked cannot be defined; they mean nothing. Rust returns the error alone.
+40. **Texts with a topic that is not UTF-8.** Go's texts hold a topic's bytes as they are. Rust's texts are strings,
+    so such a topic shows U+FFFD there. A group name is quoted with `%q` in both and reads the same.
+41. **The replayer returns what it applied** (`Applied::Record`, `Applied::Commit`, `Applied::Checkpoint`) where Go
+    calls `OnRecord` and `OnCommit`. The order is the same: the state is advanced first.
+42. **A journal entry is written and read as Go's JSON writes and reads it** (`entry.rs`, note 7 for the reading).
+    Unknown keys are ignored, as `json.Unmarshal` ignores them. A time is read as `Time.UnmarshalJSON` reads it,
+    which takes the text between the quotes as it stands: a time written with a backslash escape is refused, although
+    the string it spells is a valid time. The JSON reader marks such strings (`Value::Escaped`) for this one use.
+43. **The zone of a record's time is not carried.** A time is moved to UTC when it is read. That is the rule for
+    both engines; Go at `c194afd` still keeps the zone a time was read with and writes it back. Nothing either engine
+    writes itself is affected: both stamp records in UTC, so their journals hold `Z` only.
+
+    **One known difference remains, for journals of foreign writers only.** A time whose year in UTC falls outside 0
+    to 9999 cannot be written in UTC: `0000-01-01T00:00:00+00:01` is in year -1, `9999-12-31T23:59:59-00:01` in year
+    10000. For such a time Go keeps the zone it was written with, so the record stays readable and can be written
+    back. Rust holds no zone: it reads the record and refuses to write it (`MarshalError`). 14 rows of
+    `journal-entries-go.txt` are of this kind ("ok zoned"), at both edges, a nanosecond and a minute to either side;
+    the Go writer of the rows applies the rule itself. The Rust test requires that Rust reads each and refuses to
+    write it.
+44. **Journal errors.** `JournalError` has a variant for each thing Go's callers tell apart (`ErrIncompleteBackup`,
+    `ErrJournalFull` and `ErrLimit`, the lock, an injected failure) and Go's text for what recovery finds. Two kinds
+    of text differ: an error of the system has Rust's wording (`No such file or directory (os error 2)` where Go
+    says `open x: no such file or directory`), and a payload that verifies but does not bind has Rust's reason where
+    Go has its JSON decoder's words. Recovery puts `frame at N: ` before that reason and `read` does not, as in Go.
+45. **Go's replaceable functions are not ported.** `syncParent`, `syncFile`, `syncData`, `oneIdentity` and
+    `replayChunk` are variables that Go's tests replace. Rust has the named points for the first three
+    (`dirsync`, `journal.write`, `journal.sync`), a field for the last (`Journal::replay_chunk`), and no stand-in for
+    a set-user-ID process.
+46. **`close`.** Go joins the errors of closing the two descriptors. Rust closes them when the journal is dropped
+    and reports nothing; there is nothing to do about such an error at that point.
+48. **A journal that holds frames refuses writes until it is recovered.** `open_journal` leaves `end` at 0, as Go's
+    `openJournal` does, and `recover` moves it to the end of the last frame that verifies. Go's journal is internal
+    and its one caller recovers before it writes. Rust's is a public type, so it guards itself: its state is private
+    (`end()`, `fenced()`, `torn()`, `path()`), and `append`, `append_within` and `write_frames` on a journal that
+    held bytes when it was opened return `NotRecovered` until a `recover` has succeeded. An empty journal can be
+    written at once. A `recover` that fails leaves it refusing.
+49. **A journal that ends before its measured size.** `recover` measures the file and then reads it. A read that
+    finds no bytes where the size said there were some is an error in both engines (`EOF`, with `frame at N: `
+    before it when a frame's body is what is missing), and the file is left alone. A read that returns some bytes
+    and fewer than asked for is a torn tail, which is cut.
+
+## Not yet known
+
+- **Row 4's three vector files were written with Go 1.24.7:** `logstate-go.txt`, `journal-entries-go.txt` and
+  `journal-go.txt`. The last two hold what `encoding/json` reads and writes and are guarded like the other such
+  files, so `regenerate.sh` under 1.27.0 writes them again. Their inputs leave out the two things known to differ
+  between the releases: invalid UTF-8, and base64 text given to a byte field that already has bytes.
+- **The store traces of the differential, and a request that dies.** Row 4's code is reached only from the node
+  (`open`, row 6). Until then the six store traces differ at `open`, and no kill step can be written for the
+  driver. `tests/journal.rs` kills a process at `journal.write` and at `journal.sync` and checks the kill line and
+  the journal it leaves.
+- **Five rows were added by hand from Go 1.27.0's stated answers,** because that release is not on the machine that
+  added them: the last row of `goquote-go.txt` (U+1FAE9) and the last four of `driver-requests-go.txt` (base64 text
+  longer than the bytes a field holds). Their writers produce the same rows, last. Every other row of those files
+  was written by Go 1.27.0 itself. The next run of `rust/testdata/regenerate.sh` under 1.27.0 confirms the five or
+  shows a difference.
+- **The lint gate on releases newer than the pinned one.** `sha256.rs` and `crc32c.rs` avoid `chunks_exact`, which
+  newer lints object to; that could not be confirmed with a newer release.
+- **Wire bytes of a server.** The differential driver compares stores and driver replies. Comparing wire bytes needs
+  the server (row 11).
+- **Other platforms.** Everything ran on one x86-64 Linux machine.

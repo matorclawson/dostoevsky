@@ -137,16 +137,16 @@ func (s *logState) applyCommit(c commit3) error {
 // retain raises partitions' floors. Every floor is checked before any is applied: it must not
 // go backwards or past the end, and no group may be behind it.
 func (s *logState) retain(floors map[uint32]int64) error {
-	for pid, floor := range floors {
-		ps := s.parts[pid]
+	for _, pid := range idsInOrder(floors) {
+		floor, ps := floors[pid], s.parts[pid]
 		if ps == nil {
 			return fmt.Errorf("%w: id %d", errLogUndefinedPartition, pid)
 		}
 		if floor < ps.base || floor > ps.next {
 			return fmt.Errorf("%w: floor %d outside [%d, %d] for partition id %d", errLogInvalid, floor, ps.base, ps.next, pid)
 		}
-		for g, pos := range ps.groups {
-			if pos.Next < floor {
+		for _, g := range groupsInOrder(ps.groups) {
+			if pos := ps.groups[g]; pos.Next < floor {
 				return fmt.Errorf("%w: group %q is at %d, floor %d, partition id %d", errLogLagging, g, pos.Next, floor, pid)
 			}
 		}
@@ -241,7 +241,8 @@ func (s *logState) equal(o *logState) error {
 	if len(s.byPID) != len(o.byPID) {
 		return fmt.Errorf("%d partitions against %d", len(s.byPID), len(o.byPID))
 	}
-	for pid, p := range s.byPID {
+	for _, pid := range idsInOrder(s.byPID) {
+		p := s.byPID[pid]
 		if o.byPID[pid] != p {
 			return fmt.Errorf("partition id %d is %v against %v", pid, p, o.byPID[pid])
 		}
@@ -249,7 +250,8 @@ func (s *logState) equal(o *logState) error {
 		if b == nil || a.base != b.base || a.next != b.next || len(a.groups) != len(b.groups) {
 			return fmt.Errorf("partition id %d (%v) differs", pid, p)
 		}
-		for g, pos := range a.groups {
+		for _, g := range groupsInOrder(a.groups) {
+			pos := a.groups[g]
 			if q, ok := b.groups[g]; !ok || q.Next != pos.Next || !bytes.Equal(q.State, pos.State) {
 				return fmt.Errorf("group %q of partition id %d differs", g, pid)
 			}
@@ -269,12 +271,18 @@ func (s *logState) checkpointFollows(o *logState) error {
 	if len(s.byPID) != len(o.byPID) {
 		return fmt.Errorf("%d partitions against %d", len(s.byPID), len(o.byPID))
 	}
-	for pid, p := range s.byPID {
+	for _, pid := range idsInOrder(s.byPID) {
+		p := s.byPID[pid]
 		if o.byPID[pid] != p {
 			return fmt.Errorf("partition id %d is %v against %v", pid, p, o.byPID[pid])
 		}
 		a, b := s.parts[pid], o.parts[pid]
-		if b == nil || a.next != b.next || b.base < a.base || len(a.groups) != len(b.groups) {
+		// An id o does not define reads as the zero Partition above, so it passes that test when p is the zero
+		// Partition. The engine writes no such partition, but a segment's frames can describe one.
+		if b == nil {
+			return fmt.Errorf("partition id %d (%v) is not in the checkpoint", pid, p)
+		}
+		if a.next != b.next || b.base < a.base || len(a.groups) != len(b.groups) {
 			return fmt.Errorf("partition id %d (%v): next %d, floor %d here; the checkpoint says next %d, floor %d", pid, p, a.next, a.base, b.next, b.base)
 		}
 		if b.base > a.base {
@@ -282,13 +290,14 @@ func (s *logState) checkpointFollows(o *logState) error {
 			// enforces). Group positions are identical here, so a raised floor past one is a floor
 			// the model could not have produced. A group that was created behind a floor that was
 			// already established is fine as long as the floor does not move.
-			for g, pos := range b.groups {
-				if pos.Next < b.base {
+			for _, g := range groupsInOrder(b.groups) {
+				if pos := b.groups[g]; pos.Next < b.base {
 					return fmt.Errorf("%w: floor of partition id %d (%v) raised to %d past group %q at %d", errLogLagging, pid, p, b.base, g, pos.Next)
 				}
 			}
 		}
-		for g, pos := range a.groups {
+		for _, g := range groupsInOrder(a.groups) {
+			pos := a.groups[g]
 			if q, ok := b.groups[g]; !ok || q.Next != pos.Next || !bytes.Equal(q.State, pos.State) {
 				return fmt.Errorf("group %q of partition id %d differs", g, pid)
 			}

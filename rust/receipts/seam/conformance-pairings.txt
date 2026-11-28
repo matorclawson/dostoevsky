@@ -1,0 +1,10 @@
+$ scripts/conformance.py --engine go=GO --engine rust=RUST --case incomplete-backup-directory
+PASS incomplete-backup-directory [legacy, go then go]
+PASS incomplete-backup-directory [legacy, go then rust]
+FAIL incomplete-backup-directory [legacy, rust then go] - step 2 (open): want error incomplete_backup, got {'ok': False, 'error': 'other', 'message': 'dostoevsky: Open is not ported yet (row 6)'}
+FAIL incomplete-backup-directory [legacy, rust then rust] - step 2 (open): want error incomplete_backup, got {'ok': False, 'error': 'other', 'message': 'dostoevsky: Open is not ported yet (row 6)'}
+PASS incomplete-backup-directory [segmented, go then go]
+PASS incomplete-backup-directory [segmented, go then rust]
+FAIL incomplete-backup-directory [segmented, rust then go] - step 2 (open): want error incomplete_backup, got {'ok': False, 'error': 'other', 'message': 'dostoevsky: OpenSegmented is not ported yet (r
+FAIL incomplete-backup-directory [segmented, rust then rust] - step 2 (open): want error incomplete_backup, got {'ok': False, 'error': 'other', 'message': 'dostoevsky: OpenSegmented is not ported yet 
+4 passed, 4 failed

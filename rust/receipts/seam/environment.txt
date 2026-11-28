@@ -1,0 +1,6 @@
+machine: Linux x86_64, 2 processors
+rust: rustc 1.97.0 (2d8144b78 2026-07-07), the pinned release
+go: go1.24.7, not the go1.27.0 the repository pins: that release was not on this machine
+GO is cmd/dost-conform of this tree, built with that Go: it serves the seam requests, refuses a second arm and writes the kill line
+RUST is the Rust dost-conform of this tree
+subtle: no package registry could be reached, so the workspace was built here against a local stand-in for the subtle crate that has the one call the workspace makes. The stand-in and the lock file change it causes are not part of the repository.

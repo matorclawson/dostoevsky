@@ -139,7 +139,7 @@ different work on different terms.
 Cost per run, source `4abb5b1f`, **one run per cell**, 512 runs per cell (`workflow-scale.log` sha256
 `f0717c2b…81ddebf`):
 
-| Activities (records) | Callers | Runs/s | Completion p99 ms | Data appends per run | CPU µs per run |
+| Activities (records) | Callers | Runs/s | Completion p99 ms | Append groups per run | CPU µs per run |
 |---|---:|---:|---:|---:|---:|
 | 3 (7) | 1 / 8 / 32 | 41.9 / 168 / 579 | 34 / 58 / 71 | 7.00 / 1.75 / 0.44 | 4,127 / 1,145 / 401 |
 | 30 (61) | 1 / 8 / 32 | 4.7 / 18.6 / 70.9 | 256 / 480 / 482 | 61.0 / 15.2 / 3.8 | 36,472 / 10,374 / 3,375 |
@@ -151,9 +151,11 @@ Cost per run, source `4abb5b1f`, **one run per cell**, 512 runs per cell (`workf
 - A burst of 1,024 signals from 32 senders, arrival to a durable lease: p50 / p99 1,949 / 3,748 ms with one polling
   worker, 234 / 452 ms with 32.
 
-**What the committed boundary costs** (the change that makes recovery check acknowledged data before trimming), against
-its parent (both as received, before replay onto `main`), five alternating rounds of 512 three-activity runs; medians [min, max] of runs/s
-(`workflow-boundary.log` sha256 `58adbf8e…23c3b9`):
+**The committed-boundary change, as a whole.** It does two things: recovery checks acknowledged data before trimming,
+and the writer takes wider groups when commands are already waiting. These runs compare the two together against the
+parent (both as received, before replay onto `main`), so they do not show the cost of the boundary alone. Five
+alternating rounds of 512 three-activity runs; medians [min, max] of runs/s (`workflow-boundary.log` sha256
+`58adbf8e…23c3b9`):
 
 | Callers | Before: runs/s | After: runs/s | p99 ms, before → after | CPU µs per run, before → after |
 |---:|---:|---:|---:|---:|
@@ -161,8 +163,9 @@ its parent (both as received, before replay onto `main`), five alternating round
 | 8 | 365 [343, 389] | 130 [107, 134] | 47 → 106 | 649 → 1,775 |
 | 32 | 358 [345, 528] | 444 [418, 482] | 125 → 99 | 625 → 612 |
 
-At one and eight callers it is about 3.7 and 2.8 times slower; at 32 the ranges overlap, so no difference is established.
-Reducing that cost is the first follow-up.
+At one and eight callers the changed version is about 3.7 and 2.8 times slower; at 32 the ranges overlap, so no difference
+is established. There the changed version made 0.44 append groups per run against 1.75, in every round; at one and eight
+callers both made the same (7.00 and 1.75). Reducing the cost at low concurrency is the first follow-up.
 
 **The external reviewers' runs, which we have not reproduced on their hardware**: shared Linux AMD64, ext4. Their absolute
 rates are far above ours.

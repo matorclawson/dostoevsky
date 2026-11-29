@@ -1,5 +1,0 @@
-$ drivers
-030c400ed25dadcc6ffabd57032dd99f89f3872d306aba3a84504e5ff931ee19  6693288 bytes  .dev/bin/dost-conform
-ea763a07cc1182d7314bf44854dd882a80e73cc6880957d4858f45c1c5b0887f  1136672 bytes  .dev/rust-target/release/dost-conform
-exit status 0
-end of drivers.txt

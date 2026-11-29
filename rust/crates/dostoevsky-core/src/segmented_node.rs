@@ -420,7 +420,7 @@ impl Inner {
     }
 
     /// Go's `segmentRoll`.
-    fn segment_roll(log: &mut SegLog, cp: &dostoevsky_format::checkpoint3::Checkpoint3) -> NodeResult<()> {
+    pub(crate) fn segment_roll(log: &mut SegLog, cp: &dostoevsky_format::checkpoint3::Checkpoint3) -> NodeResult<()> {
         log.roll(cp).map_err(from_seg)?;
         let first = log.ids[0];
         if let Err(e) = write_segment_range(log, first) {
@@ -432,7 +432,13 @@ impl Inner {
 
     /// Appends frames, rolling first when the active tail is full. `indexed` says the frames hold records, whose
     /// positions the sparse index must be able to store. Go's `segmentAppend`.
-    fn segment_append(&self, log: &mut SegLog, frames: &[u8], ceiling: i64, indexed: bool) -> NodeResult<()> {
+    pub(crate) fn segment_append(
+        &self,
+        log: &mut SegLog,
+        frames: &[u8],
+        ceiling: i64,
+        indexed: bool,
+    ) -> NodeResult<()> {
         log.check_failed().map_err(from_seg)?;
         let active = log.active.as_ref().expect("an open store has an active segment");
         // A catalog checkpoint may exceed the segment target. Count only the appended tail.

@@ -154,7 +154,7 @@ pub(crate) fn lock_exclusive(file: &File) -> io::Result<()> {
 }
 
 /// Go's `filepath.Clean` for an absolute path: no `.`, and each `..` taken with the name before it.
-fn clean(path: &Path) -> PathBuf {
+pub(crate) fn clean(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {

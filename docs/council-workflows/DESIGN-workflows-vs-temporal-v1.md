@@ -120,13 +120,59 @@ to see and cancel runs (CLI first); retention and purge; backup and restore; met
 | Claim to test | Why it is plausible | What is known now |
 |---|---|---|
 | Footprint and operating cost | No external database or search cluster; one process | Publishing only, not workflows: the HTTP gateway peaked at 13 to 36 MiB in 120 s trials **[measured]** (source `d7b967a`, `HOST.log` sha256 `f94a43ce…0ac1ca`); the native server used more memory than JetStream and Redis in a later publishing comparison (table in the Kafka design, same directory), so no "smallest" claim is made. Says nothing about long histories |
-| Start and activity-dispatch latency | No network hop to a database; one durable write per transition | None for the combined product |
-| Cold start | Open a directory, no schema service | For the stream core only, not for this design: segmented storage reopened in per-size medians of 8.6 to 12.4 ms in our run on Linux ARM64 (candidate `ed99753f`, store files evicted from the page cache, directory entries still cached, 160,000 to 10M records, 512-byte values). Excludes workflow state, which has not been measured |
+| Start and activity-dispatch latency | No network hop to a database; one durable write per transition | None for the combined product over a network; the embedded module is measured below |
+| Cold start | Open a directory, no schema service | For the stream core only, not for this design: segmented storage reopened in per-size medians of 8.6 to 12.4 ms in our run on Linux ARM64 (candidate `ed99753f`, store files evicted from the page cache, directory entries still cached, 160,000 to 10M records, 512-byte values). Excludes workflow state; reopening it is measured below, at small sizes |
 | Workflows next to streams | One server can serve both | Design only. They use **separate stores** with no shared commit; a stream-triggered workflow starts through `StartOnce` keyed by (topic, partition, offset) |
 
-For scale, the only workflow figure we have: Ephemeral on SQLite completed 160.8 one-activity runs per second, p99 10.48 ms,
+For scale, on the system the module would replace: Ephemeral on SQLite completed 160.8 one-activity runs per second, p99 10.48 ms,
 sequential, in-process, one run on Linux ARM64 with 2 vCPU **[measured]** (source `c2e078a2`, `BENCH.log` sha256 `4d253617…`).
 It cannot be set against any Temporal figure.
+
+### The embedded workflow module: what has been measured
+
+An experimental embedded module is on `main`. These figures are its own: no server, no network, no work inside the
+activities, one-byte inputs and results. **None of them is a comparison** with Temporal or with Ephemeral, whose runs are
+different work on different terms.
+
+**Our runs** **[measured]**: Linux ARM64, 2 vCPU, ext4, Go 1.27.0, `GOMAXPROCS=4`, hosts that were not quiet.
+
+Cost per run, source `4abb5b1f`, **one run per cell**, 512 runs per cell (`workflow-scale.log` sha256
+`f0717c2b…81ddebf`):
+
+| Activities (records) | Callers | Runs/s | Completion p99 ms | Data appends per run | CPU µs per run |
+|---|---:|---:|---:|---:|---:|
+| 3 (7) | 1 / 8 / 32 | 41.9 / 168 / 579 | 34 / 58 / 71 | 7.00 / 1.75 / 0.44 | 4,127 / 1,145 / 401 |
+| 30 (61) | 1 / 8 / 32 | 4.7 / 18.6 / 70.9 | 256 / 480 / 482 | 61.0 / 15.2 / 3.8 | 36,472 / 10,374 / 3,375 |
+
+- Reopening 512 closed runs, warm cache: about 29 ms (3 activities) and 211 to 239 ms (30 activities).
+- 100,000 runs waiting at their first step: reopen 620 and 630 ms (two observations), 501 bytes of retained heap per
+  run, process resident memory about 8 MiB before opening and 80 to 82 MiB after.
+- A signal call to its durable acknowledgment: p99 10 ms with one polling worker, 20 ms with 32.
+- A burst of 1,024 signals from 32 senders, arrival to a durable lease: p50 / p99 1,949 / 3,748 ms with one polling
+  worker, 234 / 452 ms with 32.
+
+**What the committed boundary costs** (the change that makes recovery check acknowledged data before trimming), against
+its parent (both as received, before replay onto `main`), five alternating rounds of 512 three-activity runs; medians [min, max] of runs/s
+(`workflow-boundary.log` sha256 `58adbf8e…23c3b9`):
+
+| Callers | Before: runs/s | After: runs/s | p99 ms, before → after | CPU µs per run, before → after |
+|---:|---:|---:|---:|---:|
+| 1 | 111 [96, 115] | 30 [27, 32] | 21 → 64 | 1,735 → 6,793 |
+| 8 | 365 [343, 389] | 130 [107, 134] | 47 → 106 | 649 → 1,775 |
+| 32 | 358 [345, 528] | 444 [418, 482] | 125 → 99 | 625 → 612 |
+
+At one and eight callers it is about 3.7 and 2.8 times slower; at 32 the ranges overlap, so no difference is established.
+Reducing that cost is the first follow-up.
+
+**The external reviewers' runs, which we have not reproduced on their hardware**: shared Linux AMD64, ext4. Their absolute
+rates are far above ours.
+
+- Cost per run, one observation per cell: [signal waits and scale](../workflow-wait-scale.md).
+- The same boundary change, five paired runs: 354 → 112 runs/s at one caller, 1,168 → 447 at eight, 1,264 → 1,624 at 32:
+  [commit boundary](../workflow-commit-boundary.md).
+
+**Not measured:** a cold cache; runs with long history while waiting; payloads larger than one byte; the 16,000 to
+10,000,000 transition bound; memory at its peak; anything through a server.
 
 **Deliberately not playing** in this horizon:
 
@@ -223,7 +269,7 @@ a rule written before the run.
 
 First milestone: a crash-tested activity lifecycle, a measured cost per completed workflow, and evidence that a
 streams-only user pays no measurable penalty. Order: the dependency steps of the v2 workflow design (section 3); wire operations for workflows and authentication; clients; step-graph additions; operator
-tooling; benchmark. No dates: the first dependency, pull request 84, has merged, and the workflow bounds are not yet measured.
+tooling; benchmark. No dates: the first dependency, pull request 84, has merged; the workflow bounds are only partly measured (section 3).
 
 - **Footprint against indexes.** Run state, per-run history and attribute indexes will add memory and disk to the stream core.
 - **One node.** Until replication exists, say "single node" wherever we compare.

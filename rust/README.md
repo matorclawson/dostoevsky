@@ -4,13 +4,14 @@ Dostoevsky is being rebuilt in Rust, in two phases. Phase 1, here, is a faithful
 repository root: module by module, the same bytes on disk and on the wire, the same error codes. The Go engine keeps
 shipping until the Rust engine passes every gate.
 
-**State: rows 0 to 3 of 14.** The layout, the test drivers, the wire codec, the frame formats and the index structures
-exist. Nothing opens a store yet.
+**State: rows 0 to 8 of 14.** A store of either format opens, publishes, reads, commits, retains, is backed up,
+migrated, verified, inspected, repaired and upgraded, and both engines open what the other wrote. The workflow store
+(rows 9 and 10), the server, the wire peers, the command-line tools and the bindings are not ported yet.
 
 | Read | For |
 | --- | --- |
 | `PORT-NOTES.md` | the map from Go files to Rust modules, what Go does and what Rust does, what is not yet known |
-| `DEPS.md` | the pinned toolchain, outside crates (none yet), own code where a crate would be usual |
+| `DEPS.md` | the pinned toolchain, every outside crate with its reason, own code where a crate would be usual |
 | `differential/README.md` | the differential driver and its traces |
 | `testdata/README.md` | the vectors written by the Go engine, and how to write them again |
 | `receipts/` | the output of each row's gates |

@@ -36,8 +36,9 @@ overlay on its package, so nothing is written into the source tree; the script w
 copies its results only when every expected file is there. `quote_table.go` writes a Rust source file,
 `rust/crates/dostoevsky-format/src/goquote_table.rs`, and the script copies that too.
 
-Every file but row 4's three and row 5's one was written by Go 1.27.0, as its first line says. Eight are written only by that
-release, because they depend on it, and `regenerate.sh` leaves them alone under any other:
+Each file's first line names the Go that wrote it. On the pinned toolchain `regenerate.sh` changes no data row in
+any of them. Eight are written only by Go 1.27.0, because they depend on it, and `regenerate.sh` leaves them alone
+under any other release:
 
 - the two JSON files, which define a format, and `recordscan-go.txt`, whose inputs are built with the JSON encoder;
 - `driver-requests-go.txt`, `journal-entries-go.txt` and `journal-go.txt`, which hold how the JSON decoder binds a

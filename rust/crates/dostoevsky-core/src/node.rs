@@ -67,6 +67,7 @@ pub(crate) fn from_journal(e: JournalError) -> Error {
         JournalError::Full => journal_full(),
         JournalError::Limit => limit(),
         JournalError::IncompleteBackup(_) => Error::new(Kind::IncompleteBackup, message),
+        JournalError::Marshal(_) => Error::other(message),
         _ => Error::other(message),
     }
 }
@@ -304,6 +305,15 @@ pub(crate) struct Stream {
 }
 
 impl Stream {
+    /// The stream retention builds for a partition: its new floor and its groups, and no records yet.
+    pub(crate) fn rebuilt(base: i64, groups: BTreeMap<String, Position>) -> Stream {
+        Stream {
+            base,
+            groups,
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn count(&self) -> i64 {
         if self.first.size == 0 {
             return 0;
@@ -328,7 +338,7 @@ impl Stream {
         }
     }
 
-    fn add_record_fields(&mut self, id: &str, offset: i64, at: journal::Location) {
+    pub(crate) fn add_record_fields(&mut self, id: &str, offset: i64, at: journal::Location) {
         let at = loc(at);
         if self.first.size == 0 {
             (self.first, self.first_id) = (at, id.to_string());
@@ -404,6 +414,9 @@ pub(crate) struct Inner {
     pub(crate) max_bytes: i64,
     /// The journal's size when the node was closed.
     pub(crate) closed_size: i64,
+    /// The journal file the last retention replaced. It stays open until the next retention or the close, as in
+    /// Go, so that a descriptor on it never comes to name another file.
+    pub(crate) retired: Option<std::fs::File>,
     changed: Arc<Changed>,
 }
 
@@ -786,6 +799,7 @@ impl Node {
             None => n.journal().end(),
         };
         n.j = None;
+        n.retired = None;
         Ok(())
     }
 
@@ -959,6 +973,7 @@ fn open_node_format(dir: &Path, c: &Config, segmented: bool) -> Result<Arc<Node>
         truncated: Truncation::default(),
         max_bytes: 0,
         closed_size: 0,
+        retired: None,
         changed: changed.clone(),
     };
     let dir: PathBuf = dir.to_path_buf();

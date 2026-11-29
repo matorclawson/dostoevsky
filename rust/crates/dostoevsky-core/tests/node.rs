@@ -574,3 +574,152 @@ fn fold_and_pipe_run_until_their_context_ends() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[test]
+fn legacy_retention_rewrites_the_journal_and_releases_the_old_file() {
+    use dostoevsky_core::entry::Entry;
+    use dostoevsky_core::journal::encode_frame;
+    use std::io::Read;
+    let _turn = turn();
+    let dir = scratch("rewrite");
+    let n = open(&dir, false);
+    let ctx = Context::background();
+    for i in 0..5 {
+        n.publish(&ctx, "events", message(&format!("r{i}"), &format!("id{i}")))
+            .unwrap();
+    }
+    // Three groups, any two of whose states are together larger than one seed frame may be.
+    let big = |fill: u8| vec![fill; 1 << 20];
+    for (group, fill) in [("a", 1u8), ("b", 2), ("c", 3)] {
+        n.commit_batch(&ctx, &events(), group, 0, 3, Some(&big(fill))).unwrap();
+    }
+    let before = n.journal_size();
+    let mut old = std::fs::File::open(dir.join("journal.v1")).unwrap();
+    assert!(
+        n.retain(&ctx, &floor(4)).unwrap_err().is(Kind::Conflict),
+        "no group is past 3"
+    );
+    n.retain(&ctx, &floor(3)).unwrap();
+    assert!(n.journal_size() < before && n.journal_size() > 3 << 20);
+    assert_eq!(
+        n.journal_size(),
+        std::fs::metadata(dir.join("journal.v1")).unwrap().len() as i64
+    );
+    // The file that was the journal is one fence frame now, for a process that still holds it open.
+    let fence = Entry {
+        fence: 1,
+        ..Default::default()
+    };
+    let mut left = Vec::new();
+    old.read_to_end(&mut left).unwrap();
+    assert_eq!(left, encode_frame(&fence).unwrap());
+    let rewritten = std::fs::read(dir.join("journal.v1")).unwrap();
+    let seeds = rewritten.windows(8).filter(|w| w == b"{\"Seed\":").count();
+    assert_eq!(
+        seeds, 3,
+        "no two states of a mebibyte fit one seed frame, so each group has its own"
+    );
+    // Nothing is left beside the journal and its lock.
+    let mut names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["journal.lock", "journal.v1"]);
+    let check = |n: &Arc<Node>| {
+        assert!(n.read(&ctx, &events(), 2, false).unwrap_err().is(Kind::Expired));
+        assert_eq!(values(n, 3), ["r3", "r4"]);
+        for (group, fill) in [("a", 1u8), ("b", 2), ("c", 3)] {
+            let pos = n.position(&ctx, &events(), group).unwrap();
+            assert_eq!((pos.next, pos.state), (3, Some(big(fill))), "{group}");
+        }
+        // An ID below the floor has gone with its record; one above it still names its record.
+        assert_eq!(n.publish(&ctx, "events", message("r4", "id4")).unwrap().offset, 4);
+    };
+    check(&n);
+    n.close().unwrap();
+    // Opened again: the groups, which went into three seed frames of the same floor, are all there.
+    let n = open(&dir, false);
+    check(&n);
+    assert_eq!(n.publish(&ctx, "events", message("r0 again", "id0")).unwrap().offset, 5);
+    // A journal that begins with seeds is rewritten in turn, and the floor may stay where it is.
+    n.retain(&ctx, &floor(3)).unwrap();
+    n.retain(&ctx, &BTreeMap::new()).unwrap();
+    assert_eq!(values(&n, 3), ["r3", "r4", "r0 again"]);
+    n.close().unwrap();
+    let n = open(&dir, false);
+    assert_eq!(values(&n, 3), ["r3", "r4", "r0 again"]);
+    n.close().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn retention_writes_back_a_time_at_the_year_edge_in_the_zone_it_was_read_with() {
+    use dostoevsky_core::entry::Entry;
+    use dostoevsky_core::journal::encode_frame;
+    let _turn = turn();
+    // A journal another program wrote: its manifest, and two records whose times are in year -1 and in year
+    // 10000 once moved to UTC. Neither can be written in UTC.
+    for (text, name) in [
+        ("0000-01-01T00:00:00+00:01", "first"),
+        ("9999-12-31T23:59:59.5-01:00", "last"),
+    ] {
+        let dir = scratch(&format!("edge-{name}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = Entry {
+            config: Some(config(&[("events", 1), ("out", 1)])),
+            ..Default::default()
+        };
+        let frame = |payload: &[u8]| {
+            let mut f = b"DOST0002".to_vec();
+            f.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            f.extend_from_slice(&dostoevsky_format::crc32c::checksum(payload).to_be_bytes());
+            let header = dostoevsky_format::crc32c::checksum(&f);
+            f.extend_from_slice(&header.to_be_bytes());
+            f.extend_from_slice(payload);
+            f
+        };
+        let record = |offset: i64, time: &str| {
+            frame(
+                format!(
+                    r#"{{"Record":{{"Topic":"events","Number":0,"Key":"","Value":"eA==","ID":"","Offset":{offset},"Time":"{time}"}}}}"#
+                )
+                .as_bytes(),
+            )
+        };
+        let mut journal = encode_frame(&manifest).unwrap();
+        journal.extend(record(0, "2026-11-29T10:00:00+05:00"));
+        journal.extend(record(1, text));
+        std::fs::write(dir.join("journal.v1"), &journal).unwrap();
+        let n = open(&dir, false);
+        let ctx = Context::background();
+        let read = n.read(&ctx, &events(), 1, false).unwrap();
+        assert_ne!(read.zone, 0, "{name}: the zone is kept");
+        assert_eq!(
+            n.read(&ctx, &events(), 0, false).unwrap().zone,
+            0,
+            "any other time is held in UTC"
+        );
+        n.retain(&ctx, &floor(0)).unwrap();
+        let rewritten = String::from_utf8(std::fs::read(dir.join("journal.v1")).unwrap())
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+        assert!(
+            rewritten.contains(&format!(r#""Time":"{text}""#)),
+            "{name}: {rewritten}"
+        );
+        assert!(
+            rewritten.contains(r#""Time":"2026-11-29T05:00:00Z""#),
+            "{name}: an ordinary time goes to UTC"
+        );
+        assert_eq!(n.read(&ctx, &events(), 1, false).unwrap(), read, "{name}");
+        n.close().unwrap();
+        let n = open(&dir, false);
+        assert_eq!(
+            n.read(&ctx, &events(), 1, false).unwrap(),
+            read,
+            "{name}: and the journal opens again"
+        );
+        n.close().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

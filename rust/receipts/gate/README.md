@@ -1,19 +1,13 @@
 # Receipts that depend on the machine and the toolchains
 
-`scripts/rust_receipts.sh <directory>` writes one set: the environment, the CRC-32C backend, the differential runner's
-self-test, and the seam receipts (Go against itself six times, Go against Rust). Its `environment.txt` begins with a
-NOT_RUN line for each thing the machine is not: the pinned Go, the locked `subtle` crate, ARM64.
+`scripts/rust_receipts.sh <directory>` writes one set and fails unless every part of it passed. `environment.txt`
+binds the set to the commit, its tree, a clean working tree, the committed `Cargo.lock`, and the versions of Go, Rust
+and `subtle`, and begins a line with NOT_RUN for each thing the machine is not. `status.txt` has the exit status of
+every part.
 
 | Set | Made on | NOT_RUN |
 | --- | --- | --- |
-| `x86_64-go1.24.7/` | Linux x86-64, Go 1.24.7, Rust 1.97.0, a stand-in for `subtle`; CRC-32C through `sse4.2` | the pinned Go, the locked `subtle`, ARM64 |
+| `x86_64-go1.24.7/` | Linux x86-64, Go 1.24.7, Rust 1.97.0, a stand-in for `subtle`; CRC-32C through `sse4.2`. Made by an earlier form of the script, at row 5 | the pinned Go, the locked `subtle`, ARM64 |
 
-Three receipts are owed and cannot be made on that machine. Each is one run of the script on a machine that has what
-is missing:
-
-- **The seam receipt on the pinned Go with the locked `subtle`:** `differential-go-go.txt` and
-  `differential-go-rust.txt` of a set whose `environment.txt` has no NOT_RUN line for either.
-- **An ARM64 receipt naming the `armv8-crc` backend:** `crc32c-backend.txt` of a set made on ARM64.
-- **The write deadline:** `differential-selftest.txt`, cases "a driver that stops reading its input" and "streams: a
-  driver that stops reading its input". The set here has both, ending with status 2 as they must; they do not
-  depend on the Go release or on `subtle`.
+Later sets are beside the rows they were made for (`rust/receipts/row-7/`). A set with no NOT_RUN line can only be
+made on a machine with the pinned Go, a registry for the locked `subtle`, and ARM64 for the `armv8-crc` backend.

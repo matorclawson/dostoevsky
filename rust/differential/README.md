@@ -44,9 +44,12 @@ Linux, Python 3.10 or later, standard library only. The engines are driven throu
 - **A trace or format left out by `--format`** is reported as skipped and counted in the last line.
 
 `scripts/differential_selftest.py` runs the runner against stand-in drivers whose replies are known and checks the
-status it ends with, in 54 cases: 13 kinds of reply pair that must or must not count as a difference; a driver that
+status it ends with, in 65 cases: 13 kinds of reply pair that must or must not count as a difference; a driver that
 hangs, stops, stops reading, writes bytes that answer no request, exits with a nonzero status after its replies, or
-refuses `fix_inputs`; seven replies to a request that must be refused; every malformed trace; paths that cannot be
+refuses `fix_inputs`; seven replies to a request that must be refused; seven ways a request to die at can go (both
+drivers die and go on, kill lines that differ, a driver that answers, one killed without a kill line or after other
+words, one that exits, a malformed mark); four trees with a retention's staging file, whose name ends in a random number and which is compared by content;
+every malformed trace; paths that cannot be
 written; and what the runner says about a driver's standard error and a skipped trace. `make differential` runs it
 first.
 
@@ -59,6 +62,11 @@ conveniences as the conformance case files: `open` gets a default directory, for
 `state` are written as text; `topic` defaults to `events`. `only` limits a request to one format; a format left with
 no request is refused.
 
+A request marked `"dies": true` is one at which every engine must be killed by a point the trace armed just before.
+The driver must write its kill line as the last line of its standard error and end by SIGKILL without a reply. The
+kill line, which names the point and the pass, stands where the reply would and is compared like one. The requests
+after it go to a new driver on the same directory, whose clock starts 1,000 seconds after the last one's.
+
 **Streams:** `about` and `streams`. Each stream has `about` and `input`: the exact text one new driver process
 receives. Nothing is added to it, not even `fix_inputs`, so it can hold what a request written as JSON cannot: a key
 given twice, a name in another case, a value with no newline after it. `replies_before_end` is the number of replies
@@ -70,6 +78,9 @@ runs into the deadline.
 | `publish-read-commit` | 24, 25 | every record field, a repeated ID, a batch across topics, reads, commits with state, a reopen |
 | `retention` | 16, 16 | retention refused above a group's position, retention with two invalid floors, retention twice, an ID reused after retention, a reopen |
 | `backup-and-migrate` | 16, 11 | a backup, a backup onto an existing directory, migration to the segmented format, inspection |
+| `store-kills` | 28, 42 | a process killed at a named point, the store opened again and used again: a segmented store's first initialisation, a publish between its write and its sync and before its write, a commit, a batch, and segmented retention before the range file is replaced and before the directory sync after it. Four deaths in the legacy format, seven in the segmented one |
+| `retention-kills` | 87 (legacy) | retention of a legacy journal at each of its steps: a failure at the write, the sync and the rename, which changes nothing; a process killed at the write, the sync, the rename, the directory sync and the release of the old file; a journal that begins with seeds rewritten in turn; a failure after the rename, which stops the node until it is opened again |
+| `node-edges` | 105, 113 | configurations the node refuses, two nodes sharing partitions, limits, message IDs given again with the same and with other content, pages bounded by count and by bytes, commits that do and do not follow, a store opened with another layout and with a topic added, a wildcard topic |
 | `seam-requests` | 12 (one format) | the seam requests themselves, with nothing open: arming a point that exists and one that does not, a negative skip, what `disarm` replies. Each point is armed only after `disarm` reported the one before |
 | `seam-rearm` | 10 (one format) | arming while a point is armed: an unknown name first, then the refusal for another point and for the same one, arming again after `disarm`, and a name with a control character and quotes. It needs drivers that refuse a second `arm` |
 | `request-binding` | 22 streams | how a driver reads its input: bytes as numbers, folded names, `null` for a request and for elements, a key given twice (text, lists, bytes, maps, two cases), what ends the driver with status 1, and two requests answered with no newline while the input stays open |

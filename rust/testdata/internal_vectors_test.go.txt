@@ -6,6 +6,8 @@ package dostoevsky
 
 import (
 	"bytes"
+	"context"
+	"cmp"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -24,6 +26,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/rodriveracom/dostoevsky/internal/seam"
 )
 
 func vx(b []byte) string { return "-" + hex.EncodeToString(b) + "-" }
@@ -491,6 +495,7 @@ func TestWriteRustVectors(t *testing.T) {
 	writeLogStateVectors(t)
 	writeEntryVectors(t)
 	writeJournalVectors(t)
+	writeSegLayerVectors(t)
 }
 
 // writeIndexVectors covers the segment index, the ID table and filter, the admission sketch and the location index.
@@ -750,6 +755,17 @@ func writeIndexVectors(t *testing.T) {
 	misc.write(t, "index-misc-go.txt")
 }
 
+// sortedKeys returns a map's keys in ascending order. The module's language version is go1.22, which has neither
+// slices.Sorted nor maps.Keys.
+func sortedKeys[K cmp.Ordered, V any](m map[K]V) []K {
+	keys := make([]K, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
 // logKinds names the sentinels an error wraps, or "plain" for none of them.
 func logKinds(err error) string {
 	if err == nil {
@@ -816,7 +832,7 @@ func writeLogStateVectors(t *testing.T) {
 	pick := func(name string) uint32 {
 		st := states[name]
 		if len(st.byPID) > 0 && rng.Intn(8) > 0 {
-			pids := slices.Sorted(maps.Keys(st.byPID))
+			pids := sortedKeys(st.byPID)
 			return pids[rng.Intn(len(pids))]
 		}
 		return []uint32{0, 1, 2, 3, 7, math.MaxUint32, math.MaxUint32 - 1}[rng.Intn(7)]
@@ -913,12 +929,12 @@ func writeLogStateVectors(t *testing.T) {
 				}
 			}
 			if faults > 1 {
-				for _, pid := range slices.Sorted(maps.Keys(floors))[1:] {
+				for _, pid := range sortedKeys(floors)[1:] {
 					delete(floors, pid)
 				}
 			}
 			var list []string
-			for _, pid := range slices.Sorted(maps.Keys(floors)) {
+			for _, pid := range sortedKeys(floors) {
 				list = append(list, fmt.Sprintf("%d=%d", pid, floors[pid]))
 			}
 			err := st.retain(floors)
@@ -1050,7 +1066,7 @@ func writeLogStateVectors(t *testing.T) {
 		if rng.Intn(6) == 0 {
 			var next []string
 			m := startNextOf(st)
-			for _, pid := range slices.Sorted(maps.Keys(m)) {
+			for _, pid := range sortedKeys(m) {
 				next = append(next, fmt.Sprintf("%d=%d", pid, m[pid]))
 			}
 			out.row("%s Q -> %s %t", name, vx([]byte(st.String())), st.empty())
@@ -1091,18 +1107,11 @@ func writeEntryVectors(t *testing.T) {
 		}
 		seen[string(payload)] = true
 		var e entry
-		if json.Unmarshal(payload, &e) != nil {
+		if decodeEntry(payload, &e) != nil {
 			out.row("%s err", vx(payload))
 			return
 		}
-		zoned := false
-		if e.Record != nil {
-			if utc := e.Record.Time.UTC(); utc.Year() >= 0 && utc.Year() <= 9999 {
-				e.Record.Time = utc
-			} else {
-				zoned = true
-			}
-		}
+		zoned := e.Record != nil && (e.Record.Time.UTC().Year() < 0 || e.Record.Time.UTC().Year() > 9999)
 		written, err := json.Marshal(e)
 		switch {
 		case err != nil:
@@ -1521,4 +1530,689 @@ func writeJournalVectors(t *testing.T) {
 		j.close()
 	}
 	out.write(t, "journal-go.txt")
+}
+
+// writeSegLayerVectors writes seglayer-go.txt: segment names and headers, the scan of one segment file, and whole
+// lives of a segment log.
+//
+//	N name -> id ok                              parseSegName
+//	H header -> text                             checkSegHeader ("--" for a header that passes)
+//	LF base frames -> pos crc | short            lastFrameOf
+//	S id truncate chunk file -> ok data-start end torn-at torn-bytes last-pos last-crc size state [records] index
+//	S id truncate chunk file -> err message size
+//	                                             scanSegmentCore on a file with those bytes: what it returned, the
+//	                                             file's size afterwards, each record as at:size:partition:offset,
+//	                                             and the index the scan built, encoded
+//
+// A log's life is a LOG row and the rows after it, each a step and what Go answered:
+//
+//	LOG filters admission                        a new directory; openSegLog; with ID filters, with index admission
+//	start cp | roll cp                           -> ok | err message
+//	append frames                                -> ok end last-pos last-crc | err message; every record frame is
+//	                                             then given to observe, with its position
+//	locate pid off                               -> id pos | err message
+//	read pid off                                 -> partition offset time key id value | err message
+//	find pid id window stop                      -> [segment:offset,...] probes loads rebuilds
+//	retire id | pin id -> bool | unpin id
+//	rmidx id | badidx id | rmbloom id            the file is removed, or one of its bytes changed
+//	prepare                                      -> ok | err message      what PrepareIDFilters does to the log
+//	arm point skip | disarm -> bool              a named point
+//	reopen                                       -> ok [sealed ids] active end torn-bytes state | err message
+//	files                                        -> name:size:crc32c,...  the directory, sorted
+//
+// A text that reports a checkpoint that disagrees is cut after those words, because what follows depends on Go's
+// map order.
+func writeSegLayerVectors(t *testing.T) {
+	rng := rand.New(rand.NewSource(20261204))
+	var out vectorFile
+	text := func(err error) string {
+		if err == nil {
+			return "ok"
+		}
+		message := err.Error()
+		if i := strings.Index(message, "disagrees with the frames before it"); i >= 0 {
+			message = message[:i+len("disagrees with the frames before it")]
+		}
+		return "err " + vx([]byte(message))
+	}
+	for _, name := range []string{"seg-0000000000000001.log", "seg-0000000000000000.log", "seg-00000000000000ff.log", "seg-00000000000000FF.log", "seg-ffffffffffffffff.log",
+		"seg-000000000000001.log", "seg-00000000000000001.log", "seg-0000000000000001.tmp", "seg-0000000000000001.idx", "seg-0000000000000001.log.tmp", "seg-000000000000000g.log",
+		"seg-+000000000000001.log", "seg- 000000000000001.log", "Seg-0000000000000001.log", "seg-0000000000000001.LOG", "", "seg-.log", "journal.v1", "seg-0000000000000a0b.log", "xseg-0000000000000001.log"} {
+		id, ok := parseSegName(name)
+		out.row("N %s -> %d %t", vx([]byte(name)), id, ok)
+	}
+	for _, id := range []uint64{1, 255, 1 << 40, math.MaxUint64} {
+		back, ok := parseSegName(segName(id))
+		out.row("N %s -> %d %t", vx([]byte(segName(id))), back, ok)
+		out.row("N %s -> 0 false", vx([]byte(segTmpName(id))))
+	}
+	header := segHeader()
+	headerRow := func(h []byte) {
+		message := "--"
+		if err := checkSegHeader(h); err != nil {
+			message = vx([]byte(err.Error()))
+		}
+		out.row("H %s -> %s", vx(h), message)
+	}
+	headerRow(header)
+	for i := range header {
+		for _, flip := range []byte{1, 0x80} {
+			h := bytes.Clone(header)
+			h[i] ^= flip
+			headerRow(h)
+		}
+	}
+	reseal := func(h []byte) []byte {
+		binary.LittleEndian.PutUint32(h[12:], crc32.Checksum(h[:12], crcTable))
+		return h
+	}
+	for _, edit := range []func(h []byte){func(h []byte) { h[8] = 2 }, func(h []byte) { h[8], h[9] = 4, 1 }, func(h []byte) { h[10] = 1 }, func(h []byte) { h[11] = 0x80 }, func(h []byte) { h[8], h[10] = 9, 9 }} {
+		h := bytes.Clone(header)
+		edit(h)
+		headerRow(reseal(h))
+	}
+	for _, n := range []int{0, 1, 8, 15, 17, 40} {
+		headerRow(append(bytes.Clone(header), make([]byte, 24)...)[:n])
+	}
+
+	topics := []string{"events", "orders", "a b"}
+	groups := []string{"g", "h", "workers"}
+	ids := []string{"", "id-1", "id-2", "id-3", "dup", "dup", "a-rather-longer-message-id"}
+	// build returns frames that follow st, and the state after them.
+	copyOf := func(st *logState) *logState {
+		c := newLogState()
+		if err := c.load(st.snapshot(0, 0)); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	stamp := int64(1790000000000000000)
+	build := func(st *logState, count int, segment uint64) ([]byte, *logState) {
+		next := copyOf(st)
+		var frames []byte
+		var err error
+		pids := sortedKeys(next.byPID)
+		for ; count > 0; count-- {
+			pid := pids[rng.Intn(len(pids))]
+			ps := next.parts[pid]
+			switch op := rng.Intn(20); {
+			case op < 14:
+				stamp += int64(rng.Intn(1000))
+				r := record3{Partition: pid, Offset: uint64(ps.next), Time: stamp, Key: []byte(ids[rng.Intn(3)]), ID: []byte(ids[rng.Intn(len(ids))]), Value: bytes.Repeat([]byte("v"), rng.Intn(40))}
+				if frames, err = appendRecord3(frames, r); err != nil {
+					t.Fatal(err)
+				}
+				if err = next.applyRecord(pid, r.Offset); err != nil {
+					t.Fatal(err)
+				}
+			case op < 17:
+				group := groups[rng.Intn(len(groups))]
+				at := ps.groups[group].Next
+				if at >= ps.next {
+					continue
+				}
+				c := commit3{Partition: pid, Group: []byte(group), Next: uint64(at + 1 + rng.Int63n(ps.next-at)), HasExpected: true, Expected: uint64(at), State: []byte("s")}
+				if frames, err = appendCommit3(frames, c); err != nil {
+					t.Fatal(err)
+				}
+				if err = next.applyCommit(c); err != nil {
+					t.Fatal(err)
+				}
+			case op < 18 && len(pids) < 6:
+				p := Partition{topics[rng.Intn(len(topics))], len(pids)}
+				if _, known := next.byPart[p]; known {
+					continue
+				}
+				pid, _, err := next.ensure(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if frames, err = appendTopicDef3(frames, topicDef3{Partition: pid, Number: uint32(p.Number), Topic: []byte(p.Topic)}); err != nil {
+					t.Fatal(err)
+				}
+				pids = sortedKeys(next.byPID)
+			case op < 19 && segment != 0:
+				// A retention checkpoint in the middle of a segment: a floor rises as far as its groups allow.
+				floor := ps.base
+				limit := ps.next
+				for _, g := range ps.groups {
+					limit = min(limit, g.Next)
+				}
+				if limit <= floor {
+					continue // a group that committed after an earlier rise is behind the floor already
+				}
+				floor += 1 + rng.Int63n(limit-floor)
+				if err = next.retain(map[uint32]int64{pid: floor}); err != nil {
+					t.Fatal(err)
+				}
+				if frames, err = appendCheckpoint3(frames, next.snapshot(uint64(rng.Intn(9)), segment)); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				if frames, err = appendFrame3(frames, f3Fence, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		return frames, next
+	}
+	seed := func() *logState {
+		st := newLogState()
+		st.setConfig([]byte(`{"Node":"a"}`))
+		for i := 1 + rng.Intn(3); i > 0; i-- {
+			if _, _, err := st.ensure(Partition{topics[rng.Intn(len(topics))], i}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return st
+	}
+
+	// lastFrameOf.
+	for n := 0; n < 60; n++ {
+		frames, _ := build(seed(), rng.Intn(4), 0)
+		switch rng.Intn(5) {
+		case 0:
+			if len(frames) > 0 {
+				frames = frames[:rng.Intn(len(frames))]
+			}
+		case 1:
+			frames = append(frames, make([]byte, rng.Intn(20))...)
+		case 2:
+			if len(frames) >= 4 {
+				binary.LittleEndian.PutUint32(frames, uint32(frame3Max+1+rng.Intn(9)))
+			}
+		}
+		base := int64(rng.Intn(1 << 20))
+		if pos, crc, err := lastFrameOf(frames, base); err != nil {
+			out.row("LF %d %s -> short", base, vx(frames))
+		} else {
+			out.row("LF %d %s -> %d %d", base, vx(frames), pos, crc)
+		}
+	}
+
+	dir := t.TempDir()
+	stores := 0
+	newDir := func() string {
+		stores++
+		d := filepath.Join(dir, fmt.Sprint("seg", stores))
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	oldChunk := replayChunk
+	defer func() { replayChunk = oldChunk }()
+	chunks := []int{1 << 20, 1 << 20, 1, 13, 14, 15, 64, 200}
+
+	// The scan of one segment file.
+	scanRow := func(id uint64, file []byte, mayTruncate bool, chunk int) {
+		d := newDir()
+		path := filepath.Join(d, segName(id))
+		if err := os.WriteFile(path, file, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		replayChunk = chunk
+		idx := newSegIndex(nil)
+		var records []string
+		seg, st, err := scanSegmentCore(osFS{}, d, id, mayTruncate, func(rec record3, at int64, size int) error {
+			idx.observe(rec, at)
+			records = append(records, fmt.Sprintf("%d:%d:%d:%d", at, size, rec.Partition, rec.Offset))
+			return nil
+		}, func(st *logState) { idx.startNext = startNextOf(st) })
+		replayChunk = oldChunk
+		info, statErr := os.Stat(path)
+		if statErr != nil {
+			t.Fatal(statErr)
+		}
+		head := fmt.Sprintf("S %d %t %d %s", id, mayTruncate, chunk, vx(file))
+		if err != nil {
+			out.row("%s -> %s %d", head, text(err), info.Size())
+			return
+		}
+		seg.f.Close()
+		footer := idxFooterInfo{segment: id, size: uint64(seg.end), lastPos: uint64(seg.lastPos), lastCRC: seg.lastCRC}
+		out.row("%s -> ok %d %d %d %d %d %d %d %s [%s] %s", head, seg.dataStart, seg.end, seg.torn.At, seg.torn.Bytes, seg.lastPos, seg.lastCRC, info.Size(),
+			vx([]byte(st.String())), strings.Join(records, ","), vx(encodeSegIndex(idx, footer)))
+	}
+	for n := 0; n < 220; n++ {
+		id := uint64(1 + rng.Intn(3))
+		st := seed()
+		cp := st.snapshot(uint64(rng.Intn(5)), id)
+		file, err := appendCheckpoint3(segHeader(), cp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := len(file)
+		frames, _ := build(st, rng.Intn(14), id)
+		file = append(file, frames...)
+		switch damage := rng.Intn(18); {
+		case damage == 0:
+			file = file[:rng.Intn(len(file)+1)]
+		case damage == 1 && len(file) > start:
+			file = file[:start+rng.Intn(len(file)-start)]
+		case damage == 2:
+			file = append(file, make([]byte, 1+rng.Intn(30))...)
+		case damage == 3:
+			file[rng.Intn(len(file))] ^= 1 << rng.Intn(8)
+		case damage == 4 && len(file) > start:
+			file[start+rng.Intn(len(file)-start)] ^= 0x10
+		case damage == 5:
+			file[rng.Intn(16)] ^= 4
+		case damage == 6:
+			// The start checkpoint names another segment.
+			other, _ := appendCheckpoint3(segHeader(), st.snapshot(1, id+1))
+			file = append(other, frames...)
+		case damage == 7:
+			// No start checkpoint: the frames come straight after the header.
+			file = append(segHeader(), frames...)
+		case damage == 8:
+			// A retention checkpoint cut short at the end.
+			more, _ := appendCheckpoint3(nil, st.snapshot(7, id))
+			file = append(file, more[:1+rng.Intn(len(more)-1)]...)
+		case damage == 9:
+			// A record for an offset that is not the next one.
+			bad, _ := appendRecord3(nil, record3{Partition: 0, Offset: 1 << 40, Time: 1})
+			file = append(file, bad...)
+		case damage == 10:
+			// A frame of a type that is not known, whole and with good checks.
+			odd, _ := appendFrame3(nil, 77, []byte("x"))
+			file = append(file, odd...)
+		case damage == 11:
+			// A checkpoint that disagrees with the frames before it.
+			liar := copyOf(st)
+			liar.setConfig([]byte("other"))
+			more, _ := appendCheckpoint3(nil, liar.snapshot(7, id))
+			file = append(file, more...)
+		}
+		scanRow(id, file, rng.Intn(4) > 0, chunks[rng.Intn(len(chunks))])
+	}
+
+	// Whole lives of a log.
+	listing := func(d string) string {
+		names, err := osFS{}.ReadDir(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(names)
+		var files []string
+		for _, name := range names {
+			b, err := os.ReadFile(filepath.Join(d, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			files = append(files, fmt.Sprintf("%s:%d:%08x", name, len(b), crc32.Checksum(b, crcTable)))
+		}
+		return strings.Join(files, ",")
+	}
+	for walk := 0; walk < 70; walk++ {
+		d := newDir()
+		filters, admission := rng.Intn(2) == 0, rng.Intn(3) == 0
+		open := func() (*segLog, error) {
+			l, err := openSegLog(osFS{}, d)
+			if err != nil {
+				return nil, err
+			}
+			if filters {
+				l.filters = &idFilterCache{entries: make(map[uint64]idFilter)}
+			}
+			if admission {
+				l.frequency = new(indexFrequency)
+			}
+			return l, nil
+		}
+		l, err := open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out.row("LOG %t %t", filters, admission)
+		st := seed()
+		cp := st.snapshot(1, 0)
+		stream, _ := appendCheckpoint3(nil, cp)
+		out.row("start %s -> %s", vx(stream), text(l.start(cp)))
+		armed := false
+		for steps := 30 + rng.Intn(90); steps > 0; steps-- {
+			op := rng.Intn(100)
+			if l.failed != nil && rng.Intn(3) > 0 {
+				op = 99 // a log that has stopped is opened again before long
+			}
+			switch {
+			case op < 40:
+				frames, next := build(st, 1+rng.Intn(5), l.active.id)
+				if len(frames) == 0 {
+					continue
+				}
+				base := l.active.end
+				err := l.append(frames)
+				if err != nil {
+					out.row("append %s -> %s", vx(frames), text(err))
+					continue
+				}
+				out.row("append %s -> ok %d %d %d", vx(frames), l.active.end, l.active.lastPos, l.active.lastCRC)
+				for at := 0; at < len(frames); {
+					typ, body, n, err := readFrame3(frames[at:])
+					if err != nil {
+						t.Fatal(err)
+					}
+					if typ == f3Record {
+						rec, _ := parseRecord3(body)
+						l.observe(rec, base+int64(at))
+					}
+					at += n
+				}
+				st = next
+			case op < 50:
+				cp := st.snapshot(uint64(rng.Intn(9)), 0)
+				stream, _ := appendCheckpoint3(nil, cp)
+				out.row("roll %s -> %s", vx(stream), text(l.roll(cp)))
+			case op < 64:
+				pids := sortedKeys(st.byPID)
+				pid := pids[rng.Intn(len(pids))]
+				off := uint64(rng.Int63n(st.parts[pid].next + 1))
+				if rng.Intn(8) == 0 {
+					off += uint64(rng.Intn(3))
+				}
+				if rng.Intn(15) == 0 {
+					pid, off = 99, 0
+				}
+				if rng.Intn(2) == 0 {
+					id, pos, err := l.locate(pid, off)
+					if err != nil {
+						out.row("locate %d %d -> %s", pid, off, text(err))
+					} else {
+						out.row("locate %d %d -> %d %d", pid, off, id, pos)
+					}
+				} else {
+					rec, err := l.readRecord(pid, off)
+					if err != nil {
+						out.row("read %d %d -> %s", pid, off, text(err))
+					} else {
+						out.row("read %d %d -> %d %d %d %s %s %s", pid, off, rec.Partition, rec.Offset, rec.Time, vx(rec.Key), vx(rec.ID), vx(rec.Value))
+					}
+				}
+			case op < 76:
+				pids := sortedKeys(st.byPID)
+				pid, id := pids[rng.Intn(len(pids))], ids[rng.Intn(len(ids))]
+				window, stop := []int{0, 1, 2, 5, 1000}[rng.Intn(5)], rng.Intn(3) == 0
+				var found []string
+				err := l.findIDs(pid, []byte(id), window, func(seg, off uint64, _ *segIndex) bool {
+					found = append(found, fmt.Sprintf("%d:%d", seg, off))
+					return stop
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				out.row("find %d %s %d %t -> [%s] %d %d %d", pid, vx([]byte(id)), window, stop, strings.Join(found, ","), l.idProbes, l.indexLoads, l.rebuilds)
+			case op < 80 && len(l.ids) > 0:
+				id := l.ids[0]
+				if rng.Intn(4) == 0 {
+					id = l.ids[rng.Intn(len(l.ids))]
+				}
+				l.retire(id)
+				out.row("retire %d", id)
+			case op < 86 && len(l.ids) > 0:
+				id := l.ids[rng.Intn(len(l.ids))]
+				switch rng.Intn(3) {
+				case 0:
+					os.Remove(filepath.Join(d, idxName(id)))
+					out.row("rmidx %d", id)
+				case 1:
+					path := filepath.Join(d, idxName(id))
+					if b, err := os.ReadFile(path); err == nil && len(b) > 0 {
+						b[len(b)/2] ^= 0x20
+						os.WriteFile(path, b, 0o600)
+						out.row("badidx %d", id)
+					}
+				default:
+					os.Remove(filepath.Join(d, filterName(id)))
+					out.row("rmbloom %d", id)
+				}
+			case op < 89 && filters:
+				// The body of Node.PrepareIDFilters after its own checks.
+				err := l.failed
+				for _, id := range l.ids {
+					if err != nil {
+						break
+					}
+					if f, e := l.readFilter(id); e == nil {
+						l.filters.put(id, f)
+						continue
+					}
+					x, e := l.sealedIndex(id)
+					if e != nil {
+						err = e
+						break
+					}
+					if e = l.rememberFilter(id, x); e != nil {
+						err = e
+						break
+					}
+				}
+				out.row("prepare -> %s", text(err))
+			case op < 92 && !armed:
+				point := []string{"segment.write", "segment.sync", "workflow.mid_append"}[rng.Intn(3)]
+				skip := rng.Intn(2)
+				if err := seam.Arm(point, false, skip); err != nil {
+					t.Fatal(err)
+				}
+				armed = true
+				out.row("arm %s %d", point, skip)
+			case op < 94 && len(l.ids) > 0:
+				id := l.ids[rng.Intn(len(l.ids))]
+				out.row("pin %d -> %t", id, l.pin(id))
+				if rng.Intn(2) == 0 {
+					l.retire(id)
+					out.row("retire %d", id)
+				}
+				l.unpin(id)
+				out.row("unpin %d", id)
+			case op < 97:
+				out.row("files -> %s", listing(d))
+			default:
+				if armed {
+					out.row("disarm -> %t", seam.Disarm())
+					armed = false
+				}
+				l.close()
+				l, err = open()
+				if err != nil {
+					out.row("reopen -> %s", text(err))
+					steps = 0
+					continue
+				}
+				// What the files hold is what counts from here: a write that failed may or may not be in them.
+				st = copyOf(l.state)
+				out.row("reopen -> ok %v %d %d %d %s", l.ids, l.active.id, l.active.end, l.active.torn.Bytes, vx([]byte(l.state.String())))
+				// The scan gives the state as of the start of replay plus the frames; later steps build on it.
+				_ = st
+			}
+		}
+		if armed {
+			out.row("disarm -> %t", seam.Disarm())
+		}
+		if l != nil {
+			l.close()
+		}
+		out.row("files -> %s", listing(d))
+	}
+
+	// The RANGE file and the first initialisation that was abandoned.
+	//
+	//	MARK text                                   segmentMarker
+	//	RB first last -> bytes                      rangeBytes
+	//	PM bytes segments -> bool                   partialMarker, in a directory with or without a "segments" entry
+	//	CR range ids -> ok | err message            checkSegmentRange in a directory with that RANGE ("none": no file)
+	//	                                            and empty files named as those segments; a message that ends in
+	//	                                            the system's words is cut before them
+	//	AF name=bytes,... -> bool                   abandonedFirstInit on a directory with those files ("=dir": a
+	//	                                            directory of that name)
+	out.row("MARK %s", vx([]byte(segmentMarker)))
+	for _, pair := range [][2]uint64{{1, 1}, {1, 2}, {0, 0}, {7, 3}, {math.MaxUint64, math.MaxUint64}, {1 << 40, 1<<40 + 5}} {
+		out.row("RB %d %d -> %s", pair[0], pair[1], vx(rangeBytes(pair[0], pair[1])))
+	}
+	for _, b := range []string{"", "D", "DOSTOEVSKY", segmentMarker[:len(segmentMarker)-1], segmentMarker, segmentMarker + "x", "d", "DOSTOEVSKY-SEGMENTED-02", "X"} {
+		for _, has := range []bool{false, true} {
+			d := newDir()
+			if has {
+				os.Mkdir(filepath.Join(d, "segments"), 0o700)
+			}
+			out.row("PM %s %t -> %t", vx([]byte(b)), has, partialMarker(d, []byte(b)))
+		}
+	}
+	bad := rangeBytes(2, 3)
+	bad[17] ^= 1
+	for _, c := range []struct {
+		rng []byte
+		ids []uint64
+	}{{rangeBytes(1, 1), []uint64{1}}, {rangeBytes(1, 3), []uint64{1, 3}}, {rangeBytes(1, 3), []uint64{1, 2}}, {rangeBytes(1, 3), []uint64{2, 3}}, {rangeBytes(2, 2), nil},
+		{rangeBytes(0, 1), []uint64{1}}, {rangeBytes(3, 2), []uint64{2, 3}}, {rangeBytes(0, 0), nil}, {bad, []uint64{2, 3}}, {rangeBytes(1, 1)[:19], []uint64{1}},
+		{append(rangeBytes(1, 1), 0), []uint64{1}}, {append(rangeBytes(1, 1), 0, 0, 0), []uint64{1}}, {[]byte{}, []uint64{1}}, {nil, []uint64{1}}} {
+		d := newDir()
+		name := "none"
+		if c.rng != nil {
+			name = vx(c.rng)
+			os.WriteFile(filepath.Join(d, "RANGE"), c.rng, 0o600)
+		}
+		for _, id := range c.ids {
+			os.WriteFile(filepath.Join(d, segName(id)), nil, 0o600)
+		}
+		verdict := "ok"
+		if err := checkSegmentRange(d); err != nil {
+			message := err.Error()
+			for _, cut := range []string{"segment range: ", "required segment unavailable: "} {
+				if i := strings.Index(message, cut); i >= 0 {
+					message = message[:i+len(cut)]
+				}
+			}
+			if !errors.Is(err, ErrCorruptLog) {
+				t.Fatal(err)
+			}
+			verdict = "err " + vx([]byte(message))
+		}
+		out.row("CR %s %v -> %s", name, c.ids, verdict)
+	}
+	empty, _ := appendCheckpoint3(segHeader(), newLogState().snapshot(1, 1))
+	configured := newLogState()
+	configured.setConfig([]byte(`{"Node":"a"}`))
+	withConfig, _ := appendCheckpoint3(segHeader(), configured.snapshot(1, 1))
+	defined, _ := appendCheckpoint3(segHeader(), seed().snapshot(1, 1))
+	fence, _ := appendFrame3(nil, f3Fence, nil)
+	one, two := segName(1), segName(2)
+	type file struct {
+		name string
+		data []byte // nil: a directory
+	}
+	for _, files := range [][]file{{}, {{one, empty}}, {{one, withConfig}}, {{one, empty}, {"RANGE", rangeBytes(1, 1)}}, {{one, empty}, {"RANGE", rangeBytes(1, 1)}, {"RANGE.tmp", []byte("x")}, {segTmpName(1), []byte("y")}},
+		{{segTmpName(1), []byte("y")}}, {{"RANGE.tmp", []byte{}}}, {{one, defined}}, {{one, append(bytes.Clone(empty), fence...)}}, {{one, empty[:len(empty)-1]}}, {{one, empty[:16]}}, {{one, []byte{}}},
+		{{one, append(bytes.Clone(empty), 0)}}, {{"RANGE", rangeBytes(1, 1)}}, {{one, empty}, {"RANGE", rangeBytes(1, 2)}}, {{one, empty}, {"RANGE", []byte("short")}}, {{one, empty}, {"RANGE", append(rangeBytes(1, 1), 0)}},
+		{{one, empty}, {"other", []byte("x")}}, {{one, empty}, {two, empty}}, {{one, nil}}, {{"RANGE", nil}}, {{one, empty}, {segTmpName(2), []byte("y")}}, {{one, empty}, {idxName(1), []byte("i")}},
+		{{one, empty}, {"RANGE.tmp", nil}}} {
+		d := newDir()
+		var spec []string
+		for _, f := range files {
+			if f.data == nil {
+				os.Mkdir(filepath.Join(d, f.name), 0o700)
+				spec = append(spec, f.name+"=dir")
+			} else {
+				os.WriteFile(filepath.Join(d, f.name), f.data, 0o600)
+				spec = append(spec, f.name+"="+vx(f.data))
+			}
+		}
+		abandoned, err := abandonedFirstInit(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out.row("AF %s -> %t", strings.Join(spec, ","), abandoned)
+	}
+	out.write(t, "seglayer-go.txt")
+	retentionRows(t)
+}
+
+// retentionRows writes retention-go.txt: what a legacy retention makes of a journal.
+//
+//	-journal- floors -journal after-
+//
+// floors is "topic/number=floor" joined by commas, or "none". Each journal holds its manifest and its fence, so
+// opening it writes nothing, and a retention reads no clock: the bytes after depend on the bytes before alone. The
+// journals are ones another program might have written: record times in other zones, which go to UTC when they are
+// written back, and times at either edge of the years, which keep their zone because UTC cannot hold them.
+func retentionRows(t *testing.T) {
+	var out vectorFile
+	frame := func(payload []byte) []byte {
+		h := append([]byte("DOST0002"), make([]byte, 12)...)
+		binary.BigEndian.PutUint32(h[8:], uint32(len(payload)))
+		binary.BigEndian.PutUint32(h[12:], crc32.Checksum(payload, crcTable))
+		binary.BigEndian.PutUint32(h[16:], crc32.Checksum(h[:16], crcTable))
+		return append(h, payload...)
+	}
+	cfg := Config{Node: "a", Nodes: []string{"a"}, Topics: map[string]int{"events": 1, "out": 2}}
+	manifest, err := json.Marshal(entry{Config: &cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := func(topic string, number, offset int, id, when string) []byte {
+		return frame([]byte(fmt.Sprintf(`{"Record":{"Topic":%q,"Number":%d,"Key":"k","Value":"eA==","ID":%q,"Offset":%d,"Time":%q}}`, topic, number, id, offset, when)))
+	}
+	check := func(topic string, number int, group string, next int, state string) []byte {
+		return frame([]byte(fmt.Sprintf(`{"Check":{"Expected":0,"Topic":%q,"Number":%d,"Group":%q,"Next":%d,"State":%s}}`, topic, number, group, next, state)))
+	}
+	times := []string{
+		"2026-11-29T10:00:00Z", "2026-11-29T10:00:00+05:00", "2026-11-29T10:00:00.25-07:30", "2026-11-29T10:00:00.000000001+14:00",
+		"0000-01-01T00:00:00+00:01", "0000-01-01T00:00:00Z", "0000-01-01T00:00:00-00:01", "0000-01-01T23:59:59.999999999+23:59",
+		"9999-12-31T23:59:59.5-01:00", "9999-12-31T23:59:59.999999999Z", "9999-12-31T23:59:59+00:01", "9999-12-31T00:00:00-23:59",
+	}
+	type floors map[Partition]int64
+	run := func(journal []byte, f floors) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "journal.v1")
+		if err := os.WriteFile(path, journal, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		n, err := Open(dir, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if opened, _ := os.ReadFile(path); !bytes.Equal(opened, journal) {
+			t.Fatal("opening wrote to a journal that has its manifest and its fence")
+		}
+		if err := n.Retain(context.Background(), f); err != nil {
+			t.Fatal(err)
+		}
+		if err := n.Close(); err != nil {
+			t.Fatal(err)
+		}
+		after, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, p := range partitionsInOrder(f) {
+			names = append(names, fmt.Sprintf("%s/%d=%d", p.Topic, p.Number, f[p]))
+		}
+		if len(names) == 0 {
+			names = []string{"none"}
+		}
+		out.row("%s %s %s", vx(journal), strings.Join(names, ","), vx(after))
+	}
+	head := append(frame(manifest), frame([]byte(`{"Fence":1}`))...)
+	events := Partition{Topic: "events"}
+	// One record with each time, alone, and rewritten with no floor.
+	for _, when := range times {
+		run(append(bytes.Clone(head), record("events", 0, 0, "", when)...), floors{events: 0})
+	}
+	// Every time in one journal, with groups, at each floor the groups allow, with and without another partition.
+	all := bytes.Clone(head)
+	for i, when := range times {
+		all = append(all, record("events", 0, i, fmt.Sprintf("id%d", i), when)...)
+		all = append(all, record("out", i%2, i/2, "", when)...)
+	}
+	all = append(all, check("events", 0, "g", 9, `"c3RhdGU="`)...)
+	all = append(all, check("events", 0, "h", 12, `""`)...)
+	all = append(all, check("out", 1, "g", 3, `null`)...)
+	for floor := int64(0); floor <= 9; floor++ {
+		run(all, floors{events: floor})
+		run(all, floors{events: floor, {Topic: "out", Number: 1}: floor / 3})
+	}
+	run(all, floors{})
+	run(all, floors{{Topic: "out", Number: 0}: 0, {Topic: "out", Number: 1}: 3})
+	out.write(t, "retention-go.txt")
 }

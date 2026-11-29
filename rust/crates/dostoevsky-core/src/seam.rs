@@ -278,6 +278,14 @@ fn kill_this_process() -> ! {
     std::process::abort()
 }
 
+/// The seam is one per process, and the crate's unit tests share a process: a test that arms a point or fixes
+/// the clock, and a test that writes a store, take turns through this.
+#[cfg(test)]
+pub(crate) fn test_turn() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,6 +293,7 @@ mod tests {
     // The seam is one per process, so its tests run as one.
     #[test]
     fn the_contract_as_the_go_package_keeps_it() {
+        let _turn = test_turn();
         restore();
         let before = now_nanos();
         assert!(before > 1_700_000_000_000_000_000 && now_nanos() >= before);

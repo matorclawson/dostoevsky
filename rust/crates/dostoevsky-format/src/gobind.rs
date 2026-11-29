@@ -90,7 +90,7 @@ pub fn kind(v: &Value) -> &'static str {
         Value::Null => "null",
         Value::Bool(_) => "bool",
         Value::Number(_) => "number",
-        Value::String(_) | Value::Escaped(_) => "string",
+        Value::String(_) => "string",
         Value::Array(_) => "array",
         Value::Object(_) => "object",
     }
@@ -108,7 +108,7 @@ pub fn wrong<T>(field: &str, v: &Value, want: &str) -> Decoded<T> {
 pub fn set_string(to: &mut String, field: &str, v: &Value) -> Decoded<()> {
     match v {
         Value::Null => Ok(()),
-        Value::String(s) | Value::Escaped(s) => {
+        Value::String(s) => {
             *to = s.clone();
             Ok(())
         }
@@ -168,7 +168,7 @@ pub fn set_bytes(to: &mut Slice<u8>, field: &str, v: &Value) -> Decoded<()> {
             to.clear();
             Ok(())
         }
-        Value::String(s) | Value::Escaped(s) => match base64::decode(s) {
+        Value::String(s) => match base64::decode(s) {
             Some(b) => {
                 to.overwrite(b);
                 Ok(())

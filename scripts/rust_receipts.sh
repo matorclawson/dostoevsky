@@ -1,0 +1,223 @@
+#!/usr/bin/env bash
+# Writes one set of receipts for the Rust port into a directory, and fails unless every part of it passed:
+#
+#   scripts/rust_receipts.sh rust/receipts/<name>
+#   scripts/rust_receipts.sh --self-test      checks only how the script treats its directory and its files
+#
+# The directory must not exist yet: the script makes it, and so one run has it to itself. If anything is there, an
+# empty directory included, the script writes nothing and exits with status 3.
+#
+# environment.txt             what the receipts were made from and with: the commit and its tree, whether the working
+#                             tree was clean, whether Cargo.lock is the committed one, the machine, Go, Rust, and the
+#                             version and source of the subtle crate. A line that begins NOT_RUN names something this
+#                             machine is not
+# rust-check.txt              cargo fmt --check, cargo clippy -D warnings and cargo test, all with --locked
+# private-calls.txt           why each example that must not compile does not (scripts/rust_private_calls.py)
+# crc32c-backend.txt          which CRC-32C implementation the rows went through (sse4.2, armv8-crc or table)
+# differential-selftest.txt   the differential runner against its stand-in drivers
+# write-deadline.txt          the self-test's lines for a driver that stops reading its input
+# differential-go-go.txt      the Go driver against itself with the seam fixed, six runs, each with its status
+# differential-go-rust.txt    the Go driver against the Rust driver, every trace
+# conformance.txt             the conformance cases against both engines, each opening the other's stores
+# drivers.txt                 the SHA-256 and the size of the two drivers the comparisons ran
+# still-clean.txt             that no tracked file changed and no new file appeared, checked after every other part
+# status.txt                  one line for each part: its exit status, and PASS or FAIL
+#
+# Every part runs whatever the parts before it did, standard error is kept beside standard output, and the script
+# exits 0 only if every line of status.txt says PASS, the working tree was clean before the build and after it, no
+# NOT_RUN line was written, and every file above was written whole and reads back as it was written. A file that
+# cannot be written, or that does not end with the status line the script gave it, fails the run with status 3,
+# whatever the parts themselves did.
+# A pairing of the two engines that differs is a FAIL: while rows of the port are missing, the script fails, and
+# status.txt and the two files say where.
+set -u
+set -o pipefail
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+cd "$root"
+out=${1:?give the directory to write the receipts into, or --self-test}
+export PYTHONDONTWRITEBYTECODE=1
+
+# claim <path>: makes the directory and succeeds only if this call made it, so two runs cannot both have one. The
+# directories above it are made first; the last mkdir, without -p, is the claim.
+claim() { mkdir -p -- "$(dirname -- "$1")" && mkdir -- "$1"; }
+if [ "$out" != --self-test ] && ! claim "$out"; then
+ echo "rust_receipts.sh: $out cannot be made anew; nothing was written" >&2
+ exit 3
+fi
+
+# What the receipts are bound to, read before anything is written.
+commit=$(git rev-parse HEAD)
+tree=$(git rev-parse 'HEAD^{tree}')
+dirty=$(git status --porcelain | wc -l | tr -d ' ')
+locked=$(git show HEAD:rust/Cargo.lock | cksum)
+present=$(cksum < rust/Cargo.lock)
+# A failure to write or to read back what was written. It is kept in a variable, not in a file: the directory may be
+# what failed.
+broken=
+io() { broken="$broken
+  $*"; echo "rust_receipts.sh: $*" >&2; }
+work=$(mktemp -d) || { echo "rust_receipts.sh: no temporary directory" >&2; exit 3; }
+trap 'rm -rf "$work"' EXIT
+# put <file> <source>: writes the source into the directory under that name, by way of a file beside it, and reads
+# it back. The last line of every file is "end of <file>", so a file that was cut short shows. It is never the last
+# command of a pipeline: what it records must stay in this shell.
+put() {
+ local file=$1
+ { cat "$2" && echo "end of $file"; } > "$work/put" || { io "cannot stage $file"; return 1; }
+ cp "$work/put" "$out/$file.part" && mv "$out/$file.part" "$out/$file" || { io "cannot write $out/$file"; return 1; }
+ cmp -s "$work/put" "$out/$file" || { io "$out/$file does not read back as it was written"; return 1; }
+}
+if [ "$out" = --self-test ]; then
+ # The script's own handling of a directory that holds something, of a file it cannot write and of one that is cut
+ # short, without running any part.
+ out="$work/receipts"; mkdir "$out"; failed=0
+ expect() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: got $2, want $3"; failed=1; fi; }
+ claim "$work/under/new"; expect "a directory that is not there yet can be claimed" "$?" 0
+ claim "$work/under/new" 2>/dev/null; expect "it cannot be claimed a second time" "$?" 1
+ for run in 1 2 3 4 5 6 7 8; do
+  { claim "$work/raced" 2>/dev/null && : > "$work/winner.$run"; } &
+ done
+ wait
+ expect "of eight that claim one directory together, one has it" "$(ls "$work" | grep -c '^winner[.]')" 1
+ # The next three run the script as a caller does: it must refuse, and leave what is there as it was.
+ mkdir "$work/empty"
+ bash scripts/rust_receipts.sh "$work/empty" >/dev/null 2>&1; expect "an empty directory that is there is refused" "$?" 3
+ expect "nothing is written into it" "$(ls -A "$work/empty")" ""
+ mkdir "$work/held"; echo mine > "$work/held/.writable"
+ bash scripts/rust_receipts.sh "$work/held" >/dev/null 2>&1; expect "a directory that holds a file is refused" "$?" 3
+ expect "the file in it stays as it was" "$(cat "$work/held/.writable")" mine
+ expect "nothing is added beside it" "$(ls -A "$work/held")" .writable
+ echo mine > "$work/plain"
+ bash scripts/rust_receipts.sh "$work/plain" >/dev/null 2>&1; expect "a file given as the directory is refused" "$?" 3
+ expect "that file stays as it was" "$(cat "$work/plain")" mine
+ echo text > "$work/text"
+ put good.txt "$work/text" 2>/dev/null; expect "a file that can be written" "$?" 0
+ expect "it ends with its own last line" "$(tail -n 1 "$out/good.txt")" "end of good.txt"
+ expect "nothing is recorded as broken" "${#broken}" 0
+ mkdir "$out/taken.txt"   # a directory where the file should go
+ put taken.txt "$work/text" 2>/dev/null; expect "a file that cannot be written" "$?" 1
+ [ -n "$broken" ]; expect "that is recorded as broken" "$?" 0
+ broken=
+ kept=$out; out="$out/gone"; put any.txt "$work/text" 2>/dev/null; expect "a directory that is not there" "$?" 1
+ [ -n "$broken" ]; expect "that is recorded as broken too" "$?" 0
+ out=$kept
+ put none.txt "$work/no-such-source" 2>/dev/null; expect "a source that cannot be read" "$?" 1
+ printf 'cut' > "$out/good.txt"
+ [ "$(tail -n 1 "$out/good.txt" 2>/dev/null)" = "end of good.txt" ]; expect "a file cut short does not end with its last line" "$?" 1
+ exit $failed
+fi
+: > "$out/.writable" && rm "$out/.writable" || { echo "rust_receipts.sh: nothing can be written into $out" >&2; exit 3; }
+clean() { sed -e 's/[[:space:]]*$//' -e "s#$root/##g" -e "s#$root##g"; }
+
+pinned=$(sed -n 's/^toolchain //p' go.mod)
+have=$(go env GOVERSION)
+# The version of the subtle crate and where the build takes it from: "registry", or "path" for a local stand-in.
+subtle=$(cd rust && cargo metadata --format-version 1 --locked 2>/dev/null | python3 -c '
+import json, sys
+for p in json.load(sys.stdin)["packages"]:
+    if p["name"] == "subtle":
+        print(p["version"], "registry" if (p["source"] or "").startswith("registry") else "path")' || true)
+subtle_version=${subtle%% *}
+{
+ echo "commit: $commit"
+ echo "tree: $tree"
+ if [ "$dirty" = 0 ]; then echo "working tree: clean"; else echo "NOT_RUN: a clean working tree. $dirty paths differ from the commit."; fi
+ if [ "$locked" = "$present" ]; then echo "Cargo.lock: the committed one; every cargo command ran with --locked"
+ else echo "NOT_RUN: the committed Cargo.lock. The one these builds were locked to differs from it."; fi
+ echo "machine: $(uname -s) $(uname -m), $(getconf _NPROCESSORS_ONLN) processors"
+ echo "rust: $(cd rust && rustc --version); $(cd rust && cargo --version)"
+ echo "go: $have (go.mod pins $pinned)"
+ [ "$have" = "$pinned" ] || echo "NOT_RUN: the pinned Go. These receipts were made with $have."
+ case "$subtle" in
+ *' registry') echo "subtle: $subtle_version, the locked crate from the registry" ;;
+ *' path') echo "NOT_RUN: the locked subtle crate. This build used a stand-in for $subtle_version from a local path, on a machine with no registry." ;;
+ *) echo "NOT_RUN: the locked subtle crate. Where this build took it from could not be read." ;;
+ esac
+ [ "$(uname -m)" = aarch64 ] || [ "$(uname -m)" = arm64 ] || echo "NOT_RUN: ARM64. This machine is $(uname -m)."
+} | clean > "$work/environment" || io "cannot stage environment.txt"
+put environment.txt "$work/environment"
+
+: > "$work/status" || io "cannot stage status.txt"
+# part <name> <file> <command...>: runs the command, keeps both of its streams in the file, records its status. The
+# command's status is taken from the command alone; writing its output is checked apart from it.
+part() {
+ local name=$1 file=$2 status=0
+ shift 2
+ "$@" > "$work/part" 2>&1 || status=$?
+ { echo "\$ $*"; cat "$work/part"; echo "exit status $status"; } | clean > "$work/cleaned" || io "cannot stage $file"
+ put "$file" "$work/cleaned" || status="$status, and its output could not be kept"
+ if [ "$status" = 0 ]; then echo "PASS  $status  $name" >> "$work/status"; else echo "FAIL  $status  $name" >> "$work/status"; fi
+}
+
+go_driver=.dev/bin/dost-conform
+rust_driver=.dev/rust-target/release/dost-conform
+mkdir -p .dev/bin
+build() { CGO_ENABLED=0 go build -o "$go_driver" ./cmd/dost-conform && (cd rust && cargo build --locked --release --bin dost-conform); }
+# The drivers the comparisons below run, by content: a receipt names the bytes it was made with.
+drivers() {
+ local driver
+ for driver in "$go_driver" "$rust_driver"; do
+  [ -f "$driver" ] || { echo "missing: $driver"; return 1; }
+  echo "$(sha256 "$driver")  $(wc -c < "$driver" | tr -d ' ') bytes  $driver"
+ done
+}
+sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
+# Nothing the build or the tests did may have changed a tracked file or left a new one, apart from this directory.
+still_clean() {
+ local now
+ now=$(git status --porcelain -- . ":(exclude)$out") || return 1
+ [ -z "$now" ] && echo "the working tree is as it was at the commit, apart from $out" && return 0
+ echo "$now"
+ return 1
+}
+check() { (cd rust && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked); }
+backend() { (cd rust && cargo test --locked -p dostoevsky-format --test go_vectors crc32c_matches_go -- --nocapture) | grep -E 'crc32c backend|test result'; }
+deadline() {
+ # Both cases must be there and must have passed.
+ grep 'a driver that stops reading its input' "$out/differential-selftest.txt" || return 1
+ [ "$(grep -c '^ok .*a driver that stops reading its input' "$out/differential-selftest.txt")" = 2 ]
+}
+go_go() {
+ local failed=0 run status
+ for run in 1 2 3 4 5 6; do
+  status=0
+  python3 scripts/differential.py --engine go=$go_driver --engine again=$go_driver > "$work/run" 2>&1 || status=$?
+  echo "run $run: exit status $status: $(grep 'comparisons:' "$work/run" | tail -1)"
+  [ "$status" = 0 ] || { failed=1; cat "$work/run"; }
+ done
+ echo
+ echo "the last run in full:"
+ cat "$work/run"
+ return $failed
+}
+
+part "build of both drivers" build.txt build
+part "the drivers, by content" drivers.txt drivers
+part "cargo fmt, clippy and test" rust-check.txt check
+part "examples that must not compile" private-calls.txt python3 scripts/rust_private_calls.py
+part "CRC-32C backend" crc32c-backend.txt backend
+part "differential self-test" differential-selftest.txt python3 scripts/differential_selftest.py
+part "write deadline" write-deadline.txt deadline
+part "differential, Go against Go, six runs" differential-go-go.txt go_go
+part "differential, Go against Rust" differential-go-rust.txt python3 scripts/differential.py --engine go=$go_driver --engine rust=$rust_driver
+part "conformance, both engines" conformance.txt python3 scripts/conformance.py --engine go=$go_driver --engine rust=$rust_driver
+
+part "working tree still clean after every part" still-clean.txt still_clean
+
+put status.txt "$work/status"
+# Every file is read back once more, now that all are written: each must be there and end with its own last line.
+for file in environment.txt build.txt drivers.txt rust-check.txt private-calls.txt crc32c-backend.txt differential-selftest.txt \
+ write-deadline.txt differential-go-go.txt differential-go-rust.txt conformance.txt still-clean.txt status.txt; do
+ [ "$(tail -n 1 "$out/$file" 2>/dev/null)" = "end of $file" ] || io "$out/$file is missing or cut short"
+done
+[ "$(grep -c -E '^(PASS|FAIL)  ' "$out/status.txt" 2>/dev/null)" = 11 ] || io "$out/status.txt does not hold its 11 lines"
+cat "$out/environment.txt" "$out/status.txt" 2>/dev/null | grep -v '^end of '
+if [ -n "$broken" ]; then
+ echo "NOT WRITTEN: the receipts could not be written or do not read back:$broken"
+ exit 3
+fi
+if grep -q '^FAIL' "$out/status.txt" || grep -q '^NOT_RUN' "$out/environment.txt"; then
+ echo "NOT COMPLETE: $(grep -c '^FAIL' "$out/status.txt") parts failed, $(grep -c '^NOT_RUN' "$out/environment.txt") things were not run"
+ exit 1
+fi
+echo "complete"

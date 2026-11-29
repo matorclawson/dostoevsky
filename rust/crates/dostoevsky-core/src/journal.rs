@@ -48,6 +48,9 @@ pub enum JournalError {
     /// An earlier write or sync failed. The journal refuses everything until it is opened again, because what
     /// the file holds is not known. Go's "journal write requires reopen".
     Failed(String),
+    /// Retention replaced the journal file and a step after that failed: the directory entry may not be durable,
+    /// or the old file could not be released. The journal refuses everything until it is opened again.
+    Replaced(String),
     /// What recovery found in the file, with Go's text.
     Corrupt(String),
     /// A payload that recovery verified and that is not an entry. Go's text has the JSON decoder's own words after
@@ -78,6 +81,7 @@ impl std::fmt::Display for JournalError {
             JournalError::Limit => f.write_str("size limit exceeded"),
             JournalError::Marshal(why) => f.write_str(why),
             JournalError::Failed(why) => write!(f, "journal write requires reopen: {why}"),
+            JournalError::Replaced(why) => f.write_str(why),
             JournalError::Corrupt(what) => f.write_str(what),
             JournalError::Entry { at, why } => write!(f, "frame at {at}: {why}"),
             JournalError::Decode(why) => f.write_str(why),
@@ -140,7 +144,7 @@ mod sys {
 }
 
 /// An exclusive advisory lock that does not wait. Go's `syscall.Flock(fd, LOCK_EX|LOCK_NB)`.
-fn lock_exclusive(file: &File) -> io::Result<()> {
+pub(crate) fn lock_exclusive(file: &File) -> io::Result<()> {
     // SAFETY: the descriptor is open for as long as `file` is borrowed, and flock takes two integers.
     if unsafe { sys::flock(file.as_raw_fd(), sys::LOCK_EX | sys::LOCK_NB) } == 0 {
         Ok(())
@@ -246,6 +250,8 @@ pub struct Journal {
     /// not where the frames end, and nothing may be written.
     recovered: bool,
     failed: Option<String>,
+    /// Why the journal stopped after retention replaced its file, if it did.
+    replaced: Option<String>,
     /// The file holds at least one frame with the current signature.
     fenced: bool,
     /// True once the file's size and metadata were made durable with a full sync. Until then appends use a full
@@ -291,6 +297,7 @@ pub fn open_journal(dir: &Path) -> Result<Journal> {
         end: 0,
         recovered,
         failed: None,
+        replaced: None,
         fenced: false,
         synced: false,
         torn: Truncation::default(),
@@ -429,6 +436,36 @@ impl Journal {
         self.torn
     }
 
+    /// The open file, for the node: a segmented store keeps its format marker at the start of it.
+    pub(crate) fn file(&self) -> &File {
+        &self.file
+    }
+
+    /// The error every write gets from a journal that has stopped, if it has. Go's `j.failed`. A segmented
+    /// store's journal file holds its marker and is never recovered; that is not a failure.
+    pub(crate) fn check(&self) -> Result<()> {
+        match (&self.replaced, &self.failed) {
+            (Some(why), _) => Err(JournalError::Replaced(why.clone())),
+            (None, Some(why)) => Err(JournalError::Failed(why.clone())),
+            (None, None) => Ok(()),
+        }
+    }
+
+    /// Puts the file retention wrote in this journal's place, and returns the file it replaces. The caller has
+    /// renamed the new file onto the journal's path. Go builds a second `journal` on the temporary file, with
+    /// `fenced` and `synced` set, and hands it the lock of the first.
+    pub(crate) fn replace(&mut self, file: File, end: i64) -> File {
+        self.end = end;
+        (self.fenced, self.synced, self.recovered) = (true, true, true);
+        self.torn = Truncation::default();
+        std::mem::replace(&mut self.file, file)
+    }
+
+    /// Stops the journal after a replacement whose last steps failed.
+    pub(crate) fn stop_replaced(&mut self, why: String) {
+        self.replaced = Some(why);
+    }
+
     /// Whether the journal can be written: it was empty when opened, or `recover` has succeeded.
     pub fn recovered(&self) -> bool {
         self.recovered
@@ -461,6 +498,9 @@ impl Journal {
 
     /// Refuses a write to a journal that has stopped, or that has frames and has not been recovered.
     fn check_failed(&self) -> Result<()> {
+        if let Some(why) = &self.replaced {
+            return Err(JournalError::Replaced(why.clone()));
+        }
         match &self.failed {
             Some(why) => Err(JournalError::Failed(why.clone())),
             None if !self.recovered => Err(JournalError::NotRecovered),
@@ -653,6 +693,7 @@ mod tests {
 
     #[test]
     fn a_file_that_ends_before_its_size_is_an_error_not_a_torn_tail() {
+        let _turn = crate::seam::test_turn();
         let path = std::env::temp_dir().join(format!("dostoevsky-journal-window-{}", std::process::id()));
         std::fs::write(&path, [7u8; 10]).unwrap();
         let file = std::fs::File::open(&path).unwrap();

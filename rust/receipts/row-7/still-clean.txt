@@ -1,0 +1,4 @@
+$ still_clean
+the working tree is as it was at the commit, apart from rust/receipts/row-7
+exit status 0
+end of still-clean.txt

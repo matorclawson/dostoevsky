@@ -1,0 +1,632 @@
+{
+ "about": "Retention of a legacy journal at each of its steps: a step that fails before the new file is in place, a process killed while the new file is written, at its sync, before the rename, after the rename and before the old file is released, a journal that begins with retention's seeds rewritten in turn, and a failure after the rename, which stops the node until it is opened again.",
+ "formats": [
+  "legacy"
+ ],
+ "requests": [
+  {
+   "op": "open",
+   "topics": {
+    "events": 1,
+    "other": 1
+   }
+  },
+  {
+   "op": "publish_batch",
+   "items": [
+    {
+     "topic": "events",
+     "value": "e0",
+     "id": "e0"
+    },
+    {
+     "topic": "events",
+     "value": "e1",
+     "id": "e1"
+    },
+    {
+     "topic": "events",
+     "value": "e2",
+     "id": "e2"
+    },
+    {
+     "topic": "events",
+     "value": "e3",
+     "id": "e3"
+    },
+    {
+     "topic": "events",
+     "value": "e4",
+     "id": "e4"
+    },
+    {
+     "topic": "events",
+     "value": "e5",
+     "id": "e5"
+    }
+   ]
+  },
+  {
+   "op": "publish_batch",
+   "items": [
+    {
+     "topic": "other",
+     "value": "o0",
+     "id": "o0"
+    },
+    {
+     "topic": "other",
+     "value": "o1",
+     "id": "o1"
+    },
+    {
+     "topic": "other",
+     "value": "o2",
+     "id": "o2"
+    }
+   ]
+  },
+  {
+   "op": "commit_batch",
+   "topic": "events",
+   "group": "g",
+   "offset": 0,
+   "next": 4,
+   "state": "four"
+  },
+  {
+   "op": "commit_batch",
+   "topic": "events",
+   "group": "h",
+   "offset": 0,
+   "next": 5,
+   "state": ""
+  },
+  {
+   "op": "commit_batch",
+   "topic": "other",
+   "group": "g",
+   "offset": 0,
+   "next": 1
+  },
+  {
+   "op": "arm",
+   "point": "retention.write",
+   "kill": false,
+   "skip": 0
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "topic": "events",
+     "floor": 2
+    }
+   ],
+   "refuses": true
+  },
+  {
+   "op": "disarm"
+  },
+  {
+   "op": "arm",
+   "point": "retention.sync",
+   "kill": false,
+   "skip": 0
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "topic": "events",
+     "floor": 2
+    }
+   ],
+   "refuses": true
+  },
+  {
+   "op": "disarm"
+  },
+  {
+   "op": "arm",
+   "point": "retention.rename",
+   "kill": false,
+   "skip": 0
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "topic": "events",
+     "floor": 2
+    }
+   ],
+   "refuses": true
+  },
+  {
+   "op": "disarm"
+  },
+  {
+   "op": "arm",
+   "point": "retention.write",
+   "kill": false,
+   "skip": 3
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "topic": "events",
+     "floor": 2
+    },
+    {
+     "topic": "other",
+     "floor": 1
+    }
+   ],
+   "refuses": true
+  },
+  {
+   "op": "disarm"
+  },
+  {
+   "op": "publish",
+   "value": "e6",
+   "id": "e6"
+  },
+  {
+   "op": "read_batch",
+   "topic": "events",
+   "offset": 0,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "arm",
+   "point": "retention.write",
+   "kill": true,
+   "skip": 2
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "topic": "events",
+     "floor": 2
+    },
+    {
+     "topic": "other",
+     "floor": 1
+    }
+   ],
+   "dies": true
+  },
+  {
+   "op": "open",
+   "topics": {
+    "events": 1,
+    "other": 1
+   }
+  },
+  {
+   "op": "read_batch",
+   "topic": "events",
+   "offset": 0,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "read_batch",
+   "topic": "other",
+   "offset": 0,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "position",
+   "group": "g"
+  },
+  {
+   "op": "arm",
+   "point": "retention.sync",
+   "kill": true,
+   "skip": 0
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "topic": "events",
+     "floor": 2
+    },
+    {
+     "topic": "other",
+     "floor": 1
+    }
+   ],
+   "dies": true
+  },
+  {
+   "op": "open",
+   "topics": {
+    "events": 1,
+    "other": 1
+   }
+  },
+  {
+   "op": "read_batch",
+   "topic": "events",
+   "offset": 0,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "arm",
+   "point": "retention.rename",
+   "kill": true,
+   "skip": 0
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "topic": "events",
+     "floor": 2
+    },
+    {
+     "topic": "other",
+     "floor": 1
+    }
+   ],
+   "dies": true
+  },
+  {
+   "op": "open",
+   "topics": {
+    "events": 1,
+    "other": 1
+   }
+  },
+  {
+   "op": "read_batch",
+   "topic": "events",
+   "offset": 0,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "read",
+   "offset": 1
+  },
+  {
+   "op": "arm",
+   "point": "retention.dirsync",
+   "kill": true,
+   "skip": 0
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "topic": "events",
+     "floor": 2
+    },
+    {
+     "topic": "other",
+     "floor": 1
+    }
+   ],
+   "dies": true
+  },
+  {
+   "op": "open",
+   "topics": {
+    "events": 1,
+    "other": 1
+   }
+  },
+  {
+   "op": "read",
+   "offset": 1
+  },
+  {
+   "op": "read_batch",
+   "topic": "events",
+   "offset": 2,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "read_batch",
+   "topic": "other",
+   "offset": 1,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "position",
+   "group": "g"
+  },
+  {
+   "op": "position",
+   "group": "h"
+  },
+  {
+   "op": "position",
+   "topic": "other",
+   "group": "g"
+  },
+  {
+   "op": "publish",
+   "value": "e1 again",
+   "id": "e1"
+  },
+  {
+   "op": "publish",
+   "value": "e3",
+   "id": "e3"
+  },
+  {
+   "op": "commit_batch",
+   "topic": "events",
+   "group": "g",
+   "offset": 4,
+   "next": 5,
+   "state": "five"
+  },
+  {
+   "op": "arm",
+   "point": "retention.truncate",
+   "kill": true,
+   "skip": 0
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "topic": "events",
+     "floor": 4
+    }
+   ],
+   "dies": true
+  },
+  {
+   "op": "open",
+   "topics": {
+    "events": 1,
+    "other": 1
+   }
+  },
+  {
+   "op": "read",
+   "offset": 3
+  },
+  {
+   "op": "read_batch",
+   "topic": "events",
+   "offset": 4,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "read_batch",
+   "topic": "other",
+   "offset": 1,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "position",
+   "group": "g"
+  },
+  {
+   "op": "position",
+   "group": "h"
+  },
+  {
+   "op": "commit_batch",
+   "topic": "events",
+   "group": "h",
+   "offset": 5,
+   "next": 6,
+   "state": "six"
+  },
+  {
+   "op": "commit_batch",
+   "topic": "events",
+   "group": "g",
+   "offset": 5,
+   "next": 6
+  },
+  {
+   "op": "arm",
+   "point": "retention.dirsync",
+   "kill": false,
+   "skip": 0
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "topic": "events",
+     "floor": 5
+    }
+   ]
+  },
+  {
+   "op": "disarm"
+  },
+  {
+   "op": "publish",
+   "value": "refused"
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "topic": "events",
+     "floor": 5
+    }
+   ]
+  },
+  {
+   "op": "commit_batch",
+   "topic": "events",
+   "group": "g",
+   "offset": 6,
+   "next": 7
+  },
+  {
+   "op": "read_batch",
+   "topic": "events",
+   "offset": 5,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "close"
+  },
+  {
+   "op": "open",
+   "topics": {
+    "events": 1,
+    "other": 1
+   }
+  },
+  {
+   "op": "read_batch",
+   "topic": "events",
+   "offset": 5,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "publish",
+   "value": "e9"
+  },
+  {
+   "op": "arm",
+   "point": "retention.truncate",
+   "kill": false,
+   "skip": 0
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "topic": "events",
+     "floor": 6
+    }
+   ]
+  },
+  {
+   "op": "disarm"
+  },
+  {
+   "op": "publish",
+   "value": "refused"
+  },
+  {
+   "op": "close"
+  },
+  {
+   "op": "open",
+   "topics": {
+    "events": 1,
+    "other": 1
+   }
+  },
+  {
+   "op": "read_batch",
+   "topic": "events",
+   "offset": 6,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "topic": "events",
+     "floor": 6
+    }
+   ]
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "topic": "events",
+     "floor": 6
+    }
+   ]
+  },
+  {
+   "op": "retain",
+   "floors": []
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "topic": "events",
+     "floor": 7
+    }
+   ]
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "topic": "events",
+     "floor": 5
+    }
+   ]
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "topic": "nowhere",
+     "floor": 0
+    }
+   ]
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "topic": "other",
+     "floor": 3
+    }
+   ]
+  },
+  {
+   "op": "close"
+  },
+  {
+   "op": "open",
+   "topics": {
+    "events": 1,
+    "other": 1
+   }
+  },
+  {
+   "op": "read_batch",
+   "topic": "events",
+   "offset": 6,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "read_batch",
+   "topic": "other",
+   "offset": 1,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "close"
+  }
+ ]
+}

@@ -5,9 +5,10 @@
 //! map as `null`, bytes as base64, a pointer left out when nil. Reading follows Go's decoder as `gobind` describes
 //! it, with unknown keys ignored, because that is what decides whether Go accepts a frame and what it then holds.
 //!
-//! One thing is not carried: the zone of a record's time. Go keeps the zone a time was written with and writes it
-//! back; the engine itself always writes UTC. A journal with times in another zone, which only a foreign writer
-//! produces, is read correctly here, and its times would be written back in UTC.
+//! The zone of a record's time is carried only where it must be. A time is moved to UTC when it is read, as long as
+//! its year in UTC is within 0 to 9999, which is every time the engine writes. A time at either edge of those years,
+//! written by another program in a zone that puts its UTC year outside them, keeps its zone, and is written back
+//! with it: in UTC it could not be written at all, and a journal that held it could not be rewritten.
 
 use dostoevsky_format::frame3::ZERO_INSTANT;
 use dostoevsky_format::gobind::{
@@ -35,6 +36,9 @@ pub struct Record {
     pub id: String,
     pub offset: i64,
     pub time: Instant,
+    /// The zone the time is written in, in seconds east of UTC. Zero, which is UTC, for every time whose year in
+    /// UTC is within 0 to 9999; otherwise the zone the time was read with.
+    pub zone: i32,
 }
 
 impl Default for Record {
@@ -48,6 +52,7 @@ impl Default for Record {
             id: String::new(),
             offset: 0,
             time: ZERO_INSTANT,
+            zone: 0,
         }
     }
 }
@@ -106,7 +111,8 @@ fn position_value(p: &Position) -> Value {
 pub struct MarshalError(pub String);
 
 impl Entry {
-    /// Go's `json.Marshal(e)`. It fails only for a record whose time has a year outside 0 to 9999.
+    /// Go's `json.Marshal(e)`. It fails only for a record whose time cannot be written in its zone: a year outside
+    /// 0 to 9999 there, or a zone of 24 hours or more.
     pub fn marshal(&self) -> Result<Vec<u8>, MarshalError> {
         let mut top = Vec::new();
         if let Some(c) = &self.config {
@@ -128,11 +134,17 @@ impl Entry {
             ));
         }
         if let Some(r) = &self.record {
-            let time = gotime::format_rfc3339_utc(r.time).ok_or_else(|| {
-                MarshalError(
-                    "json: error calling MarshalJSON for type time.Time: Time.MarshalJSON: year outside of range [0,9999]"
-                        .into(),
-                )
+            let time = gotime::format_rfc3339(r.time, r.zone).ok_or_else(|| {
+                // Go looks at the year first and at the zone after it.
+                let zone_only = gotime::format_rfc3339(r.time, r.zone % 3600).is_some();
+                let what = if zone_only {
+                    "zone hour outside of range [0,23]"
+                } else {
+                    "year outside of range [0,9999]"
+                };
+                MarshalError(format!(
+                    "json: error calling MarshalJSON for type time.Time: Time.MarshalJSON: {what}"
+                ))
             })?;
             top.push((
                 "Record",
@@ -230,19 +242,27 @@ fn bind_config(c: &mut Config, v: &Value) -> Decoded<()> {
     Ok(())
 }
 
-/// Go's `Time.UnmarshalJSON`: `null` leaves the time alone; a string is read as the text between its quotes
-/// stands, so one written with an escape is refused; anything else is refused.
-fn set_time(to: &mut Instant, v: &Value) -> Decoded<()> {
+/// Go 1.27.0 binding a JSON value to a `time.Time`: `null` leaves the time alone; a string is decoded like any
+/// other, escapes included, and then read as RFC 3339; anything else is refused. (Go 1.24.7 read the text between
+/// the quotes as it stood, so it refused a time written with an escape.)
+///
+/// The time is then moved to UTC, unless its year in UTC is outside 0 to 9999: such a time keeps the zone it was
+/// written with, because it can be written in no other.
+fn set_time(to: &mut Instant, zone: &mut i32, v: &Value) -> Decoded<()> {
     match v {
         Value::Null => Ok(()),
-        Value::String(text) => match gotime::parse_rfc3339(text.as_bytes()) {
-            Some(t) => {
+        Value::String(text) => match gotime::parse_rfc3339_zoned(text.as_bytes()) {
+            Some((t, written_in)) => {
                 *to = t;
+                *zone = if gotime::format_rfc3339_utc(t).is_some() {
+                    0
+                } else {
+                    written_in
+                };
                 Ok(())
             }
             None => Err(format!("parsing time {text:?}")),
         },
-        Value::Escaped(text) => Err(format!("parsing time {text:?}: written with an escape")),
         _ => Err("Time.UnmarshalJSON: input is not a JSON string".into()),
     }
 }
@@ -256,7 +276,7 @@ fn bind_record(r: &mut Record, v: &Value) -> Decoded<()> {
             Some("Value") => set_bytes(&mut r.value, "Value", v)?,
             Some("ID") => set_string(&mut r.id, "ID", v)?,
             Some("Offset") => set_int(&mut r.offset, "Offset", v)?,
-            Some("Time") => set_time(&mut r.time, v)?,
+            Some("Time") => set_time(&mut r.time, &mut r.zone, v)?,
             _ => {}
         }
     }

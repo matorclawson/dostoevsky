@@ -1,0 +1,303 @@
+{
+ "about": "A store whose process is killed at a named point, opened again and used again: an append between its write and its sync and before its write, a commit, a batch, a segmented store's first initialisation, and segmented retention before its range file is replaced and before the directory sync after it.",
+ "formats": [
+  "legacy",
+  "segmented"
+ ],
+ "requests": [
+  {
+   "op": "arm",
+   "point": "range.publish",
+   "kill": true,
+   "skip": 0,
+   "only": "segmented"
+  },
+  {
+   "op": "open",
+   "only": "segmented",
+   "dies": true
+  },
+  {
+   "op": "open"
+  },
+  {
+   "op": "publish_batch",
+   "items": [
+    {
+     "value": "a0",
+     "id": "a0"
+    },
+    {
+     "value": "a1",
+     "id": "a1"
+    },
+    {
+     "value": "a2",
+     "id": "a2"
+    }
+   ]
+  },
+  {
+   "op": "arm",
+   "point": "journal.sync",
+   "kill": true,
+   "skip": 0,
+   "only": "legacy"
+  },
+  {
+   "op": "arm",
+   "point": "segment.sync",
+   "kill": true,
+   "skip": 0,
+   "only": "segmented"
+  },
+  {
+   "op": "publish",
+   "value": "a3",
+   "id": "a3",
+   "dies": true
+  },
+  {
+   "op": "open"
+  },
+  {
+   "op": "read_batch",
+   "offset": 0,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "publish",
+   "value": "a3",
+   "id": "a3"
+  },
+  {
+   "op": "arm",
+   "point": "journal.write",
+   "kill": true,
+   "skip": 0,
+   "only": "legacy"
+  },
+  {
+   "op": "arm",
+   "point": "segment.write",
+   "kill": true,
+   "skip": 0,
+   "only": "segmented"
+  },
+  {
+   "op": "publish",
+   "value": "a4",
+   "id": "a4",
+   "dies": true
+  },
+  {
+   "op": "open"
+  },
+  {
+   "op": "read_batch",
+   "offset": 0,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "publish",
+   "value": "a4",
+   "id": "a4"
+  },
+  {
+   "op": "arm",
+   "point": "journal.write",
+   "kill": true,
+   "skip": 0,
+   "only": "legacy"
+  },
+  {
+   "op": "arm",
+   "point": "segment.write",
+   "kill": true,
+   "skip": 0,
+   "only": "segmented"
+  },
+  {
+   "op": "commit_batch",
+   "group": "g",
+   "offset": 0,
+   "next": 3,
+   "state": "three",
+   "dies": true
+  },
+  {
+   "op": "open"
+  },
+  {
+   "op": "position",
+   "group": "g"
+  },
+  {
+   "op": "commit_batch",
+   "group": "g",
+   "offset": 0,
+   "next": 3,
+   "state": "three"
+  },
+  {
+   "op": "arm",
+   "point": "journal.sync",
+   "kill": true,
+   "skip": 0,
+   "only": "legacy"
+  },
+  {
+   "op": "arm",
+   "point": "segment.sync",
+   "kill": true,
+   "skip": 0,
+   "only": "segmented"
+  },
+  {
+   "op": "publish_batch",
+   "items": [
+    {
+     "value": "b0",
+     "id": "b0"
+    },
+    {
+     "value": "b1",
+     "id": "b1"
+    }
+   ],
+   "dies": true
+  },
+  {
+   "op": "open"
+  },
+  {
+   "op": "read_batch",
+   "offset": 0,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "publish_batch",
+   "items": [
+    {
+     "value": "b0",
+     "id": "b0"
+    },
+    {
+     "value": "b1",
+     "id": "b1"
+    },
+    {
+     "value": "b2",
+     "id": "b2"
+    }
+   ]
+  },
+  {
+   "op": "arm",
+   "point": "range.publish",
+   "kill": true,
+   "skip": 0,
+   "only": "segmented"
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "floor": 2
+    }
+   ],
+   "only": "segmented",
+   "dies": true
+  },
+  {
+   "op": "open",
+   "only": "segmented"
+  },
+  {
+   "op": "read",
+   "offset": 0,
+   "only": "segmented"
+  },
+  {
+   "op": "read_batch",
+   "offset": 0,
+   "records": 100,
+   "bytes": 1048576,
+   "only": "segmented"
+  },
+  {
+   "op": "arm",
+   "point": "dirsync",
+   "kill": true,
+   "skip": 0,
+   "only": "segmented"
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "floor": 3
+    }
+   ],
+   "only": "segmented",
+   "dies": true
+  },
+  {
+   "op": "open",
+   "only": "segmented"
+  },
+  {
+   "op": "read",
+   "offset": 1,
+   "only": "segmented"
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "floor": 3
+    }
+   ],
+   "only": "segmented"
+  },
+  {
+   "op": "read",
+   "offset": 2,
+   "only": "segmented"
+  },
+  {
+   "op": "publish",
+   "value": "a0 again",
+   "id": "a0",
+   "only": "segmented"
+  },
+  {
+   "op": "read_batch",
+   "offset": 3,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "position",
+   "group": "g"
+  },
+  {
+   "op": "close"
+  },
+  {
+   "op": "open"
+  },
+  {
+   "op": "read_batch",
+   "offset": 3,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "close"
+  }
+ ]
+}

@@ -1,0 +1,313 @@
+//! The segment log on disk: what a process killed at each of its points leaves behind, and what opening does with
+//! leftovers and gaps.
+
+#![cfg(unix)]
+
+use crate::logstate::{LogState, Partition};
+use crate::seam;
+use crate::seglayer::{open_seg_log, seg_name, seg_tmp_name, SegError};
+use dostoevsky_format::frame3::{append_record3, Record3};
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("dostoevsky-seglayer-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+fn state() -> LogState {
+    let mut st = LogState::new();
+    st.ensure(Partition {
+        topic: b"events".to_vec(),
+        number: 0,
+    })
+    .unwrap();
+    st
+}
+
+/// The frames of records `from..to` of partition ID 0.
+fn records(from: u64, to: u64) -> Vec<u8> {
+    let mut frames = Vec::new();
+    for offset in from..to {
+        let record = Record3 {
+            partition: 0,
+            offset,
+            time: 1,
+            key: b"k",
+            id: b"",
+            value: b"some value",
+        };
+        append_record3(&mut frames, &record).unwrap();
+    }
+    frames
+}
+
+/// How many records of partition ID 0 the log holds once it is opened again, and what opening cut off.
+fn reopened(dir: &Path) -> (i64, i64) {
+    let log = open_seg_log(dir).unwrap();
+    let next = log.state().part(0).unwrap().next;
+    (next, log.active().unwrap().torn().bytes)
+}
+
+const CHILD: &str = "DOST_SEGLAYER_KILL_CHILD";
+
+/// Runs only in the process the next test starts: appends three records, then three more with a kill point armed.
+#[test]
+fn child_appends_with_a_kill_point() {
+    let Some(spec) = std::env::var_os(CHILD) else {
+        return;
+    };
+    let spec = spec.into_string().unwrap();
+    let (point, dir) = spec.split_once('=').unwrap();
+    let mut log = open_seg_log(Path::new(dir)).unwrap();
+    log.start(&state().snapshot(1, 0)).unwrap();
+    log.append(&records(0, 3)).unwrap();
+    seam::arm(point, true, 0).unwrap();
+    let _ = log.append(&records(3, 6));
+    eprintln!("the process outlived its kill point");
+    std::process::exit(3);
+}
+
+#[test]
+fn a_process_killed_at_a_segment_point_leaves_a_log_that_opens() {
+    let _turn = crate::seam::test_turn();
+    let second = records(3, 6).len() as i64;
+    // The point, the records the log holds afterwards, and the bytes opening cuts off.
+    for (point, held, cut) in [
+        ("segment.write", 3, 0),
+        ("segment.sync", 6, 0),
+        // Half of the second append reached the file: not a whole number of frames, so the last one is torn.
+        ("workflow.mid_append", 4, second / 2 - second / 3),
+    ] {
+        let dir = scratch(&format!("kill-{point}"));
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "seglayer_tests::child_appends_with_a_kill_point",
+                "--test-threads=1",
+            ])
+            .env(CHILD, format!("{point}={}", dir.display()))
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        assert_eq!(child.status.signal(), Some(9), "{point}: {:?}", child.status);
+        assert_eq!(
+            String::from_utf8_lossy(&child.stderr),
+            format!("seam: killing at {point}, pass 1\n"),
+            "the kill line and nothing else"
+        );
+        assert_eq!(reopened(&dir), (held, cut), "{point}");
+        // Opened a second time there is nothing left to cut.
+        assert_eq!(reopened(&dir), (held, 0), "{point}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn opening_removes_leftovers_and_refuses_a_gap() {
+    let _turn = crate::seam::test_turn();
+    let dir = scratch("open");
+    let mut log = open_seg_log(&dir).unwrap();
+    assert!(log.active().is_none() && log.state().is_empty());
+    assert!(matches!(log.append(&records(0, 1)), Err(SegError::NotStarted)));
+    let mut st = state();
+    log.start(&st.snapshot(1, 0)).unwrap();
+    assert!(matches!(log.start(&st.snapshot(1, 0)), Err(SegError::AlreadyStarted)));
+    for round in 0..3 {
+        log.append(&records(round, round + 1)).unwrap();
+        st.apply_record(0, round).unwrap();
+        log.roll(&st.snapshot(2, 0)).unwrap();
+    }
+    assert_eq!(log.ids(), [1, 2, 3]);
+    assert!(log.idx_err().is_none());
+    log.close();
+    // A segment that was being created when the process died, and a file that is not a segment.
+    std::fs::write(dir.join(seg_tmp_name(5)), b"half a segment").unwrap();
+    std::fs::write(dir.join("notes.txt"), b"x").unwrap();
+    // Go removes a staging file whatever bytes its name holds between "seg-" and ".tmp", and leaves any other
+    // name that is not UTF-8 alone.
+    use std::os::unix::ffi::OsStrExt;
+    let odd_staging = dir.join(std::ffi::OsStr::from_bytes(b"seg-\xff\xfe.tmp"));
+    let odd_other = dir.join(std::ffi::OsStr::from_bytes(b"seg-\xff.log"));
+    // Some file systems refuse a name that is not UTF-8: APFS answers EILSEQ, "Illegal byte sequence". There the
+    // two names cannot exist, the engine can never meet one, and that part of the test is skipped and says so.
+    // Any other failure to create them is a failure of the test.
+    let byte_names = std::fs::write(&odd_staging, b"x").and_then(|()| std::fs::write(&odd_other, b"x"));
+    if let Err(e) = &byte_names {
+        assert!(
+            name_refused(e),
+            "creating a name that is not UTF-8 failed for another reason: {e}"
+        );
+        let _ = std::fs::remove_file(&odd_staging);
+        eprintln!("SKIPPED: names that are not UTF-8: the scratch file system refuses them ({e})");
+    }
+    let log = open_seg_log(&dir).unwrap();
+    assert!(!dir.join(seg_tmp_name(5)).exists() && dir.join("notes.txt").exists());
+    if byte_names.is_ok() {
+        assert!(!odd_staging.exists() && odd_other.exists());
+    }
+    assert_eq!((log.ids().to_vec(), log.active().unwrap().id()), (vec![1, 2, 3], 4));
+    log.close();
+    // A sealed segment gone from the middle.
+    std::fs::remove_file(dir.join(seg_name(2))).unwrap();
+    let refused = open_seg_log(&dir).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "dostoevsky: the log is corrupt: a committed segment failed validation: segment 2: the segment is missing \
+         (segments 1 and 3 are present)"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Whether an error says the file system does not take the name as a name: EILSEQ, or the kind Rust gives such
+/// errors. A full disk, a missing directory or a refused permission is not that.
+fn name_refused(e: &std::io::Error) -> bool {
+    const EILSEQ: i32 = if cfg!(any(target_os = "macos", target_os = "ios")) {
+        92
+    } else if cfg!(any(target_os = "freebsd", target_os = "dragonfly")) {
+        86
+    } else {
+        84
+    };
+    e.kind() == std::io::ErrorKind::InvalidFilename || e.raw_os_error() == Some(EILSEQ)
+}
+
+#[test]
+fn only_a_refused_name_is_a_reason_to_skip() {
+    let refused = std::io::Error::from_raw_os_error(if cfg!(any(target_os = "macos", target_os = "ios")) {
+        92
+    } else {
+        84
+    });
+    assert!(name_refused(&refused), "{refused}");
+    assert!(name_refused(&std::io::Error::from(std::io::ErrorKind::InvalidFilename)));
+    for other in [
+        std::io::ErrorKind::NotFound,
+        std::io::ErrorKind::PermissionDenied,
+        std::io::ErrorKind::StorageFull,
+        std::io::ErrorKind::ReadOnlyFilesystem,
+        std::io::ErrorKind::InvalidInput,
+    ] {
+        assert!(!name_refused(&std::io::Error::from(other)), "{other:?}");
+    }
+    // ENOSPC, EACCES, ENOENT, EROFS and EINVAL by number.
+    for code in [28, 13, 2, 30, 22] {
+        assert!(!name_refused(&std::io::Error::from_raw_os_error(code)), "{code}");
+    }
+}
+
+/// Every file of a directory with its bytes.
+fn snapshot(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap())
+        .map(|e| (e.file_name().into_string().unwrap(), std::fs::read(e.path()).unwrap()))
+        .collect()
+}
+
+#[test]
+fn a_segment_that_may_not_be_retired_keeps_every_file() {
+    let _turn = crate::seam::test_turn();
+    use crate::segmented_node::{range_bytes, retire_segment, write_segment_range};
+    let dir = scratch("retire");
+    let mut log = open_seg_log(&dir).unwrap();
+    let mut st = state();
+    log.start(&st.snapshot(1, 0)).unwrap();
+    for round in 0..2u64 {
+        let frames = records(round * 3, round * 3 + 3);
+        let start = log.active().unwrap().end();
+        log.append(&frames).unwrap();
+        // The node tells the index about each record it appended, and where.
+        let mut at = 0;
+        while at < frames.len() {
+            let (_, body, n) = dostoevsky_format::frame3::read_frame3(&frames[at..]).unwrap();
+            log.observe(
+                &dostoevsky_format::frame3::parse_record3(body).unwrap(),
+                start + at as i64,
+            );
+            at += n;
+        }
+        for offset in round * 3..round * 3 + 3 {
+            st.apply_record(0, offset).unwrap();
+            log.state.apply_record(0, offset).unwrap();
+        }
+        log.roll(&st.snapshot(round + 2, 0)).unwrap();
+    }
+    // Segment 1 holds offsets 0 to 2, segment 2 holds 3 to 5, segment 3 is active.
+    assert_eq!((log.ids().to_vec(), log.active().unwrap().id()), (vec![1, 2], 3));
+    write_segment_range(&log, 1).unwrap();
+    let whole = snapshot(&dir);
+    let floor = |log: &mut crate::seglayer::SegLog, at: i64| log.state.part_mut(0).unwrap().base = at;
+    // Not the oldest sealed segment, the active segment, and a segment there is not.
+    for id in [2, 3, 9] {
+        floor(&mut log, 6);
+        assert_eq!(retire_segment(&mut log, id).unwrap(), None, "segment {id}");
+        assert_eq!(snapshot(&dir), whole, "segment {id}: every file is in place");
+        assert_eq!(log.ids(), [1, 2]);
+    }
+    // The oldest, while a record in it is at or above the floor.
+    for at in [0, 1, 2] {
+        floor(&mut log, at);
+        assert_eq!(retire_segment(&mut log, 1).unwrap(), None, "floor {at}");
+        assert_eq!(snapshot(&dir), whole, "floor {at}: every file is in place");
+        assert_eq!(log.ids(), [1, 2]);
+    }
+    assert!(log.failed().is_none());
+    // Below the floor in whole, it goes: the range file first, then the segment and its side files.
+    floor(&mut log, 3);
+    let size = whole[&seg_name(1)].len() as i64;
+    assert_eq!(retire_segment(&mut log, 1).unwrap(), Some(size));
+    let left = snapshot(&dir);
+    assert!(
+        left.keys().all(|name| !name.starts_with("seg-0000000000000001")),
+        "{:?}",
+        left.keys()
+    );
+    assert_eq!(left["RANGE"], range_bytes(2, 3));
+    assert_eq!(left[&seg_name(2)], whole[&seg_name(2)]);
+    assert_eq!(log.ids(), [2]);
+    // The next one is not below the floor.
+    assert_eq!(retire_segment(&mut log, 2).unwrap(), None);
+    assert_eq!(snapshot(&dir), left);
+    log.close();
+
+    // A sealed segment whose index file is missing. The index is a cache of what the segment holds: whoever
+    // needs it rebuilds it from the segment and writes the file again. That is the one kind of write a refusal
+    // to retire can make, and the one kind a log that has stopped still makes.
+    let idx = dir.join(dostoevsky_format::segindex::idx_name(2));
+    let hint = std::fs::read(&idx).unwrap();
+    let without = |dir: &Path| {
+        let mut files = snapshot(dir);
+        files.remove(&dostoevsky_format::segindex::idx_name(2));
+        files
+    };
+    let rest = without(&dir);
+    for stopped in [false, true] {
+        let mut log = open_seg_log(&dir).unwrap();
+        log.state.part_mut(0).unwrap().base = 3;
+        std::fs::remove_file(&idx).unwrap();
+        if stopped {
+            let _ = log.fail(crate::seglayer::SegError::NotStarted);
+            // A stopped log appends nothing and rolls nothing, and still reads a sealed segment.
+            assert!(log.append(&records(6, 7)).is_err());
+            assert_eq!(log.read_record(0, 4).unwrap().offset, 4);
+        } else {
+            assert_eq!(
+                retire_segment(&mut log, 2).unwrap(),
+                None,
+                "offsets 3 to 5 are at or above the floor"
+            );
+        }
+        assert_eq!(
+            std::fs::read(&idx).unwrap(),
+            hint,
+            "the index file is written again, as it was"
+        );
+        assert_eq!(without(&dir), rest, "and nothing else has changed");
+        log.close();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

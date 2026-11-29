@@ -132,11 +132,18 @@ fn opening_removes_leftovers_and_refuses_a_gap() {
     use std::os::unix::ffi::OsStrExt;
     let odd_staging = dir.join(std::ffi::OsStr::from_bytes(b"seg-\xff\xfe.tmp"));
     let odd_other = dir.join(std::ffi::OsStr::from_bytes(b"seg-\xff.log"));
-    std::fs::write(&odd_staging, b"x").unwrap();
-    std::fs::write(&odd_other, b"x").unwrap();
+    // Some file systems refuse a name that is not UTF-8 (APFS answers "Illegal byte sequence"). There the two
+    // names cannot exist, the engine can never meet one, and that part of the test is skipped and says so.
+    let byte_names = std::fs::write(&odd_staging, b"x").and_then(|()| std::fs::write(&odd_other, b"x"));
+    if let Err(e) = &byte_names {
+        let _ = std::fs::remove_file(&odd_staging);
+        eprintln!("SKIPPED: names that are not UTF-8: the scratch file system refuses them ({e})");
+    }
     let log = open_seg_log(&dir).unwrap();
     assert!(!dir.join(seg_tmp_name(5)).exists() && dir.join("notes.txt").exists());
-    assert!(!odd_staging.exists() && odd_other.exists());
+    if byte_names.is_ok() {
+        assert!(!odd_staging.exists() && odd_other.exists());
+    }
     assert_eq!((log.ids().to_vec(), log.active().unwrap().id()), (vec![1, 2, 3], 4));
     log.close();
     // A sealed segment gone from the middle.

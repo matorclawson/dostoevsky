@@ -132,10 +132,15 @@ fn opening_removes_leftovers_and_refuses_a_gap() {
     use std::os::unix::ffi::OsStrExt;
     let odd_staging = dir.join(std::ffi::OsStr::from_bytes(b"seg-\xff\xfe.tmp"));
     let odd_other = dir.join(std::ffi::OsStr::from_bytes(b"seg-\xff.log"));
-    // Some file systems refuse a name that is not UTF-8 (APFS answers "Illegal byte sequence"). There the two
-    // names cannot exist, the engine can never meet one, and that part of the test is skipped and says so.
+    // Some file systems refuse a name that is not UTF-8: APFS answers EILSEQ, "Illegal byte sequence". There the
+    // two names cannot exist, the engine can never meet one, and that part of the test is skipped and says so.
+    // Any other failure to create them is a failure of the test.
     let byte_names = std::fs::write(&odd_staging, b"x").and_then(|()| std::fs::write(&odd_other, b"x"));
     if let Err(e) = &byte_names {
+        assert!(
+            name_refused(e),
+            "creating a name that is not UTF-8 failed for another reason: {e}"
+        );
         let _ = std::fs::remove_file(&odd_staging);
         eprintln!("SKIPPED: names that are not UTF-8: the scratch file system refuses them ({e})");
     }
@@ -155,6 +160,43 @@ fn opening_removes_leftovers_and_refuses_a_gap() {
          (segments 1 and 3 are present)"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Whether an error says the file system does not take the name as a name: EILSEQ, or the kind Rust gives such
+/// errors. A full disk, a missing directory or a refused permission is not that.
+fn name_refused(e: &std::io::Error) -> bool {
+    const EILSEQ: i32 = if cfg!(any(target_os = "macos", target_os = "ios")) {
+        92
+    } else if cfg!(any(target_os = "freebsd", target_os = "dragonfly")) {
+        86
+    } else {
+        84
+    };
+    e.kind() == std::io::ErrorKind::InvalidFilename || e.raw_os_error() == Some(EILSEQ)
+}
+
+#[test]
+fn only_a_refused_name_is_a_reason_to_skip() {
+    let refused = std::io::Error::from_raw_os_error(if cfg!(any(target_os = "macos", target_os = "ios")) {
+        92
+    } else {
+        84
+    });
+    assert!(name_refused(&refused), "{refused}");
+    assert!(name_refused(&std::io::Error::from(std::io::ErrorKind::InvalidFilename)));
+    for other in [
+        std::io::ErrorKind::NotFound,
+        std::io::ErrorKind::PermissionDenied,
+        std::io::ErrorKind::StorageFull,
+        std::io::ErrorKind::ReadOnlyFilesystem,
+        std::io::ErrorKind::InvalidInput,
+    ] {
+        assert!(!name_refused(&std::io::Error::from(other)), "{other:?}");
+    }
+    // ENOSPC, EACCES, ENOENT, EROFS and EINVAL by number.
+    for code in [28, 13, 2, 30, 22] {
+        assert!(!name_refused(&std::io::Error::from_raw_os_error(code)), "{code}");
+    }
 }
 
 /// Every file of a directory with its bytes.

@@ -32,9 +32,9 @@ DIFFER  publish-read-commit [legacy]: rust against go, 27 differences
         reply 1 (publish): go {"ok":true,"result":{"topic":"events","partition":0,"offset":0,"key":"","value":"Zmlyc3Q=","id":"","time":"1790000000000000000"}} | rust {"ok":false,"error":"other","message":"dost-conform: no node is open"}
         reply 2 (publish): go {"ok":true,"result":{"topic":"events","partition":0,"offset":1,"key":"k1","value":"c2Vjb25k","id":"id-1","time":"1790000000000001000"}} | rust {"ok":false,"error":"other","message":"dost-conform: no node is open"}
         reply 3 (publish): go {"ok":false,"error":"conflict","message":"checkpoint or message ID conflict"} | rust {"ok":false,"error":"other","message":"dost-conform: no node is open"}
-        reply 4 (publish): go {"ok":true,"result":{"topic":"orders","partition":1,"offset":0,"key":"customer-7","value":"b3JkZXIgPDE+ICYgw6k=","id":"order-1","time":"1790000000000002000"}} | rust {"ok":false,"error":"other","message":"dost-conform: no node is 
+        reply 4 (publish): go {"ok":true,"result":{"topic":"orders","partition":1,"offset":0,"key":"customer-7","value":"b3JkZXIgPDE+ICYgw6k=","id":"order-1","time":"1790000000000002000"}} | rust {"ok":false,"error":"other","message":"dost-conform: no node is
         reply 5 (publish): go {"ok":true,"result":{"topic":"orders","partition":0,"offset":0,"key":"customer-8","value":"","id":"","time":"1790000000000003000"}} | rust {"ok":false,"error":"other","message":"dost-conform: no node is open"}
-        reply 6 (publish_batch): go {"ok":true,"result":{"records":[{"topic":"events","partition":0,"offset":2,"key":"","value":"YjE=","id":"batch-1","time":"1790000000000004000"},{"topic":"orders | rust {"ok":false,"error":"other","message":"dost-conform: no 
+        reply 6 (publish_batch): go {"ok":true,"result":{"records":[{"topic":"events","partition":0,"offset":2,"key":"","value":"YjE=","id":"batch-1","time":"1790000000000004000"},{"topic":"orders | rust {"ok":false,"error":"other","message":"dost-conform: no
         reply 7 (publish): go {"ok":false,"error":"invalid","message":"invalid argument"} | rust {"ok":false,"error":"other","message":"dost-conform: no node is open"}
         reply 8 (read): go {"ok":true,"result":{"topic":"events","partition":0,"offset":0,"key":"","value":"Zmlyc3Q=","id":"","time":"1790000000000000000"}} | rust {"ok":false,"error":"other","message":"dost-conform: no node is open"}
         reply 9 (read): go {"ok":false,"error":"empty","message":"offset at end of log"} | rust {"ok":false,"error":"other","message":"dost-conform: no node is open"}
@@ -46,9 +46,9 @@ DIFFER  publish-read-commit [segmented]: rust against go, 31 differences
         reply 1 (publish): go {"ok":true,"result":{"topic":"events","partition":0,"offset":0,"key":"","value":"Zmlyc3Q=","id":"","time":"1790000000000000000"}} | rust {"ok":false,"error":"other","message":"dost-conform: no node is open"}
         reply 2 (publish): go {"ok":true,"result":{"topic":"events","partition":0,"offset":1,"key":"k1","value":"c2Vjb25k","id":"id-1","time":"1790000000000001000"}} | rust {"ok":false,"error":"other","message":"dost-conform: no node is open"}
         reply 3 (publish): go {"ok":false,"error":"conflict","message":"checkpoint or message ID conflict"} | rust {"ok":false,"error":"other","message":"dost-conform: no node is open"}
-        reply 4 (publish): go {"ok":true,"result":{"topic":"orders","partition":1,"offset":0,"key":"customer-7","value":"b3JkZXIgPDE+ICYgw6k=","id":"order-1","time":"1790000000000002000"}} | rust {"ok":false,"error":"other","message":"dost-conform: no node is 
+        reply 4 (publish): go {"ok":true,"result":{"topic":"orders","partition":1,"offset":0,"key":"customer-7","value":"b3JkZXIgPDE+ICYgw6k=","id":"order-1","time":"1790000000000002000"}} | rust {"ok":false,"error":"other","message":"dost-conform: no node is
         reply 5 (publish): go {"ok":true,"result":{"topic":"orders","partition":0,"offset":0,"key":"customer-8","value":"","id":"","time":"1790000000000003000"}} | rust {"ok":false,"error":"other","message":"dost-conform: no node is open"}
-        reply 6 (publish_batch): go {"ok":true,"result":{"records":[{"topic":"events","partition":0,"offset":2,"key":"","value":"YjE=","id":"batch-1","time":"1790000000000004000"},{"topic":"orders | rust {"ok":false,"error":"other","message":"dost-conform: no 
+        reply 6 (publish_batch): go {"ok":true,"result":{"records":[{"topic":"events","partition":0,"offset":2,"key":"","value":"YjE=","id":"batch-1","time":"1790000000000004000"},{"topic":"orders | rust {"ok":false,"error":"other","message":"dost-conform: no
         reply 7 (publish): go {"ok":false,"error":"invalid","message":"invalid argument"} | rust {"ok":false,"error":"other","message":"dost-conform: no node is open"}
         reply 8 (read): go {"ok":true,"result":{"topic":"events","partition":0,"offset":0,"key":"","value":"Zmlyc3Q=","id":"","time":"1790000000000000000"}} | rust {"ok":false,"error":"other","message":"dost-conform: no node is open"}
         reply 9 (read): go {"ok":false,"error":"empty","message":"offset at end of log"} | rust {"ok":false,"error":"other","message":"dost-conform: no node is open"}
@@ -79,7 +79,7 @@ same    request-binding [stream 20: a request with no newline after it, answered
 same    request-binding [stream 21: two requests with no newline after the second, both answered while the input is open]: rust against go: status 0, 2 replies (2 identical as bytes)
 DIFFER  retention [legacy]: rust against go, 18 differences
         reply 0 (open): go {"ok":true,"result":{"truncated_at":0,"truncated_bytes":0}} | rust {"ok":false,"error":"other","message":"dostoevsky: Open is not ported yet (row 6)"}
-        reply 1 (publish_batch): go {"ok":true,"result":{"records":[{"topic":"events","partition":0,"offset":0,"key":"","value":"cjA=","id":"r0","time":"1790000000000000000"},{"topic":"events","pa | rust {"ok":false,"error":"other","message":"dost-conform: no 
+        reply 1 (publish_batch): go {"ok":true,"result":{"records":[{"topic":"events","partition":0,"offset":0,"key":"","value":"cjA=","id":"r0","time":"1790000000000000000"},{"topic":"events","pa | rust {"ok":false,"error":"other","message":"dost-conform: no
         reply 2 (commit_batch): go {"ok":true} | rust {"ok":false,"error":"other","message":"dost-conform: no node is open"}
         reply 3 (retain): go {"ok":false,"error":"conflict","message":"partition {events 0} has a lagging consumer: checkpoint or message ID conflict"} | rust {"ok":false,"error":"other","message":"dost-conform: no node is open"}
         reply 5 (retain): go {"ok":true} | rust {"ok":false,"error":"other","message":"dost-conform: no node is open"}
@@ -93,7 +93,7 @@ DIFFER  retention [legacy]: rust against go, 18 differences
         ... and 6 more
 DIFFER  retention [segmented]: rust against go, 27 differences
         reply 0 (open): go {"ok":true,"result":{"truncated_at":0,"truncated_bytes":0}} | rust {"ok":false,"error":"other","message":"dostoevsky: OpenSegmented is not ported yet (row 5)"}
-        reply 1 (publish_batch): go {"ok":true,"result":{"records":[{"topic":"events","partition":0,"offset":0,"key":"","value":"cjA=","id":"r0","time":"1790000000000000000"},{"topic":"events","pa | rust {"ok":false,"error":"other","message":"dost-conform: no 
+        reply 1 (publish_batch): go {"ok":true,"result":{"records":[{"topic":"events","partition":0,"offset":0,"key":"","value":"cjA=","id":"r0","time":"1790000000000000000"},{"topic":"events","pa | rust {"ok":false,"error":"other","message":"dost-conform: no
         reply 2 (commit_batch): go {"ok":true} | rust {"ok":false,"error":"other","message":"dost-conform: no node is open"}
         reply 3 (retain): go {"ok":false,"error":"conflict","message":"partition {events 0} has a lagging consumer: checkpoint or message ID conflict"} | rust {"ok":false,"error":"other","message":"dost-conform: no node is open"}
         reply 5 (retain): go {"ok":true} | rust {"ok":false,"error":"other","message":"dost-conform: no node is open"}

@@ -1,6 +1,7 @@
 # Receipts that depend on the machine and the toolchains
 
-`scripts/rust_receipts.sh <directory>` writes one set and fails unless every part of it passed. `environment.txt`
+`scripts/rust_receipts.sh <directory>` writes one set into a directory that does not exist yet, and fails unless every
+part of it passed. `environment.txt`
 binds the set to the commit, its tree, a clean working tree, the committed `Cargo.lock`, and the versions of Go, Rust
 and `subtle`, and begins a line with NOT_RUN for each thing the machine is not. `status.txt` has the exit status of
 every part.

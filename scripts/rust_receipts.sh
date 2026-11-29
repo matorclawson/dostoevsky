@@ -4,8 +4,8 @@
 #   scripts/rust_receipts.sh rust/receipts/<name>
 #   scripts/rust_receipts.sh --self-test      checks only how the script treats its directory and its files
 #
-# The directory must be new or empty. Otherwise the script writes nothing and exits with status 3, so that it removes
-# or overwrites no file it did not make in the same run.
+# The directory must not exist yet: the script makes it, and so one run has it to itself. If anything is there, an
+# empty directory included, the script writes nothing and exits with status 3.
 #
 # environment.txt             what the receipts were made from and with: the commit and its tree, whether the working
 #                             tree was clean, whether Cargo.lock is the committed one, the machine, Go, Rust, and the
@@ -37,14 +37,11 @@ cd "$root"
 out=${1:?give the directory to write the receipts into, or --self-test}
 export PYTHONDONTWRITEBYTECODE=1
 
-# unused <path>: nothing is there, or an empty directory is. A directory that cannot be listed does not count as empty.
-unused() {
- local held
- [ -e "$1" ] || [ -L "$1" ] || return 0
- [ -d "$1" ] && held=$(ls -A -- "$1") && [ -z "$held" ]
-}
-if [ "$out" != --self-test ] && ! unused "$out"; then
- echo "rust_receipts.sh: $out is there already and is not an empty directory; nothing was written" >&2
+# claim <path>: makes the directory and succeeds only if this call made it, so two runs cannot both have one. The
+# directories above it are made first; the last mkdir, without -p, is the claim.
+claim() { mkdir -p -- "$(dirname -- "$1")" && mkdir -- "$1"; }
+if [ "$out" != --self-test ] && ! claim "$out"; then
+ echo "rust_receipts.sh: $out cannot be made anew; nothing was written" >&2
  exit 3
 fi
 
@@ -59,7 +56,6 @@ present=$(cksum < rust/Cargo.lock)
 broken=
 io() { broken="$broken
   $*"; echo "rust_receipts.sh: $*" >&2; }
-[ "$out" = --self-test ] || mkdir -p "$out" || io "cannot make $out"
 work=$(mktemp -d) || { echo "rust_receipts.sh: no temporary directory" >&2; exit 3; }
 trap 'rm -rf "$work"' EXIT
 # put <file> <source>: writes the source into the directory under that name, by way of a file beside it, and reads
@@ -76,9 +72,17 @@ if [ "$out" = --self-test ]; then
  # short, without running any part.
  out="$work/receipts"; mkdir "$out"; failed=0
  expect() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: got $2, want $3"; failed=1; fi; }
- unused "$work/new"; expect "a directory that is not there yet can be used" "$?" 0
- mkdir "$work/empty"; unused "$work/empty"; expect "an empty directory can be used" "$?" 0
- # The next two run the script as a caller does: it must refuse, and leave what is there as it was.
+ claim "$work/under/new"; expect "a directory that is not there yet can be claimed" "$?" 0
+ claim "$work/under/new" 2>/dev/null; expect "it cannot be claimed a second time" "$?" 1
+ for run in 1 2 3 4 5 6 7 8; do
+  { claim "$work/raced" 2>/dev/null && : > "$work/winner.$run"; } &
+ done
+ wait
+ expect "of eight that claim one directory together, one has it" "$(ls "$work" | grep -c '^winner[.]')" 1
+ # The next three run the script as a caller does: it must refuse, and leave what is there as it was.
+ mkdir "$work/empty"
+ bash scripts/rust_receipts.sh "$work/empty" >/dev/null 2>&1; expect "an empty directory that is there is refused" "$?" 3
+ expect "nothing is written into it" "$(ls -A "$work/empty")" ""
  mkdir "$work/held"; echo mine > "$work/held/.writable"
  bash scripts/rust_receipts.sh "$work/held" >/dev/null 2>&1; expect "a directory that holds a file is refused" "$?" 3
  expect "the file in it stays as it was" "$(cat "$work/held/.writable")" mine

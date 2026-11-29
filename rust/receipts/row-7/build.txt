@@ -1,5 +1,0 @@
-$ build
-   Compiling dostoevsky-core v0.0.0 (rust/crates/dostoevsky-core)
-   Compiling dostoevsky-cli v0.0.0 (rust/crates/dostoevsky-cli)
-    Finished `release` profile [optimized] target(s) in 12.56s
-exit status 0

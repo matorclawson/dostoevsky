@@ -186,7 +186,26 @@ def main():
             good = (store(label, files) == one) == same
             failed += not good
             print("%s  staging files with %s: %s" % ("ok  " if good else "FAIL", label, "the same tree" if same else "another tree"))
-    print("%d cases, %d failed" % (len(CASES) + 11, failed))
+        # The same for the hidden directory a backup builds: its number is not compared, what it holds is.
+        def stores(label, layout):
+            root = os.path.join(top, label)
+            for name, data in layout.items():
+                os.makedirs(os.path.dirname(os.path.join(root, name)), exist_ok=True)
+                if data is None:
+                    os.makedirs(os.path.join(root, name), exist_ok=True)
+                else:
+                    with open(os.path.join(root, name), "wb") as f:
+                        f.write(data)
+            return runner.tree(root)
+        one = stores("b", {"store/journal.v1": b"j", ".copy.backup-11": None, ".copy.backup-12/journal.v1": b"x"})
+        for label, layout, same in (("other numbers", {"store/journal.v1": b"j", ".copy.backup-98": None, ".copy.backup-7/journal.v1": b"x"}, True),
+                                    ("other content", {"store/journal.v1": b"j", ".copy.backup-11": None, ".copy.backup-12/journal.v1": b"y"}, False),
+                                    ("another destination", {"store/journal.v1": b"j", ".copy.backup-11": None, ".other.backup-12/journal.v1": b"x"}, False),
+                                    ("a file of that name", {"store/journal.v1": b"j", ".copy.backup-11": b"", ".copy.backup-12/journal.v1": b"x"}, False)):
+            good = (stores(label, layout) == one) == same
+            failed += not good
+            print("%s  backup directories with %s: %s" % ("ok  " if good else "FAIL", label, "the same tree" if same else "another tree"))
+    print("%d cases, %d failed" % (len(CASES) + 15, failed))
     sys.exit(1 if failed else 0)
 
 

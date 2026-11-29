@@ -369,29 +369,51 @@ def masked(line):
     return line
 
 
-# The file a legacy retention writes beside the journal before it renames it into place. Its name ends in a number
-# drawn at random, in every engine, so a process killed during retention leaves a file whose name no two runs share.
+# Names that end in a number drawn at random, in every engine, so that a process killed part of the way leaves an
+# entry whose name no two runs share: the file a legacy retention writes beside the journal before it renames it into
+# place, and the hidden directory a backup or a migration builds beside its destination.
 STAGING = re.compile(r"\.retention-[0-9]+")
+BACKUP_STAGE = re.compile(r"(\..+\.backup-)[0-9]+")
+
+
+def staged_as(name, is_directory):
+    """The name such an entry goes by, or None for any other entry."""
+    if not is_directory and STAGING.fullmatch(name):
+        return ".retention-*"
+    built = BACKUP_STAGE.fullmatch(name) if is_directory else None
+    return built.group(1) + "*" if built else None
 
 
 def tree(root):
-    """Every path under root: 'dir', ('link', target) or ('file', bytes). A retention's staging file goes by the
-    name ".retention-*" and, when a directory holds several, a number in the order of their contents."""
-    found = {}
-    for directory, names, files in os.walk(root):
-        staged = sorted((open(os.path.join(directory, f), "rb").read(), f) for f in files if STAGING.fullmatch(f))
-        alias = {f: ".retention-*" + ("" if len(staged) == 1 else "#%d" % i) for i, (_, f) in enumerate(staged)}
-        for entry in names + files:
+    """Every path under root: 'dir', ('link', target) or ('file', bytes). A staging entry goes by its name with "*"
+    for the number and, when a directory holds several of one kind, a number in the order of their contents."""
+    def walk(directory):
+        here, groups = {}, {}
+        for entry in sorted(os.listdir(directory)):
             path = os.path.join(directory, entry)
-            relative = os.path.relpath(os.path.join(directory, alias.get(entry, entry)), root)
             if os.path.islink(path):
-                found[relative] = ("link", os.readlink(path))
+                item, below = ("link", os.readlink(path)), {}
             elif os.path.isdir(path):
-                found[relative] = "dir"
+                item, below = "dir", walk(path)
             else:
                 with open(path, "rb") as f:
-                    found[relative] = ("file", f.read())
-    return found
+                    item, below = ("file", f.read()), {}
+            alias = staged_as(entry, item == "dir")
+            if alias is None:
+                here[entry] = (item, below)
+            else:
+                groups.setdefault(alias, []).append((repr((item, sorted(below.items()))), item, below))
+        for alias, members in groups.items():
+            members.sort(key=lambda m: m[0])
+            for i, (_, item, below) in enumerate(members):
+                here[alias + ("" if len(members) == 1 else "#%d" % i)] = (item, below)
+        found = {}
+        for name, (item, below) in here.items():
+            found[name] = item
+            for inner, value in below.items():
+                found[os.path.join(name, inner)] = value
+        return found
+    return walk(root)
 
 
 def first_difference(a, b):

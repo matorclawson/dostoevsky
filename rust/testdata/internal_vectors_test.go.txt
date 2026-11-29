@@ -1106,18 +1106,11 @@ func writeEntryVectors(t *testing.T) {
 		}
 		seen[string(payload)] = true
 		var e entry
-		if json.Unmarshal(payload, &e) != nil {
+		if decodeEntry(payload, &e) != nil {
 			out.row("%s err", vx(payload))
 			return
 		}
-		zoned := false
-		if e.Record != nil {
-			if utc := e.Record.Time.UTC(); utc.Year() >= 0 && utc.Year() <= 9999 {
-				e.Record.Time = utc
-			} else {
-				zoned = true
-			}
-		}
+		zoned := e.Record != nil && (e.Record.Time.UTC().Year() < 0 || e.Record.Time.UTC().Year() > 9999)
 		written, err := json.Marshal(e)
 		switch {
 		case err != nil:

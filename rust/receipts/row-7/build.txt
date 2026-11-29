@@ -1,0 +1,4 @@
+$ build
+    Finished `release` profile [optimized] target(s) in 0.01s
+exit status 0
+end of build.txt

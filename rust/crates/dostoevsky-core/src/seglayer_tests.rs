@@ -165,23 +165,21 @@ fn opening_removes_leftovers_and_refuses_a_gap() {
 /// Whether an error says the file system does not take the name as a name: EILSEQ, or the kind Rust gives such
 /// errors. A full disk, a missing directory or a refused permission is not that.
 fn name_refused(e: &std::io::Error) -> bool {
-    const EILSEQ: i32 = if cfg!(any(target_os = "macos", target_os = "ios")) {
-        92
-    } else if cfg!(any(target_os = "freebsd", target_os = "dragonfly")) {
-        86
-    } else {
-        84
-    };
     e.kind() == std::io::ErrorKind::InvalidFilename || e.raw_os_error() == Some(EILSEQ)
 }
 
+/// The number of "illegal byte sequence" on this system. The rule and its test share it.
+const EILSEQ: i32 = if cfg!(any(target_os = "macos", target_os = "ios")) {
+    92
+} else if cfg!(any(target_os = "freebsd", target_os = "dragonfly")) {
+    86
+} else {
+    84
+};
+
 #[test]
 fn only_a_refused_name_is_a_reason_to_skip() {
-    let refused = std::io::Error::from_raw_os_error(if cfg!(any(target_os = "macos", target_os = "ios")) {
-        92
-    } else {
-        84
-    });
+    let refused = std::io::Error::from_raw_os_error(EILSEQ);
     assert!(name_refused(&refused), "{refused}");
     assert!(name_refused(&std::io::Error::from(std::io::ErrorKind::InvalidFilename)));
     for other in [

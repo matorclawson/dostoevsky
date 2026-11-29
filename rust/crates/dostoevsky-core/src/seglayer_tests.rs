@@ -231,5 +231,41 @@ fn a_segment_that_may_not_be_retired_keeps_every_file() {
     assert_eq!(retire_segment(&mut log, 2).unwrap(), None);
     assert_eq!(snapshot(&dir), left);
     log.close();
+
+    // A sealed segment whose index file is missing. The index is a cache of what the segment holds: whoever
+    // needs it rebuilds it from the segment and writes the file again. That is the one kind of write a refusal
+    // to retire can make, and the one kind a log that has stopped still makes.
+    let idx = dir.join(dostoevsky_format::segindex::idx_name(2));
+    let hint = std::fs::read(&idx).unwrap();
+    let without = |dir: &Path| {
+        let mut files = snapshot(dir);
+        files.remove(&dostoevsky_format::segindex::idx_name(2));
+        files
+    };
+    let rest = without(&dir);
+    for stopped in [false, true] {
+        let mut log = open_seg_log(&dir).unwrap();
+        log.state.part_mut(0).unwrap().base = 3;
+        std::fs::remove_file(&idx).unwrap();
+        if stopped {
+            let _ = log.fail(crate::seglayer::SegError::NotStarted);
+            // A stopped log appends nothing and rolls nothing, and still reads a sealed segment.
+            assert!(log.append(&records(6, 7)).is_err());
+            assert_eq!(log.read_record(0, 4).unwrap().offset, 4);
+        } else {
+            assert_eq!(
+                retire_segment(&mut log, 2).unwrap(),
+                None,
+                "offsets 3 to 5 are at or above the floor"
+            );
+        }
+        assert_eq!(
+            std::fs::read(&idx).unwrap(),
+            hint,
+            "the index file is written again, as it was"
+        );
+        assert_eq!(without(&dir), rest, "and nothing else has changed");
+        log.close();
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

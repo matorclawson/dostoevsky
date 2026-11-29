@@ -14,14 +14,14 @@ Go behavior the port keeps on purpose, each it changes, and what is not yet know
 | 3 | Index sidecars and ID structures | Done, except what acts on the segment layer or the stream (note 24) |
 | 4 | The journal, the log state, the sync primitives, the replayer | Done |
 | 5 | The segmented store's files: segments, their scan, the segment log, the index and filter hints, the `RANGE` file | Done |
-| 6 | The node: opening, publishing, reading, committing, the publish queue, the size cap, and the node's half of a segmented store with its retention | Done. Retention of a legacy journal is row 7 |
-| 7 to 14 | Legacy retention and everything after it | Not started, apart from two checks of rows 7 and 8 that the node needs (note 59) |
+| 6 | The node: opening, publishing, reading, committing, the publish queue, the size cap, and the node's half of a segmented store with its retention | Done |
+| 7 | Retention of a legacy journal | Done |
+| 8 to 14 | Backup, repair, upgrade, migration, and everything after them | Not started, apart from one check of row 8 that the node needs (note 59) |
 
-The driver's `open`, `close`, `publish`, `publish_batch`, `read`, `read_batch`, `position` and `commit_batch` work in
-both formats, and `retain` on a segmented store. `retain` on a legacy journal, `inspect`, `repair`, `upgrade`,
-`backup`, `migrate`, `verify` and the `wf_` requests answer with the error `other` and name the row that brings them.
-Of the 176 conformance pairings 109 pass; each of the other 67 stops at one of those requests
-(`rust/receipts/row-6/conformance.txt`).
+The driver's `open`, `close`, `publish`, `publish_batch`, `read`, `read_batch`, `position`, `commit_batch` and `retain`
+work in both formats. `inspect`, `repair`, `upgrade`, `backup`, `migrate`, `verify` and the `wf_` requests answer with
+the error `other` and name the row that brings them. Of the 176 conformance pairings 114 pass; each of the other 62
+stops at one of those requests (`rust/receipts/row-7/conformance.txt`).
 
 ## Map from Go to Rust
 
@@ -30,9 +30,9 @@ says so in its first line and names its row.
 
 | Row | Go | Crate | Module | State |
 | ---: | --- | --- | --- | --- |
-| 0, 6 | `cmd/dost-conform/main.go`, `workflow.go` | `dostoevsky-cli` | `conform`, binary `dost-conform` | ported; the requests of rows 7 to 10 answer "not ported" |
+| 0, 6 | `cmd/dost-conform/main.go`, `workflow.go` | `dostoevsky-cli` | `conform`, binary `dost-conform` | ported; the requests of rows 8 to 10 answer "not ported" |
 | 0 | `internal/seam/seam.go` | `dostoevsky-core` | `seam` | ported |
-| 0 | `internal/seam/points.go` | `dostoevsky-core` | `seam` (`POINTS`, `arm`, `disarm`, `due`, `fire`, `at`) | ported; the points of rows 7 to 10 are not reached yet |
+| 0 | `internal/seam/points.go` | `dostoevsky-core` | `seam` (`POINTS`, `arm`, `disarm`, `due`, `fire`, `at`) | ported; the points of rows 8 to 10 are not reached yet |
 | 0 | the sentinel errors in `node.go` and its neighbours | `dostoevsky-core` | `errors` | ported |
 | 0 | `encoding/json` as the engine uses it | `dostoevsky-format` | `gojson`, `base64` | ported for strings, integers and bytes |
 | 0 | `strconv.Quote`, as `%q` in error texts | `dostoevsky-format` | `goquote` | ported, for text and for bytes that are not UTF-8 |
@@ -65,7 +65,7 @@ says so in its first line and names its row.
 | 6 | `publish_batch.go` | `dostoevsky-core` | `publish_batch` | ported |
 | 6 | `publish_queue.go` | `dostoevsky-core` | `publish_queue` | ported |
 | 6 | `stream.go` | `dostoevsky-core` | `stream` | ported |
-| 7 | `retention.go` | `dostoevsky-core` | `retention` | the checks and the segmented store's part are ported with row 6; rewriting a legacy journal is a stub |
+| 7 | `retention.go` | `dostoevsky-core` | `retention` | ported |
 | 8 | `backup.go` | `dostoevsky-core` | `backup` | stub |
 | 8 | `migration.go` | `dostoevsky-core` | `migration` | stub |
 | 8 | `repair.go` | `dostoevsky-core` | `repair` | stub |
@@ -297,17 +297,15 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     decoded, and the result is read as RFC 3339. That is Go 1.27.0. Go 1.24.7 read the text between the quotes as it
     stood and so refused a time written with an escape, such as `"2026-11-28T10:00:00\u005a"`; that is the one row of
     `journal-entries-go.txt` on which the two releases differ.
-43. **The zone of a record's time is not carried.** A time is moved to UTC when it is read. That is the rule for
-    both engines; Go at `c194afd` still keeps the zone a time was read with and writes it back. Nothing either engine
-    writes itself is affected: both stamp records in UTC, so their journals hold `Z` only.
-
-    **One known difference remains, for journals of foreign writers only.** A time whose year in UTC falls outside 0
-    to 9999 cannot be written in UTC: `0000-01-01T00:00:00+00:01` is in year -1, `9999-12-31T23:59:59-00:01` in year
-    10000. For such a time Go keeps the zone it was written with, so the record stays readable and can be written
-    back. Rust holds no zone: it reads the record and refuses to write it (`MarshalError`). 14 rows of
-    `journal-entries-go.txt` are of this kind ("ok zoned"), at both edges, a nanosecond and a minute to either side;
-    the Go writer of the rows applies the rule itself. The Rust test requires that Rust reads each and refuses to
-    write it.
+43. **The zone of a record's time is carried only where it must be.** A time is moved to UTC when it is read, as
+    long as its year in UTC is within 0 to 9999. Both engines stamp records in UTC, so their own journals hold `Z`
+    only. A time whose year in UTC falls outside those years cannot be written in UTC:
+    `0000-01-01T00:00:00+00:01` is in year -1, `9999-12-31T23:59:59-00:01` in year 10000. Such a time keeps the zone
+    it was written with, in Go and in Rust, and is written back with it: `Record::zone` holds the offset, and is
+    zero for every other time. 14 rows of `journal-entries-go.txt` are of this kind ("ok zoned"), at both edges, a
+    nanosecond and a minute to either side; Rust writes each back byte for byte, and a test rewrites a journal that
+    holds one. Go at `c194afd` has no such rule yet (it keeps every zone), so the writer of the rows applies the rule
+    itself; see "Not yet known".
 44. **Journal errors.** `JournalError` has a variant for each thing Go's callers tell apart (`ErrIncompleteBackup`,
     `ErrJournalFull` and `ErrLimit`, the lock, an injected failure) and Go's text for what recovery finds. Two kinds
     of text differ: an error of the system has Rust's wording (`No such file or directory (os error 2)` where Go
@@ -367,10 +365,9 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     Rust keeps a count of changes for the node and a condition: any change wakes every waiter, and each looks at
     its partition again, as Go's waiters do after their channel closes. A waiter never misses a change: it reads
     the count while it holds the node's lock.
-59. **Two checks of later rows are ported now.** `openNodeFormat` calls `legacyOnly` and `upgradeRequired`
-    (`upgrade.go`, row 8) before it recovers a legacy journal, and a segmented store's retention runs behind the
-    checks at the head of `Retain` (`retention.go`, row 7). Both are ported as Go has them. `UpgradeJournal` and the
-    rewriting of a legacy journal are not.
+59. **One check of a later row is ported now.** `openNodeFormat` calls `legacyOnly` and `upgradeRequired`
+    (`upgrade.go`, row 8) before it recovers a legacy journal. Both are ported as Go has them. `UpgradeJournal` is
+    not.
 60. **Go's context is a deadline, a flag, or neither** (`node::Context`). Go's waiter wakes the moment its context
     ends. Rust's sleeps until the deadline, and one that can be cancelled looks at the flag every 2 milliseconds,
     because a cancellation cannot reach the node's condition. `ctx.Err()` is `Context::err`, with Go's two texts.
@@ -398,6 +395,13 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     `segmented_node::retire_segment` is one pass of that loop as one function: the oldest sealed segment, every
     record below its floor, the range file moved and durable, the file removed, the directory synced, and only
     then the log's `retire`. Asked for any other segment it changes nothing.
+    **What a stopped log still writes.** After a failed append, roll, range publication or directory sync the log
+    refuses every further append, commit, roll and retirement until the store is opened again: no log frame, no
+    range file and no deletion. One kind of write is still made, as in Go: a sealed segment's index file and filter
+    file are caches of what the segment holds, and whoever needs one and finds no valid file rebuilds it from the
+    segment and writes it. A read of a sealed segment does that on a stopped log, and `retire_segment` does it for
+    the oldest segment before it looks at the floors, so a refusal can write an index file too. A test removes the
+    file and requires the same bytes back and nothing else changed, in both cases.
 68. **The visitor of `find_ids` gets a reader.** Go's visitor in `segmentPrior` calls `readLocatedRecord` on the log
     it is being called from. Rust's log is borrowed for the visit, so the visitor is handed a `SegReader` that
     reads from the active segment or opens a sealed one. No pin is taken: nothing can retire a segment during the
@@ -413,17 +417,41 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
 72. **The publish queue's test hooks are not ported.** Go's queue has `now` and `yield`, which one of its tests sets
     to drive `gather` without the clock. Rust's `gather` reads the clock and yields the thread. `write_queued`,
     which decides how a group is written, is tested directly.
-73. **`close` returns no error.** Go joins the errors of closing the segment log, the journal and a replaced
-    journal file. Rust closes them by dropping them, which reports nothing. The file a legacy retention replaced
-    (`retired`) comes with row 7.
+73. **`close` returns no error.** Go joins the errors of closing the segment log, the journal and the journal file
+    the last retention replaced. Rust closes them by dropping them, which reports nothing.
 74. **A journal file that holds only a marker is not "unrecovered".** A segmented store keeps its format marker in
     `journal.v1` and never replays it. `Journal::check`, which `Retain` and a legacy batch ask as Go asks
     `j.failed`, reports a failed write and nothing else. The first version reported note 48's refusal too, and
     retention on a reopened segmented store was refused; the `store-kills` trace found it.
-75. **The zone of a time at the year edge** (note 43) is still as it was. Row 6 writes only records whose time
-    comes from the clock, in UTC. The first Rust path that writes again a record it read is legacy retention, row
-    7, and the exception that keeps the zone goes into `entry.rs` before that path does.
+75. **The zone of a time at the year edge** is kept since row 7 (note 43), which brought the first path that writes
+    again a record it read.
 76. **`verify` is row 8.** `VerifySegments` is in `backup.go`. The driver named row 5 for it before.
+
+## Retention of a legacy journal
+
+77. **The staging file.** Go's `os.CreateTemp(dir, ".retention-*")` makes a file for its user alone under a name that
+    ends in a random number. Rust makes `.retention-<number>` the same way, with a number from the clock and the
+    process ID, and tries another when the name is taken. The name is never read back: the file is renamed over the
+    journal, or removed when retention fails. A process killed during retention leaves it, in both engines, and
+    nothing removes it. The differential compares such a file by its content (`scripts/differential.py`, `tree`).
+78. **One journal, with its file replaced.** Go builds a second `journal` on the staging file and hands it the lock
+    of the first. Rust keeps the one `Journal` and gives it the new file and its end (`Journal::replace`), which
+    returns the old file. The old file stays open, cut to one fence frame, until the next retention or the close.
+79. **A failure after the rename** stops the journal with Go's two texts, without the words a failed write gets:
+    `JournalError::Replaced`. Go joins that error with the error of closing the file an earlier retention replaced;
+    Rust's close of that file reports nothing (note 73).
+80. **The streams are replaced as a whole.** Go copies each rebuilt stream into the stream object the node already
+    holds, because waiters hold it. Rust's waiters hold nothing of a stream (note 58), so the map is replaced and
+    every waiter is woken once.
+81. **Receipts are bound to their inputs and fail closed** (`scripts/rust_receipts.sh`). `environment.txt` names
+    the commit, its tree, whether the working tree was clean, whether `Cargo.lock` is the committed one, and the
+    versions of Go, Rust and `subtle`. Every cargo command runs with `--locked`. `status.txt` has the exit status of
+    every part; the Go driver against itself counts each of its six runs, and both streams of every part are kept.
+    The script exits 0 only when every part passed and nothing is NOT_RUN, so on a machine without the pinned Go,
+    and for as long as a pairing of the two engines differs, it fails and says where.
+82. **Why an example does not compile** (`scripts/rust_private_calls.py`). rustdoc accepts a `compile_fail` example
+    that fails for any reason. The script builds the 21 examples of `lib.rs` as one file and requires that each is
+    refused for calling something private, and for nothing else.
 
 ## Not yet known
 
@@ -437,9 +465,20 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
 - **How calls are grouped under load.** Both engines write one caller's records in its order and give every
   record one offset, and the tests check that for Rust. How many calls share a write depends on timing in both, and
   is not compared: the differential sends one request at a time.
-- **Kill points of rows 7 to 10.** `store-kills` kills both engines at the points of an append, of a segmented
-  store's first initialisation and of its retention. Legacy retention, backup, migration and workflow commits have
-  points of their own, and their requests are not ported.
+- **Kill points of rows 8 to 10.** `store-kills` and `retention-kills` kill both engines at the points of an
+  append, of a segmented store's first initialisation and retention, and of every step of a legacy retention. Backup,
+  migration and workflow commits have points of their own, and their requests are not ported.
+- **Seeds split over several frames are not compared with Go byte for byte.** A Rust test writes three groups with a
+  mebibyte of state each, which go into three seed frames, and reads them back. A trace with such states would be
+  several megabytes; the differential's retention traces have small states and one seed for each partition.
+- **The writer of `journal-entries-go.txt` still applies the year-edge rule itself.** Replacing its four lines by a
+  call of Go's `decodeEntry` needs a Go that has that function. `main` at `c194afd`, which this work stands on, does
+  not, so with the change the writer would not build here and `regenerate.sh` would stop at its `go vet`. The change
+  is one hunk in one file and applies as it is; it belongs in the first commit after the rebase onto a `main` that
+  has `decodeEntry`. The 5,579 rows stay as they are either way.
+- **Which Go wrote the vector files.** They are as Go 1.24.7 wrote them, with one row set by hand (note 42), and
+  `environment.txt` says so. Regenerated under Go 1.27.0 no data row differs, only the header that names the Go;
+  the files here keep the header of the Go that wrote them.
 - **Five rows were added by hand from Go 1.27.0's stated answers,** because that release is not on the machine that
   added them: the last row of `goquote-go.txt` (U+1FAE9) and the last four of `driver-requests-go.txt` (base64 text
   longer than the bytes a field holds). Their writers produce the same rows, last. Every other row of those files

@@ -221,15 +221,10 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     Rust" is the Go engine alone and passes whatever the Rust driver does. Two of the 28 passes of a run with both
     drivers are of this kind (`receipts/seam/conformance-pairings.txt`).
 
-47. **`checkpointFollows` can panic** (`logstate.go`, the message at its first `return` inside the loop). It tests `b
-    == nil || ...` and then formats `b.next` and `b.base`. `b` is nil when the checkpoint's state lacks one of this
-    state's partition IDs, and the check before it does not catch that when this ID's name is the zero partition, the
-    empty topic with number 0: the missing name reads as the zero partition and compares equal. The replayer calls
-    `checkpointFollows` for every checkpoint that arrives into a state that is not empty, and neither a topic
-    definition nor a checkpoint is checked for an empty topic on the way in, so a segment whose frames verify can
-    bring it about. Whether it panics or reports another difference first depends on map order. Rust returns an error.
-    `logstate-go.txt` has five steps where the panic is possible.
-
+47. **`checkpointFollows` and a partition the checkpoint lacks.** Go at `c194afd` dereferenced a nil part there and
+    stopped the process, when this state's partition ID is missing from the checkpoint's state and its name is the
+    zero partition. Since `main` `f6816266` Go returns an error, `partition id N (name) is not in the checkpoint`,
+    which is the text Rust returned from the start. `logstate-go.txt` has five steps that reach it.
 ## Index structures
 
 24. **Three of the five files are split.** `segindex.go` and `location_index.go` are ported whole, apart from
@@ -278,12 +273,11 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
 
 ## The journal, the log state and the replayer
 
-37. **The log state reports the first fault in ascending order.** Go at `c194afd` keeps partitions, groups and floors
-    in maps. Where several things are wrong at once (`retain` with several floors, `equal`, `checkpointFollows`) it
-    reports whichever its map order reaches, which differs from run to run, and in `retain` and `checkpointFollows`
-    that can also change which sentinel the error wraps. Rust's maps are ordered. The ascending order is the rule
-    for both engines, including which sentinel is wrapped; Go is to follow it. The Go rows for these steps hold only
-    what does not depend on the order.
+37. **The log state reports the first fault in ascending order,** in both engines: the first partition ID, then the
+    first group by name. Go kept partitions, groups and floors in maps and reported whichever its map order reached;
+    since `main` `f6816266` it walks them in order (`order.go`), as Rust's ordered maps always did. The Go rows for
+    these steps still hold only what did not depend on the order; the writer can say more when the rows are next
+    written.
 38. **A step that fails leaves the log state as it was,** in both engines. The Rust test checks it after every
     failing step of the 19,276.
 39. **`ensure` with an error.** Go returns an ID and "created" beside the error (`pid, true, err`) when the ID it
@@ -303,9 +297,9 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     `0000-01-01T00:00:00+00:01` is in year -1, `9999-12-31T23:59:59-00:01` in year 10000. Such a time keeps the zone
     it was written with, in Go and in Rust, and is written back with it: `Record::zone` holds the offset, and is
     zero for every other time. 14 rows of `journal-entries-go.txt` are of this kind ("ok zoned"), at both edges, a
-    nanosecond and a minute to either side; Rust writes each back byte for byte, and a test rewrites a journal that
-    holds one. Go at `c194afd` has no such rule yet (it keeps every zone), so the writer of the rows applies the rule
-    itself; see "Not yet known".
+    nanosecond and a minute to either side; Rust writes each back byte for byte, and `retention-go.txt` has whole
+    journals that hold such times, before and after a retention (note 83). The rule is Go's `decodeEntry`, which
+    the writer of the rows calls.
 44. **Journal errors.** `JournalError` has a variant for each thing Go's callers tell apart (`ErrIncompleteBackup`,
     `ErrJournalFull` and `ErrLimit`, the lock, an injected failure) and Go's text for what recovery finds. Two kinds
     of text differ: an error of the system has Rust's wording (`No such file or directory (os error 2)` where Go
@@ -445,13 +439,22 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     every waiter is woken once.
 81. **Receipts are bound to their inputs and fail closed** (`scripts/rust_receipts.sh`). `environment.txt` names
     the commit, its tree, whether the working tree was clean, whether `Cargo.lock` is the committed one, and the
-    versions of Go, Rust and `subtle`. Every cargo command runs with `--locked`. `status.txt` has the exit status of
-    every part; the Go driver against itself counts each of its six runs, and both streams of every part are kept.
-    The script exits 0 only when every part passed and nothing is NOT_RUN, so on a machine without the pinned Go,
-    and for as long as a pairing of the two engines differs, it fails and says where.
+    versions of Go, Rust and `subtle`. `drivers.txt` has the SHA-256 of the two drivers the comparisons ran, and
+    `still-clean.txt` checks after every other part that no tracked file changed and no new one appeared. Every
+    cargo command runs with `--locked`. `status.txt` has the exit status of every part; the Go driver against
+    itself counts each of its six runs, and both streams of every part are kept. Each file is staged, copied into
+    place and compared, and ends with a line naming itself; a file that cannot be written or does not read back
+    ends the run with status 3. Otherwise the script exits 0 only when every part passed and nothing is NOT_RUN,
+    so on a machine without the pinned Go, and for as long as a pairing of the two engines differs, it exits 1 and
+    says where.
 82. **Why an example does not compile** (`scripts/rust_private_calls.py`). rustdoc accepts a `compile_fail` example
-    that fails for any reason. The script builds the 21 examples of `lib.rs` as one file and requires that each is
-    refused for calling something private, and for nothing else.
+    that fails for any reason. Each of the 21 examples of `lib.rs` names, in its first line, the private item it
+    calls. The script builds them as one new file and requires for each example exactly one error within its lines,
+    a privacy error, naming that item. It creates its file under a name nothing else has and refuses to start while
+    a file of an earlier run is there.
+83. **A foreign journal is rewritten as Go rewrites it** (`retention-go.txt`, 34 rows). A record time in another
+    zone is written back in UTC; one at either edge of the years keeps its zone (note 43). Go on `main` `f6816266`
+    does both when it reads a journal, and Rust leaves the same bytes for every row.
 
 ## Not yet known
 
@@ -471,11 +474,13 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
 - **Seeds split over several frames are not compared with Go byte for byte.** A Rust test writes three groups with a
   mebibyte of state each, which go into three seed frames, and reads them back. A trace with such states would be
   several megabytes; the differential's retention traces have small states and one seed for each partition.
-- **The writer of `journal-entries-go.txt` still applies the year-edge rule itself.** Replacing its four lines by a
-  call of Go's `decodeEntry` needs a Go that has that function. `main` at `c194afd`, which this work stands on, does
-  not, so with the change the writer would not build here and `regenerate.sh` would stop at its `go vet`. The change
-  is one hunk in one file and applies as it is; it belongs in the first commit after the rebase onto a `main` that
-  has `decodeEntry`. The 5,579 rows stay as they are either way.
+- **The journal rows have not been written by Go 1.27.0 here.** The writer of `journal-entries-go.txt` now calls Go's
+  `decodeEntry`. Run with Go 1.24.7 on `main` `f6816266` it writes all 5,579 rows as they are in the file, apart from
+  the one row that differs between that release and 1.27.0 (note 42), and it writes `journal-go.txt`,
+  `logstate-go.txt` and `seglayer-go.txt` without a changed row. No Go 1.27.0 is on the machine that made this, so
+  `regenerate.sh` was not run to the end here; it leaves the eight files that need 1.27.0 alone under any other
+  release. `retention-go.txt` is new and was written by Go 1.24.7; its rows hold no JSON that the two releases read
+  differently.
 - **Which Go wrote the vector files.** They are as Go 1.24.7 wrote them, with one row set by hand (note 42), and
   `environment.txt` says so. Regenerated under Go 1.27.0 no data row differs, only the header that names the Go;
   the files here keep the header of the Go that wrote them.

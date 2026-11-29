@@ -210,6 +210,7 @@ fn record_from(p: &Partition, r: OwnedRecord) -> Record {
         id: String::from_utf8_lossy(&r.id).into_owned(),
         offset: r.offset as i64,
         time: nanos_to_time(r.time),
+        zone: 0,
     }
 }
 

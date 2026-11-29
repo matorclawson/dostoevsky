@@ -344,20 +344,28 @@ fn journal_entries_read_and_write_as_in_go() {
                 }
             },
         };
-        // A time whose year in UTC is outside 0 to 9999: Go keeps its zone and writes it back; this engine holds
-        // no zone and refuses to write it. The row has Go's output, and the test records the difference.
+        // A time whose year in UTC is outside 0 to 9999 keeps its zone in both engines, and is written back with
+        // it, byte for byte.
         if f.len() == 4 && f[1] == "ok" && f[2] == "zoned" {
-            assert_eq!(got, "ok marshalerr", "{}", String::from_utf8_lossy(&payload));
+            assert_eq!(got, format!("ok {}", f[3]), "{}", String::from_utf8_lossy(&payload));
             let kept = String::from_utf8(unhex(f[3])).unwrap();
-            assert!(!kept.contains("Z\""), "Go's output keeps a zone: {kept}");
+            assert!(!kept.contains("Z\""), "the output keeps a zone: {kept}");
+            assert_ne!(Entry::unmarshal(&payload).unwrap().record.unwrap().zone, 0);
             zoned += 1;
-            unwritable -= 1;
             continue;
+        }
+        if let Ok(Some(r)) = Entry::unmarshal(&payload).map(|e| e.record) {
+            assert_eq!(
+                r.zone,
+                0,
+                "any other time is held in UTC: {}",
+                String::from_utf8_lossy(&payload)
+            );
         }
         assert_eq!(got, f[1..].join(" "), "{}", String::from_utf8_lossy(&payload));
     }
     assert!(
         written > 2000 && refused > 3000 && zoned >= 12,
-        "{written} written, {refused} refused, {zoned} whose time Go keeps in its zone, {unwritable} that neither can write"
+        "{written} written, {refused} refused, {zoned} whose time keeps its zone, {unwritable} that neither can write"
     );
 }

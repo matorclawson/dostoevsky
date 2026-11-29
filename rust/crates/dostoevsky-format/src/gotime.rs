@@ -49,6 +49,11 @@ fn days_from_epoch(year: i64, month: i64, day: i64) -> i64 {
 
 /// The text between the quotes of a JSON time, as `Time.UnmarshalJSON` reads it. `None` where Go reports an error.
 pub fn parse_rfc3339(text: &[u8]) -> Option<Instant> {
+    parse_rfc3339_zoned(text).map(|(t, _)| t)
+}
+
+/// The same, with the zone the time was written in: seconds east of UTC, zero for `Z`.
+pub fn parse_rfc3339_zoned(text: &[u8]) -> Option<(Instant, i32)> {
     let mut s = text;
     // The year is exactly four digits.
     let year = digit(s, 0)? * 1000 + digit(s, 1)? * 100 + digit(s, 2)? * 10 + digit(s, 3)?;
@@ -119,7 +124,7 @@ pub fn parse_rfc3339(text: &[u8]) -> Option<Instant> {
         return None;
     }
     let seconds = days_from_epoch(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second - offset;
-    Some(Instant { seconds, nanoseconds })
+    Some((Instant { seconds, nanoseconds }, offset as i32))
 }
 
 /// The instant in UTC as Go's `Time.MarshalJSON` writes it, without the quotes: RFC 3339 with the fraction of a
@@ -128,8 +133,19 @@ pub fn parse_rfc3339(text: &[u8]) -> Option<Instant> {
 /// Go writes a time in the zone it carries. The engine stamps records in UTC, so this is the form every journal
 /// written by the engine holds.
 pub fn format_rfc3339_utc(t: Instant) -> Option<String> {
-    let days = t.seconds.div_euclid(86_400);
-    let second_of_day = t.seconds.rem_euclid(86_400);
+    format_rfc3339(t, 0)
+}
+
+/// The instant in a zone `zone` seconds east of UTC, as Go's `Time.MarshalJSON` writes a time that carries that
+/// zone: the date and the clock of the zone, then `Z` for UTC or the offset as hours and minutes. `None` where Go
+/// reports an error: a year in that zone outside 0 to 9999, or an offset of 24 hours or more.
+pub fn format_rfc3339(t: Instant, zone: i32) -> Option<String> {
+    if zone.abs() / 3600 > 23 {
+        return None;
+    }
+    let local = t.seconds + i64::from(zone);
+    let days = local.div_euclid(86_400);
+    let second_of_day = local.rem_euclid(86_400);
     // Days to a date of the proleptic Gregorian calendar: the inverse of `days_from_epoch`.
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -158,6 +174,12 @@ pub fn format_rfc3339_utc(t: Instant) -> Option<String> {
         out.push('.');
         out.push_str(fraction.trim_end_matches('0'));
     }
-    out.push('Z');
+    if zone == 0 {
+        out.push('Z');
+    } else {
+        let minutes = zone.abs() / 60;
+        let sign = if zone < 0 { '-' } else { '+' };
+        out.push_str(&format!("{sign}{:02}:{:02}", minutes / 60, minutes % 60));
+    }
     Some(out)
 }

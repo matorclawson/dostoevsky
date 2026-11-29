@@ -217,6 +217,7 @@ pub(crate) fn record_of(p: &Partition, m: Message, offset: i64, time: Instant) -
         id: m.id,
         offset,
         time,
+        zone: 0,
     }
 }
 

@@ -2,7 +2,10 @@
 # Writes one set of receipts for the Rust port into a directory, and fails unless every part of it passed:
 #
 #   scripts/rust_receipts.sh rust/receipts/<name>
-#   scripts/rust_receipts.sh --self-test      checks only how the script treats a file it cannot write
+#   scripts/rust_receipts.sh --self-test      checks only how the script treats its directory and its files
+#
+# The directory must be new or empty. Otherwise the script writes nothing and exits with status 3, so that it removes
+# or overwrites no file it did not make in the same run.
 #
 # environment.txt             what the receipts were made from and with: the commit and its tree, whether the working
 #                             tree was clean, whether Cargo.lock is the committed one, the machine, Go, Rust, and the
@@ -34,6 +37,17 @@ cd "$root"
 out=${1:?give the directory to write the receipts into, or --self-test}
 export PYTHONDONTWRITEBYTECODE=1
 
+# unused <path>: nothing is there, or an empty directory is. A directory that cannot be listed does not count as empty.
+unused() {
+ local held
+ [ -e "$1" ] || [ -L "$1" ] || return 0
+ [ -d "$1" ] && held=$(ls -A -- "$1") && [ -z "$held" ]
+}
+if [ "$out" != --self-test ] && ! unused "$out"; then
+ echo "rust_receipts.sh: $out is there already and is not an empty directory; nothing was written" >&2
+ exit 3
+fi
+
 # What the receipts are bound to, read before anything is written.
 commit=$(git rev-parse HEAD)
 tree=$(git rev-parse 'HEAD^{tree}')
@@ -58,9 +72,20 @@ put() {
  cmp -s "$work/put" "$out/$file" || { io "$out/$file does not read back as it was written"; return 1; }
 }
 if [ "$out" = --self-test ]; then
- # The script's own handling of a file it cannot write and of one that is cut short, without running any part.
+ # The script's own handling of a directory that holds something, of a file it cannot write and of one that is cut
+ # short, without running any part.
  out="$work/receipts"; mkdir "$out"; failed=0
  expect() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: got $2, want $3"; failed=1; fi; }
+ unused "$work/new"; expect "a directory that is not there yet can be used" "$?" 0
+ mkdir "$work/empty"; unused "$work/empty"; expect "an empty directory can be used" "$?" 0
+ # The next two run the script as a caller does: it must refuse, and leave what is there as it was.
+ mkdir "$work/held"; echo mine > "$work/held/.writable"
+ bash scripts/rust_receipts.sh "$work/held" >/dev/null 2>&1; expect "a directory that holds a file is refused" "$?" 3
+ expect "the file in it stays as it was" "$(cat "$work/held/.writable")" mine
+ expect "nothing is added beside it" "$(ls -A "$work/held")" .writable
+ echo mine > "$work/plain"
+ bash scripts/rust_receipts.sh "$work/plain" >/dev/null 2>&1; expect "a file given as the directory is refused" "$?" 3
+ expect "that file stays as it was" "$(cat "$work/plain")" mine
  echo text > "$work/text"
  put good.txt "$work/text" 2>/dev/null; expect "a file that can be written" "$?" 0
  expect "it ends with its own last line" "$(tail -n 1 "$out/good.txt")" "end of good.txt"

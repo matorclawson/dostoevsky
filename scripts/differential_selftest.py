@@ -164,7 +164,29 @@ def main():
         done = subprocess.run([sys.executable, RUNNER] + arguments, capture_output=True, timeout=120)
         failed += done.returncode != 2
         print("%s  arguments %s: status %d, want 2" % ("ok  " if done.returncode == 2 else "FAIL", " ".join(arguments), done.returncode))
-    print("%d cases, %d failed" % (len(CASES) + 7, failed))
+    # A retention's staging file has a name no two runs share: trees that differ only in that name are the same,
+    # and trees whose staging files differ in content, or in number, are not.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("differential", RUNNER)
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    with tempfile.TemporaryDirectory() as top:
+        def store(label, files):
+            root = os.path.join(top, label)
+            os.makedirs(os.path.join(root, "store"))
+            for name, data in files.items():
+                with open(os.path.join(root, "store", name), "wb") as f:
+                    f.write(data)
+            return runner.tree(root)
+        one = store("a", {"journal.v1": b"j", ".retention-17": b"x", ".retention-900": b"y"})
+        for label, files, same in (("other names", {"journal.v1": b"j", ".retention-4": b"y", ".retention-5": b"x"}, True),
+                                   ("other content", {"journal.v1": b"j", ".retention-17": b"x", ".retention-900": b"z"}, False),
+                                   ("one fewer", {"journal.v1": b"j", ".retention-17": b"x"}, False),
+                                   ("a name that is not a staging file's", {"journal.v1": b"j", ".retention-17": b"x", ".retention-9x": b"y"}, False)):
+            good = (store(label, files) == one) == same
+            failed += not good
+            print("%s  staging files with %s: %s" % ("ok  " if good else "FAIL", label, "the same tree" if same else "another tree"))
+    print("%d cases, %d failed" % (len(CASES) + 11, failed))
     sys.exit(1 if failed else 0)
 
 

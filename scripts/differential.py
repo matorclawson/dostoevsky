@@ -369,13 +369,21 @@ def masked(line):
     return line
 
 
+# The file a legacy retention writes beside the journal before it renames it into place. Its name ends in a number
+# drawn at random, in every engine, so a process killed during retention leaves a file whose name no two runs share.
+STAGING = re.compile(r"\.retention-[0-9]+")
+
+
 def tree(root):
-    """Every path under root: 'dir', ('link', target) or ('file', bytes)."""
+    """Every path under root: 'dir', ('link', target) or ('file', bytes). A retention's staging file goes by the
+    name ".retention-*" and, when a directory holds several, a number in the order of their contents."""
     found = {}
     for directory, names, files in os.walk(root):
+        staged = sorted((open(os.path.join(directory, f), "rb").read(), f) for f in files if STAGING.fullmatch(f))
+        alias = {f: ".retention-*" + ("" if len(staged) == 1 else "#%d" % i) for i, (_, f) in enumerate(staged)}
         for entry in names + files:
             path = os.path.join(directory, entry)
-            relative = os.path.relpath(path, root)
+            relative = os.path.relpath(os.path.join(directory, alias.get(entry, entry)), root)
             if os.path.islink(path):
                 found[relative] = ("link", os.readlink(path))
             elif os.path.isdir(path):

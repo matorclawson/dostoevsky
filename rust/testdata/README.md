@@ -24,6 +24,7 @@ edited by hand. `regenerate.sh` writes them all again.
 | `logstate-go.txt` | the same | 19,276 | the log state and the replayer: 120 random walks over two states, with Go's answer to every step |
 | `journal-entries-go.txt` | the same, Go 1.24.7 for now | 5,579 | a journal frame's payload: whether `json.Unmarshal` accepts it and what `json.Marshal` writes for what it bound; 14 rows are times at the edges of years 0000 and 9999 that Go keeps in their zone and Rust refuses to write |
 | `journal-go.txt` | the same, Go 1.24.7 for now | 1,697 | the journal: frames encoded, 402 recoveries of files whole and damaged, `frameAt` and `laterFrames` |
+| `retention-go.txt` | the same writer; Go 1.24.7 on `main` `f6816266` | 34 | legacy retention of journals another program might have written: record times in other zones and at both edges of the years, groups, floors 0 to 9, one and two partitions. Each row is a journal, its floors, and the journal after |
 | `seglayer-go.txt` | the same, Go 1.24.7 for now | 5,334 | the segment layer: names and headers, 220 scans of a segment file whole and damaged, 70 lives of a segment log step by step with the directory's files, the `RANGE` file, the abandoned first initialisation |
 | `goquote-go.txt` | `quote_vectors.go`, **Go 1.27.0** | 665 | `strconv.Quote`, which is `%q` in Go's error texts |
 | `sha256-lengths.txt` | Python's `hashlib` | 200 | SHA-256 at lengths around the block boundaries |

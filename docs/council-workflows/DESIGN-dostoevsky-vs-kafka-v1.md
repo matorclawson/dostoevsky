@@ -214,4 +214,5 @@ Single-node benchmarks may run after step 1; **no replacement claim before step 
 - Each addition (groups, metrics, authorization) costs memory and binary size; the small-footprint claim must be re-measured at
   every step, with a stated budget.
 - Unbatched results flatter us. Publishing them without the batched ones would mislead.
-- The workflow module (companion design) competes for the same people and the same log format.
+- The workflow module (companion design) competes for the same people and the same log format. What has been measured of
+  it is in the comparison with Temporal, same directory, section 3.

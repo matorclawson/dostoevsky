@@ -7,14 +7,15 @@
 //! refuses a name that is not one of the engine's points, and refuses to arm again before `disarm` has reported the
 //! point armed before.
 //!
-//! The node's requests reach `dostoevsky_core::node`. A request whose module is not ported yet answers with the
-//! error `other` and names the row that brings it.
+//! The node's requests reach `dostoevsky_core`. The `wf_` requests, whose modules are not ported yet, answer with
+//! the error `other` and name the row that brings them.
 
 use dostoevsky_core::batch::Limits;
 use dostoevsky_core::errors::Error;
 use dostoevsky_core::node::{self as engine, Config, Context, Node, Partition, Record};
 use dostoevsky_core::publish_batch::Publication;
 use dostoevsky_core::seam;
+use dostoevsky_core::{repair, upgrade};
 pub use dostoevsky_format::gobind::Slice;
 use dostoevsky_format::gobind::{
     field_of, members, set_bool, set_bytes, set_int, set_list, set_map, set_string, set_unsigned, Decoded,
@@ -279,6 +280,18 @@ fn encode(r: &Record) -> Value {
     ])
 }
 
+/// A journal report, as the Go driver's `report` writes it.
+fn report(r: &repair::JournalReport) -> Value {
+    Value::map(vec![
+        ("size".into(), Value::int(r.size)),
+        ("good_bytes".into(), Value::int(r.good_bytes)),
+        ("frames".into(), Value::int(r.frames)),
+        ("damage".into(), Value::text(r.damage)),
+        ("later_frames".into(), Value::int(r.later_frames)),
+        ("quarantined".into(), Value::Bool(r.quarantine.is_some())),
+    ])
+}
+
 fn records(rs: &[Record]) -> Value {
     Value::Array(rs.iter().map(encode).collect())
 }
@@ -341,9 +354,23 @@ impl Driver {
                     ]))
                 });
             }
-            "inspect" => return (None, Err(Error::not_ported("InspectJournal", 8))),
-            "repair" => return (None, Err(Error::not_ported("RepairJournal", 8))),
-            "upgrade" => return (None, Err(Error::not_ported("UpgradeJournal", 8))),
+            // These three answer with a result whatever happened: a refused repair still reports what it found.
+            "inspect" => {
+                let (r, outcome) = repair::inspect_journal(Path::new(&q.dir));
+                return (Some(report(&r)), outcome);
+            }
+            "repair" => {
+                let options = repair::RepairOptions {
+                    discard_later_frames: q.discard_later,
+                };
+                let (r, outcome) = repair::repair_journal(Path::new(&q.dir), options);
+                return (Some(report(&r)), outcome);
+            }
+            "upgrade" => {
+                let (saved, outcome) = upgrade::upgrade_journal(Path::new(&q.dir));
+                let result = Value::map(vec![("saved_copy".into(), Value::Bool(saved.is_some()))]);
+                return (Some(result), outcome);
+            }
             _ => {}
         }
         let Some(n) = self.node.clone() else {
@@ -419,9 +446,9 @@ impl Driver {
                     .collect();
                 (None, n.retain(&ctx, &floors))
             }
-            "backup" => (None, Err(Error::not_ported("Backup", 8))),
-            "migrate" => (None, Err(Error::not_ported("MigrateSegmented", 8))),
-            "verify" => (None, Err(Error::not_ported("VerifySegments", 8))),
+            "backup" => (None, n.backup(&ctx, Path::new(&q.dest))),
+            "migrate" => (None, n.migrate_segmented(&ctx, Path::new(&q.dest))),
+            "verify" => (None, n.verify_segments(&ctx)),
             _ => (None, Err(Error::other(format!("dost-conform: unknown op {}", q.op)))),
         }
     }
@@ -732,10 +759,13 @@ mod tests {
                 lines[11],
                 r#"{"ok":false,"error":"invalid","message":"invalid argument"}"#
             );
-            assert_eq!(
-                lines[12],
-                r#"{"ok":false,"error":"other","message":"dostoevsky: VerifySegments is not ported yet (row 8)"}"#
-            );
+            // Verification is a segmented store's; a journal has none.
+            let verified = if segmented {
+                r#"{"ok":true}"#
+            } else {
+                r#"{"ok":false,"error":"invalid","message":"invalid argument"}"#
+            };
+            assert_eq!(lines[12], verified);
             assert_eq!(
                 lines[13],
                 r#"{"ok":false,"error":"other","message":"dost-conform: unknown op nonsense"}"#
@@ -744,6 +774,34 @@ mod tests {
             let (out, status) = served(&format!("{open}\n{}\n", r#"{"op":"read","topic":"t","offset":1}"#));
             assert_eq!(status, Ok(()));
             assert!(out.lines().nth(1).unwrap().contains(r#""offset":1"#), "{out}");
+            // The tools for a closed store answer with a result whatever happened.
+            let tools = format!(
+                "{}\n{}\n{}\n",
+                format_args!(r#"{{"op":"inspect","dir":"{}"}}"#, dir.display()),
+                format_args!(r#"{{"op":"repair","dir":"{}"}}"#, dir.display()),
+                format_args!(r#"{{"op":"upgrade","dir":"{}"}}"#, dir.display()),
+            );
+            let (out, status) = served(&tools);
+            assert_eq!(status, Ok(()));
+            let lines: Vec<&str> = out.lines().collect();
+            if segmented {
+                let refused = r#"{"ok":false,"error":"segmented_journal","message":"use VerifySegments to inspect a segmented store","result":"#;
+                assert!(lines[0].starts_with(refused) && lines[1].starts_with(refused), "{out}");
+                assert!(lines[0].ends_with(
+                    r#"{"damage":"","frames":0,"good_bytes":0,"later_frames":0,"quarantined":false,"size":0}}"#
+                ));
+                assert!(
+                    lines[2].starts_with(r#"{"ok":false,"error":"segmented_journal""#),
+                    "{out}"
+                );
+            } else {
+                assert!(
+                    lines[0].starts_with(r#"{"ok":true,"result":{"damage":"","frames":4,"good_bytes":"#),
+                    "{out}"
+                );
+                assert_eq!(lines[0], lines[1], "a sound journal is reported and left alone");
+                assert_eq!(lines[2], r#"{"ok":true,"result":{"saved_copy":false}}"#);
+            }
             let _ = std::fs::remove_dir_all(&dir);
         }
     }

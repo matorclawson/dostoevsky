@@ -1,5 +1,0 @@
-$ drivers
-985b1a83d2e0b3c269ff84009012e4e1107db6505152c2f9dd0556cea2b06484  6693288 bytes  dost-conform-go
-b240d36ee1288103f9f8b38cb3ae5f20923c52dfdbba74781a31f373511d0114  1227736 bytes  dost-conform-rust
-exit status 0
-end of drivers.txt

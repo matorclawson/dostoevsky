@@ -128,6 +128,11 @@ pub fn set_bool(to: &mut bool, field: &str, v: &Value) -> Decoded<()> {
 }
 
 pub fn set_int(to: &mut i64, field: &str, v: &Value) -> Decoded<()> {
+    set_int_of(to, field, "int", v)
+}
+
+/// The same for a field whose Go type has another name, which the error repeats: `int64`.
+pub fn set_int_of(to: &mut i64, field: &str, go_type: &str, v: &Value) -> Decoded<()> {
     match v {
         Value::Null => Ok(()),
         // Go accepts only a literal that is an integer as written: no fraction and no exponent.
@@ -137,10 +142,10 @@ pub fn set_int(to: &mut i64, field: &str, v: &Value) -> Decoded<()> {
                 Ok(())
             }
             Err(_) => Err(format!(
-                "json: cannot unmarshal number {n} into Go struct field {field} of type int"
+                "json: cannot unmarshal number {n} into Go struct field {field} of type {go_type}"
             )),
         },
-        _ => wrong(field, v, "int"),
+        _ => wrong(field, v, go_type),
     }
 }
 
@@ -250,6 +255,29 @@ pub fn field_of<'a>(key: &str, names: &[&'a str]) -> Option<&'a str> {
         let folded = fold(key);
         names.iter().find(|n| n.to_ascii_uppercase() == folded).copied()
     })
+}
+
+/// The members of the object a whole text is bound to: what `json.Unmarshal` is given a pointer to. `None` for
+/// `null`. Go names the type, not a field, when the value is of another kind.
+pub fn members_of_value<'a>(v: &'a Value, go_type: &str) -> Decoded<Option<&'a [(String, Value)]>> {
+    match v {
+        Value::Null => Ok(None),
+        Value::Object(m) => Ok(Some(m)),
+        _ => Err(format!(
+            "json: cannot unmarshal {} into Go value of type {go_type}",
+            kind(v)
+        )),
+    }
+}
+
+/// Refuses a value that is neither `null` nor of the kind a field takes, in Go's words, which name the field's
+/// own type: `[]string`, `map[string]int`, `dostoevsky.Config`.
+pub fn of_kind(v: &Value, field: &str, go_type: &str, fits: impl Fn(&Value) -> bool) -> Decoded<()> {
+    if matches!(v, Value::Null) || fits(v) {
+        Ok(())
+    } else {
+        wrong(field, v, go_type)
+    }
 }
 
 /// The members of an object that is bound to a struct. `None` for `null`, which leaves the struct as it is.

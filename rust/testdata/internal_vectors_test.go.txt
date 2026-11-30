@@ -2126,6 +2126,7 @@ func writeSegLayerVectors(t *testing.T) {
 	out.write(t, "seglayer-go.txt")
 	retentionRows(t)
 	repairRows(t)
+	jsonErrorRows(t)
 }
 
 // retentionRows writes retention-go.txt: what a legacy retention makes of a journal.
@@ -2376,4 +2377,105 @@ func repairRows(t *testing.T) {
 	run([]byte(workflowMagic))
 	run([]byte(workflowMagic + "and more bytes than the marker"))
 	out.write(t, "repair-go.txt")
+}
+
+// jsonErrorRows writes json-errors-go.txt: the words of the errors json.Unmarshal returns.
+//
+//	A -input- -error-    into an empty interface: the syntax errors
+//	E -input- -error-    into a journal entry
+//	C -input- -error-    into a Config
+//
+// The error is "ok" when there is none. Rows whose error comes from a field's own decoder, a time or base64 text,
+// are left out: those words are not the JSON decoder's.
+func jsonErrorRows(t *testing.T) {
+	var out vectorFile
+	seen := map[string]bool{}
+	row := func(kind string, in []byte, err error) {
+		key := kind + string(in)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		if err == nil {
+			out.row("%s %s ok", kind, vx(in))
+			return
+		}
+		text := err.Error()
+		if strings.Contains(text, "base64") || strings.Contains(text, "ime") {
+			return
+		}
+		out.row("%s %s %s", kind, vx(in), vx([]byte(text)))
+	}
+	syntax := func(in []byte) {
+		var v any
+		row("A", in, json.Unmarshal(in, &v))
+	}
+	texts := []string{
+		`{"a":[1,-2.5e+3,true,false,null],"b":{"c":"d\n\u00e9"}}`, `[null,true,false]`, ` { "k" : [ ] , "l" : { } } `, `"text"`, `-0.5E-7`, `0`, `12`,
+		`[[[]]]`, `{"a":{"b":{"c":{}}}}`, `"\ud83d\ude00"`, `[1.0e1,"\"\\\/\b\f\r\t"]`,
+	}
+	swaps := []byte{'x', '"', '}', ']', '{', '[', ',', ':', ' ', '1', '0', '-', '+', '.', 'e', 'n', 't', 'f', 'u', '\\', '\'', '\n', 0x01, 0x7f, 0x80, 0xe9, 0xff}
+	for _, text := range texts {
+		b := []byte(text)
+		syntax(b)
+		for cut := 0; cut < len(b); cut++ {
+			syntax(b[:cut])
+			for _, c := range swaps {
+				swapped := bytes.Clone(b)
+				swapped[cut] = c
+				syntax(swapped)
+				syntax(append(bytes.Clone(b[:cut]), c))
+				syntax(append(append(bytes.Clone(b[:cut]), c), b[cut:]...))
+			}
+		}
+		syntax(append(bytes.Clone(b), " x"...))
+		syntax(append(bytes.Clone(b), b...))
+	}
+	syntax([]byte(strings.Repeat("[", 10001) + strings.Repeat("]", 10001)))
+	wrong := []string{`5`, `-1`, `1.5`, `1e99`, `99999999999999999999`, `"x"`, `""`, `true`, `[]`, `[1]`, `["x"]`, `{}`, `{"a":1}`, `{"a":"x"}`, `{"a":{}}`, `{"a":[]}`, `null`}
+	entryAt := func(path ...string) {
+		for _, w := range wrong {
+			in := w
+			for i := len(path) - 1; i >= 0; i-- {
+				in = fmt.Sprintf(`{%q:%s}`, path[i], in)
+			}
+			var e entry
+			row("E", []byte(in), json.Unmarshal([]byte(in), &e))
+		}
+	}
+	entryAt()
+	for _, top := range []string{"Config", "Record", "Seed", "Check", "Fence", "Other", "config", "FENCE"} {
+		entryAt(top)
+	}
+	for _, f := range []string{"Node", "Nodes", "Topics", "Other"} {
+		entryAt("Config", f)
+	}
+	for _, f := range []string{"Topic", "Number", "Key", "ID", "Offset", "Partition", "Message", "Other"} {
+		entryAt("Record", f)
+	}
+	for _, f := range []string{"Topic", "Number", "Base", "Groups"} {
+		entryAt("Seed", f)
+	}
+	for _, f := range []string{"Next", "Other"} {
+		entryAt("Seed", "Groups", "g", f)
+	}
+	for _, f := range []string{"Expected", "Topic", "Number", "Group", "Next", "Position"} {
+		entryAt("Check", f)
+	}
+	for _, w := range wrong {
+		var c Config
+		row("C", []byte(w), json.Unmarshal([]byte(w), &c))
+		for _, f := range []string{"Node", "Nodes", "Topics", "Other", "node"} {
+			in := []byte(fmt.Sprintf(`{%q:%s}`, f, w))
+			var c Config
+			row("C", in, json.Unmarshal(in, &c))
+		}
+	}
+	for _, in := range []string{``, ` `, `{`, `{"Node"`, `{"Node":"a"} x`, `{"Node":"a",}`, `nul`, `{"Nodes":["a",5]}`, `{"Topics":{"a":1,"b":"x"}}`, `{"Node":"a","Nodes":["a"],"Topics":{"events":1}}`} {
+		var c Config
+		row("C", []byte(in), json.Unmarshal([]byte(in), &c))
+		var e entry
+		row("E", []byte(in), json.Unmarshal([]byte(in), &e))
+	}
+	out.write(t, "json-errors-go.txt")
 }

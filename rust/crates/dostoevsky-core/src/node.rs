@@ -265,12 +265,8 @@ pub(crate) fn config_json(c: &Config) -> Result<Vec<u8>> {
 }
 
 /// Go's `json.Unmarshal` into a zero `Config`.
-pub(crate) fn config_from_json(raw: &[u8]) -> Result<Config> {
-    let mut whole = b"{\"Config\":".to_vec();
-    whole.extend_from_slice(raw);
-    whole.push(b'}');
-    let entry = Entry::unmarshal(&whole).map_err(Error::other)?;
-    Ok(entry.config.unwrap_or_default())
+pub fn config_from_json(raw: &[u8]) -> Result<Config> {
+    Config::from_json(raw).map_err(Error::other)
 }
 
 // ----- a legacy stream -----

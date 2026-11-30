@@ -153,17 +153,25 @@ pub(crate) fn lock_exclusive(file: &File) -> io::Result<()> {
     }
 }
 
-/// Go's `filepath.Clean` for an absolute path: no `.`, and each `..` taken with the name before it.
+/// Go's `filepath.Clean`: no `.`, and each `..` taken with the name before it. A `..` with no name before it stays
+/// in a relative path and is dropped at the root. A path with nothing left is `.`.
 pub(crate) fn clean(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {
             Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir) => {}
+                _ => out.push(".."),
+            },
             other => out.push(other),
         }
+    }
+    if out.as_os_str().is_empty() {
+        out.push(".");
     }
     out
 }
@@ -689,6 +697,32 @@ fn window<'a>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn paths_are_cleaned_as_go_cleans_them() {
+        // Each pair is a path and what Go's `filepath.Clean` answers for it.
+        for (path, want) in [
+            ("", "."),
+            (".", "."),
+            ("./", "."),
+            ("a/..", "."),
+            ("..", ".."),
+            ("../copy", "../copy"),
+            ("../../copy/", "../../copy"),
+            ("./../copy", "../copy"),
+            ("a/../../copy", "../copy"),
+            ("../a/../copy", "../copy"),
+            ("a//b/./../copy", "a/copy"),
+            ("/", "/"),
+            ("/..", "/"),
+            ("/../copy", "/copy"),
+            ("/a/b/../../../copy", "/copy"),
+        ] {
+            let got = super::clean(std::path::Path::new(path));
+            // Compared as text: two paths can be equal as `Path`s and still differ.
+            assert_eq!(got.as_os_str(), want, "{path:?}");
+        }
+    }
+
     use super::window;
 
     #[test]

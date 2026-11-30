@@ -1,0 +1,25 @@
+{
+ "about": "Backup and migration to destinations that go up from the working directory: a sibling of it, a path whose names cancel before it goes up, the parent and the directory itself, which exist; and what was written there, opened again.",
+ "formats": [
+  "legacy",
+  "segmented"
+ ],
+ "below": "work",
+ "requests": [
+  {"op": "open"},
+  {"op": "publish_batch", "items": [{"value": "a0", "id": "a0"}, {"value": "a1", "id": "a1"}]},
+  {"op": "backup", "dest": "../copy"},
+  {"op": "backup", "dest": "../copy"},
+  {"op": "backup", "dest": "inside/../../other"},
+  {"op": "backup", "dest": ".."},
+  {"op": "backup", "dest": "."},
+  {"op": "migrate", "dest": "../moved", "only": "legacy"},
+  {"op": "close"},
+  {"op": "open", "dir": "../copy", "segmented": false},
+  {"op": "read_batch", "offset": 0, "records": 100, "bytes": 1048576},
+  {"op": "close"},
+  {"op": "open", "dir": "../moved", "segmented": true, "only": "legacy"},
+  {"op": "read_batch", "offset": 0, "records": 100, "bytes": 1048576, "only": "legacy"},
+  {"op": "close", "only": "legacy"}
+ ]
+}

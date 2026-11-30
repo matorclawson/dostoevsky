@@ -17,7 +17,9 @@ Linux, Python 3.10 or later, standard library only. The engines are driven throu
 - **One request at a time.** Group commit under concurrency depends on timing. Concurrent behavior belongs to the
   conformance suite, which compares state, not bytes.
 - **The same request bytes for every engine.** Each engine runs a trace in its own new directory, which is also its
-  working directory, and a trace names its stores by relative paths (`store`, `copy`). An absolute path is refused.
+  working directory, and a trace names its stores by relative paths (`store`, `copy`). A trace with `below` starts its
+  drivers in a directory of that name inside the engine's own, so that it can name paths that go up from it. An
+  absolute path, and a path that leaves the engine's directory, are refused.
 - **Fixed inputs.** Before the trace, the runner sends `fix_inputs`, which sets the engine's clock and random source
   (the test seam). `--without-seam` leaves that out, for a driver that has no seam yet; then even one engine run twice
   differs, in every record time at least.
@@ -44,7 +46,7 @@ Linux, Python 3.10 or later, standard library only. The engines are driven throu
 - **A trace or format left out by `--format`** is reported as skipped and counted in the last line.
 
 `scripts/differential_selftest.py` runs the runner against stand-in drivers whose replies are known and checks the
-status it ends with, in 69 cases: 13 kinds of reply pair that must or must not count as a difference; a driver that
+status it ends with, in 75 cases: six of a trace's `below` and of paths that leave the engine's directory; 13 kinds of reply pair that must or must not count as a difference; a driver that
 hangs, stops, stops reading, writes bytes that answer no request, exits with a nonzero status after its replies, or
 refuses `fix_inputs`; seven replies to a request that must be refused; seven ways a request to die at can go (both
 drivers die and go on, kill lines that differ, a driver that answers, one killed without a kill line or after other
@@ -57,7 +59,7 @@ first.
 
 `traces/*.json`, in one of two forms.
 
-**Requests:** `about`, `formats` (`legacy`, `segmented`) and `requests`. A request is a driver request, with the same
+**Requests:** `about`, `formats` (`legacy`, `segmented`), `requests` and at most `below`. A request is a driver request, with the same
 conveniences as the conformance case files: `open` gets a default directory, format, node and topics; `value` and
 `state` are written as text; `topic` defaults to `events`. `only` limits a request to one format; a format left with
 no request is refused.
@@ -80,6 +82,7 @@ runs into the deadline.
 | `backup-and-migrate` | 16, 11 | a backup, a backup onto an existing directory, migration to the segmented format, inspection |
 | `store-kills` | 28, 42 | a process killed at a named point, the store opened again and used again: a segmented store's first initialisation, a publish between its write and its sync and before its write, a commit, a batch, and segmented retention before the range file is replaced and before the directory sync after it. Four deaths in the legacy format, seven in the segmented one |
 | `backup-kills` | 93, 79 | a backup and a migration that fail at each step and are killed before the copy, before the rename and before the parent directory is synced; destinations that exist; a backup of each format opened, migrated, verified, retained and backed up in turn; inspection, repair and upgrade of sound stores of every kind |
+| `relative-destination` | 15, 11 | backup and migration to destinations that go up from the working directory, and what was written there opened again |
 | `retention-kills` | 87 (legacy) | retention of a legacy journal at each of its steps: a failure at the write, the sync and the rename, which changes nothing; a process killed at the write, the sync, the rename, the directory sync and the release of the old file; a journal that begins with seeds rewritten in turn; a failure after the rename, which stops the node until it is opened again |
 | `node-edges` | 105, 113 | configurations the node refuses, two nodes sharing partitions, limits, message IDs given again with the same and with other content, pages bounded by count and by bytes, commits that do and do not follow, a store opened with another layout and with a topic added, a wildcard topic |
 | `seam-requests` | 12 (one format) | the seam requests themselves, with nothing open: arming a point that exists and one that does not, a negative skip, what `disarm` replies. Each point is armed only after `disarm` reported the one before |

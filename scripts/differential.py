@@ -90,8 +90,10 @@ def requests_of(trace, fmt):
         if "floors" in request:
             request["floors"] = [dict({"topic": "events", "partition": 0}, **f) for f in request["floors"]]
         for key in ("dir", "dest"):
-            if key in request and os.path.isabs(str(request[key])):
-                raise Broken("a trace must name stores by relative paths, not %s" % request[key])
+            if key in request:
+                named = str(request[key])
+                if os.path.isabs(named) or os.path.normpath(os.path.join(trace.get("below", "."), named)).split(os.sep)[0] == "..":
+                    raise Broken("a trace must name stores by relative paths that stay in the engine's directory, not %s" % named)
         out.append(request)
         if step.get("refuses"):
             loose.add(len(out) - 1)
@@ -228,13 +230,14 @@ def start(name, binary, root, inputs, deadline, restarts):
     return driver
 
 
-def run(name, binary, requests, root, inputs, loose, deadline, deaths=()):
+def run(name, binary, requests, root, inputs, loose, deadline, deaths=(), below="."):
     """Sends the requests one at a time. Returns the reply lines as bytes; for a request the driver was to die at,
     the line is its kill line, and the requests after it go to a new driver on the same directory."""
     if deaths and inputs is None:
         raise Broken("a trace with a request to die at needs the test seam")
     restarts = 0
-    driver = start(name, binary, root, inputs, deadline, restarts)
+    work = os.path.join(root, below)
+    driver = start(name, binary, work, inputs, deadline, restarts)
     replies = []
     try:
         for number, request in enumerate(requests):
@@ -244,7 +247,7 @@ def run(name, binary, requests, root, inputs, loose, deadline, deaths=()):
                 replies.append(died(driver, name, number, request))
                 driver.stop()
                 restarts += 1
-                driver = start(name, binary, root, inputs, deadline, restarts)
+                driver = start(name, binary, work, inputs, deadline, restarts)
                 continue
             line = driver.line("reply to request %d (%s)" % (number, request["op"]))
             if line is None:
@@ -484,8 +487,11 @@ def check(trace_name, trace):
                 usage("trace %s: a stream wants text for about and input, and a count that is not negative for replies_before_end" % trace_name)
         return
     formats = trace.get("formats")
-    if set(trace) != {"about", "formats", "requests"} or not isinstance(formats, list) or not formats or any(not isinstance(f, str) or f not in FORMATS for f in formats) or len(set(formats)) != len(formats):
-        usage("trace %s: want about, formats (%s, each once) and requests, or about and streams" % (trace_name, ", ".join(FORMATS)))
+    below = trace.get("below", "d")
+    if not isinstance(below, str) or below in ("", ".", "..") or os.sep in below or "\0" in below:
+        usage("trace %s: below wants the name of one directory" % trace_name)
+    if set(trace) - {"below"} != {"about", "formats", "requests"} or not isinstance(formats, list) or not formats or any(not isinstance(f, str) or f not in FORMATS for f in formats) or len(set(formats)) != len(formats):
+        usage("trace %s: want about, formats (%s, each once), requests and at most below, or about and streams" % (trace_name, ", ".join(FORMATS)))
     if not isinstance(trace["requests"], list) or any(not isinstance(q, dict) or not isinstance(q.get("op"), str) for q in trace["requests"]):
         usage("trace %s: every request wants an op" % trace_name)
     for q in trace["requests"]:
@@ -621,7 +627,9 @@ def main():
                     for index, (name, binary) in enumerate(engines):
                         root = os.path.join(top, "%d-%s" % (index, name))
                         os.mkdir(root)
-                        replies = run(name, binary, requests, root, None if args.without_seam else INPUTS, loose, args.deadline, deaths)
+                        below = trace.get("below", ".")
+                        os.makedirs(os.path.join(root, below), exist_ok=True)
+                        replies = run(name, binary, requests, root, None if args.without_seam else INPUTS, loose, args.deadline, deaths, below)
                         results.append((name, replies, tree(root)))
                 except Broken as e:
                     broken += 1

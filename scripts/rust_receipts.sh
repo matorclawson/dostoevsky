@@ -29,9 +29,11 @@
 #
 # Every part runs whatever the parts before it did, standard error is kept beside standard output, and the script
 # exits 0 only if every line of status.txt says PASS, the working tree was clean before the build and after it, no
-# NOT_RUN line was written, and every file above was written whole and reads back as it was written. A file that
-# cannot be written, cannot be read back at the end, or does not end with the line the script gave it, fails the
-# run with status 3, whatever the parts themselves did. The outcome is decided from that one checked read.
+# NOT_RUN line was written, and every file above was written whole and reads back as it was written. The digest
+# of each file is taken when it is published, and at the end each file is read once more and must have that
+# digest. A file that cannot be written, cannot be read back at the end, does not end with the line the script
+# gave it, or is not then what was published, fails the run with status 3, whatever the parts themselves did. The
+# outcome is decided from that one checked read.
 # A pairing of the two engines that differs is a FAIL: while rows of the port are missing, the script fails, and
 # status.txt and the two files say where.
 set -u
@@ -84,13 +86,24 @@ io() { broken="$broken
 work=$(mktemp -d) || { echo "rust_receipts.sh: no temporary directory" >&2; exit 3; }
 trap 'rm -rf "$work"' EXIT
 # put <file> <source>: writes the source into the directory under that name, by way of a file beside it, and reads
-# it back. The last line of every file is "end of <file>", so a file that was cut short shows. It is never the last
-# command of a pipeline: what it records must stay in this shell.
+# it back. The last line of every file is "end of <file>", so a file that was cut short shows. The digest of what
+# was published is kept in the run's own directory, for the check at the end. It is never the last command of a
+# pipeline: what it records must stay in this shell.
 put() {
- local file=$1
+ local file=$1 sum
+ rm -f "$work/published/$file"
  { cat "$2" && echo "end of $file"; } > "$work/put" || { io "cannot stage $file"; return 1; }
  cp "$work/put" "$out/$file.part" && mv "$out/$file.part" "$out/$file" || { io "cannot write $out/$file"; return 1; }
  cmp -s "$work/put" "$out/$file" || { io "$out/$file does not read back as it was written"; return 1; }
+ sum=$(sha256 "$work/put") && mkdir -p "$work/published" && echo "$sum" > "$work/published/$file" \
+  || { io "cannot keep the digest of $file"; return 1; }
+}
+# as_published <file> <copy>: whether the copy has the digest the file had when it was published.
+as_published() {
+ local sum
+ [ -s "$work/published/$1" ] || return 1
+ sum=$(sha256 "$2") || return 1
+ [ "$sum" = "$(cat "$work/published/$1")" ]
 }
 if [ "$out" = --self-test ]; then
  # The script's own handling of a directory that holds something, of a file it cannot write and of one that is cut
@@ -127,6 +140,12 @@ if [ "$out" = --self-test ]; then
  [ -n "$broken" ]; expect "that is recorded as broken too" "$?" 0
  out=$kept
  put none.txt "$work/no-such-source" 2>/dev/null; expect "a source that cannot be read" "$?" 1
+ as_published good.txt "$out/good.txt"; expect "a file that is what was published" "$?" 0
+ printf 'TEXT\nend of good.txt\n' > "$out/good.txt"
+ [ "$(tail -n 1 "$out/good.txt")" = "end of good.txt" ]; expect "a file changed after it was published can still end with its last line" "$?" 0
+ as_published good.txt "$out/good.txt"; expect "and it is not what was published" "$?" 1
+ as_published never.txt "$out/good.txt"; expect "nor is a file that was never published" "$?" 1
+ as_published taken.txt "$work/text"; expect "nor one whose publication failed" "$?" 1
  printf 'cut' > "$out/good.txt"
  [ "$(tail -n 1 "$out/good.txt" 2>/dev/null)" = "end of good.txt" ]; expect "a file cut short does not end with its last line" "$?" 1
  # The check of the working tree, for a directory inside the checkout and for one outside it.
@@ -282,10 +301,10 @@ for file in environment.txt build.txt drivers.txt rust-check.txt private-calls.t
  write-deadline.txt differential-go-go.txt differential-go-rust.txt conformance.txt still-clean.txt status.txt; do
  cp "$out/$file" "$work/final/$file" 2>/dev/null || { io "$out/$file cannot be read back"; continue; }
  [ "$(tail -n 1 "$work/final/$file")" = "end of $file" ] || io "$out/$file is cut short"
+ as_published "$file" "$work/final/$file" || io "$out/$file is not what was published"
 done
 if [ -z "$broken" ]; then
  [ "$(grep -c -E '^(PASS|FAIL)  ' "$work/final/status.txt")" = 11 ] || io "$out/status.txt does not hold its 11 lines"
- cmp -s "$work/final/environment.txt" "$out/environment.txt" || io "$out/environment.txt changed after it was written"
 fi
 if [ -n "$broken" ]; then
  echo "NOT WRITTEN: the receipts could not be written or do not read back:$broken"

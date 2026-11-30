@@ -25,6 +25,7 @@ use dostoevsky_format::frame3::{
     F3_RECORD,
 };
 use dostoevsky_format::gobind::Slice;
+use dostoevsky_format::gojson::to_string_like_go;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -213,9 +214,9 @@ fn record_from(p: &Partition, r: OwnedRecord) -> Record {
     Record {
         topic: p.topic.clone(),
         number: p.number,
-        key: String::from_utf8_lossy(&r.key).into_owned(),
+        key: to_string_like_go(&r.key),
         value,
-        id: String::from_utf8_lossy(&r.id).into_owned(),
+        id: to_string_like_go(&r.id),
         offset: r.offset as i64,
         time: nanos_to_time(r.time),
         zone: 0,

@@ -171,8 +171,10 @@ fn decode_rune(s: &[u8]) -> Option<(char, usize)> {
     Some((c, width))
 }
 
-/// Replaces each invalid byte by U+FFFD, as Go does when it converts JSON text to a string.
-fn to_string_like_go(bytes: &[u8]) -> String {
+/// Replaces each invalid byte by U+FFFD, as Go does when it converts JSON text to a string and when it writes a
+/// string that is not valid UTF-8: one replacement for each byte, so a multibyte sequence cut short gives as many
+/// as it has bytes.
+pub fn to_string_like_go(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len());
     let mut rest = bytes;
     loop {

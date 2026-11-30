@@ -10,6 +10,7 @@ use crate::seglayer::{corrupt_log, scan_segment_core, SegLog};
 use crate::segmented_node::check_segment_range;
 use crate::sync::sync_dir;
 use dostoevsky_format::frame3::{nanos_to_time, Record3};
+use dostoevsky_format::gojson::to_string_like_go;
 use std::collections::BTreeMap;
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{BufWriter, Write};
@@ -216,7 +217,7 @@ impl Inner {
         for (p, ps) in &named {
             let seed = |groups| Entry {
                 seed: Some(RetentionSeed {
-                    topic: String::from_utf8_lossy(&p.topic).into_owned(),
+                    topic: to_string_like_go(&p.topic),
                     number: p.number,
                     base: ps.base,
                     groups,
@@ -229,10 +230,7 @@ impl Inner {
                     next: pos.next,
                     state: slice_of(pos.state.clone()),
                 };
-                emit(&seed(Some(vec![(
-                    String::from_utf8_lossy(group).into_owned(),
-                    position,
-                )])))?;
+                emit(&seed(Some(vec![(to_string_like_go(group), position)])))?;
             }
         }
         Self::scan_retained(
@@ -244,11 +242,11 @@ impl Inner {
                 value.set(r.value.to_vec());
                 emit(&Entry {
                     record: Some(Record {
-                        topic: String::from_utf8_lossy(&p.topic).into_owned(),
+                        topic: to_string_like_go(&p.topic),
                         number: p.number,
-                        key: String::from_utf8_lossy(r.key).into_owned(),
+                        key: to_string_like_go(r.key),
                         value,
-                        id: String::from_utf8_lossy(r.id).into_owned(),
+                        id: to_string_like_go(r.id),
                         offset: r.offset as i64,
                         time: nanos_to_time(r.time),
                         zone: 0,

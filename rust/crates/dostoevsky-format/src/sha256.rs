@@ -39,28 +39,78 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
     }
 }
 
+const START: [u32; 8] = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+];
+
+/// A digest taken a piece at a time. Go's `sha256.New()`: `write` adds bytes, and `sum` gives the digest of what
+/// was written so far without ending it.
+#[derive(Debug, Clone)]
+pub struct Hasher {
+    state: [u32; 8],
+    /// The bytes written that do not yet fill a block.
+    pending: Vec<u8>,
+    written: u64,
+}
+
+impl Default for Hasher {
+    fn default() -> Hasher {
+        Hasher::new()
+    }
+}
+
+impl Hasher {
+    pub fn new() -> Hasher {
+        Hasher {
+            state: START,
+            pending: Vec::with_capacity(64),
+            written: 0,
+        }
+    }
+
+    pub fn write(&mut self, mut input: &[u8]) {
+        self.written += input.len() as u64;
+        if !self.pending.is_empty() {
+            let take = input.len().min(64 - self.pending.len());
+            self.pending.extend_from_slice(&input[..take]);
+            input = &input[take..];
+            if self.pending.len() < 64 {
+                return;
+            }
+            let block: [u8; 64] = self.pending[..].try_into().expect("a whole block");
+            compress(&mut self.state, &block);
+            self.pending.clear();
+        }
+        let (blocks, rest) = input.as_chunks::<64>();
+        for block in blocks {
+            compress(&mut self.state, block);
+        }
+        self.pending.extend_from_slice(rest);
+    }
+
+    pub fn sum(&self) -> [u8; 32] {
+        let mut state = self.state;
+        let mut tail = self.pending.clone();
+        tail.push(0x80);
+        while tail.len() % 64 != 56 {
+            tail.push(0);
+        }
+        tail.extend_from_slice(&(self.written * 8).to_be_bytes());
+        for block in tail.as_chunks::<64>().0 {
+            compress(&mut state, block);
+        }
+        let mut out = [0u8; 32];
+        for (o, s) in out.as_chunks_mut::<4>().0.iter_mut().zip(state) {
+            *o = s.to_be_bytes();
+        }
+        out
+    }
+}
+
 pub fn digest(input: &[u8]) -> [u8; 32] {
-    let mut state: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-    ];
-    let (blocks, rest) = input.as_chunks::<64>();
-    for block in blocks {
-        compress(&mut state, block);
-    }
-    let mut tail = rest.to_vec();
-    tail.push(0x80);
-    while tail.len() % 64 != 56 {
-        tail.push(0);
-    }
-    tail.extend_from_slice(&(input.len() as u64 * 8).to_be_bytes());
-    for block in tail.as_chunks::<64>().0 {
-        compress(&mut state, block);
-    }
-    let mut out = [0u8; 32];
-    for (o, s) in out.as_chunks_mut::<4>().0.iter_mut().zip(state) {
-        *o = s.to_be_bytes();
-    }
-    out
+    let mut h = Hasher::new();
+    h.write(input);
+    h.sum()
 }
 
 /// Lower-case hexadecimal, for tests and receipts.
@@ -70,6 +120,19 @@ pub fn hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_digest_taken_in_pieces_is_the_digest_of_the_whole() {
+        let text: Vec<u8> = (0..1000u32).map(|i| (i * 7 + 3) as u8).collect();
+        for step in [1, 3, 55, 56, 63, 64, 65, 127, 128, 999] {
+            let mut h = super::Hasher::new();
+            for piece in text.chunks(step) {
+                h.write(piece);
+                let _ = h.sum();
+            }
+            assert_eq!(h.sum(), super::digest(&text), "pieces of {step}");
+        }
+    }
+
     use super::*;
 
     #[test]

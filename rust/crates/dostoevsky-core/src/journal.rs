@@ -158,6 +158,23 @@ pub fn clean_path(path: &Path) -> PathBuf {
     clean(path)
 }
 
+/// Go's `filepath.Join(dir, name)`: the two joined and then cleaned, so a `..` in `dir` takes the name before
+/// it away in the text and is never given to the system. `link/../store` joined with `journal.v1` is
+/// `store/journal.v1`, whatever `link` points at. Every file of a store is reached through this, as in Go.
+pub fn join(dir: &Path, name: impl AsRef<Path>) -> PathBuf {
+    clean(&dir.join(name))
+}
+
+/// Go's `filepath.Dir`: the cleaned path without its last name; `.` for a single name, the root for the root.
+pub(crate) fn dir_of(path: &Path) -> PathBuf {
+    let path = clean(path);
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        Some(_) => PathBuf::from("."),
+        None => path,
+    }
+}
+
 /// Go's `filepath.Clean`: no `.`, and each `..` taken with the name before it. A `..` with no name before it stays
 /// in a relative path and is dropped at the root. A path with nothing left is `.`.
 pub(crate) fn clean(path: &Path) -> PathBuf {
@@ -291,17 +308,20 @@ fn open_private(path: &Path) -> io::Result<File> {
 /// and one on the journal hold advisory locks for as long as the journal is open. Go's `openJournal`.
 pub fn open_journal(dir: &Path) -> Result<Journal> {
     mkdir_durable(dir)?;
-    let path = dir.join("journal.v1");
+    let path = join(dir, "journal.v1");
     if matches!(std::fs::metadata(&path), Err(e) if e.kind() == io::ErrorKind::NotFound)
-        && std::fs::metadata(dir.join(".journal.tmp")).is_ok()
+        && std::fs::metadata(join(dir, ".journal.tmp")).is_ok()
     {
         return Err(JournalError::IncompleteBackup(dir.to_path_buf()));
     }
-    let lock = open_private(&dir.join("journal.lock"))?;
+    let lock = open_private(&join(dir, "journal.lock"))?;
     lock_exclusive(&lock).map_err(JournalError::Locked)?;
     let file = open_private(&path)?;
     lock_exclusive(&file).map_err(JournalError::Locked)?;
-    File::open(dir).and_then(|d| d.sync_all())?;
+    // The directory itself is opened as it was spelled, not cleaned, as Go opens it.
+    File::open(dir)
+        .map_err(|e| crate::errors::named("open", dir, e))?
+        .sync_all()?;
     // An empty file has nothing to recover and can be written at once.
     let recovered = file.metadata()?.len() == 0;
     Ok(Journal {

@@ -15,6 +15,7 @@
 //!   waits for it on close. Here it is written before `roll` returns, as Go does with `sealAsync` off.
 
 use crate::admission::IndexFrequency;
+use crate::journal::join;
 use crate::journal::Truncation;
 use crate::logstate::{LogError, LogState};
 use crate::replay::{Applied, ReplayError, Replayer};
@@ -288,7 +289,7 @@ pub(crate) fn create_segment(dir: &Path, id: u64, cp: &Checkpoint3) -> Result<Se
     cp.segment = id;
     let mut data = seg_header();
     append_checkpoint3(&mut data, &cp).map_err(SegError::Checkpoint)?;
-    let (tmp, final_path) = (dir.join(seg_tmp_name(id)), dir.join(seg_name(id)));
+    let (tmp, final_path) = (join(dir, seg_tmp_name(id)), join(dir, seg_name(id)));
     let file = create_new(&tmp)?;
     let written = file
         .write_all_at(&data, 0)
@@ -505,7 +506,7 @@ pub(crate) fn scan_segment_core(
     let file = OpenOptions::new()
         .read(true)
         .write(may_truncate)
-        .open(dir.join(seg_name(id)))?;
+        .open(join(dir, seg_name(id)))?;
     let size = file.metadata()?.len() as i64;
     if size < SEG_HEADER_SIZE as i64 {
         return corrupt(id, 0, format!("{size} bytes, shorter than the header"));
@@ -771,7 +772,7 @@ pub(crate) fn open_seg_log(dir: &Path) -> Result<SegLog> {
         let name = entry?.file_name();
         let bytes = name.as_bytes();
         if bytes.starts_with(b"seg-") && bytes.ends_with(b".tmp") {
-            std::fs::remove_file(dir.join(&name))?;
+            std::fs::remove_file(join(dir, &name))?;
             continue;
         }
         ids.extend(name.to_str().and_then(parse_seg_name));
@@ -967,7 +968,7 @@ impl SegLog {
 
     /// Writes a hint file beside the segments: under a temporary name, synced, renamed, the directory synced.
     fn write_hint(&self, name: &str, data: &[u8]) -> io::Result<()> {
-        let (tmp, final_path) = (self.dir.join(format!("{name}.tmp")), self.dir.join(name));
+        let (tmp, final_path) = (join(&self.dir, format!("{name}.tmp")), join(&self.dir, name));
         let _ = std::fs::remove_file(&tmp); // a leftover from an attempt that crashed
         let file = create_new(&tmp)?;
         let written = file
@@ -1069,7 +1070,7 @@ impl SegLog {
 
     /// Reads a sealed segment's index file and checks it against the segment. Any failure means "rebuild".
     fn load_idx_file(&self, id: u64) -> Result<SegIndex> {
-        let file = File::open(self.dir.join(idx_name(id)))?;
+        let file = File::open(join(&self.dir, idx_name(id)))?;
         let size = file.metadata()?.len();
         if size > 32 << 20 {
             return Err(SegError::IdxInvalid(format!("{size} bytes")));
@@ -1085,7 +1086,7 @@ impl SegLog {
 
     /// Whether a hint's footer describes the segment as it is: its ID, its size, and its last frame.
     fn check_index_segment(&self, id: u64, info: IdxFooterInfo) -> Result<()> {
-        let segment = File::open(self.dir.join(seg_name(id)))?;
+        let segment = File::open(join(&self.dir, seg_name(id)))?;
         let size = segment.metadata()?.len();
         if info.segment != id
             || info.size != size
@@ -1184,7 +1185,7 @@ impl SegLog {
 
     fn remove_segment_files(&self, id: u64) {
         for name in [seg_name(id), idx_name(id), filter_name(id)] {
-            let _ = std::fs::remove_file(self.dir.join(name));
+            let _ = std::fs::remove_file(join(&self.dir, name));
         }
     }
 
@@ -1216,7 +1217,7 @@ impl SegLog {
         if !self.pin(id) {
             return Err(SegError::Gone);
         }
-        let found = File::open(self.dir.join(seg_name(id)))
+        let found = File::open(join(&self.dir, seg_name(id)))
             .and_then(|file| Ok((file.metadata()?.len() as i64, file)))
             .map_err(SegError::Io)
             .and_then(|(size, file)| read_record_in(&file, size, id, pos, pid, off));
@@ -1244,7 +1245,7 @@ impl SegLog {
 
     /// Reads a sealed segment's filter file and checks it against the segment. Go's `readFilter`.
     pub fn read_filter(&self, id: u64) -> Result<IdFilter> {
-        let file = File::open(self.dir.join(filter_name(id)))?;
+        let file = File::open(join(&self.dir, filter_name(id)))?;
         let size = file.metadata()?.len() as usize;
         if !(40..=MAX_FILTER_BYTES + 40).contains(&size) {
             return Err(SegError::IdxInvalid(String::new()));
@@ -1374,7 +1375,7 @@ impl SegReader<'_> {
         if let Some(active) = self.active.filter(|a| a.id == id) {
             return read_record_in(&active.file, active.end, id, pos, pid, off);
         }
-        let file = File::open(self.dir.join(seg_name(id)))?;
+        let file = File::open(join(self.dir, seg_name(id)))?;
         let size = file.metadata()?.len() as i64;
         read_record_in(&file, size, id, pos, pid, off)
     }

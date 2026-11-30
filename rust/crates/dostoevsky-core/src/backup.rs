@@ -3,6 +3,7 @@
 
 use crate::entry::{self, Entry, RetentionSeed};
 use crate::errors::{Error, Kind, Result};
+use crate::journal::join;
 use crate::journal::{append_encoded_frame, clean, MAX_FRAME};
 use crate::node::{closed, from_io, from_journal, from_seg, invalid, slice_of, Context, Inner, Node, Record};
 use crate::seam;
@@ -52,7 +53,7 @@ impl Stage {
             let mut hidden = std::ffi::OsString::from(".");
             hidden.push(name);
             hidden.push(format!(".backup-{number}"));
-            let path = parent.join(hidden);
+            let path = join(parent, hidden);
             match DirBuilder::new().mode(0o700).create(&path) {
                 Ok(()) => return Ok(Stage { path, renamed: false }),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => number = number.wrapping_add(1),
@@ -96,10 +97,7 @@ fn present(dir: &Path) -> Result<bool> {
 /// Builds a snapshot in a hidden sibling of `dir` and renames it into place. Go's `publishSnapshot`.
 pub(crate) fn publish_snapshot(dir: &Path, write: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     let dir = clean(dir);
-    let parent = match dir.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-        _ => PathBuf::from("."),
-    };
+    let parent = crate::journal::dir_of(&dir);
     if present(&dir)? {
         return Err(Error::new(
             Kind::Exists,
@@ -169,7 +167,7 @@ impl Inner {
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(stage.join("journal.v1"))
+            .open(join(stage, "journal.v1"))
             .map_err(from_io)?;
         if let Some(log) = self.seg() {
             self.export_segments(&log, ctx, &file)?;

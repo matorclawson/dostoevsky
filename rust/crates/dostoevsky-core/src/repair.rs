@@ -4,7 +4,7 @@
 //! `repair_journal` are the explicit way on from there, for an operator, with the application stopped.
 
 use crate::errors::{Error, Kind, Result};
-use crate::journal::clean;
+use crate::journal::join;
 use crate::journal::{frame_at, later_frames, open_journal, Journal, DAMAGE_ENTRY, DAMAGE_NONE};
 use crate::node::{from_io, from_journal, path_error};
 use crate::seam;
@@ -72,7 +72,7 @@ pub struct RepairOptions {
 /// Takes the locks opening takes, so it fails while a node has the directory open. It creates nothing in a
 /// directory that holds no journal. Go's `openForRepair`.
 pub(crate) fn open_for_repair(dir: &Path) -> Result<Journal> {
-    let journal = clean(&dir.join("journal.v1"));
+    let journal = join(dir, "journal.v1");
     if let Err(e) = std::fs::metadata(&journal) {
         let why = path_error("stat", &journal, &e);
         return Err(Error::other(format!("no journal to inspect: {}", why.message())));
@@ -157,7 +157,7 @@ pub fn repair_journal(dir: &Path, o: RepairOptions) -> (JournalReport, Result<()
     if r.later_frames > 0 && !o.discard_later_frames {
         return (r, Err(later_frames_follow()));
     }
-    let name = dir.join(format!("journal.v1.damaged-{}", seam::now_nanos()));
+    let name = join(dir, format!("journal.v1.damaged-{}", seam::now_nanos()));
     if let Err(e) = copy_durably(dir, &name, j.file(), r.good_bytes, r.size - r.good_bytes) {
         let why = format!("journal left unchanged, the copy of the removed bytes failed: {e}");
         return (r, Err(Error::other(why)));

@@ -8,6 +8,7 @@
 
 use crate::errors::named;
 use crate::errors::Result;
+use crate::journal::join;
 use crate::journal::open_journal;
 use crate::node::{
     closed, config_from_json, config_json, from_io, from_journal, from_seg, invalid, Config, Context, Inner, Node,
@@ -112,7 +113,7 @@ fn publish_witness(dir: &Path, data: &[u8]) -> Sealed<()> {
 /// Writes `data` to a temporary file, syncs it, renames it to `name` in `dir`, and syncs the directory. Go's
 /// `replaceWorkflowMetadata`.
 fn replace_workflow_metadata(dir: &Path, name: &str, data: &[u8]) -> Sealed<()> {
-    let tmp = dir.join(format!(".{name}.workflow-tmp"));
+    let tmp = join(dir, format!(".{name}.workflow-tmp"));
     let mut f = OpenOptions::new()
         .write(true)
         .create(true)
@@ -124,8 +125,8 @@ fn replace_workflow_metadata(dir: &Path, name: &str, data: &[u8]) -> Sealed<()> 
     f.sync_all().map_err(|e| named("sync", &tmp, e))?;
     drop(f);
     // Go's `os.Rename` names both paths in its error.
-    std::fs::rename(&tmp, dir.join(name)).map_err(|e| {
-        let to = dir.join(name);
+    std::fs::rename(&tmp, join(dir, name)).map_err(|e| {
+        let to = join(dir, name);
         io::Error::new(
             e.kind(),
             format!(
@@ -141,7 +142,7 @@ fn replace_workflow_metadata(dir: &Path, name: &str, data: &[u8]) -> Sealed<()> 
 
 /// Up to seventeen bytes of `WORKFLOW-ID`: one more than it should hold. Go's `readWorkflowID`.
 fn read_workflow_id(dir: &Path) -> io::Result<Vec<u8>> {
-    let path = dir.join("WORKFLOW-ID");
+    let path = join(dir, "WORKFLOW-ID");
     let mut b = Vec::new();
     File::open(&path)
         .map_err(|e| named("open", &path, e))?
@@ -165,7 +166,7 @@ fn names_in(path: &Path) -> Sealed<Vec<std::ffi::OsString>> {
 /// every segment there must scan. Go's `verifyLegacyWorkflow`.
 fn verify_legacy_workflow(path: &Path) -> Sealed<()> {
     check_segment_range(path)?;
-    let b = read_segment_range(path).map_err(|e| named("open", &path.join("RANGE"), e))?;
+    let b = read_segment_range(path).map_err(|e| named("open", &join(path, "RANGE"), e))?;
     if u64::from_le_bytes(b[..8].try_into().expect("a checked range")) != 1 {
         return Err(corrupt_log(""));
     }
@@ -182,7 +183,7 @@ impl Seal {
     /// Adds the bytes `from` to `end` of segment `id` to the digest, `end` below zero meaning the file's size.
     /// A segment hashed from its start is preceded by its number. Go's `hashBytes`.
     fn hash_bytes(&mut self, path: &Path, id: u64, mut from: i64, mut end: i64) -> Sealed<()> {
-        let name = path.join(seg_name(id));
+        let name = join(path, seg_name(id));
         let f = File::open(&name).map_err(|e| named("open", &name, e))?;
         let size = f.metadata().map_err(|e| named("stat", &name, e))?.len() as i64;
         if end < 0 {
@@ -210,7 +211,7 @@ impl Seal {
         let w = self.w;
         // RANGE itself is published atomically. During a roll it can name one successor before the witness moves.
         // Only one group can be in progress.
-        let b = read_segment_range(path).map_err(|e| named("open", &path.join("RANGE"), e))?;
+        let b = read_segment_range(path).map_err(|e| named("open", &join(path, "RANGE"), e))?;
         if b.len() != 20 {
             return Err(corrupt_log(""));
         }
@@ -243,14 +244,14 @@ impl Seal {
             format!("seg-{next:016x}.idx"),
             format!("seg-{next:016x}.bloom"),
         ] {
-            let name = path.join(name);
+            let name = join(path, name);
             match std::fs::remove_file(&name) {
                 Ok(()) => dirty = true,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(named("remove", &name, e).into()),
             }
         }
-        let filename = path.join(seg_name(w.segment));
+        let filename = join(path, seg_name(w.segment));
         let size = std::fs::metadata(&filename)
             .map_err(|e| named("stat", &filename, e))?
             .len() as i64;
@@ -286,8 +287,8 @@ impl Seal {
         w.segment = active;
         w.end = active_end;
         w.digest = self.digest.sum();
-        let store = dir.parent().unwrap_or(Path::new("."));
-        (self.persist)(store, &w.encode())?;
+        let store = crate::journal::dir_of(&dir);
+        (self.persist)(&store, &w.encode())?;
         self.w = w;
         Ok(())
     }
@@ -330,7 +331,7 @@ impl WorkflowLog {
             data.clear();
         }
         let witnessed = data.starts_with(WORKFLOW_MAGIC);
-        let path = dir.join("segments");
+        let path = join(dir, "segments");
         let identity = match read_workflow_id(dir) {
             Ok(identity) => Some(identity),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,

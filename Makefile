@@ -136,7 +136,7 @@ conformance: ## Run the conformance cases against this engine (Linux, Python 3.1
 CARGO ?= cargo
 RUST_DRIVER = .dev/rust-target/release/dost-conform
 
-.PHONY: rust-check rust-driver conformance-rust differential
+.PHONY: rust-check rust-driver conformance-rust differential tools-compare
 rust-check: ## Check the Rust workspace: format, lints as errors, tests
 	@cd rust && "$(CARGO)" fmt --check && "$(CARGO)" clippy --all-targets -- -D warnings && "$(CARGO)" test
 
@@ -153,6 +153,16 @@ differential: rust-driver ## Compare the bytes both engines write for the same r
 	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dost-conform ./cmd/dost-conform
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/differential_selftest.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/differential.py --engine go=.dev/bin/dost-conform --engine rust=$(RUST_DRIVER)
+
+tools-compare: rust-driver ## Compare dost-repair and dost-storage of both engines: status, output and files, case by case
+	@mkdir -p .dev/bin
+	@cd rust && "$(CARGO)" build --release --bin dost-repair --bin dost-storage
+	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dost-conform ./cmd/dost-conform
+	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dost-repair ./cmd/dost-repair
+	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dost-storage ./cmd/dost-storage
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/cli_compare.py --go-driver .dev/bin/dost-conform \
+		--go-repair .dev/bin/dost-repair --rust-repair .dev/rust-target/release/dost-repair \
+		--go-storage .dev/bin/dost-storage --rust-storage .dev/rust-target/release/dost-storage
 
 # Clients in other languages (see docs/clients.md). Each target needs only its own toolchain.
 JAVAC ?= javac

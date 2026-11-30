@@ -2502,10 +2502,18 @@ func jsonErrorRows(t *testing.T) {
 //	readwait       ask a read to wait
 //	roll           make every later write start a new segment
 //	persist=fail   the next witnesses are not written; persist=writefail: they are written and reported as failed
-//	arm=point.n    make the named point fail after n passes; disarm, which says whether a point was armed
+//	arm=point.n    make the named point fail after n passes; disarm, which says whether the point fired
+//	armopen=point.n  the same for the opening that follows, counted from the opening's own work
+//	armabove=first   make the opening that follows fail at the first sync of a directory above the store's;
+//	armabove=last    at the last one
 //	close          close the log
 //
 // A step on a log that did not open gives "-". In an error's text the directory is written "<dir>".
+//
+// Opening a store syncs every directory above it up to the mount point, through the point "dirsync", before it
+// does anything else. How many there are depends on where the temporary directory is. armopen counts the passes of
+// "dirsync" after those, and armabove names the first and the last of them, so that no row depends on the number;
+// the writer and the replay each find the number by asking the engine.
 func workflowLogRows(t *testing.T) {
 	var out vectorFile
 	rng := rand.New(rand.NewSource(20261130))
@@ -2618,6 +2626,7 @@ func workflowLogRows(t *testing.T) {
 	run := func(seed uint64, before tree, steps string) tree {
 		dir := t.TempDir()
 		lay(dir, before)
+		above := syncsAbove(t, dir)
 		seam.Fix(start, step, seed)
 		defer seam.Restore()
 		defer seam.Disarm()
@@ -2634,7 +2643,7 @@ func workflowLogRows(t *testing.T) {
 		p := Partition{Topic: "transitions"}
 		for _, s := range strings.Split(steps, ",") {
 			verb, arg, _ := strings.Cut(s, "=")
-			free := strings.HasPrefix(verb, "open") || verb == "arm" || verb == "disarm"
+			free := strings.HasPrefix(verb, "open") || strings.HasPrefix(verb, "arm") || verb == "disarm"
 			if !free && l == nil {
 				outcomes = append(outcomes, "-")
 				continue
@@ -2731,11 +2740,20 @@ func workflowLogRows(t *testing.T) {
 					return errors.New("witness unavailable")
 				}
 				got = "ok"
-			case "arm":
+			case "arm", "armopen":
 				dot := strings.LastIndex(arg, ".")
 				point, skip := arg[:dot], 0
 				fmt.Sscan(arg[dot+1:], &skip)
+				if verb == "armopen" && point == "dirsync" {
+					skip += above
+				}
 				got = said(seam.Arm(point, false, skip))
+			case "armabove":
+				skip := 0
+				if arg == "last" {
+					skip = above - 1
+				}
+				got = said(seam.Arm("dirsync", false, skip))
 			case "disarm":
 				got = fmt.Sprint(seam.Disarm())
 			case "close":
@@ -2819,7 +2837,17 @@ func workflowLogRows(t *testing.T) {
 	// The same points while a store is first opened, and while one is opened again after a roll was cut short.
 	for _, point := range []string{"segment.write", "segment.sync", "range.publish", "dirsync", "journal.sync", "journal.write"} {
 		for pass := 0; pass < 8; pass++ {
-			left := run(1, nil, fmt.Sprintf("arm=%s.%d,open,pub=%s,close", point, pass, hx("x")))
+			left := run(1, nil, fmt.Sprintf("armopen=%s.%d,open,pub=%s,close", point, pass, hx("x")))
+			back := run(1, left, again)
+			run(1, back, "open,read,close")
+		}
+	}
+
+	// A sync of a directory above the store's fails: the first of them and the last, on a new directory, on a store
+	// that was written, and on one that was rolled.
+	for _, which := range []string{"first", "last"} {
+		for _, base := range []tree{nil, one, rolled} {
+			left := run(1, base, "armabove="+which+",open,disarm,close")
 			back := run(1, left, again)
 			run(1, back, "open,read,close")
 		}
@@ -2977,9 +3005,13 @@ func workflowLogRows(t *testing.T) {
 		run(5, old, "openfail,read,close")
 		run(5, old, "openread,read,close")
 		run(5, old, "open,close")
+		for _, which := range []string{"first", "last"} {
+			left := run(5, old, "armabove="+which+",open,disarm,close")
+			run(5, left, again)
+		}
 		for _, point := range []string{"dirsync", "segment.sync", "segment.write", "range.publish", "journal.sync", "journal.write"} {
 			for pass := 0; pass < 5; pass++ {
-				left := run(5, old, fmt.Sprintf("arm=%s.%d,open,disarm,close", point, pass))
+				left := run(5, old, fmt.Sprintf("armopen=%s.%d,open,disarm,close", point, pass))
 				back := run(5, left, again)
 				run(5, back, "open,read,close")
 			}
@@ -3063,4 +3095,27 @@ func sortedNames[V any](m map[string]V) []string {
 	}
 	slices.Sort(names)
 	return names
+}
+
+// syncsAbove is the number of passes the point "dirsync" makes for the directories above dir when a store in dir
+// is opened: one for each ancestor on dir's own device. It asks the engine, which is what makes them.
+func syncsAbove(t *testing.T, dir string) int {
+	for n := 0; n < 4096; n++ {
+		if err := seam.Arm("dirsync", false, n); err != nil {
+			t.Fatal(err)
+		}
+		err := mkdirDurable(dir)
+		fired := seam.Disarm()
+		if err == nil && !fired {
+			if n == 0 {
+				t.Fatalf("%s has no directory above it on its device: the rows need one", dir)
+			}
+			return n
+		}
+		if !fired {
+			t.Fatal(err)
+		}
+	}
+	t.Fatalf("%s: the directories above it have no end", dir)
+	return 0
 }

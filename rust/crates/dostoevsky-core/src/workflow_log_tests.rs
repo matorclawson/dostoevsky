@@ -92,8 +92,26 @@ fn message(value: &[u8], id: &[u8]) -> Publication {
     }
 }
 
-/// Does `steps` to a log on `dir` and gives what each step gave, in the words of the vector file.
-fn run(dir: &Path, steps: &str) -> Vec<String> {
+/// The number of passes the point `dirsync` makes for the directories above `dir` when a store in `dir` is opened:
+/// one for each ancestor on `dir`'s own device. It depends on where the temporary directory is, so the rows count
+/// from it; the engine is asked, as the writer of the rows asks Go's.
+fn syncs_above(dir: &Path) -> i64 {
+    for n in 0..4096 {
+        seam::arm("dirsync", false, n).unwrap();
+        let made = crate::journal::mkdir_durable(dir);
+        let fired = seam::disarm();
+        if made.is_ok() && !fired {
+            assert!(n > 0, "{} has no directory above it on its device", dir.display());
+            return n;
+        }
+        assert!(fired, "{:?}", made.err().map(|e| e.to_string()));
+    }
+    panic!("the directories above {} have no end", dir.display());
+}
+
+/// Does `steps` to a log on `dir` and gives what each step gave, in the words of the vector file. `above` is
+/// `syncs_above(dir)`.
+fn run(dir: &Path, above: i64, steps: &str) -> Vec<String> {
     let shown = dir.to_str().unwrap();
     let said = |e: &crate::errors::Error| format!("e{}", hex(e.to_string().replace(shown, "<dir>").as_bytes()));
     let (cancelled, cancel) = Context::with_cancel();
@@ -104,7 +122,7 @@ fn run(dir: &Path, steps: &str) -> Vec<String> {
     let mut outcomes = Vec::new();
     for step in steps.split(',') {
         let (verb, arg) = step.split_once('=').unwrap_or((step, ""));
-        let free = verb.starts_with("open") || verb == "arm" || verb == "disarm";
+        let free = verb.starts_with("open") || verb.starts_with("arm") || verb == "disarm";
         if !free && l.is_none() {
             outcomes.push("-".to_string());
             continue;
@@ -210,9 +228,20 @@ fn run(dir: &Path, steps: &str) -> Vec<String> {
                 });
                 "ok".to_string()
             }
-            "arm" => {
+            "armabove" => {
+                let skip = if arg == "last" { above - 1 } else { 0 };
+                match seam::arm("dirsync", false, skip) {
+                    Ok(()) => "ok".to_string(),
+                    Err(e) => format!("e{}", hex(e.as_bytes())),
+                }
+            }
+            "arm" | "armopen" => {
                 let (point, skip) = arg.rsplit_once('.').unwrap();
-                match seam::arm(point, false, skip.parse().unwrap()) {
+                let mut skip: i64 = skip.parse().unwrap();
+                if verb == "armopen" && point == "dirsync" {
+                    skip += above;
+                }
+                match seam::arm(point, false, skip) {
                     Ok(()) => "ok".to_string(),
                     Err(e) => format!("e{}", hex(e.as_bytes())),
                 }
@@ -236,6 +265,7 @@ fn the_witness_and_the_log_are_go_s() {
     let _turn = seam::test_turn();
     let top = own_scratch("workflowlog");
     let (mut encoded, mut decoded, mut refused, mut logs, mut steps_run, mut wrong) = (0, 0, 0, 0, 0, 0);
+    let mut depths = std::collections::BTreeSet::new();
     for (row, line) in text.lines().filter(|l| !l.starts_with('#')).enumerate() {
         let f: Vec<&str> = line.split(' ').collect();
         match f[0] {
@@ -259,8 +289,10 @@ fn the_witness_and_the_log_are_go_s() {
                 let dir = top.join(format!("row-{row}"));
                 std::fs::create_dir(&dir).unwrap();
                 lay(&dir, &tree_of(f[2]));
+                let above = syncs_above(&dir);
+                depths.insert(above);
                 seam::fix(1_700_000_000_000_000_000, 1000, f[1].parse().unwrap());
-                let outcomes = run(&dir, f[3]);
+                let outcomes = run(&dir, above, f[3]);
                 seam::disarm();
                 seam::restore();
                 let mut after = Tree::new();
@@ -301,6 +333,7 @@ fn the_witness_and_the_log_are_go_s() {
     }
     std::fs::remove_dir_all(&top).unwrap();
     assert_eq!(wrong, 0, "rows on which Rust and Go part");
+    println!("directories synced above each store here: {depths:?}");
     println!(
         "{encoded} witnesses written, {decoded} read, {refused} refused; {logs} logs, {steps_run} steps, \
          each with Go's outcome and Go's bytes"

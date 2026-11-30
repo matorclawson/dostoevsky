@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"cmp"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -2126,6 +2127,9 @@ func writeSegLayerVectors(t *testing.T) {
 	out.write(t, "seglayer-go.txt")
 	retentionRows(t)
 	repairRows(t)
+	jsonErrorRows(t)
+	workflowLogRows(t)
+	foreignTextRows(t)
 }
 
 // retentionRows writes retention-go.txt: what a legacy retention makes of a journal.
@@ -2376,4 +2380,856 @@ func repairRows(t *testing.T) {
 	run([]byte(workflowMagic))
 	run([]byte(workflowMagic + "and more bytes than the marker"))
 	out.write(t, "repair-go.txt")
+}
+
+// jsonErrorRows writes json-errors-go.txt: the words of the errors json.Unmarshal returns.
+//
+//	A -input- -error-    into an empty interface: the syntax errors
+//	E -input- -error-    into a journal entry
+//	C -input- -error-    into a Config
+//
+// The error is "ok" when there is none. Rows whose error comes from a field's own decoder, a time or base64 text,
+// are left out: those words are not the JSON decoder's.
+func jsonErrorRows(t *testing.T) {
+	var out vectorFile
+	seen := map[string]bool{}
+	row := func(kind string, in []byte, err error) {
+		key := kind + string(in)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		if err == nil {
+			out.row("%s %s ok", kind, vx(in))
+			return
+		}
+		text := err.Error()
+		if strings.Contains(text, "base64") || strings.Contains(text, "ime") {
+			return
+		}
+		out.row("%s %s %s", kind, vx(in), vx([]byte(text)))
+	}
+	syntax := func(in []byte) {
+		var v any
+		row("A", in, json.Unmarshal(in, &v))
+	}
+	texts := []string{
+		`{"a":[1,-2.5e+3,true,false,null],"b":{"c":"d\n\u00e9"}}`, `[null,true,false]`, ` { "k" : [ ] , "l" : { } } `, `"text"`, `-0.5E-7`, `0`, `12`,
+		`[[[]]]`, `{"a":{"b":{"c":{}}}}`, `"\ud83d\ude00"`, `[1.0e1,"\"\\\/\b\f\r\t"]`,
+	}
+	swaps := []byte{'x', '"', '}', ']', '{', '[', ',', ':', ' ', '1', '0', '-', '+', '.', 'e', 'n', 't', 'f', 'u', '\\', '\'', '\n', 0x01, 0x7f, 0x80, 0xe9, 0xff}
+	for _, text := range texts {
+		b := []byte(text)
+		syntax(b)
+		for cut := 0; cut < len(b); cut++ {
+			syntax(b[:cut])
+			for _, c := range swaps {
+				swapped := bytes.Clone(b)
+				swapped[cut] = c
+				syntax(swapped)
+				syntax(append(bytes.Clone(b[:cut]), c))
+				syntax(append(append(bytes.Clone(b[:cut]), c), b[cut:]...))
+			}
+		}
+		syntax(append(bytes.Clone(b), " x"...))
+		syntax(append(bytes.Clone(b), b...))
+	}
+	syntax([]byte(strings.Repeat("[", 10001) + strings.Repeat("]", 10001)))
+	wrong := []string{`5`, `-1`, `1.5`, `1e99`, `99999999999999999999`, `"x"`, `""`, `true`, `[]`, `[1]`, `["x"]`, `{}`, `{"a":1}`, `{"a":"x"}`, `{"a":{}}`, `{"a":[]}`, `null`}
+	entryAt := func(path ...string) {
+		for _, w := range wrong {
+			in := w
+			for i := len(path) - 1; i >= 0; i-- {
+				in = fmt.Sprintf(`{%q:%s}`, path[i], in)
+			}
+			var e entry
+			row("E", []byte(in), json.Unmarshal([]byte(in), &e))
+		}
+	}
+	entryAt()
+	for _, top := range []string{"Config", "Record", "Seed", "Check", "Fence", "Other", "config", "FENCE"} {
+		entryAt(top)
+	}
+	for _, f := range []string{"Node", "Nodes", "Topics", "Other"} {
+		entryAt("Config", f)
+	}
+	for _, f := range []string{"Topic", "Number", "Key", "ID", "Offset", "Partition", "Message", "Other"} {
+		entryAt("Record", f)
+	}
+	for _, f := range []string{"Topic", "Number", "Base", "Groups"} {
+		entryAt("Seed", f)
+	}
+	for _, f := range []string{"Next", "Other"} {
+		entryAt("Seed", "Groups", "g", f)
+	}
+	for _, f := range []string{"Expected", "Topic", "Number", "Group", "Next", "Position"} {
+		entryAt("Check", f)
+	}
+	for _, w := range wrong {
+		var c Config
+		row("C", []byte(w), json.Unmarshal([]byte(w), &c))
+		for _, f := range []string{"Node", "Nodes", "Topics", "Other", "node"} {
+			in := []byte(fmt.Sprintf(`{%q:%s}`, f, w))
+			var c Config
+			row("C", in, json.Unmarshal(in, &c))
+		}
+	}
+	for _, in := range []string{``, ` `, `{`, `{"Node"`, `{"Node":"a"} x`, `{"Node":"a",}`, `nul`, `{"Nodes":["a",5]}`, `{"Topics":{"a":1,"b":"x"}}`, `{"Node":"a","Nodes":["a"],"Topics":{"events":1}}`} {
+		var c Config
+		row("C", []byte(in), json.Unmarshal([]byte(in), &c))
+		var e entry
+		row("E", []byte(in), json.Unmarshal([]byte(in), &e))
+	}
+	out.write(t, "json-errors-go.txt")
+}
+
+// workflowLogRows writes workflowlog-go.txt: the witness's bytes, and what a workflow log does to a directory.
+//
+//	E generation segment end digest -witness-    the witness for those four
+//	D -bytes- generation segment end digest      what those bytes decode to, or "corrupt" in place of the four
+//	W seed tree steps outcomes tree              a directory, what is done to a log on it, what each step gave,
+//	                                             and the directory afterwards
+//
+// A tree is "." for an empty directory, or its files as path:hex joined by ";", in the order of their paths. The
+// clock is fixed at 1700000000 seconds, stepping a microsecond, and the randomness by the seed. The steps:
+//
+//	open           open the log                          ok, or e and the error's text in hex
+//	openfail       open it with a replay that refuses
+//	openread       open it with a replay that reads      ok and the number of records the replay read
+//	pub=v.i+v.i    publish a batch: values and IDs, hex  ok and the offsets, joined by "."
+//	pub0, pubmany  publish no item; 1025 items
+//	cpub, cread    publish, read with a context that was cancelled
+//	read=o.r.b     read from offset o, limits r and b    r, the values in hex joined by ".", "/" and the next offset
+//	readwait       ask a read to wait
+//	roll           make every later write start a new segment
+//	persist=fail   the next witnesses are not written; persist=writefail: they are written and reported as failed
+//	arm=point.n    make the named point fail after n passes; disarm, which says whether the point fired
+//	armopen=point.n  the same for the opening that follows, counted from the opening's own work
+//	armabove=first   make the opening that follows fail at the first sync of a directory above the store's;
+//	armabove=last    at the last one
+//	close          close the log
+//
+// A step on a log that did not open gives "-". In an error's text the directory is written "<dir>".
+//
+// Opening a store syncs every directory above it up to the mount point, through the point "dirsync", before it
+// does anything else. How many there are depends on where the temporary directory is. armopen counts the passes of
+// "dirsync" after those, and armabove names the first and the last of them, so that no row depends on the number;
+// the writer and the replay each find the number by asking the engine.
+func workflowLogRows(t *testing.T) {
+	var out vectorFile
+	rng := rand.New(rand.NewSource(20261130))
+
+	// ----- the witness -----
+	boundary := func(w workflowBoundary) string {
+		return fmt.Sprintf("%s %d %d %s", hex.EncodeToString(w.generation[:]), w.segment, w.end, hex.EncodeToString(w.digest[:]))
+	}
+	decoded := func(b []byte) {
+		w, err := decodeBoundary(b)
+		if err != nil {
+			if !errors.Is(err, ErrCorruptLog) {
+				t.Fatal(err)
+			}
+			out.row("D %s corrupt", vx(b))
+			return
+		}
+		out.row("D %s %s", vx(b), boundary(w))
+	}
+	resum := func(b []byte) []byte {
+		b = bytes.Clone(b)
+		sum := sha256Sum(b[:len(b)-32])
+		copy(b[len(b)-32:], sum[:])
+		return b
+	}
+	for n := 0; n < 24; n++ {
+		var w workflowBoundary
+		copy(w.generation[:], randomBytes(rng, 16))
+		copy(w.digest[:], randomBytes(rng, 32))
+		w.segment = []uint64{1, 2, 255, 1 << 32, math.MaxUint64}[n%5]
+		w.end = []int64{segHeaderSize, segHeaderSize + 1, 4096, 1 << 40, math.MaxInt64}[(n/5)%5]
+		b := w.encode()
+		out.row("E %s %s", boundary(w), vx(b))
+		decoded(b)
+		if n < 4 {
+			for at := range b {
+				flipped := bytes.Clone(b)
+				flipped[at] ^= 1 << (at % 8)
+				decoded(flipped)
+			}
+			for _, cut := range []int{0, 1, len(workflowMagic), len(b) - 33, len(b) - 1} {
+				decoded(b[:cut])
+			}
+			decoded(append(bytes.Clone(b), 0))
+		}
+		// Fields no witness holds, under a digest that is right.
+		for _, bad := range []workflowBoundary{
+			{w.generation, 0, w.end, w.digest}, {w.generation, w.segment, segHeaderSize - 1, w.digest},
+			{w.generation, w.segment, 0, w.digest}, {w.generation, w.segment, -1, w.digest}, {w.generation, w.segment, math.MinInt64, w.digest},
+		} {
+			decoded(bad.encode())
+		}
+		wrong := bytes.Clone(b)
+		wrong[3] = 'x'
+		decoded(resum(wrong))
+	}
+
+	// ----- a log on a directory -----
+	type tree map[string][]byte
+	text := func(tr tree) string {
+		if len(tr) == 0 {
+			return "."
+		}
+		names := sortedNames(tr)
+		parts := make([]string, len(names))
+		for i, name := range names {
+			parts[i] = name + ":" + hex.EncodeToString(tr[name])
+		}
+		return strings.Join(parts, ";")
+	}
+	lay := func(dir string, tr tree) {
+		for name, b := range tr {
+			path := filepath.Join(dir, name)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	take := func(dir string) tree {
+		tr := tree{}
+		err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			rel, _ := filepath.Rel(dir, path)
+			tr[rel] = b
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tr
+	}
+	clone := func(tr tree) tree {
+		c := tree{}
+		for name, b := range tr {
+			c[name] = bytes.Clone(b)
+		}
+		return c
+	}
+	const start, step = int64(1_700_000_000_000_000_000), int64(1000)
+	seen := map[string]bool{}
+	run := func(seed uint64, before tree, steps string) tree {
+		dir := t.TempDir()
+		lay(dir, before)
+		above := syncsAbove(t, dir)
+		seam.Fix(start, step, seed)
+		defer seam.Restore()
+		defer seam.Disarm()
+		said := func(err error) string {
+			if err == nil {
+				return "ok"
+			}
+			return "e" + hex.EncodeToString([]byte(strings.ReplaceAll(err.Error(), dir, "<dir>")))
+		}
+		cancelled, cancel := context.WithCancel(context.Background())
+		cancel()
+		var l *WorkflowLog
+		var outcomes []string
+		p := Partition{Topic: "transitions"}
+		for _, s := range strings.Split(steps, ",") {
+			verb, arg, _ := strings.Cut(s, "=")
+			free := strings.HasPrefix(verb, "open") || strings.HasPrefix(verb, "arm") || verb == "disarm"
+			if !free && l == nil {
+				outcomes = append(outcomes, "-")
+				continue
+			}
+			var got string
+			switch verb {
+			case "open":
+				var err error
+				if l, err = OpenWorkflowLog(dir); err != nil {
+					l = nil
+				}
+				got = said(err)
+			case "openfail":
+				var err error
+				if l, err = OpenWorkflowLogReplaying(dir, func(*WorkflowLog) error { return errors.New("replay refused") }); err != nil {
+					l = nil
+				}
+				got = said(err)
+			case "openread":
+				count := 0
+				var err error
+				l, err = OpenWorkflowLogReplaying(dir, func(l *WorkflowLog) error {
+					page, err := l.ReadBatch(context.Background(), p, 0, Limits{Records: 100, Bytes: 1 << 20}, false)
+					count = len(page.Records)
+					return err
+				})
+				if err != nil {
+					l = nil
+				}
+				got = said(err)
+				if err == nil {
+					got += fmt.Sprint(count)
+				}
+			case "pub", "pub0", "pubmany", "cpub":
+				var items []Publication
+				ctx := context.Background()
+				switch verb {
+				case "pubmany":
+					items = make([]Publication, 1025)
+					for i := range items {
+						items[i] = Publication{Topic: "transitions", Message: Message{Value: []byte("v")}}
+					}
+				case "cpub":
+					ctx = cancelled
+					items = []Publication{{Topic: "transitions", Message: Message{Value: []byte("v")}}}
+				case "pub":
+					for _, one := range strings.Split(arg, "+") {
+						v, id, _ := strings.Cut(one, ".")
+						value, _ := hex.DecodeString(v)
+						name, _ := hex.DecodeString(id)
+						items = append(items, Publication{Topic: "transitions", Message: Message{Value: value, ID: string(name)}})
+					}
+				}
+				records, err := l.PublishBatch(ctx, items)
+				got = said(err)
+				if err == nil {
+					offsets := make([]string, len(records))
+					for i, r := range records {
+						offsets[i] = fmt.Sprint(r.Offset)
+					}
+					got += strings.Join(offsets, ".")
+				}
+			case "read", "readwait", "cread":
+				off, limits, ctx := int64(0), Limits{Records: 100, Bytes: 1 << 20}, context.Background()
+				if arg != "" {
+					if _, err := fmt.Sscanf(arg, "%d.%d.%d", &off, &limits.Records, &limits.Bytes); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if verb == "cread" {
+					ctx = cancelled
+				}
+				page, err := l.ReadBatch(ctx, p, off, limits, verb == "readwait")
+				got = said(err)
+				if err == nil {
+					values := make([]string, len(page.Records))
+					for i, r := range page.Records {
+						values[i] = hex.EncodeToString(r.Value)
+					}
+					got = fmt.Sprintf("r%s/%d", strings.Join(values, "."), page.Next)
+				}
+			case "roll":
+				l.n.rollBytes = 1
+				got = "ok"
+			case "persist":
+				written := arg == "writefail"
+				l.persist = func(dir string, b []byte) error {
+					if written {
+						if err := publishWitness(dir, b); err != nil {
+							return err
+						}
+						return errors.New("uncertain witness write")
+					}
+					return errors.New("witness unavailable")
+				}
+				got = "ok"
+			case "arm", "armopen":
+				dot := strings.LastIndex(arg, ".")
+				point, skip := arg[:dot], 0
+				fmt.Sscan(arg[dot+1:], &skip)
+				if verb == "armopen" && point == "dirsync" {
+					skip += above
+				}
+				got = said(seam.Arm(point, false, skip))
+			case "armabove":
+				skip := 0
+				if arg == "last" {
+					skip = above - 1
+				}
+				got = said(seam.Arm("dirsync", false, skip))
+			case "disarm":
+				got = fmt.Sprint(seam.Disarm())
+			case "close":
+				got = said(l.Close())
+			default:
+				t.Fatal(s)
+			}
+			outcomes = append(outcomes, got)
+		}
+		if l != nil {
+			l.Close()
+		}
+		after := take(dir)
+		row := fmt.Sprintf("W %d %s %s %s %s", seed, text(before), steps, strings.Join(outcomes, ","), text(after))
+		if !seen[row] {
+			seen[row] = true
+			out.row("%s", row)
+		}
+		return after
+	}
+	const again = "open,read,pub=7a,read,close"
+	hx := func(s string) string { return hex.EncodeToString([]byte(s)) }
+
+	// Stores that were written and closed in order.
+	one := run(1, nil, "open,read,pub="+hx("first")+",pub="+hx("second")+"+"+hx("third")+",read,close")
+	run(1, one, "open,read,pub="+hx("fourth")+",read,close")
+	run(1, one, "open,close")
+	rolled := run(1, nil, "open,pub="+hx("first")+",roll,pub="+hx("second")+",pub="+hx("third")+",read,close")
+	run(1, rolled, again)
+	run(1, rolled, "open,roll,pub="+hx("fourth")+",read,close")
+	other := run(2, nil, "open,pub="+hx("another store")+",close")
+	empty := run(1, nil, "open,close")
+	run(1, empty, again)
+	run(3, nil, "open,pub0,pubmany,readwait,read=0.0.5,read=0.5.0,read=-1.5.5,read=9.5.5,cpub,cread,read,close,pub="+hx("late")+",read,close")
+	ids := run(1, nil, "open,pub="+hx("a")+"."+hx("id-1")+"+"+hx("b")+"."+hx("id-1")+"+"+hx("c")+"."+hx("id-2")+",pub="+hx("d")+"."+hx("id-2")+"+"+hx("e")+",read,read=1.1.1000,read=0.100.1,close")
+	run(1, ids, "open,pub="+hx("f")+"."+hx("id-1")+",read,close")
+	big := run(1, nil, "open,pub="+hex.EncodeToString(bytes.Repeat([]byte("0123456789abcdef"), 5000))+",close")
+	run(1, big, "open,pub="+hx("after a large record")+",close")
+
+	// A witness that cannot be written, or that is written and reported as failed; then what opening makes of it.
+	for _, persist := range []string{"fail", "writefail"} {
+		for _, roll := range []string{"", "roll,"} {
+			left := run(1, nil, "open,pub="+hx("acknowledged")+","+roll+"persist="+persist+",pub="+hx("maybe")+",pub="+hx("fenced")+",read,close")
+			back := run(1, left, "open,read,pub="+hx("after")+",read,close")
+			run(1, back, "open,read,close")
+			// The successor a roll began is missing, or damaged.
+			if _, there := left["segments/"+segName(2)]; there {
+				gone := clone(left)
+				delete(gone, "segments/"+segName(2))
+				run(1, gone, again)
+				spoiled := clone(left)
+				spoiled["segments/"+segName(2)][5] ^= 0x40
+				run(1, spoiled, again)
+			}
+			// The last byte that was written is damaged.
+			last := "segments/" + segName(1)
+			if _, there := left["segments/"+segName(2)]; there {
+				last = "segments/" + segName(2)
+			}
+			spoiled := clone(left)
+			spoiled[last][len(spoiled[last])-1] = 0xfe
+			run(1, spoiled, again)
+		}
+	}
+
+	// Every point at which a write can fail, on each pass that a write makes of it, with and without a roll.
+	points := []string{
+		"workflow.before_append", "workflow.mid_append", "workflow.after_segment_sync_before_witness", "workflow.after_witness_before_reply",
+		"segment.write", "segment.sync", "range.publish", "dirsync", "journal.sync", "journal.write",
+	}
+	for _, point := range points {
+		for _, roll := range []string{"", "roll,"} {
+			for pass := 0; pass < 6; pass++ {
+				steps := fmt.Sprintf("open,pub=%s,%sarm=%s.%d,pub=%s,pub=%s,read,disarm,close", hx("acknowledged"), roll, point, pass, hx("maybe"), hx("fenced"))
+				left := run(1, nil, steps)
+				back := run(1, left, "open,read,pub="+hx("after")+",read,close")
+				run(1, back, "open,read,close")
+			}
+		}
+	}
+	// The same points while a store is first opened, and while one is opened again after a roll was cut short.
+	for _, point := range []string{"segment.write", "segment.sync", "range.publish", "dirsync", "journal.sync", "journal.write"} {
+		for pass := 0; pass < 8; pass++ {
+			left := run(1, nil, fmt.Sprintf("armopen=%s.%d,open,pub=%s,close", point, pass, hx("x")))
+			back := run(1, left, again)
+			run(1, back, "open,read,close")
+		}
+	}
+
+	// A sync of a directory above the store's fails: the first of them and the last, on a new directory, on a store
+	// that was written, and on one that was rolled.
+	for _, which := range []string{"first", "last"} {
+		for _, base := range []tree{nil, one, rolled} {
+			left := run(1, base, "armabove="+which+",open,disarm,close")
+			back := run(1, left, again)
+			run(1, back, "open,read,close")
+		}
+	}
+
+	// A store whose files were changed while it was closed.
+	for _, base := range []tree{one, rolled} {
+		last := uint64(0)
+		for name := range base {
+			if id, ok := parseSegName(strings.TrimPrefix(name, "segments/")); ok && id > last {
+				last = id
+			}
+		}
+		change := func(f func(tr tree)) {
+			tr := clone(base)
+			f(tr)
+			left := run(1, tr, again)
+			run(1, left, "open,read,close")
+		}
+		seg := func(id uint64) string { return "segments/" + segName(id) }
+		w := base["journal.v1"]
+		for at := 0; at < len(w); at++ {
+			if at%4 == 0 || at >= len(w)-2 {
+				change(func(tr tree) { tr["journal.v1"][at] ^= 1 })
+			}
+		}
+		for _, cut := range []int{0, 1, 5, len(workflowMagic), len(w) - 32, len(w) - 1} {
+			change(func(tr tree) { tr["journal.v1"] = tr["journal.v1"][:cut] })
+		}
+		change(func(tr tree) { tr["journal.v1"] = append(tr["journal.v1"], 0) })
+		change(func(tr tree) { tr["journal.v1"] = bytes.Clone(other["journal.v1"]) })
+		change(func(tr tree) {
+			tr["journal.v1"] = bytes.Clone(other["journal.v1"])
+			tr["WORKFLOW-ID"] = bytes.Clone(other["WORKFLOW-ID"])
+		})
+		change(func(tr tree) { tr["journal.v1"] = []byte(segmentMarker) })
+		change(func(tr tree) { tr["journal.v1"] = []byte(segmentMarker[:7]) })
+		change(func(tr tree) { tr["journal.v1"] = []byte("DOSTOEVSKY-SEGMENTED-02\n") })
+		change(func(tr tree) { tr["journal.v1"] = []byte(`{"Config":{"Node":"workflow"}}`) })
+		// A witness for an earlier end of the same store, and for a later one.
+		for _, move := range []func(*workflowBoundary){
+			func(b *workflowBoundary) { b.end-- }, func(b *workflowBoundary) { b.end++ }, func(b *workflowBoundary) { b.end = segHeaderSize },
+			func(b *workflowBoundary) { b.segment++ }, func(b *workflowBoundary) { b.segment += 2 }, func(b *workflowBoundary) { b.digest[0] ^= 1 },
+			func(b *workflowBoundary) { b.generation[0] ^= 1 }, func(b *workflowBoundary) { b.end = 1 << 40 },
+		} {
+			change(func(tr tree) {
+				b, err := decodeBoundary(tr["journal.v1"])
+				if err != nil {
+					t.Fatal(err)
+				}
+				move(&b)
+				tr["journal.v1"] = b.encode()
+			})
+		}
+		if last > 1 {
+			change(func(tr tree) {
+				b, _ := decodeBoundary(tr["journal.v1"])
+				b.segment--
+				tr["journal.v1"] = b.encode()
+			})
+		}
+
+		change(func(tr tree) { delete(tr, "WORKFLOW-ID") })
+		change(func(tr tree) { tr["WORKFLOW-ID"] = tr["WORKFLOW-ID"][:15] })
+		change(func(tr tree) { tr["WORKFLOW-ID"] = append(tr["WORKFLOW-ID"], 0) })
+		change(func(tr tree) { tr["WORKFLOW-ID"] = append(tr["WORKFLOW-ID"], 0, 0, 0) })
+		change(func(tr tree) { tr["WORKFLOW-ID"] = nil })
+		change(func(tr tree) { tr["WORKFLOW-ID"][15] ^= 1 })
+		change(func(tr tree) { tr["WORKFLOW-ID"] = bytes.Clone(other["WORKFLOW-ID"]) })
+
+		change(func(tr tree) { delete(tr, "segments/RANGE") })
+		for _, r := range [][]byte{
+			rangeBytes(1, last+1), rangeBytes(1, last+2), rangeBytes(2, last), rangeBytes(2, last+1), rangeBytes(0, last), rangeBytes(1, 0),
+			rangeBytes(1, last)[:19], append(rangeBytes(1, last), 0), nil,
+		} {
+			change(func(tr tree) { tr["segments/RANGE"] = bytes.Clone(r) })
+		}
+		if last > 1 {
+			change(func(tr tree) { tr["segments/RANGE"] = rangeBytes(1, last-1) })
+		}
+		change(func(tr tree) { tr["segments/RANGE"][17] ^= 1 })
+		change(func(tr tree) { tr["segments/RANGE.tmp"] = rangeBytes(1, last+1) })
+
+		// A roll that was cut short: RANGE names a successor, which is there, or is not, or is only its staging file.
+		follow := func(tr tree, id uint64) {
+			tr[seg(id)] = bytes.Clone(tr[seg(last)])
+			tr["segments/"+idxName(id)] = []byte("an index")
+			tr["segments/"+filterName(id)] = []byte("a filter")
+		}
+		change(func(tr tree) { tr["segments/RANGE"] = rangeBytes(1, last+1); follow(tr, last+1) })
+		change(func(tr tree) { follow(tr, last+1) })
+		change(func(tr tree) { tr[seg(last+1)] = nil })
+		change(func(tr tree) { tr["segments/"+idxName(last+1)] = []byte("an index") })
+		change(func(tr tree) { tr["segments/"+filterName(last+1)] = []byte("a filter") })
+		change(func(tr tree) { tr["segments/"+segTmpName(last+1)] = []byte("staged") })
+		change(func(tr tree) { follow(tr, last+2) })
+		change(func(tr tree) { tr["segments/RANGE"] = rangeBytes(1, last+1); follow(tr, last+1); follow(tr, last+2) })
+		change(func(tr tree) { tr["segments/seg-zz.log"] = []byte("not a segment") })
+
+		for id := uint64(1); id <= last; id++ {
+			size := len(base[seg(id)])
+			for _, at := range []int{0, 5, segHeaderSize, size / 2, size - 5, size - 1} {
+				change(func(tr tree) { tr[seg(id)][at] ^= 0x10 })
+			}
+			for _, cut := range []int{0, segHeaderSize - 1, segHeaderSize, size / 2, size - 1} {
+				change(func(tr tree) { tr[seg(id)] = tr[seg(id)][:cut] })
+			}
+			change(func(tr tree) { tr[seg(id)] = append(tr[seg(id)], 0) })
+			change(func(tr tree) { tr[seg(id)] = append(tr[seg(id)], bytes.Repeat([]byte{0}, 4096)...) })
+			change(func(tr tree) { tr[seg(id)] = append(tr[seg(id)], tr[seg(id)][size-40:]...) })
+			change(func(tr tree) { delete(tr, seg(id)) })
+			change(func(tr tree) { delete(tr, "segments/"+idxName(id)) })
+			change(func(tr tree) { delete(tr, "segments/"+filterName(id)) })
+			if _, there := base["segments/"+idxName(id)]; there {
+				change(func(tr tree) { tr["segments/"+idxName(id)][3] ^= 1 })
+			}
+		}
+	}
+
+	// Stores from before the witness: an ordinary segmented store with the workflow's configuration.
+	legacy := func(seed uint64, cfg Config, roll bool, values ...string) tree {
+		dir := t.TempDir()
+		seam.Fix(start, step, seed)
+		defer seam.Restore()
+		n, err := OpenSegmented(dir, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if roll {
+			n.rollBytes = 1
+		}
+		for _, v := range values {
+			topic := "transitions"
+			if _, ok := cfg.Topics[topic]; !ok {
+				topic = sortedNames(cfg.Topics)[0]
+			}
+			if _, err = n.Publish(context.Background(), topic, Message{Value: []byte(v)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err = n.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return take(dir)
+	}
+	cfg := Config{Node: "workflow", Nodes: []string{"workflow"}, Topics: map[string]int{"transitions": 1}}
+	for _, old := range []tree{
+		legacy(4, cfg, false, "old"), legacy(4, cfg, true, "old", "older", "oldest"), legacy(4, cfg, false),
+		legacy(4, Config{Node: "other", Nodes: []string{"other"}, Topics: map[string]int{"transitions": 1}}, false, "old"),
+		legacy(4, Config{Node: "workflow", Nodes: []string{"workflow"}, Topics: map[string]int{"transitions": 2}}, false, "old"),
+		legacy(4, Config{Node: "workflow", Nodes: []string{"workflow"}, Topics: map[string]int{"events": 1}}, false, "old"),
+	} {
+		adopted := run(5, old, "open,read,pub="+hx("new")+",read,close")
+		run(5, adopted, again)
+		run(5, old, "openfail,read,close")
+		run(5, old, "openread,read,close")
+		run(5, old, "open,close")
+		for _, which := range []string{"first", "last"} {
+			left := run(5, old, "armabove="+which+",open,disarm,close")
+			run(5, left, again)
+		}
+		for _, point := range []string{"dirsync", "segment.sync", "segment.write", "range.publish", "journal.sync", "journal.write"} {
+			for pass := 0; pass < 5; pass++ {
+				left := run(5, old, fmt.Sprintf("armopen=%s.%d,open,disarm,close", point, pass))
+				back := run(5, left, again)
+				run(5, back, "open,read,close")
+			}
+		}
+		last := uint64(0)
+		for name := range old {
+			if id, ok := parseSegName(strings.TrimPrefix(name, "segments/")); ok && id > last {
+				last = id
+			}
+		}
+		change := func(f func(tr tree)) {
+			tr := clone(old)
+			f(tr)
+			left := run(5, tr, again)
+			run(5, left, "open,read,close")
+		}
+		seg := func(id uint64) string { return "segments/" + segName(id) }
+		for id := uint64(1); id <= last; id++ {
+			size := len(old[seg(id)])
+			change(func(tr tree) { tr[seg(id)] = tr[seg(id)][:size-1] })
+			change(func(tr tree) { tr[seg(id)][size-1] ^= 1 })
+			change(func(tr tree) { tr[seg(id)][3] ^= 1 })
+			change(func(tr tree) { tr[seg(id)] = append(tr[seg(id)], 0) })
+			change(func(tr tree) { delete(tr, seg(id)) })
+		}
+		change(func(tr tree) { delete(tr, "segments/RANGE") })
+		change(func(tr tree) { tr["segments/RANGE"] = rangeBytes(2, last+1) })
+		change(func(tr tree) { tr["segments/RANGE"] = rangeBytes(1, last+1) })
+		change(func(tr tree) { tr["segments/RANGE"][0] ^= 1 })
+		change(func(tr tree) { tr[seg(last+1)] = bytes.Clone(tr[seg(last)]) })
+		change(func(tr tree) { tr[seg(last+1)] = []byte("not a segment") })
+		change(func(tr tree) { tr[seg(last+3)] = nil })
+		change(func(tr tree) { tr["WORKFLOW-ID"] = bytes.Repeat([]byte{7}, 16) })
+		change(func(tr tree) { tr["WORKFLOW-ID"] = bytes.Repeat([]byte{7}, 15) })
+		change(func(tr tree) { tr["WORKFLOW-ID"] = nil })
+		change(func(tr tree) { tr["journal.v1"] = tr["journal.v1"][:9] })
+		change(func(tr tree) { tr["journal.v1"] = nil })
+		change(func(tr tree) { tr["journal.v1"] = nil; tr["WORKFLOW-ID"] = bytes.Repeat([]byte{7}, 16) })
+		change(func(tr tree) { tr["journal.v1"] = append(tr["journal.v1"], '\n') })
+		change(func(tr tree) { tr["journal.v1"][0] = 'd' })
+	}
+
+	// Directories that hold no store of this kind.
+	for _, tr := range []tree{
+		{"journal.v1": []byte("D")}, {"journal.v1": []byte(segmentMarker[:7])}, {"journal.v1": []byte(segmentMarker)},
+		{"journal.v1": []byte(workflowMagic)}, {"journal.v1": []byte(workflowMagic[:5])}, {"WORKFLOW-ID": bytes.Repeat([]byte{7}, 16)},
+		{"journal.v1": nil, "WORKFLOW-ID": bytes.Repeat([]byte{7}, 16)}, {"journal.v1": nil, "segments/RANGE": rangeBytes(1, 1)},
+		{"journal.v1": []byte(segmentMarker[:7]), "segments/RANGE": rangeBytes(1, 1)}, {"journal.lock": nil}, {"journal.v1": nil, ".journal.tmp": nil},
+		{".journal.tmp": nil}, {"journal.v1": bytes.Clone(one["journal.v1"])}, {"journal.v1": bytes.Clone(one["journal.v1"]), "WORKFLOW-ID": bytes.Clone(one["WORKFLOW-ID"])},
+		{".journal.v1.workflow-tmp": []byte("left behind"), ".WORKFLOW-ID.workflow-tmp": []byte("left behind")},
+	} {
+		left := run(6, tr, again)
+		run(6, left, "open,read,close")
+	}
+	legacyJournal := func() tree {
+		dir := t.TempDir()
+		seam.Fix(start, step, 7)
+		defer seam.Restore()
+		n, err := Open(dir, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = n.Publish(context.Background(), "transitions", Message{Value: []byte("json")}); err != nil {
+			t.Fatal(err)
+		}
+		if err = n.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return take(dir)
+	}()
+	run(6, legacyJournal, again)
+	out.write(t, "workflowlog-go.txt")
+}
+
+func sha256Sum(b []byte) [32]byte { return sha256.Sum256(b) }
+
+func sortedNames[V any](m map[string]V) []string {
+	names := make([]string, 0, len(m))
+	for name := range m {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// syncsAbove is the number of passes the point "dirsync" makes for the directories above dir when a store in dir
+// is opened: one for each ancestor on dir's own device. It asks the engine, which is what makes them.
+func syncsAbove(t *testing.T, dir string) int {
+	for n := 0; n < 4096; n++ {
+		if err := seam.Arm("dirsync", false, n); err != nil {
+			t.Fatal(err)
+		}
+		err := mkdirDurable(dir)
+		fired := seam.Disarm()
+		if err == nil && !fired {
+			if n == 0 {
+				t.Fatalf("%s has no directory above it on its device: the rows need one", dir)
+			}
+			return n
+		}
+		if !fired {
+			t.Fatal(err)
+		}
+	}
+	t.Fatalf("%s: the directories above it have no end", dir)
+	return 0
+}
+
+// foreignTextRows writes foreign-text-go.txt: segmented stores another program could have written, whose keys and
+// IDs are not valid UTF-8, and the legacy journal Backup exports from each.
+//
+//	X tree -journal-    the store's files, as in workflowlog-go.txt, and the bytes of the exported journal.v1
+//
+// The encoder writes the text fields, so the rows depend on the release: only go1.27.0 may write this file.
+func foreignTextRows(t *testing.T) {
+	var out vectorFile
+	cfg := Config{Node: "a", Nodes: []string{"a"}, Topics: map[string]int{"events": 1}}
+	type change struct{ from, to, id string }
+	for _, changes := range [][]change{
+		nil,
+		{{from: "abcd", to: "\xe2\x82cd"}},                                  // two bytes of a three-byte character
+		{{from: "abcd", to: "\xf0\x9f\x98d"}},                               // three bytes of a four-byte character
+		{{from: "abcd", to: "ab\xe2\x82"}, {from: "wxyz", to: "\xff\xfe\xfd\xfc"}}, // cut short at the end; no character at all
+		{{from: "abcd", to: "\xc3(\xa9)"}, {from: "wxyz", to: "\xed\xa0\x80z"}},     // a lone lead and a lone continuation; a surrogate
+		{{from: "abcd", to: "\xef\xbf\xbdd"}},                               // the replacement character itself, which is valid
+		{{from: "abcd", to: "abcd", id: "\xe2\x82-1"}},                      // an ID
+		{{from: "abcd", to: "\xe2\x82cd", id: "\xf0\x9f\x98!"}, {from: "wxyz", to: "\x80xyz", id: "\xc0\xaf-2"}},
+	} {
+		dir := filepath.Join(t.TempDir(), "store")
+		seam.Fix(1_700_000_000_000_000_000, 1000, 9)
+		n, err := OpenSegmented(dir, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, key := range []string{"abcd", "wxyz", "plain"} {
+			if _, err = n.Publish(context.Background(), "events", Message{Key: key, ID: fmt.Sprintf("id-%d", i), Value: []byte(key)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err = n.CommitBatch(context.Background(), Partition{Topic: "events"}, "g", 0, 2, []byte("s")); err != nil {
+			t.Fatal(err)
+		}
+		if err = n.Close(); err != nil {
+			t.Fatal(err)
+		}
+		// Write the record again with other bytes of the same length, as a program that does not check them would.
+		name := filepath.Join(dir, "segments", segName(1))
+		file, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range changes {
+			done := false
+			for at := 0; at < len(file) && !done; at++ {
+				_, body, size, err := readFrame3(file[at:])
+				if err != nil {
+					continue
+				}
+				r, err := parseRecord3(body)
+				if err != nil || string(r.Key) != c.from {
+					continue
+				}
+				r.Key = []byte(c.to)
+				if c.id != "" {
+					if len(c.id) != len(r.ID) {
+						t.Fatalf("%q is not as long as %q", c.id, r.ID)
+					}
+					r.ID = []byte(c.id)
+				}
+				frame, err := appendRecord3(nil, r)
+				if err != nil || len(frame) != size {
+					t.Fatal(err, len(frame), size)
+				}
+				copy(file[at:], frame)
+				done = true
+			}
+			if !done {
+				t.Fatalf("no record has the key %q", c.from)
+			}
+		}
+		if err = os.WriteFile(name, file, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before := map[string][]byte{}
+		err = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			b, err := os.ReadFile(path)
+			rel, _ := filepath.Rel(dir, path)
+			before[rel] = b
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := sortedNames(before)
+		parts := make([]string, len(names))
+		for i, name := range names {
+			parts[i] = name + ":" + hex.EncodeToString(before[name])
+		}
+		if n, err = OpenSegmented(dir, cfg); err != nil {
+			t.Fatal(err)
+		}
+		dest := filepath.Join(filepath.Dir(dir), "copy")
+		if err = n.Backup(context.Background(), dest); err != nil {
+			t.Fatal(err)
+		}
+		if err = n.Close(); err != nil {
+			t.Fatal(err)
+		}
+		seam.Restore()
+		journal, err := os.ReadFile(filepath.Join(dest, "journal.v1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out.row("X %s %s", strings.Join(parts, ";"), vx(journal))
+	}
+	out.write(t, "foreign-text-go.txt")
 }

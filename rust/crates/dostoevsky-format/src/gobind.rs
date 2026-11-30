@@ -128,6 +128,11 @@ pub fn set_bool(to: &mut bool, field: &str, v: &Value) -> Decoded<()> {
 }
 
 pub fn set_int(to: &mut i64, field: &str, v: &Value) -> Decoded<()> {
+    set_int_of(to, field, "int", v)
+}
+
+/// The same for a field whose Go type has another name, which the error repeats: `int64`.
+pub fn set_int_of(to: &mut i64, field: &str, go_type: &str, v: &Value) -> Decoded<()> {
     match v {
         Value::Null => Ok(()),
         // Go accepts only a literal that is an integer as written: no fraction and no exponent.
@@ -137,10 +142,10 @@ pub fn set_int(to: &mut i64, field: &str, v: &Value) -> Decoded<()> {
                 Ok(())
             }
             Err(_) => Err(format!(
-                "json: cannot unmarshal number {n} into Go struct field {field} of type int"
+                "json: cannot unmarshal number {n} into Go struct field {field} of type {go_type}"
             )),
         },
-        _ => wrong(field, v, "int"),
+        _ => wrong(field, v, go_type),
     }
 }
 
@@ -201,6 +206,59 @@ pub fn set_list<T: Default>(
     }
 }
 
+/// `set_list` for a field whose error names its Go type, with the element's place given to `element`.
+pub fn set_list_at<T: Default>(
+    to: &mut Slice<T>,
+    field: &str,
+    go_type: &str,
+    v: &Value,
+    element: impl Fn(usize, &mut T, &Value) -> Decoded<()>,
+) -> Decoded<()> {
+    match v {
+        Value::Null => {
+            to.clear();
+            Ok(())
+        }
+        Value::Array(values) => {
+            let at = std::cell::Cell::new(0);
+            to.array(values, |item, v| {
+                let place = at.replace(at.get() + 1);
+                element(place, item, v)
+            })
+        }
+        _ => wrong(field, v, go_type),
+    }
+}
+
+/// `set_map` for a field whose error names its Go type, with the member's key given to `element`.
+pub fn set_map_at<T: Default>(
+    to: &mut Option<Vec<(String, T)>>,
+    field: &str,
+    go_type: &str,
+    v: &Value,
+    element: impl Fn(&str, &mut T, &Value) -> Decoded<()>,
+) -> Decoded<()> {
+    match v {
+        Value::Null => {
+            *to = None;
+            Ok(())
+        }
+        Value::Object(members) => {
+            let map = to.get_or_insert_with(Vec::new);
+            for (key, v) in members {
+                let mut value = T::default();
+                element(key, &mut value, v)?;
+                match map.iter_mut().find(|entry| entry.0 == *key) {
+                    Some(entry) => entry.1 = value,
+                    None => map.push((key.clone(), value)),
+                }
+            }
+            Ok(())
+        }
+        _ => wrong(field, v, go_type),
+    }
+}
+
 /// A Go map. `null` makes it nil. An object adds to the map already there; each value starts from zero, so a key
 /// given twice keeps one entry with the last value, and a `null` value leaves zero.
 pub fn set_map<T: Default>(
@@ -250,6 +308,19 @@ pub fn field_of<'a>(key: &str, names: &[&'a str]) -> Option<&'a str> {
         let folded = fold(key);
         names.iter().find(|n| n.to_ascii_uppercase() == folded).copied()
     })
+}
+
+/// The members of the object a whole text is bound to: what `json.Unmarshal` is given a pointer to. `None` for
+/// `null`. Go names the type, not a field, when the value is of another kind.
+pub fn members_of_value<'a>(v: &'a Value, go_type: &str) -> Decoded<Option<&'a [(String, Value)]>> {
+    match v {
+        Value::Null => Ok(None),
+        Value::Object(m) => Ok(Some(m)),
+        _ => Err(format!(
+            "json: cannot unmarshal {} into Go value of type {go_type}",
+            kind(v)
+        )),
+    }
 }
 
 /// The members of an object that is bound to a struct. `None` for `null`, which leaves the struct as it is.

@@ -4,7 +4,9 @@
 
 use crate::batch::{Limits, Page};
 use crate::entry::Checkpoint;
+use crate::errors::named;
 use crate::errors::{Error, Kind};
+use crate::journal::join;
 use crate::journal::{Journal, MAX_FRAME};
 use crate::node::{
     bytes_of, closed, config_from_json, conflict, empty, expired, from_io, from_seg, invalid, journal_full, limit,
@@ -24,6 +26,7 @@ use dostoevsky_format::frame3::{
     F3_RECORD,
 };
 use dostoevsky_format::gobind::Slice;
+use dostoevsky_format::gojson::to_string_like_go;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -47,13 +50,14 @@ pub fn range_bytes(first: u64, last: u64) -> [u8; 20] {
 /// Up to 21 bytes of `RANGE`: one more than it should hold, so that a longer file shows.
 pub fn read_segment_range(dir: &Path) -> io::Result<Vec<u8>> {
     let mut b = Vec::new();
-    File::open(dir.join("RANGE"))?.take(21).read_to_end(&mut b)?;
+    File::open(join(dir, "RANGE"))?.take(21).read_to_end(&mut b)?;
     Ok(b)
 }
 
 /// Checks `RANGE` and that the two segments it names are there. Go's `checkSegmentRange`.
 pub fn check_segment_range(dir: &Path) -> Result<()> {
-    let b = read_segment_range(dir).map_err(|e| corrupt_log(format!("segment range: {e}")))?;
+    let b = read_segment_range(dir)
+        .map_err(|e| corrupt_log(format!("segment range: {}", named("open", &join(dir, "RANGE"), e))))?;
     if b.len() != 20 || crc32c::checksum(&b[..16]).to_le_bytes() != b[16..] {
         return Err(corrupt_log("invalid segment range"));
     }
@@ -63,11 +67,12 @@ pub fn check_segment_range(dir: &Path) -> Result<()> {
         return Err(corrupt_log(""));
     }
     for id in [first, last] {
-        if let Err(e) = std::fs::metadata(dir.join(seg_name(id))) {
+        let name = join(dir, seg_name(id));
+        if let Err(e) = std::fs::metadata(&name) {
             return Err(SegError::Corrupt(crate::seglayer::CorruptLogError {
                 segment: id,
                 offset: 0,
-                reason: format!("required segment unavailable: {e}"),
+                reason: format!("required segment unavailable: {}", named("stat", &name, e)),
             }));
         }
     }
@@ -87,22 +92,27 @@ pub(crate) fn ensure_segment_range(log: &SegLog, first: u64) -> Result<()> {
 /// with the point `range.publish` between the two, and the directory synced. Go's `writeSegmentRange`.
 pub(crate) fn write_segment_range(log: &SegLog, first: u64) -> Result<()> {
     let active = log.active.as_ref().ok_or(SegError::NotStarted)?.id;
-    let tmp = log.dir.join("RANGE.tmp");
+    write_range(&log.dir, first, active)
+}
+
+/// Writes `RANGE` in the segment directory `dir` for the segments `first` to `last`.
+pub(crate) fn write_range(dir: &Path, first: u64, last: u64) -> Result<()> {
+    let tmp = join(dir, "RANGE.tmp");
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
         .open(&tmp)?;
-    file.write_all(&range_bytes(first, active))?;
+    file.write_all(&range_bytes(first, last))?;
     file.sync_all()?;
     drop(file);
     seam::at("range.publish").map_err(SegError::Injected)?;
-    std::fs::rename(&tmp, log.dir.join("RANGE"))?;
-    sync(&log.dir)
+    std::fs::rename(&tmp, join(dir, "RANGE"))?;
+    sync(dir)
 }
 
-fn sync(dir: &Path) -> Result<()> {
+pub(crate) fn sync(dir: &Path) -> Result<()> {
     sync_dir(dir).map_err(|e| match e {
         SyncDirError::Injected(e) => SegError::Injected(e),
         SyncDirError::Io(e) => SegError::Io(e),
@@ -116,7 +126,7 @@ pub fn partial_marker(dir: &Path, b: &[u8]) -> bool {
     if b.is_empty() || b.len() >= SEGMENT_MARKER.len() || b != &SEGMENT_MARKER.as_bytes()[..b.len()] {
         return false;
     }
-    std::fs::symlink_metadata(dir.join("segments")).is_ok()
+    std::fs::symlink_metadata(join(dir, "segments")).is_ok()
 }
 
 /// Undoes a first initialisation that was abandoned: empties the marker, then removes the segment directory
@@ -125,7 +135,7 @@ pub fn partial_marker(dir: &Path, b: &[u8]) -> bool {
 pub(crate) fn clear_abandoned_init(marker: &File, dir: &Path, path: &Path) -> Result<()> {
     marker.set_len(0)?;
     marker.sync_all()?;
-    match std::fs::remove_file(path.join("RANGE")) {
+    match std::fs::remove_file(join(path, "RANGE")) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}
     }
@@ -169,7 +179,7 @@ pub fn abandoned_first_init(path: &Path) -> Result<bool> {
     let Ok((segment, state)) = scan_segment_core(path, 1, false, None, None) else {
         return Ok(false);
     };
-    let size = std::fs::metadata(path.join(seg_name(1)))?.len() as i64;
+    let size = std::fs::metadata(join(path, seg_name(1)))?.len() as i64;
     Ok(segment.end == segment.data_start && size == segment.end && state.partition_count() == 0)
 }
 
@@ -181,7 +191,7 @@ type NodeResult<T> = crate::errors::Result<T>;
 const SEGMENT_TARGET: i64 = 8 << 20;
 
 /// What the format marker of a workflow store begins with. Go's `workflowMagic`.
-const WORKFLOW_MAGIC: &[u8] = b"DOST-WORKFLOW-02\n";
+pub(crate) const WORKFLOW_MAGIC: &[u8] = b"DOST-WORKFLOW-02\n";
 
 /// The last byte position the sparse index can hold. A segment's tail is bounded by the rollover target, but its
 /// start checkpoint holds every group's state and is not. Go's `segmentPosLimit`, which its tests lower.
@@ -205,9 +215,9 @@ fn record_from(p: &Partition, r: OwnedRecord) -> Record {
     Record {
         topic: p.topic.clone(),
         number: p.number,
-        key: String::from_utf8_lossy(&r.key).into_owned(),
+        key: to_string_like_go(&r.key),
         value,
-        id: String::from_utf8_lossy(&r.id).into_owned(),
+        id: to_string_like_go(&r.id),
         offset: r.offset as i64,
         time: nanos_to_time(r.time),
         zone: 0,
@@ -235,7 +245,7 @@ pub(crate) fn retire_segment(log: &mut SegLog, id: u64) -> Result<Option<i64>> {
             return Ok(None);
         }
     }
-    let path = log.dir.join(seg_name(id));
+    let path = join(&log.dir, seg_name(id));
     let size = std::fs::metadata(&path)?.len() as i64;
     if let Err(e) = write_segment_range(log, id + 1) {
         return Err(log.fail(e));
@@ -270,7 +280,7 @@ impl Inner {
             }
             marked = true;
         }
-        let path = dir.join("segments");
+        let path = join(dir, "segments");
         if !marked && k != 0 && !partial {
             if k < SEGMENT_MARKER.len() && std::fs::metadata(&path).is_ok() {
                 return Err(bad_marker());
@@ -360,7 +370,7 @@ impl Inner {
             self.truncated = active.torn;
         }
         for id in log.ids.clone() {
-            log.bytes += std::fs::metadata(path.join(seg_name(id))).map_err(from_io)?.len() as i64;
+            log.bytes += std::fs::metadata(join(&path, seg_name(id))).map_err(from_io)?.len() as i64;
         }
         log.enable_id_filters();
         self.segments = Some(std::sync::Mutex::new(log));
@@ -693,7 +703,7 @@ impl Inner {
             let (file, size) = if id == active.id {
                 (active.file(), active.end)
             } else {
-                sealed = std::fs::File::open(log.dir.join(seg_name(id))).map_err(from_io)?;
+                sealed = std::fs::File::open(join(&log.dir, seg_name(id))).map_err(from_io)?;
                 let size = sealed.metadata().map_err(from_io)?.len() as i64;
                 (&sealed, size)
             };

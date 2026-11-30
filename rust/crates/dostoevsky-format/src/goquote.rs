@@ -10,7 +10,7 @@ use crate::goquote_table::PRINT;
 /// Beyond ASCII it is letters, marks, numbers, punctuation and symbols, by the table Go itself wrote
 /// (`goquote_table.rs`). The standard library's own notion of a printable character differs: it escapes combining
 /// marks, which Go prints.
-fn is_print(c: char) -> bool {
+pub(crate) fn is_print(c: char) -> bool {
     if c.is_ascii() {
         return (' '..='~').contains(&c);
     }

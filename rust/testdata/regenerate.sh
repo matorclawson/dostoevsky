@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Writes every vector file in this directory again with the Go toolchain on the PATH. Run from anywhere.
 #
-# Eight files are written only by Go 1.27.0, because they hold what depends on the release:
-#   - what its JSON encoder writes: the two JSON files, which define a format, and the record scanner's rows, whose
-#     inputs are built with the encoder;
+# Ten files are written only by Go 1.27.0, because they hold what depends on the release:
+#   - what its JSON encoder writes: the two JSON files, which define a format, the record scanner's rows, whose
+#     inputs are built with the encoder, and the journals exported from stores whose text is not UTF-8;
 #   - how its JSON decoder binds a value: the driver's rows, the journal entries and the journals;
+#   - the words of its JSON decoder's errors;
 #   - its Unicode tables: the quoting rows and the table of printable characters.
 # Any other release leaves them alone and says so.
 #
@@ -48,7 +49,7 @@ DOST_RUST_VECTORS="$new/out" go test -overlay "$new/overlay.json" -count=1 -run 
 DOST_RUST_VECTORS="$new/out" go test -overlay "$new/overlay.json" -count=1 -run '^TestWriteRustDriverVectors$' -v ./cmd/dost-conform | grep -E 'rows|^ok|FAIL|SKIP'
 
 expected="base64-go.txt checkpoint3-go.txt crc32c-go.txt driver-requests-go.txt frame3-go.txt frametime-go.txt gojson-reader.txt
- gojson-strings.txt goquote-go.txt gotime-go.txt idtable-go.txt index-misc-go.txt journal-entries-go.txt journal-go.txt logstate-go.txt
+ gojson-strings.txt goquote-go.txt gotime-go.txt idtable-go.txt index-misc-go.txt journal-entries-go.txt journal-go.txt json-errors-go.txt workflowlog-go.txt foreign-text-go.txt logstate-go.txt
  recordscan-go.txt repair-go.txt retention-go.txt seam-go.txt segindex-go.txt seglayer-go.txt wire-go.txt wire-more-go.txt"
 missing=
 for name in $expected; do
@@ -69,7 +70,8 @@ fi
 
 for name in $expected; do
  case "$name" in
- gojson-strings.txt | gojson-reader.txt | recordscan-go.txt | driver-requests-go.txt | goquote-go.txt | journal-entries-go.txt | journal-go.txt)
+ gojson-strings.txt | gojson-reader.txt | recordscan-go.txt | driver-requests-go.txt | goquote-go.txt | journal-entries-go.txt | journal-go.txt | \
+  json-errors-go.txt | foreign-text-go.txt)
   if [ "$version" != go1.27.0 ]; then
    echo "left $name alone: this is $version, it needs go1.27.0"
    continue

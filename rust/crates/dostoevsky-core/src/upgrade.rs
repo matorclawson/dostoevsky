@@ -5,6 +5,7 @@
 
 use crate::entry::Entry;
 use crate::errors::{Error, Kind, Result};
+use crate::journal::join;
 use crate::journal::{valid_header, DAMAGE_NONE, DAMAGE_TORN_TAIL, FRAME_HEADER, MAX_FRAME, SIGNATURE};
 use crate::node::{from_io, from_journal};
 use crate::repair::{copy_durably, inspect, open_for_repair};
@@ -96,7 +97,7 @@ pub fn upgrade_journal(dir: &Path) -> (Option<PathBuf>, Result<()>) {
         Ok(false) => return (None, Ok(())),
         Ok(true) => {}
     }
-    let name = dir.join(format!("journal.v1.pre-upgrade-{}", seam::now_nanos()));
+    let name = join(dir, format!("journal.v1.pre-upgrade-{}", seam::now_nanos()));
     if let Err(e) = copy_durably(dir, &name, j.file(), 0, r.size) {
         let why = format!("journal left unchanged, the copy before upgrading failed: {e}");
         return (None, Err(Error::other(why)));

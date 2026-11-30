@@ -81,7 +81,7 @@ runs into the deadline.
 | `retention` | 16, 16 | retention refused above a group's position, retention with two invalid floors, retention twice, an ID reused after retention, a reopen |
 | `backup-and-migrate` | 16, 11 | a backup, a backup onto an existing directory, migration to the segmented format, inspection |
 | `store-kills` | 28, 42 | a process killed at a named point, the store opened again and used again: a segmented store's first initialisation, a publish between its write and its sync and before its write, a commit, a batch, and segmented retention before the range file is replaced and before the directory sync after it. Four deaths in the legacy format, seven in the segmented one |
-| `backup-kills` | 93, 79 | a backup and a migration that fail at each step and are killed before the copy, before the rename and before the parent directory is synced; destinations that exist; a backup of each format opened, migrated, verified, retained and backed up in turn; inspection, repair and upgrade of sound stores of every kind |
+| `backup-kills` | 122, 79 | a backup that fails at the copy, the rename, a directory sync and the sync of the parent, and is killed before the copy, the rename and the sync of the parent; a migration of a legacy store that fails at those four points and at a segment's write, a segment's sync and the publication of `RANGE`, and is killed before the copy, before the rename, at a segment's sync and before the sync of the parent, with the directory the last kill leaves opened and read; destinations that exist; a backup of each format opened, migrated, verified, retained and backed up in turn; inspection, repair and upgrade of sound stores of every kind |
 | `relative-destination` | 15, 11 | backup and migration to destinations that go up from the working directory, and what was written there opened again |
 | `retention-kills` | 87 (legacy) | retention of a legacy journal at each of its steps: a failure at the write, the sync and the rename, which changes nothing; a process killed at the write, the sync, the rename, the directory sync and the release of the old file; a journal that begins with seeds rewritten in turn; a failure after the rename, which stops the node until it is opened again |
 | `node-edges` | 105, 113 | configurations the node refuses, two nodes sharing partitions, limits, message IDs given again with the same and with other content, pages bounded by count and by bytes, commits that do and do not follow, a store opened with another layout and with a topic added, a wildcard topic |
@@ -95,5 +95,7 @@ are compared too.
 ## Limits
 
 - It compares stores and driver replies. Comparing wire bytes needs the server and is not built.
+- The two command-line tools are not driver requests. `scripts/cli_compare.py` compares them with Go's, and
+  `make tools-compare` runs it.
 - The traces are a start, not coverage. Each row of the port adds traces for what it ports.
 - A driver without `fix_inputs` stops at it; run such a driver with `--without-seam`.

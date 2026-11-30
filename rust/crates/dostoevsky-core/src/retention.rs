@@ -7,6 +7,7 @@
 
 use crate::entry::{self, Entry, RetentionSeed};
 use crate::errors::{Error, Kind, Result};
+use crate::journal::join;
 use crate::journal::{encode_frame, lock_exclusive, Location, FRAME_HEADER};
 use crate::node::{
     closed, from_io, from_journal, invalid, not_owner, slice_of, Context, Inner, Node, Partition, Stream,
@@ -50,7 +51,7 @@ impl Replacement {
             );
             let number = u32::from_le_bytes([seed[0], seed[1], seed[2], seed[3]])
                 ^ u32::from_le_bytes([seed[4], seed[5], seed[6], seed[7]]);
-            let path = dir.join(format!(".retention-{number}"));
+            let path = join(dir, format!(".retention-{number}"));
             match OpenOptions::new()
                 .read(true)
                 .write(true)
@@ -142,7 +143,7 @@ impl Inner {
     /// Go's `Retain`.
     fn rewrite(&mut self, ctx: &Context, floors: &BTreeMap<Partition, i64>) -> Result<()> {
         let path = self.journal().path().to_path_buf();
-        let dir = path.parent().expect("the journal is in a directory").to_path_buf();
+        let dir = crate::journal::dir_of(&path);
         let mut new = Replacement::create(&dir).map_err(from_io)?;
         lock_exclusive(new.file.as_ref().expect("just created")).map_err(from_io)?;
         let manifest = Entry {

@@ -17,12 +17,22 @@ use dostoevsky_core::errors::Kind;
 use dostoevsky_core::journal::{DAMAGE_NONE, DAMAGE_TORN_TAIL};
 use dostoevsky_core::repair::{inspect_journal, repair_journal, RepairOptions};
 use dostoevsky_core::upgrade::upgrade_journal;
+use std::ffi::OsString;
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 /// Go's `run`: the exit status, with everything said written to `out` and `err`.
-pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
-    let mut flags = FlagSet::new("dost-repair");
+/// A line of text that ends with a path, written with the path's own bytes, as Go writes a string.
+fn line_with_path(to: &mut dyn Write, text: &str, path: &Path) {
+    let mut line = text.as_bytes().to_vec();
+    line.extend_from_slice(path.as_os_str().as_bytes());
+    line.push(b'\n');
+    let _ = to.write_all(&line);
+}
+
+pub fn run(args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let mut flags = FlagSet::new(std::ffi::OsStr::new("dost-repair"));
     flags.text("data", "", "the data directory (required)");
     flags.bool(
         "repair",
@@ -57,11 +67,10 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         let (kept, outcome) = upgrade_journal(dir);
         match (outcome, kept) {
             (Err(e), Some(kept)) => {
-                let _ = writeln!(
-                    err,
-                    "dost-repair: {e}\nthe journal as it was is in {}; inspect the directory before opening it",
-                    kept.display()
-                );
+                let mut line = format!("dost-repair: {e}\nthe journal as it was is in ").into_bytes();
+                line.extend_from_slice(kept.as_os_str().as_bytes());
+                line.extend_from_slice(b"; inspect the directory before opening it\n");
+                let _ = err.write_all(&line);
                 return 2;
             }
             (Err(e), None) => {
@@ -72,10 +81,10 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                 let _ = writeln!(out, "no upgrade needed");
             }
             (Ok(()), Some(kept)) => {
-                let _ = writeln!(
+                line_with_path(
                     out,
-                    "upgraded: 0.2.x can no longer open this directory; the journal as it was is in {}",
-                    kept.display()
+                    "upgraded: 0.2.x can no longer open this directory; the journal as it was is in ",
+                    &kept,
                 );
             }
         }
@@ -95,11 +104,11 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     };
     if let Err(e) = &outcome {
         if let Some(kept) = &report.quarantine {
-            let _ = writeln!(
-                err,
-                "dost-repair: failed after the copy: {e}\nthe removed bytes are kept in {}; inspect again before opening",
-                kept.display()
-            );
+            let mut line =
+                format!("dost-repair: failed after the copy: {e}\nthe removed bytes are kept in ").into_bytes();
+            line.extend_from_slice(kept.as_os_str().as_bytes());
+            line.extend_from_slice(b"; inspect again before opening\n");
+            let _ = err.write_all(&line);
             return 2;
         }
         if !later && !not_repairable {
@@ -124,12 +133,8 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         );
         return 0;
     } else if let Some(kept) = &report.quarantine {
-        let _ = writeln!(
-            out,
-            "repaired: removed {} bytes, kept in {}",
-            report.size - report.good_bytes,
-            kept.display()
-        );
+        let text = format!("repaired: removed {} bytes, kept in ", report.size - report.good_bytes);
+        line_with_path(out, &text, kept);
         return 0;
     } else if later {
         "not repaired: good frames follow the damage and truncating would discard them; restore a backup, or add \

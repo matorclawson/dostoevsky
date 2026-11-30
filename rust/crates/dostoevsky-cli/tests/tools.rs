@@ -3,8 +3,12 @@
 
 use dostoevsky_cli::{repair_tool, storage_tool};
 
-fn words(args: &[&str]) -> Vec<String> {
-    args.iter().map(|a| a.to_string()).collect()
+fn words(args: &[&str]) -> Vec<std::ffi::OsString> {
+    args.iter().map(std::ffi::OsString::from).collect()
+}
+
+fn tool() -> &'static std::ffi::OsStr {
+    std::ffi::OsStr::new("tool")
 }
 
 #[test]
@@ -21,19 +25,19 @@ fn the_repair_tool_asks_for_a_directory_and_ends_with_two() {
 #[test]
 fn the_storage_tool_ends_with_nought_for_help_two_for_a_flag_and_one_otherwise() {
     let mut err = Vec::new();
-    assert_eq!(storage_tool::run("tool", &words(&["-h"]), &mut err), 0);
+    assert_eq!(storage_tool::run(tool(), &words(&["-h"]), &mut err), 0);
     assert!(String::from_utf8(err)
         .unwrap()
         .starts_with("Usage of tool:\n  -config string\n"));
 
     let mut err = Vec::new();
-    assert_eq!(storage_tool::run("tool", &words(&["-mode"]), &mut err), 2);
+    assert_eq!(storage_tool::run(tool(), &words(&["-mode"]), &mut err), 2);
     assert!(String::from_utf8(err)
         .unwrap()
         .starts_with("flag needs an argument: -mode\nUsage of tool:\n"));
 
     let mut err = Vec::new();
-    assert_eq!(storage_tool::run("tool", &[], &mut err), 1);
+    assert_eq!(storage_tool::run(tool(), &[], &mut err), 1);
     assert_eq!(
         String::from_utf8(err).unwrap(),
         "supply -mode, -data, -config and a new -dest for migrate or backup\n"

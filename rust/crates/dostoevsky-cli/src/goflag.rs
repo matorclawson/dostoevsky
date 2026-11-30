@@ -1,8 +1,14 @@
 //! Command-line flags as Go's `flag` package reads them, for the tools that mirror Go's: one or two dashes before a
 //! name, a value after `=` or in the next argument, a boolean flag that takes a value only after `=`, and parsing
 //! that stops at the first argument that is not a flag or at `--`. The messages and the usage text are Go's.
+//!
+//! An argument is bytes, as it is to Go: it is never turned into text, so a directory whose name is not UTF-8
+//! stays the directory that was named, and a flag's name may begin with any byte. What is written to the error
+//! stream is the bytes that were given.
 
+use std::ffi::{OsStr, OsString};
 use std::io::Write;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 enum Kind {
     Bool,
@@ -14,15 +20,15 @@ struct Flag {
     usage: &'static str,
     kind: Kind,
     default: String,
-    value: String,
+    value: OsString,
 }
 
 /// Go's `flag.FlagSet`.
 pub struct FlagSet {
     /// What the usage text calls the program.
-    name: String,
+    name: OsString,
     flags: Vec<Flag>,
-    rest: Vec<String>,
+    rest: Vec<OsString>,
 }
 
 /// Why parsing stopped. The message and the usage text have been written already.
@@ -34,9 +40,9 @@ pub enum Stopped {
 }
 
 impl FlagSet {
-    pub fn new(name: &str) -> FlagSet {
+    pub fn new(name: &OsStr) -> FlagSet {
         FlagSet {
-            name: name.to_string(),
+            name: name.to_os_string(),
             flags: Vec::new(),
             rest: Vec::new(),
         }
@@ -62,7 +68,8 @@ impl FlagSet {
         });
     }
 
-    pub fn get(&self, name: &str) -> &str {
+    /// The flag's value, as the bytes it was given.
+    pub fn get(&self, name: &str) -> &OsStr {
         &self
             .flags
             .iter()
@@ -76,13 +83,15 @@ impl FlagSet {
     }
 
     /// The arguments after the flags. Go's `NArg` is their number.
-    pub fn rest(&self) -> &[String] {
+    pub fn rest(&self) -> &[OsString] {
         &self.rest
     }
 
     /// Go's default usage: the heading and every flag in the order of the names.
     fn usage(&self, err: &mut dyn Write) {
-        let _ = writeln!(err, "Usage of {}:", self.name);
+        let mut text = b"Usage of ".to_vec();
+        text.extend_from_slice(self.name.as_bytes());
+        text.extend_from_slice(b":\n");
         let mut flags: Vec<&Flag> = self.flags.iter().collect();
         flags.sort_by_key(|f| f.name);
         for f in flags {
@@ -100,26 +109,32 @@ impl FlagSet {
             if matches!(f.kind, Kind::Text) && !f.default.is_empty() {
                 line.push_str(&format!(" (default {:?})", f.default));
             }
-            let _ = writeln!(err, "{line}");
+            text.extend_from_slice(line.as_bytes());
+            text.push(b'\n');
         }
+        let _ = err.write_all(&text);
     }
 
-    fn fail(&self, err: &mut dyn Write, message: String) -> Stopped {
-        let _ = writeln!(err, "{message}");
+    /// Writes the message, which ends with the bytes of `given`, and the usage text.
+    fn fail(&self, err: &mut dyn Write, message: &str, given: &[u8]) -> Stopped {
+        let mut line = message.as_bytes().to_vec();
+        line.extend_from_slice(given);
+        line.push(b'\n');
+        let _ = err.write_all(&line);
         self.usage(err);
         Stopped::Failed
     }
 
     /// Go's `FlagSet.Parse` with `ContinueOnError`.
-    pub fn parse(&mut self, args: &[String], err: &mut dyn Write) -> Result<(), Stopped> {
+    pub fn parse(&mut self, args: &[OsString], err: &mut dyn Write) -> Result<(), Stopped> {
         let mut at = 0;
         while at < args.len() {
-            let s = &args[at];
-            if s.len() < 2 || !s.starts_with('-') {
+            let s = args[at].as_bytes();
+            if s.len() < 2 || s[0] != b'-' {
                 break;
             }
             let mut dashes = 1;
-            if s.as_bytes()[1] == b'-' {
+            if s[1] == b'-' {
                 dashes = 2;
                 if s.len() == 2 {
                     at += 1; // "--" ends the flags
@@ -127,38 +142,40 @@ impl FlagSet {
                 }
             }
             let name = &s[dashes..];
-            if name.is_empty() || name.starts_with('-') || name.starts_with('=') {
-                return Err(self.fail(err, format!("bad flag syntax: {s}")));
+            if name.is_empty() || name[0] == b'-' || name[0] == b'=' {
+                return Err(self.fail(err, "bad flag syntax: ", s));
             }
             at += 1;
-            // An "=" after the first character of the name begins the value.
-            let (name, given) = match name[1..].find('=') {
-                Some(i) => (&name[..i + 1], Some(name[i + 2..].to_string())),
+            // An "=" after the first byte of the name begins the value.
+            let (name, given) = match name[1..].iter().position(|&c| c == b'=') {
+                Some(i) => (&name[..i + 1], Some(&name[i + 2..])),
                 None => (name, None),
             };
-            let Some(index) = self.flags.iter().position(|f| f.name == name) else {
-                if name == "help" || name == "h" {
+            let Some(index) = self.flags.iter().position(|f| f.name.as_bytes() == name) else {
+                if name == b"help" || name == b"h" {
                     self.usage(err);
                     return Err(Stopped::Help);
                 }
-                return Err(self.fail(err, format!("flag provided but not defined: -{name}")));
+                return Err(self.fail(err, "flag provided but not defined: -", name));
             };
-            let value = match (&self.flags[index].kind, given) {
-                (Kind::Bool, None) => "true".to_string(),
-                (Kind::Bool, Some(v)) => match v.as_str() {
-                    "1" | "t" | "T" | "TRUE" | "true" | "True" => "true".to_string(),
-                    "0" | "f" | "F" | "FALSE" | "false" | "False" => "false".to_string(),
+            let value: OsString = match (&self.flags[index].kind, given) {
+                (Kind::Bool, None) => "true".into(),
+                (Kind::Bool, Some(v)) => match v {
+                    b"1" | b"t" | b"T" | b"TRUE" | b"true" | b"True" => "true".into(),
+                    b"0" | b"f" | b"F" | b"FALSE" | b"false" | b"False" => "false".into(),
                     _ => {
-                        let message = format!("invalid boolean value {} for -{name}: parse error", go_quote(&v));
-                        return Err(self.fail(err, message));
+                        // Go's `%q` of the value, then the name as it was given.
+                        let mut message = format!("invalid boolean value {} for -", go_quote(v)).into_bytes();
+                        message.extend_from_slice(name);
+                        return Err(self.fail(err, "", &[&message[..], b": parse error"].concat()));
                     }
                 },
-                (Kind::Text, Some(v)) => v,
+                (Kind::Text, Some(v)) => OsString::from_vec(v.to_vec()),
                 (Kind::Text, None) if at < args.len() => {
                     at += 1;
                     args[at - 1].clone()
                 }
-                (Kind::Text, None) => return Err(self.fail(err, format!("flag needs an argument: -{name}"))),
+                (Kind::Text, None) => return Err(self.fail(err, "flag needs an argument: -", name)),
             };
             self.flags[index].value = value;
         }
@@ -167,9 +184,9 @@ impl FlagSet {
     }
 }
 
-/// Go's `%q` of a string.
-fn go_quote(s: &str) -> String {
-    dostoevsky_format::goquote::quote(s)
+/// Go's `%q` of a string that may not be UTF-8.
+fn go_quote(s: &[u8]) -> String {
+    dostoevsky_format::goquote::quote_bytes(s)
 }
 
 #[cfg(test)]
@@ -177,7 +194,7 @@ mod tests {
     use super::*;
 
     fn set() -> FlagSet {
-        let mut f = FlagSet::new("tool");
+        let mut f = FlagSet::new(OsStr::new("tool"));
         f.text("data", "", "the directory");
         f.text("mode", "verify", "what to do");
         f.bool("repair", "repair it");
@@ -185,13 +202,21 @@ mod tests {
         f
     }
 
-    fn parsed(args: &[&str]) -> (FlagSet, Result<(), Stopped>, String) {
+    fn parsed_bytes(args: &[&[u8]]) -> (FlagSet, Result<(), Stopped>, Vec<u8>) {
         let mut f = set();
         let mut err = Vec::new();
-        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        let args: Vec<OsString> = args.iter().map(|a| OsString::from_vec(a.to_vec())).collect();
         let outcome = f.parse(&args, &mut err);
+        (f, outcome, err)
+    }
+
+    fn parsed(args: &[&str]) -> (FlagSet, Result<(), Stopped>, String) {
+        let args: Vec<&[u8]> = args.iter().map(|a| a.as_bytes()).collect();
+        let (f, outcome, err) = parsed_bytes(&args);
         (f, outcome, String::from_utf8(err).unwrap())
     }
+
+    const USAGE: &str = "Usage of tool:\n  -data string\n    \tthe directory\n  -mode string\n    \twhat to do (default \"verify\")\n  -repair\n    \trepair it\n  -v\tsay more\n";
 
     #[test]
     fn flags_are_read_as_go_reads_them() {
@@ -199,7 +224,7 @@ mod tests {
         assert_eq!((outcome, err.as_str()), (Ok(()), ""));
         assert_eq!(
             (f.get("data"), f.get("mode"), f.is_set("repair"), f.is_set("v")),
-            ("d", "x=y", true, false)
+            (OsStr::new("d"), OsStr::new("x=y"), true, false)
         );
         assert_eq!(f.rest(), ["rest", "-data", "late"]);
         // "--" ends the flags, a lone "-" is an argument, and a value may begin with a dash.
@@ -209,7 +234,6 @@ mod tests {
         // A boolean flag takes no value from the next argument.
         let (f, _, _) = parsed(&["-repair", "false"]);
         assert!(f.is_set("repair") && f.rest() == ["false"]);
-        let usage = "Usage of tool:\n  -data string\n    \tthe directory\n  -mode string\n    \twhat to do (default \"verify\")\n  -repair\n    \trepair it\n  -v\tsay more\n";
         for (args, stopped, first) in [
             (&["-x"][..], Stopped::Failed, "flag provided but not defined: -x\n"),
             (&["-data"][..], Stopped::Failed, "flag needs an argument: -data\n"),
@@ -224,7 +248,51 @@ mod tests {
             (&["--help"][..], Stopped::Help, ""),
         ] {
             let (_, outcome, err) = parsed(args);
-            assert_eq!((outcome, err), (Err(stopped), format!("{first}{usage}")), "{args:?}");
+            assert_eq!((outcome, err), (Err(stopped), format!("{first}{USAGE}")), "{args:?}");
         }
+    }
+
+    /// Go reads a name byte by byte. A name that begins with a character of several bytes is a name that is not
+    /// defined, with a value or without; it is not cut inside the character.
+    #[test]
+    fn a_name_that_begins_with_several_bytes_is_not_defined() {
+        for (args, first) in [
+            (&["-é"][..], "flag provided but not defined: -é\n"),
+            (&["-é=1"][..], "flag provided but not defined: -é\n"),
+            (&["--é"][..], "flag provided but not defined: -é\n"),
+            (&["-€x=y", "-data", "d"][..], "flag provided but not defined: -€x\n"),
+            (
+                &["-repair=é"][..],
+                "invalid boolean value \"é\" for -repair: parse error\n",
+            ),
+        ] {
+            let (_, outcome, err) = parsed(args);
+            assert_eq!(
+                (outcome, err),
+                (Err(Stopped::Failed), format!("{first}{USAGE}")),
+                "{args:?}"
+            );
+        }
+    }
+
+    /// Bytes that are not UTF-8 stay as they were given: in a value, and in what is said about a name.
+    #[test]
+    fn an_argument_is_bytes() {
+        let (f, outcome, err) = parsed_bytes(&[b"-data", b"x\xff", b"-mode=\xfe=\xff"]);
+        assert_eq!((outcome, &err[..]), (Ok(()), &b""[..]));
+        assert_eq!(f.get("data").as_bytes(), b"x\xff");
+        assert_eq!(f.get("mode").as_bytes(), b"\xfe=\xff");
+        assert_ne!(f.get("data"), OsStr::new("x\u{fffd}"));
+
+        let (_, outcome, err) = parsed_bytes(&[b"-\xff=1"]);
+        assert_eq!(outcome, Err(Stopped::Failed));
+        assert_eq!(
+            err,
+            [b"flag provided but not defined: -\xff\n", USAGE.as_bytes()].concat()
+        );
+        let (_, outcome, err) = parsed_bytes(&[b"-repair=\xff"]);
+        assert_eq!(outcome, Err(Stopped::Failed));
+        let first = b"invalid boolean value \"\\xff\" for -repair: parse error\n";
+        assert_eq!(err, [first, USAGE.as_bytes()].concat());
     }
 }

@@ -3,13 +3,15 @@
 use crate::goflag::{FlagSet, Stopped};
 use dostoevsky_core::errors::go_io_text;
 use dostoevsky_core::node::{config_from_json, Node};
+use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 /// Go's `main`: the exit status. `program` is the name the usage text gives the tool, which in Go is the path it
 /// was started by.
-pub fn run(program: &str, args: &[String], err: &mut dyn Write) -> i32 {
+pub fn run(program: &OsStr, args: &[OsString], err: &mut dyn Write) -> i32 {
     let mut flags = FlagSet::new(program);
     flags.text("mode", "verify", "verify, prepare-ids, migrate or backup");
     flags.text("data", "", "existing node directory");
@@ -23,48 +25,55 @@ pub fn run(program: &str, args: &[String], err: &mut dyn Write) -> i32 {
     }
     match work(&flags) {
         Ok(()) => 0,
-        Err(message) => {
-            let _ = writeln!(err, "{message}");
+        Err(mut message) => {
+            message.push(b'\n');
+            let _ = err.write_all(&message);
             1
         }
     }
 }
 
-fn path_error(op: &str, path: &Path, e: &std::io::Error) -> String {
-    format!("{op} {}: {}", path.display(), go_io_text(e))
+/// Go's `*fs.PathError` as it prints: the operation, the path with its own bytes, and the reason.
+fn path_error(op: &str, path: &Path, e: &std::io::Error) -> Vec<u8> {
+    let mut text = format!("{op} ").into_bytes();
+    text.extend_from_slice(path.as_os_str().as_bytes());
+    text.extend_from_slice(format!(": {}", go_io_text(e)).as_bytes());
+    text
 }
 
-/// Go's `run`.
-fn work(flags: &FlagSet) -> Result<(), String> {
+/// Go's `run`. The error is what Go prints, as bytes: a path in it is the bytes that were given.
+fn work(flags: &FlagSet) -> Result<(), Vec<u8>> {
     let (mode, data, config, dest) = (
         flags.get("mode"),
-        flags.get("data"),
-        flags.get("config"),
-        flags.get("dest"),
+        Path::new(flags.get("data")),
+        Path::new(flags.get("config")),
+        Path::new(flags.get("dest")),
     );
+    let empty = |path: &Path| path.as_os_str().is_empty();
     let inspection = mode == "verify" || mode == "prepare-ids";
-    if data.is_empty()
-        || config.is_empty()
+    if empty(data)
+        || empty(config)
         || !flags.rest().is_empty()
         || (!inspection && mode != "migrate" && mode != "backup")
-        || inspection != dest.is_empty()
+        || inspection != empty(dest)
     {
-        return Err("supply -mode, -data, -config and a new -dest for migrate or backup".into());
+        return Err(b"supply -mode, -data, -config and a new -dest for migrate or backup".to_vec());
     }
     // Go's `filepath.Join` cleans the path it makes.
-    let journal = dostoevsky_core::journal::clean_path(&Path::new(data).join("journal.v1"));
+    let journal = dostoevsky_core::journal::join(data, "journal.v1");
     let info = std::fs::metadata(&journal).map_err(|e| path_error("stat", &journal, &e))?;
     if !info.is_file() || info.len() == 0 {
-        return Err("source journal is empty or not a regular file".into());
+        return Err(b"source journal is empty or not a regular file".to_vec());
     }
     // Go's `os.ReadFile`: the file is opened, then read, and each step names itself in its error.
     let mut raw = Vec::new();
     std::fs::File::open(config)
-        .map_err(|e| path_error("open", Path::new(config), &e))?
+        .map_err(|e| path_error("open", config, &e))?
         .read_to_end(&mut raw)
-        .map_err(|e| path_error("read", Path::new(config), &e))?;
-    let c = config_from_json(&raw).map_err(|e| e.to_string())?;
-    let n = Node::open(Path::new(data), &c).map_err(|e| e.to_string())?;
+        .map_err(|e| path_error("read", config, &e))?;
+    let said = |e: dostoevsky_core::errors::Error| e.to_string().into_bytes();
+    let c = config_from_json(&raw).map_err(said)?;
+    let n = Node::open(data, &c).map_err(said)?;
     // Go's `signal.NotifyContext`: an interrupt or a termination signal ends the context, so that the work stops
     // where it looks at the context, what was staged is removed and the node is closed. Go's runtime cannot fail
     // to take a signal; the system call can, and then nothing is begun.
@@ -72,23 +81,26 @@ fn work(flags: &FlagSet) -> Result<(), String> {
         Ok(watch) => watch,
         Err(e) => {
             let _ = n.close();
-            return Err(format!("watch for signals: {}", go_io_text(&e)));
+            return Err(format!("watch for signals: {}", go_io_text(&e)).into_bytes());
         }
     };
     let ctx = watch.context();
-    let done = match mode {
-        "prepare-ids" => n.prepare_id_filters(&ctx),
-        "verify" => n.verify_segments(&ctx),
-        "migrate" => n.migrate_segmented(&ctx, Path::new(dest)),
-        _ => n.backup(&ctx, Path::new(dest)),
+    let done = if mode == "prepare-ids" {
+        n.prepare_id_filters(&ctx)
+    } else if mode == "verify" {
+        n.verify_segments(&ctx)
+    } else if mode == "migrate" {
+        n.migrate_segmented(&ctx, dest)
+    } else {
+        n.backup(&ctx, dest)
     };
     // Go stops watching before it closes the node.
     drop(watch);
     // Go joins the two errors, one to a line.
     match (done, n.close()) {
         (Ok(()), Ok(())) => Ok(()),
-        (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(e.to_string()),
-        (Err(a), Err(b)) => Err(format!("{a}\n{b}")),
+        (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(said(e)),
+        (Err(a), Err(b)) => Err(format!("{a}\n{b}").into_bytes()),
     }
 }
 

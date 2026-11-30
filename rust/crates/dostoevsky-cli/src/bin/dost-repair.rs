@@ -1,10 +1,8 @@
 //! Inspects a data directory and, only when asked, repairs a damaged journal. See `dostoevsky_cli::repair_tool`.
 
 fn main() {
-    let args: Vec<String> = std::env::args_os()
-        .skip(1)
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
+    // The arguments stay the bytes they were given: a directory is the one that was named.
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let status = dostoevsky_cli::repair_tool::run(&args, &mut std::io::stdout(), &mut std::io::stderr());
     std::process::exit(status);
 }

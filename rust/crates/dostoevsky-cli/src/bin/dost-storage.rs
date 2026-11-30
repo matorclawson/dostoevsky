@@ -1,9 +1,10 @@
 //! Migrates, verifies and exports existing node directories offline. See `dostoevsky_cli::storage_tool`.
 
 fn main() {
-    let mut args = std::env::args_os().map(|a| a.to_string_lossy().into_owned());
+    // The arguments stay the bytes they were given: a directory is the one that was named.
+    let mut args = std::env::args_os();
     let program = args.next().unwrap_or_default();
-    let args: Vec<String> = args.collect();
+    let args: Vec<std::ffi::OsString> = args.collect();
     std::process::exit(dostoevsky_cli::storage_tool::run(
         &program,
         &args,

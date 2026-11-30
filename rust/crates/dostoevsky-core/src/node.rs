@@ -956,27 +956,44 @@ impl Node {
 }
 
 /// Go's `openNodeFormat`.
+impl Inner {
+    /// The state of a node with the configuration `own` and nothing opened yet.
+    pub(crate) fn bare(own: Config) -> Inner {
+        Inner {
+            segments: None,
+            roll_bytes: 0,
+            j: None,
+            nodes: own.nodes.get().unwrap_or_default().to_vec(),
+            topics: own.topics.iter().flatten().cloned().collect(),
+            cfg: own,
+            streams: BTreeMap::new(),
+            closed: false,
+            truncated: Truncation::default(),
+            max_bytes: 0,
+            closed_size: 0,
+            retired: None,
+            changed: Arc::new(Changed::default()),
+        }
+    }
+}
+
+impl Node {
+    /// The node over state that was opened.
+    pub(crate) fn over(n: Inner) -> Arc<Node> {
+        Arc::new(Node {
+            changed: n.changed.clone(),
+            inner: RwLock::new(n),
+            publishes: PublishQueue::default(),
+        })
+    }
+}
+
 fn open_node_format(dir: &Path, c: &Config, segmented: bool) -> Result<Arc<Node>> {
     validate(c)?;
     let raw = config_json(c)?;
     let own = config_from_json(&raw)?;
     let mut j = open_journal(dir).map_err(from_journal)?;
-    let changed = Arc::new(Changed::default());
-    let mut n = Inner {
-        segments: None,
-        roll_bytes: 0,
-        j: None,
-        nodes: own.nodes.get().unwrap_or_default().to_vec(),
-        topics: own.topics.iter().flatten().cloned().collect(),
-        cfg: own,
-        streams: BTreeMap::new(),
-        closed: false,
-        truncated: Truncation::default(),
-        max_bytes: 0,
-        closed_size: 0,
-        retired: None,
-        changed: changed.clone(),
-    };
+    let mut n = Inner::bare(own);
     let dir: PathBuf = dir.to_path_buf();
     if !n.open_segments(&j, &dir, &raw, segmented, false)? {
         // Before recovery, which writes: a journal that needs an upgrade is not touched.
@@ -987,11 +1004,7 @@ fn open_node_format(dir: &Path, c: &Config, segmented: bool) -> Result<Arc<Node>
         n.truncated = j.torn();
     }
     n.j = Some(j);
-    Ok(Arc::new(Node {
-        inner: RwLock::new(n),
-        changed,
-        publishes: PublishQueue::default(),
-    }))
+    Ok(Node::over(n))
 }
 
 /// Replays a legacy journal into the index, then writes the manifest if the configuration has more topics than

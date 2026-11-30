@@ -90,22 +90,27 @@ pub(crate) fn ensure_segment_range(log: &SegLog, first: u64) -> Result<()> {
 /// with the point `range.publish` between the two, and the directory synced. Go's `writeSegmentRange`.
 pub(crate) fn write_segment_range(log: &SegLog, first: u64) -> Result<()> {
     let active = log.active.as_ref().ok_or(SegError::NotStarted)?.id;
-    let tmp = log.dir.join("RANGE.tmp");
+    write_range(&log.dir, first, active)
+}
+
+/// Writes `RANGE` in the segment directory `dir` for the segments `first` to `last`.
+pub(crate) fn write_range(dir: &Path, first: u64, last: u64) -> Result<()> {
+    let tmp = dir.join("RANGE.tmp");
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
         .open(&tmp)?;
-    file.write_all(&range_bytes(first, active))?;
+    file.write_all(&range_bytes(first, last))?;
     file.sync_all()?;
     drop(file);
     seam::at("range.publish").map_err(SegError::Injected)?;
-    std::fs::rename(&tmp, log.dir.join("RANGE"))?;
-    sync(&log.dir)
+    std::fs::rename(&tmp, dir.join("RANGE"))?;
+    sync(dir)
 }
 
-fn sync(dir: &Path) -> Result<()> {
+pub(crate) fn sync(dir: &Path) -> Result<()> {
     sync_dir(dir).map_err(|e| match e {
         SyncDirError::Injected(e) => SegError::Injected(e),
         SyncDirError::Io(e) => SegError::Io(e),
@@ -184,7 +189,7 @@ type NodeResult<T> = crate::errors::Result<T>;
 const SEGMENT_TARGET: i64 = 8 << 20;
 
 /// What the format marker of a workflow store begins with. Go's `workflowMagic`.
-const WORKFLOW_MAGIC: &[u8] = b"DOST-WORKFLOW-02\n";
+pub(crate) const WORKFLOW_MAGIC: &[u8] = b"DOST-WORKFLOW-02\n";
 
 /// The last byte position the sparse index can hold. A segment's tail is bounded by the rollover target, but its
 /// start checkpoint holds every group's state and is not. Go's `segmentPosLimit`, which its tests lower.

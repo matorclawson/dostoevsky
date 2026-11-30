@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Writes every vector file in this directory again with the Go toolchain on the PATH. Run from anywhere.
 #
-# Eight files are written only by Go 1.27.0, because they hold what depends on the release:
+# Nine files are written only by Go 1.27.0, because they hold what depends on the release:
 #   - what its JSON encoder writes: the two JSON files, which define a format, and the record scanner's rows, whose
 #     inputs are built with the encoder;
 #   - how its JSON decoder binds a value: the driver's rows, the journal entries and the journals;
+#   - the words of its JSON decoder's errors;
 #   - its Unicode tables: the quoting rows and the table of printable characters.
 # Any other release leaves them alone and says so.
 #
@@ -69,7 +70,8 @@ fi
 
 for name in $expected; do
  case "$name" in
- gojson-strings.txt | gojson-reader.txt | recordscan-go.txt | driver-requests-go.txt | goquote-go.txt | journal-entries-go.txt | journal-go.txt)
+ gojson-strings.txt | gojson-reader.txt | recordscan-go.txt | driver-requests-go.txt | goquote-go.txt | journal-entries-go.txt | journal-go.txt | \
+  json-errors-go.txt)
   if [ "$version" != go1.27.0 ]; then
    echo "left $name alone: this is $version, it needs go1.27.0"
    continue

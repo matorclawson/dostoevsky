@@ -4,6 +4,7 @@
 
 use crate::batch::{Limits, Page};
 use crate::entry::Checkpoint;
+use crate::errors::named;
 use crate::errors::{Error, Kind};
 use crate::journal::{Journal, MAX_FRAME};
 use crate::node::{
@@ -53,7 +54,8 @@ pub fn read_segment_range(dir: &Path) -> io::Result<Vec<u8>> {
 
 /// Checks `RANGE` and that the two segments it names are there. Go's `checkSegmentRange`.
 pub fn check_segment_range(dir: &Path) -> Result<()> {
-    let b = read_segment_range(dir).map_err(|e| corrupt_log(format!("segment range: {e}")))?;
+    let b = read_segment_range(dir)
+        .map_err(|e| corrupt_log(format!("segment range: {}", named("open", &dir.join("RANGE"), e))))?;
     if b.len() != 20 || crc32c::checksum(&b[..16]).to_le_bytes() != b[16..] {
         return Err(corrupt_log("invalid segment range"));
     }
@@ -63,11 +65,12 @@ pub fn check_segment_range(dir: &Path) -> Result<()> {
         return Err(corrupt_log(""));
     }
     for id in [first, last] {
-        if let Err(e) = std::fs::metadata(dir.join(seg_name(id))) {
+        let name = dir.join(seg_name(id));
+        if let Err(e) = std::fs::metadata(&name) {
             return Err(SegError::Corrupt(crate::seglayer::CorruptLogError {
                 segment: id,
                 offset: 0,
-                reason: format!("required segment unavailable: {e}"),
+                reason: format!("required segment unavailable: {}", named("stat", &name, e)),
             }));
         }
     }

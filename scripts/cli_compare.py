@@ -4,10 +4,15 @@
   cli_compare.py --go-repair BIN --rust-repair BIN --go-storage BIN --rust-storage BIN --go-driver BIN
 
 For every case each engine's tool gets its own copy of the same directory. What must be equal: the exit status, standard
-output, standard error, and every file left behind. Three things are made equal before comparing, because they differ
-from run to run in one engine too: the directory the case runs in, the name the tool was started by (which Go's usage
-text repeats), and the numbers that end the names of the files and directories a tool creates (a time in
-"journal.v1.damaged-N" and "journal.v1.pre-upgrade-N", a random number in ".NAME.backup-N").
+output, standard error, and every file left behind anywhere in the engine's own directory, which holds the working
+directory and what a case writes beside it. Three things are made equal before comparing, because they differ from run
+to run in one engine too: the directory the case runs in, the name the tool was started by (which Go's usage text
+repeats), and the numbers that end the names of the files and directories a tool creates (a time in
+"journal.v1.damaged-N" and "journal.v1.pre-upgrade-N", a random number in ".NAME.backup-N"). Two entries of one
+directory that differ only in such a number stay two: they are told apart by what they hold.
+
+An argument is text or bytes. Some cases name directories and files whose names are not UTF-8; on a file system that
+cannot hold such names they are reported as skipped, and the summary counts them.
 
 The stores are written by the Go conformance driver with its clock fixed, and then damaged by this script.
 Exit status: 0 every case is the same in both engines, 1 a case differs, 2 the comparison could not be made.
@@ -61,7 +66,7 @@ def drive(driver, root, requests):
 
 
 def fixtures(driver, root):
-    """Every directory the cases use, under root. Returns nothing: the cases name them."""
+    """Every directory the cases use, under root. Returns whether names that are not UTF-8 could be made."""
     opened = {"op": "open", "node": "a", "nodes": ["a"], "topics": {"events": 1}}
     work = [
         {"op": "publish_batch", "items": [{"topic": "events", "value": "YQ==", "id": "a%d" % i} for i in range(5)]},
@@ -108,6 +113,22 @@ def fixtures(driver, root):
                        ("config-more.json", json.dumps(dict(CONFIG, Extra=1)))):
         with open(os.path.join(root, name), "w") as f:
             f.write(text)
+    # A path that goes up after a symbolic link: "store" is where the cleaned path leads, "other/store" where the path
+    # as spelled leads.
+    shutil.copytree(os.path.join(root, "damaged-middle"), os.path.join(root, "store"))
+    shutil.copytree(os.path.join(root, "legacy"), os.path.join(root, "other", "store"))
+    os.makedirs(os.path.join(root, "other", "sub"))
+    os.symlink(os.path.join("other", "sub"), os.path.join(root, "link"))
+    # Names that are not UTF-8, each beside the name a lossy conversion would turn it into, holding something else.
+    try:
+        there = os.fsencode(root)
+        shutil.copytree(os.path.join(there, b"legacy"), os.path.join(there, b"x\xff"))
+        shutil.copytree(os.path.join(there, b"damaged-middle"), os.path.join(there, "x\ufffd".encode()))
+        shutil.copyfile(os.path.join(there, b"config.json"), os.path.join(there, b"c\xff.json"))
+        shutil.copyfile(os.path.join(there, b"config-other-node.json"), os.path.join(there, "c\ufffd.json".encode()))
+        return True
+    except OSError:
+        return False
 
 
 STORES = ["legacy", "segmented", "torn", "damaged-middle", "damaged-last", "zero-tail", "not-an-entry", "not-an-entry-then-more",
@@ -123,6 +144,13 @@ REPAIR = [[], ["-h"], ["-help"], ["--help"], ["-x"], ["-data"], ["-data", "legac
           ["-data", "./legacy/../legacy/"], ["-data", "legacy/journal.v1"]]
 for name in STORES:
     REPAIR += [["-data", name], ["-data", name, "-repair"], ["-data", name, "-repair", "-discard-later-frames"], ["-data", name, "-upgrade"]]
+# A flag whose name begins with a character of several bytes, or with a byte that is no character.
+REPAIR += [["-\u00e9"], ["-\u00e9=1"], ["--\u00e9"], ["-\u20acx=y", "-data", "legacy"], ["-data", "legacy", "-repair=\u00e9"],
+           [b"-\xff"], [b"-\xff=1"], ["-data", "legacy", b"-repair=\xff"], ["-data", "legacy", b"\xff"]]
+# The directory that was named, not another: after a symbolic link, and with a name that is not UTF-8.
+for name in ("link/../store", "link/../other/store", b"x\xff", "x\ufffd", b"x\xff/"):
+    REPAIR += [["-data", name], ["-data", name, "-repair", "-discard-later-frames"], ["-data", name, "-upgrade"]]
+REPAIR += [[b"-data=x\xff", "-repair"]]
 
 C = ["-config", "config.json"]
 STORAGE = [[], ["-h"], ["-help"], ["-x"], ["-mode"], ["-data", "legacy"], C, ["-data", "legacy"] + C + ["extra"],
@@ -143,12 +171,36 @@ for name in ("legacy", "segmented"):
     for dest in ("taken", "legacy", "out/inner", "nowhere/inner", "../outside", "./a/../out/", ""):
         STORAGE += [["-data", name] + C + ["-mode", "backup", "-dest", dest], ["-data", name] + C + ["-mode", "migrate", "-dest", dest]]
 
+STORAGE += [["-\u00e9"], ["-\u00e9=1"], [b"-\xff"], ["-data", "legacy"] + C + ["-mode", b"\xff"], ["-data", "legacy"] + C + ["-mode", "\u00e9"]]
+for name in ("link/../store", "link/../other/store", b"x\xff", "x\ufffd"):
+    STORAGE += [["-data", name] + C, ["-data", name] + C + ["-mode", "backup", "-dest", "link/../out"],
+                ["-data", name] + C + ["-mode", "migrate", "-dest", b"out\xff"],
+                ["-data", name] + C + ["-mode", "backup", "-dest", b"../beside\xff"]]
+STORAGE += [["-data", "legacy", "-config", b"c\xff.json"], ["-data", "legacy", "-config", "c\ufffd.json"],
+            ["-data", b"x\xff", "-config", b"c\xff.json", "-mode", "backup", "-dest", b"x\xff/../y\xff"],
+            ["-data", "legacy", "-config", b"nowhere\xff.json"], [b"-data=x\xff", b"--config=c\xff.json"]]
+
 NUMBERED = re.compile(rb"(journal\.v1\.(?:damaged|pre-upgrade)-|\.backup-)[0-9]+")
 
 
 def alias(found):
-    """The tree with the numbers gone from the names the tools number."""
-    return {NUMBERED.sub(rb"\1N", name.encode()).decode(): item for name, item in found.items()}
+    """The tree with the numbers gone from the names the tools number. Entries that then share a name are kept apart:
+    they are numbered in the order of what they hold, which does not depend on the engine."""
+    groups = {}
+    for name, item in found.items():
+        groups.setdefault(NUMBERED.sub(rb"\1N", os.fsencode(name)), []).append(item)
+    out = {}
+    for name, items in groups.items():
+        items.sort(key=repr)
+        for i, item in enumerate(items):
+            out[name if len(items) == 1 else name + b"#%d" % i] = item
+    return out
+
+
+def shown(arg):
+    if isinstance(arg, bytes):
+        return repr(arg)
+    return repr(arg) if arg == "" else arg
 
 
 def run(tool, args, template, top, label):
@@ -160,14 +212,22 @@ def run(tool, args, template, top, label):
     try:
         done = subprocess.run([link] + args, cwd=os.path.join(root, "work"), capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
     except subprocess.TimeoutExpired:
-        raise SystemExit("cli_compare.py: %s %s did not end" % (tool, " ".join(args)))
+        raise SystemExit("cli_compare.py: %s %s did not end" % (tool, " ".join(shown(a) for a in args)))
 
     def said(stream):
-        return NUMBERED.sub(rb"\1N", stream.replace(root.encode(), b"<run>"))
+        return NUMBERED.sub(rb"\1N", stream.replace(os.fsencode(root), b"<run>"))
 
-    files = alias(differential.tree(os.path.join(root, "work")))
+    # Everything this engine's run could reach by a relative path: the working directory and what lies beside it.
+    os.unlink(link)
+    files = alias(differential.tree(root))
     shutil.rmtree(root)
     return {"status": done.returncode, "stdout": said(done.stdout), "stderr": said(done.stderr), "files": files}
+
+
+def differing_files(a, b):
+    """The names that are not the same in the two trees, a few of them."""
+    names = sorted(name for name in set(a) | set(b) if a.get(name) != b.get(name))
+    return ", ".join(repr(name) for name in names[:6]) + (" and %d more" % (len(names) - 6) if len(names) > 6 else "")
 
 
 def main():
@@ -176,18 +236,22 @@ def main():
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--show", action="store_true", help="print what each case answered, not only whether the engines agree")
     args = parser.parse_args()
-    differing, statuses = 0, {}
+    differing, skipped, statuses = 0, 0, {}
     with tempfile.TemporaryDirectory() as top:
         template = os.path.join(top, "template")
         os.makedirs(template)
-        fixtures(os.path.abspath(args.go_driver), template)
+        any_bytes = fixtures(os.path.abspath(args.go_driver), template)
         for tool, go, rust, cases in (("dost-repair", args.go_repair, args.rust_repair, REPAIR), ("dost-storage", args.go_storage, args.rust_storage, STORAGE)):
             for case in cases:
+                if not any_bytes and any(isinstance(arg, bytes) or "\ufffd" in arg for arg in case):
+                    skipped += 1
+                    print("skipped %s %s  (this file system holds no name that is not UTF-8)" % (tool, " ".join(shown(x) for x in case)))
+                    continue
                 a, b = run(go, case, template, top, "go"), run(rust, case, template, top, "rust")
                 same = a == b
                 differing += not same
                 statuses[(tool, a["status"])] = statuses.get((tool, a["status"]), 0) + 1
-                print("%s  %s %s  (status %d)" % ("same  " if same else "DIFFER", tool, " ".join(repr(x) if x == "" else x for x in case), a["status"]))
+                print("%s  %s %s  (status %d)" % ("same  " if same else "DIFFER", tool, " ".join(shown(x) for x in case), a["status"]))
                 if args.show and same:
                     for stream in ("stdout", "stderr"):
                         for line in a[stream].decode(errors="replace").splitlines():
@@ -198,10 +262,10 @@ def main():
                             print("        go   %s: %r" % (key, a[key]))
                             print("        rust %s: %r" % (key, b[key]))
                     if a["files"] != b["files"]:
-                        print("        files: %s" % differential.first_difference(a["files"], b["files"]))
+                        print("        files: %s" % differing_files(a["files"], b["files"]))
     for (tool, status), count in sorted(statuses.items()):
         print("%s: %d cases ended with status %d in Go" % (tool, count, status))
-    print("%d cases, %d different" % (len(REPAIR) + len(STORAGE), differing))
+    print("%d cases, %d different, %d skipped" % (len(REPAIR) + len(STORAGE) - skipped, differing, skipped))
     return 1 if differing else 0
 
 

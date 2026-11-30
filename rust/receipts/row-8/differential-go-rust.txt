@@ -1,34 +1,12 @@
-$ python3 scripts/differential.py --engine go=.dev/bin/dost-conform --engine rust=.dev/rust-target/release/dost-conform
-DIFFER  backup-and-migrate [legacy]: rust against go, 14 differences
-        reply 4 (backup): go {"ok":true} | rust {"ok":false,"error":"other","message":"dostoevsky: Backup is not ported yet (row 8)"}
-        reply 5 (backup): go {"ok":false,"error":"exists","message":"backup destination exists: file already exists"} | rust {"ok":false,"error":"other","message":"dostoevsky: Backup is not ported yet (row 8)"}
-        reply 6 (migrate): go {"ok":true} | rust {"ok":false,"error":"other","message":"dostoevsky: MigrateSegmented is not ported yet (row 8)"}
-        reply 8 (inspect): go {"ok":true,"result":{"damage":"","frames":4,"good_bytes":449,"later_frames":0,"quarantined":false,"size":449}} | rust {"ok":false,"error":"other","message":"dostoevsky: InspectJournal is not ported yet (row 8)"}
-        reply 10 (read_batch): go {"ok":true,"result":{"next":2,"records":[{"topic":"events","partition":0,"offset":0,"key":"","value":"b25l","id":"a","time":"1790000000000000000"},{"topic":"eve | rust {"ok":false,"error":"empty","message":"offset at end of log"}
-        reply 11 (position): go {"ok":true,"result":{"next":1,"state":"cw=="}} | rust {"ok":true,"result":{"next":0,"state":null}}
-        reply 14 (read_batch): go {"ok":true,"result":{"next":2,"records":[{"topic":"events","partition":0,"offset":0,"key":"","value":"b25l","id":"a","time":"1790000000000000000"},{"topic":"eve | rust {"ok":false,"error":"empty","message":"offset at end of log"}
-        tree: copy/journal.v1 differs at byte 79 (go has 449 bytes, rust has 79)
-        tree: moved/segments/RANGE differs at byte 8 (go has 20 bytes, rust has 20)
-        tree: moved/segments/seg-0000000000000001.idx exists only for go
-        tree: moved/segments/seg-0000000000000002.bloom exists only for go
-        tree: moved/segments/seg-0000000000000002.idx exists only for go
-        ... and 2 more
-DIFFER  backup-and-migrate [segmented]: rust against go, 10 differences
-        reply 4 (backup): go {"ok":true} | rust {"ok":false,"error":"other","message":"dostoevsky: Backup is not ported yet (row 8)"}
-        reply 5 (backup): go {"ok":false,"error":"exists","message":"backup destination exists: file already exists"} | rust {"ok":false,"error":"other","message":"dostoevsky: Backup is not ported yet (row 8)"}
-        reply 7 (open): go {"ok":false,"error":"invalid","message":"invalid argument: existing journal requires migration"} | rust {"ok":true,"result":{"truncated_at":0,"truncated_bytes":0}}
-        reply 8 (read_batch): go {"ok":false,"error":"other","message":"dost-conform: no node is open"} | rust {"ok":false,"error":"empty","message":"offset at end of log"}
-        reply 9 (position): go {"ok":false,"error":"other","message":"dost-conform: no node is open"} | rust {"ok":true,"result":{"next":0,"state":null}}
-        reply 10 (close): go {"ok":false,"error":"other","message":"dost-conform: no node is open"} | rust {"ok":true}
-        tree: copy/journal.v1 differs at byte 4 (go has 543 bytes, rust has 24)
-        tree: copy/segments exists only for rust
-        tree: copy/segments/RANGE exists only for rust
-        tree: copy/segments/seg-0000000000000001.log exists only for rust
+$ python3 scripts/differential.py --engine go=<run>/drivers/dost-conform-go --engine rust=<run>/drivers/dost-conform-rust
+same    backup-and-migrate [legacy]: rust against go: 16 replies (16 identical as bytes), 13 files, 1918 bytes
+same    backup-and-migrate [segmented]: rust against go: 11 replies (11 identical as bytes), 6 files, 892 bytes
+same    backup-kills [legacy]: rust against go: 93 replies (88 identical as bytes), 45 files, 9998 bytes
+same    backup-kills [segmented]: rust against go: 79 replies (74 identical as bytes), 26 files, 8019 bytes
 same    node-edges [legacy]: rust against go: 105 replies (105 identical as bytes), 6 files, 7116 bytes
 same    node-edges [segmented]: rust against go: 113 replies (113 identical as bytes), 18 files, 6985 bytes
 same    publish-read-commit [legacy]: rust against go: 24 replies (24 identical as bytes), 2 files, 1488 bytes
-DIFFER  publish-read-commit [segmented]: rust against go, 1 differences
-        reply 23 (verify): go {"ok":true} | rust {"ok":false,"error":"other","message":"dostoevsky: VerifySegments is not ported yet (row 8)"}
+same    publish-read-commit [segmented]: rust against go: 25 replies (25 identical as bytes), 4 files, 773 bytes
 same    request-binding [stream 0: bytes as an array of numbers]: rust against go: status 0, 1 replies (1 identical as bytes)
 same    request-binding [stream 1: a byte above 255 in such an array]: rust against go: status 1, 0 replies (0 identical as bytes)
 same    request-binding [stream 2: names that match only when folded: long s and the kelvin sign]: rust against go: status 0, 2 replies (2 identical as bytes)
@@ -58,6 +36,6 @@ same    seam-rearm [legacy]: rust against go: 10 replies (10 identical as bytes)
 same    seam-requests [legacy]: rust against go: 12 replies (12 identical as bytes), 0 files, 0 bytes
 same    store-kills [legacy]: rust against go: 28 replies (28 identical as bytes), 2 files, 1299 bytes
 same    store-kills [segmented]: rust against go: 42 replies (42 identical as bytes), 10 files, 1637 bytes
-35 comparisons: 3 different, 0 broken
-exit status 1
+37 comparisons: 0 different, 0 broken
+exit status 0
 end of differential-go-rust.txt

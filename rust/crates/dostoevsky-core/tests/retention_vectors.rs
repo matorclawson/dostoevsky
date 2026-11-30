@@ -95,15 +95,9 @@ fn legacy_retention_writes_the_journal_go_writes() {
         n.retain(&ctx, &BTreeMap::new()).unwrap();
         n.close().unwrap();
         let again = std::fs::read(&journal).unwrap();
-        let fence = again.len() - after.len();
-        assert_eq!(
-            &again[..after.len()],
-            &after[..],
-            "row {rows}: a second retention changes nothing"
-        );
         assert!(
-            fence == 0 || fence == 31,
-            "row {rows}: {fence} bytes more than a fence frame"
+            again == after,
+            "row {rows}: a second retention leaves the same bytes, and nothing after them"
         );
         let written = String::from_utf8_lossy(&after);
         zoned +=

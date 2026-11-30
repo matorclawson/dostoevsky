@@ -110,6 +110,12 @@ impl Error {
         Kind::ALL.iter().find(|k| self.is(**k)).map_or("other", |k| k.code())
     }
 
+    /// The same kinds under another text: what Go's `fmt.Errorf("...: %w", err)` gives.
+    pub fn with_message(mut self, message: impl Into<String>) -> Error {
+        self.message = message.into();
+        self
+    }
+
     pub fn message(&self) -> &str {
         &self.message
     }

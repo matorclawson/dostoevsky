@@ -64,6 +64,10 @@ ok    staging files with other names: the same tree
 ok    staging files with other content: another tree
 ok    staging files with one fewer: another tree
 ok    staging files with a name that is not a staging file's: another tree
-65 cases, 0 failed
+ok    backup directories with other numbers: the same tree
+ok    backup directories with other content: another tree
+ok    backup directories with another destination: another tree
+ok    backup directories with a file of that name: another tree
+69 cases, 0 failed
 exit status 0
 end of differential-selftest.txt

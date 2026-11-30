@@ -19,15 +19,19 @@
 # differential-go-go.txt      the Go driver against itself with the seam fixed, six runs, each with its status
 # differential-go-rust.txt    the Go driver against the Rust driver, every trace
 # conformance.txt             the conformance cases against both engines, each opening the other's stores
-# drivers.txt                 the SHA-256 and the size of the two drivers the comparisons ran
-# still-clean.txt             that no tracked file changed and no new file appeared, checked after every other part
+# drivers.txt                 the SHA-256 and the size of the two drivers the comparisons ran. They are the files
+#                             this run built: the Go driver is built into the run's own directory, the Rust driver
+#                             is copied there from the path cargo reports for it, and both are hashed again at the end
+# still-clean.txt             checked after every other part: that the commit, its tree and Cargo.lock are what they
+#                             were at the start, that the drivers still have their hashes, and that no tracked file
+#                             changed and no new file appeared
 # status.txt                  one line for each part: its exit status, and PASS or FAIL
 #
 # Every part runs whatever the parts before it did, standard error is kept beside standard output, and the script
 # exits 0 only if every line of status.txt says PASS, the working tree was clean before the build and after it, no
 # NOT_RUN line was written, and every file above was written whole and reads back as it was written. A file that
-# cannot be written, or that does not end with the status line the script gave it, fails the run with status 3,
-# whatever the parts themselves did.
+# cannot be written, cannot be read back at the end, or does not end with the line the script gave it, fails the
+# run with status 3, whatever the parts themselves did. The outcome is decided from that one checked read.
 # A pairing of the two engines that differs is a FAIL: while rows of the port are missing, the script fails, and
 # status.txt and the two files say where.
 set -u
@@ -45,8 +49,29 @@ if [ "$out" != --self-test ] && ! claim "$out"; then
  exit 3
 fi
 
-# What the receipts are bound to, read before anything is written.
-commit=$(git rev-parse HEAD)
+# What the receipts are bound to, read before anything is written, and read again by `still_clean` at the end.
+identity() {
+ local commit tree lock
+ commit=$(git rev-parse HEAD) && tree=$(git rev-parse 'HEAD^{tree}') && lock=$(cksum < rust/Cargo.lock) || return 1
+ echo "$commit $tree $lock"
+}
+# changed <directory>: the paths of the checkout that differ from the commit, leaving out the directory when it is
+# inside the checkout. Outside it there is nothing to leave out, and git refuses a path that is not its own.
+changed() {
+ local inside
+ inside=$(cd "$1" 2>/dev/null && pwd -P) || inside=$1
+ case "$inside/" in
+ "$root"/*) git status --porcelain -- . ":(exclude)${inside#"$root"/}" ;;
+ *) git status --porcelain ;;
+ esac
+}
+sha256() {
+ local sum
+ if command -v sha256sum >/dev/null 2>&1; then sum=$(sha256sum "$1") || return 1; else sum=$(shasum -a 256 "$1") || return 1; fi
+ echo "${sum%% *}"
+}
+began=$(identity) || { echo "rust_receipts.sh: the commit, its tree or Cargo.lock cannot be read" >&2; exit 3; }
+commit=${began%% *}
 tree=$(git rev-parse 'HEAD^{tree}')
 dirty=$(git status --porcelain | wc -l | tr -d ' ')
 locked=$(git show HEAD:rust/Cargo.lock | cksum)
@@ -104,10 +129,27 @@ if [ "$out" = --self-test ]; then
  put none.txt "$work/no-such-source" 2>/dev/null; expect "a source that cannot be read" "$?" 1
  printf 'cut' > "$out/good.txt"
  [ "$(tail -n 1 "$out/good.txt" 2>/dev/null)" = "end of good.txt" ]; expect "a file cut short does not end with its last line" "$?" 1
+ # The check of the working tree, for a directory inside the checkout and for one outside it.
+ changed "$work/receipts" >/dev/null 2>&1; expect "a directory outside the checkout: the whole checkout is checked" "$?" 0
+ inside="$root/rust/receipts/self-test.$$"
+ if claim "$inside"; then
+  : > "$inside/x"
+  expect "a directory inside the checkout shows when it is not left out" "$(git status --porcelain | grep -c "self-test.$$")" 1
+  changed "$inside" >/dev/null 2>&1; expect "a directory inside the checkout: the check runs" "$?" 0
+  expect "and what the directory holds is left out" "$(changed "$inside" | grep -c "self-test.$$")" 0
+  rm -rf "$inside"   # made by the claim just above
+ else
+  expect "a directory inside the checkout can be made for the test" 1 0
+ fi
+ # A driver that cannot be hashed is a failure, not an empty hash.
+ sha256 "$work/no-such-driver" >/dev/null 2>&1; expect "a file that cannot be hashed" "$?" 1
+ expect "a file that can" "$(sha256 "$work/text")" "$(printf 'text\n' | { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; } | cut -d' ' -f1)"
+ expect "the identity of the source reads the same twice" "$(identity)" "$began"
  exit $failed
 fi
 : > "$out/.writable" && rm "$out/.writable" || { echo "rust_receipts.sh: nothing can be written into $out" >&2; exit 3; }
-clean() { sed -e 's/[[:space:]]*$//' -e "s#$root/##g" -e "s#$root##g"; }
+# What is kept holds no path of this machine: the checkout's goes, and the run's own directory is written "<run>".
+clean() { sed -e 's/[[:space:]]*$//' -e "s#$work#<run>#g" -e "s#$root/##g" -e "s#$root##g"; }
 
 pinned=$(sed -n 's/^toolchain //p' go.mod)
 have=$(go env GOVERSION)
@@ -149,24 +191,51 @@ part() {
  if [ "$status" = 0 ]; then echo "PASS  $status  $name" >> "$work/status"; else echo "FAIL  $status  $name" >> "$work/status"; fi
 }
 
-go_driver=.dev/bin/dost-conform
-rust_driver=.dev/rust-target/release/dost-conform
-mkdir -p .dev/bin
-build() { CGO_ENABLED=0 go build -o "$go_driver" ./cmd/dost-conform && (cd rust && cargo build --locked --release --bin dost-conform); }
-# The drivers the comparisons below run, by content: a receipt names the bytes it was made with.
+# The drivers are this run's own: the Go driver is built into the run's directory, and the Rust driver is copied
+# there from the path cargo reports for the binary it has just built, wherever its output is configured to go.
+go_driver="$work/drivers/dost-conform-go"
+rust_driver="$work/drivers/dost-conform-rust"
+build() {
+ local built
+ mkdir -p "$work/drivers" || return 1
+ CGO_ENABLED=0 go build -o "$go_driver" ./cmd/dost-conform || return 1
+ (cd rust && cargo build --locked --release --bin dost-conform --message-format=json) > "$work/cargo.json" || return 1
+ built=$(python3 -c '
+import json, sys
+found = [m["executable"] for m in map(json.loads, open(sys.argv[1])) if m.get("reason") == "compiler-artifact"
+         and m.get("executable") and m["target"]["name"] == "dost-conform" and "bin" in m["target"]["kind"]]
+if len(found) != 1:
+    sys.exit("cargo reported %d dost-conform binaries" % len(found))
+print(found[0])' "$work/cargo.json") || return 1
+ echo "cargo built ${built#"$root"/}"
+ cp "$built" "$rust_driver"
+}
+# The drivers the comparisons below run, by content: a receipt names the bytes it was made with. A hash or a size
+# that cannot be read fails the part.
 drivers() {
- local driver
+ local driver sum size
+ : > "$work/driver-hashes" || return 1
  for driver in "$go_driver" "$rust_driver"; do
-  [ -f "$driver" ] || { echo "missing: $driver"; return 1; }
-  echo "$(sha256 "$driver")  $(wc -c < "$driver" | tr -d ' ') bytes  $driver"
+  sum=$(sha256 "$driver") || { echo "cannot hash ${driver##*/}"; return 1; }
+  size=$(wc -c < "$driver") || { echo "cannot read the size of ${driver##*/}"; return 1; }
+  echo "$sum  $(echo $size) bytes  ${driver##*/}" | tee -a "$work/driver-hashes"
  done
 }
-sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
-# Nothing the build or the tests did may have changed a tracked file or left a new one, apart from this directory.
+# Nothing the build or the tests did may have changed what the receipts are bound to: the commit, its tree and the
+# lock file are read again and compared with the start, the drivers are hashed again, and no tracked file may have
+# changed nor a new one appeared, apart from the receipts' own directory when it is inside the checkout.
 still_clean() {
- local now
- now=$(git status --porcelain -- . ":(exclude)$out") || return 1
- [ -z "$now" ] && echo "the working tree is as it was at the commit, apart from $out" && return 0
+ local now ended driver sum
+ ended=$(identity) || { echo "the commit, its tree or Cargo.lock cannot be read"; return 1; }
+ [ "$ended" = "$began" ] || { echo "the source changed during the run: it was $began and is $ended"; return 1; }
+ echo "the commit, its tree and Cargo.lock are what they were at the start"
+ for driver in "$go_driver" "$rust_driver"; do
+  sum=$(sha256 "$driver") || { echo "cannot hash ${driver##*/}"; return 1; }
+  grep -q "^$sum  .*  ${driver##*/}\$" "$work/driver-hashes" || { echo "${driver##*/} is not the file that was hashed"; return 1; }
+ done
+ echo "both drivers still have the hashes of drivers.txt"
+ now=$(changed "$out") || { echo "the working tree cannot be read"; return 1; }
+ [ -z "$now" ] && echo "no tracked file changed and no new file appeared" && return 0
  echo "$now"
  return 1
 }
@@ -205,19 +274,28 @@ part "conformance, both engines" conformance.txt python3 scripts/conformance.py 
 part "working tree still clean after every part" still-clean.txt still_clean
 
 put status.txt "$work/status"
-# Every file is read back once more, now that all are written: each must be there and end with its own last line.
+# Every file is read once more, now that all are written, into the run's own directory. That one read is checked,
+# and it is what is printed and what decides the outcome: a file that cannot be read then is a failure of the
+# receipts, never an empty answer.
+mkdir "$work/final" || io "cannot make a place to read the receipts back into"
 for file in environment.txt build.txt drivers.txt rust-check.txt private-calls.txt crc32c-backend.txt differential-selftest.txt \
  write-deadline.txt differential-go-go.txt differential-go-rust.txt conformance.txt still-clean.txt status.txt; do
- [ "$(tail -n 1 "$out/$file" 2>/dev/null)" = "end of $file" ] || io "$out/$file is missing or cut short"
+ cp "$out/$file" "$work/final/$file" 2>/dev/null || { io "$out/$file cannot be read back"; continue; }
+ [ "$(tail -n 1 "$work/final/$file")" = "end of $file" ] || io "$out/$file is cut short"
 done
-[ "$(grep -c -E '^(PASS|FAIL)  ' "$out/status.txt" 2>/dev/null)" = 11 ] || io "$out/status.txt does not hold its 11 lines"
-cat "$out/environment.txt" "$out/status.txt" 2>/dev/null | grep -v '^end of '
+if [ -z "$broken" ]; then
+ [ "$(grep -c -E '^(PASS|FAIL)  ' "$work/final/status.txt")" = 11 ] || io "$out/status.txt does not hold its 11 lines"
+ cmp -s "$work/final/environment.txt" "$out/environment.txt" || io "$out/environment.txt changed after it was written"
+fi
 if [ -n "$broken" ]; then
  echo "NOT WRITTEN: the receipts could not be written or do not read back:$broken"
  exit 3
 fi
-if grep -q '^FAIL' "$out/status.txt" || grep -q '^NOT_RUN' "$out/environment.txt"; then
- echo "NOT COMPLETE: $(grep -c '^FAIL' "$out/status.txt") parts failed, $(grep -c '^NOT_RUN' "$out/environment.txt") things were not run"
+grep -v '^end of ' "$work/final/environment.txt" "$work/final/status.txt" | sed 's/^[^:]*://'
+failed=$(grep -c '^FAIL' "$work/final/status.txt")
+missing=$(grep -c '^NOT_RUN' "$work/final/environment.txt")
+if [ "$failed" != 0 ] || [ "$missing" != 0 ]; then
+ echo "NOT COMPLETE: $failed parts failed, $missing things were not run"
  exit 1
 fi
 echo "complete"

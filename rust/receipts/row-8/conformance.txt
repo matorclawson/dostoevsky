@@ -1,24 +1,24 @@
-$ python3 scripts/conformance.py --engine go=.dev/bin/dost-conform --engine rust=.dev/rust-target/release/dost-conform
+$ python3 scripts/conformance.py --engine go=<run>/drivers/dost-conform-go --engine rust=<run>/drivers/dost-conform-rust
 PASS backup-interrupted [legacy, go then go]
-FAIL backup-interrupted [legacy, go then rust] - step 10 (backup): want error backup_not_durable, got {'ok': False, 'error': 'other', 'message': 'dostoevsky: Backup is not ported yet (row 8)'}
-FAIL backup-interrupted [legacy, rust then go] - step 4 (backup): the rust driver answered backup instead of dying: b'{"ok":false,"error":"other","message":"dostoevsky: Backup is not ported yet (row 8)"}\n'
-FAIL backup-interrupted [legacy, rust then rust] - step 4 (backup): the rust driver answered backup instead of dying: b'{"ok":false,"error":"other","message":"dostoevsky: Backup is not ported yet (row 8)"}\n'
+PASS backup-interrupted [legacy, go then rust]
+PASS backup-interrupted [legacy, rust then go]
+PASS backup-interrupted [legacy, rust then rust]
 PASS backup-interrupted [segmented, go then go]
-FAIL backup-interrupted [segmented, go then rust] - step 10 (backup): want error backup_not_durable, got {'ok': False, 'error': 'other', 'message': 'dostoevsky: Backup is not ported yet (row 8)'}
-FAIL backup-interrupted [segmented, rust then go] - step 4 (backup): the rust driver answered backup instead of dying: b'{"ok":false,"error":"other","message":"dostoevsky: Backup is not ported yet (row 8)"}\n'
-FAIL backup-interrupted [segmented, rust then rust] - step 4 (backup): the rust driver answered backup instead of dying: b'{"ok":false,"error":"other","message":"dostoevsky: Backup is not ported yet (row 8)"}\n'
+PASS backup-interrupted [segmented, go then rust]
+PASS backup-interrupted [segmented, rust then go]
+PASS backup-interrupted [segmented, rust then rust]
 PASS backup-restores [legacy, go then go]
 PASS backup-restores [legacy, go then rust]
-FAIL backup-restores [legacy, rust then go] - step 8 (backup): want error exists, got {'ok': False, 'error': 'other', 'message': 'dostoevsky: Backup is not ported yet (row 8)'}
-FAIL backup-restores [legacy, rust then rust] - step 8 (backup): want error exists, got {'ok': False, 'error': 'other', 'message': 'dostoevsky: Backup is not ported yet (row 8)'}
+PASS backup-restores [legacy, rust then go]
+PASS backup-restores [legacy, rust then rust]
 PASS backup-restores [segmented, go then go]
 PASS backup-restores [segmented, go then rust]
-FAIL backup-restores [segmented, rust then go] - step 8 (backup): want error exists, got {'ok': False, 'error': 'other', 'message': 'dostoevsky: Backup is not ported yet (row 8)'}
-FAIL backup-restores [segmented, rust then rust] - step 8 (backup): want error exists, got {'ok': False, 'error': 'other', 'message': 'dostoevsky: Backup is not ported yet (row 8)'}
+PASS backup-restores [segmented, rust then go]
+PASS backup-restores [segmented, rust then rust]
 PASS damaged-frame-before-later-frames [legacy, go then go]
-FAIL damaged-frame-before-later-frames [legacy, go then rust] - step 11 (inspect): other: dostoevsky: InspectJournal is not ported yet (row 8)
+PASS damaged-frame-before-later-frames [legacy, go then rust]
 PASS damaged-frame-before-later-frames [legacy, rust then go]
-FAIL damaged-frame-before-later-frames [legacy, rust then rust] - step 11 (inspect): other: dostoevsky: InspectJournal is not ported yet (row 8)
+PASS damaged-frame-before-later-frames [legacy, rust then rust]
 PASS failed-write-and-sync [legacy, go then go]
 PASS failed-write-and-sync [legacy, go then rust]
 PASS failed-write-and-sync [legacy, rust then go]
@@ -105,8 +105,8 @@ PASS size-limit [segmented, rust then go]
 PASS size-limit [segmented, rust then rust]
 PASS torn-tail [legacy, go then go]
 PASS torn-tail [legacy, go then rust]
-FAIL torn-tail [legacy, rust then go] - step 6 (inspect): other: dostoevsky: InspectJournal is not ported yet (row 8)
-FAIL torn-tail [legacy, rust then rust] - step 6 (inspect): other: dostoevsky: InspectJournal is not ported yet (row 8)
+PASS torn-tail [legacy, rust then go]
+PASS torn-tail [legacy, rust then rust]
 PASS torn-tail [segmented, go then go]
 PASS torn-tail [segmented, go then rust]
 PASS torn-tail [segmented, rust then go]
@@ -175,6 +175,6 @@ PASS workflow-signals [workflow, go then go]
 FAIL workflow-signals [workflow, go then rust] - step 13 (wf_open): other: dostoevsky: workflow.Open is not ported yet (row 10)
 FAIL workflow-signals [workflow, rust then go] - step 1 (wf_open): other: dostoevsky: workflow.Open is not ported yet (row 10)
 FAIL workflow-signals [workflow, rust then rust] - step 1 (wf_open): other: dostoevsky: workflow.Open is not ported yet (row 10)
-114 passed, 62 failed
+128 passed, 48 failed
 exit status 1
 end of conformance.txt

@@ -90,8 +90,10 @@ def requests_of(trace, fmt):
         if "floors" in request:
             request["floors"] = [dict({"topic": "events", "partition": 0}, **f) for f in request["floors"]]
         for key in ("dir", "dest"):
-            if key in request and os.path.isabs(str(request[key])):
-                raise Broken("a trace must name stores by relative paths, not %s" % request[key])
+            if key in request:
+                named = str(request[key])
+                if os.path.isabs(named) or os.path.normpath(os.path.join(trace.get("below", "."), named)).split(os.sep)[0] == "..":
+                    raise Broken("a trace must name stores by relative paths that stay in the engine's directory, not %s" % named)
         out.append(request)
         if step.get("refuses"):
             loose.add(len(out) - 1)
@@ -228,13 +230,14 @@ def start(name, binary, root, inputs, deadline, restarts):
     return driver
 
 
-def run(name, binary, requests, root, inputs, loose, deadline, deaths=()):
+def run(name, binary, requests, root, inputs, loose, deadline, deaths=(), below="."):
     """Sends the requests one at a time. Returns the reply lines as bytes; for a request the driver was to die at,
     the line is its kill line, and the requests after it go to a new driver on the same directory."""
     if deaths and inputs is None:
         raise Broken("a trace with a request to die at needs the test seam")
     restarts = 0
-    driver = start(name, binary, root, inputs, deadline, restarts)
+    work = os.path.join(root, below)
+    driver = start(name, binary, work, inputs, deadline, restarts)
     replies = []
     try:
         for number, request in enumerate(requests):
@@ -244,7 +247,7 @@ def run(name, binary, requests, root, inputs, loose, deadline, deaths=()):
                 replies.append(died(driver, name, number, request))
                 driver.stop()
                 restarts += 1
-                driver = start(name, binary, root, inputs, deadline, restarts)
+                driver = start(name, binary, work, inputs, deadline, restarts)
                 continue
             line = driver.line("reply to request %d (%s)" % (number, request["op"]))
             if line is None:
@@ -369,29 +372,51 @@ def masked(line):
     return line
 
 
-# The file a legacy retention writes beside the journal before it renames it into place. Its name ends in a number
-# drawn at random, in every engine, so a process killed during retention leaves a file whose name no two runs share.
+# Names that end in a number drawn at random, in every engine, so that a process killed part of the way leaves an
+# entry whose name no two runs share: the file a legacy retention writes beside the journal before it renames it into
+# place, and the hidden directory a backup or a migration builds beside its destination.
 STAGING = re.compile(r"\.retention-[0-9]+")
+BACKUP_STAGE = re.compile(r"(\..+\.backup-)[0-9]+")
+
+
+def staged_as(name, is_directory):
+    """The name such an entry goes by, or None for any other entry."""
+    if not is_directory and STAGING.fullmatch(name):
+        return ".retention-*"
+    built = BACKUP_STAGE.fullmatch(name) if is_directory else None
+    return built.group(1) + "*" if built else None
 
 
 def tree(root):
-    """Every path under root: 'dir', ('link', target) or ('file', bytes). A retention's staging file goes by the
-    name ".retention-*" and, when a directory holds several, a number in the order of their contents."""
-    found = {}
-    for directory, names, files in os.walk(root):
-        staged = sorted((open(os.path.join(directory, f), "rb").read(), f) for f in files if STAGING.fullmatch(f))
-        alias = {f: ".retention-*" + ("" if len(staged) == 1 else "#%d" % i) for i, (_, f) in enumerate(staged)}
-        for entry in names + files:
+    """Every path under root: 'dir', ('link', target) or ('file', bytes). A staging entry goes by its name with "*"
+    for the number and, when a directory holds several of one kind, a number in the order of their contents."""
+    def walk(directory):
+        here, groups = {}, {}
+        for entry in sorted(os.listdir(directory)):
             path = os.path.join(directory, entry)
-            relative = os.path.relpath(os.path.join(directory, alias.get(entry, entry)), root)
             if os.path.islink(path):
-                found[relative] = ("link", os.readlink(path))
+                item, below = ("link", os.readlink(path)), {}
             elif os.path.isdir(path):
-                found[relative] = "dir"
+                item, below = "dir", walk(path)
             else:
                 with open(path, "rb") as f:
-                    found[relative] = ("file", f.read())
-    return found
+                    item, below = ("file", f.read()), {}
+            alias = staged_as(entry, item == "dir")
+            if alias is None:
+                here[entry] = (item, below)
+            else:
+                groups.setdefault(alias, []).append((repr((item, sorted(below.items()))), item, below))
+        for alias, members in groups.items():
+            members.sort(key=lambda m: m[0])
+            for i, (_, item, below) in enumerate(members):
+                here[alias + ("" if len(members) == 1 else "#%d" % i)] = (item, below)
+        found = {}
+        for name, (item, below) in here.items():
+            found[name] = item
+            for inner, value in below.items():
+                found[os.path.join(name, inner)] = value
+        return found
+    return walk(root)
 
 
 def first_difference(a, b):
@@ -462,8 +487,11 @@ def check(trace_name, trace):
                 usage("trace %s: a stream wants text for about and input, and a count that is not negative for replies_before_end" % trace_name)
         return
     formats = trace.get("formats")
-    if set(trace) != {"about", "formats", "requests"} or not isinstance(formats, list) or not formats or any(not isinstance(f, str) or f not in FORMATS for f in formats) or len(set(formats)) != len(formats):
-        usage("trace %s: want about, formats (%s, each once) and requests, or about and streams" % (trace_name, ", ".join(FORMATS)))
+    below = trace.get("below", "d")
+    if not isinstance(below, str) or below in ("", ".", "..") or os.sep in below or "\0" in below:
+        usage("trace %s: below wants the name of one directory" % trace_name)
+    if set(trace) - {"below"} != {"about", "formats", "requests"} or not isinstance(formats, list) or not formats or any(not isinstance(f, str) or f not in FORMATS for f in formats) or len(set(formats)) != len(formats):
+        usage("trace %s: want about, formats (%s, each once), requests and at most below, or about and streams" % (trace_name, ", ".join(FORMATS)))
     if not isinstance(trace["requests"], list) or any(not isinstance(q, dict) or not isinstance(q.get("op"), str) for q in trace["requests"]):
         usage("trace %s: every request wants an op" % trace_name)
     for q in trace["requests"]:
@@ -599,7 +627,9 @@ def main():
                     for index, (name, binary) in enumerate(engines):
                         root = os.path.join(top, "%d-%s" % (index, name))
                         os.mkdir(root)
-                        replies = run(name, binary, requests, root, None if args.without_seam else INPUTS, loose, args.deadline, deaths)
+                        below = trace.get("below", ".")
+                        os.makedirs(os.path.join(root, below), exist_ok=True)
+                        replies = run(name, binary, requests, root, None if args.without_seam else INPUTS, loose, args.deadline, deaths, below)
                         results.append((name, replies, tree(root)))
                 except Broken as e:
                     broken += 1

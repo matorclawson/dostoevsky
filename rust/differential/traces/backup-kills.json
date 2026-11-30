@@ -1,0 +1,451 @@
+{
+ "about": "Backup, migration, verification, inspection, repair and upgrade: a backup and a migration that fail at each step and that are killed before the copy, before the rename and before the parent directory is synced; a destination that exists; a backup of each format opened again, migrated, verified, retained and backed up in turn; and inspection, repair and upgrade of sound stores of every kind.",
+ "formats": [
+  "legacy",
+  "segmented"
+ ],
+ "requests": [
+  {
+   "op": "inspect",
+   "dir": "nowhere"
+  },
+  {
+   "op": "repair",
+   "dir": "nowhere"
+  },
+  {
+   "op": "upgrade",
+   "dir": "nowhere"
+  },
+  {
+   "op": "open"
+  },
+  {
+   "op": "publish_batch",
+   "items": [
+    {
+     "value": "a0",
+     "id": "a0"
+    },
+    {
+     "value": "a1",
+     "id": "a1"
+    },
+    {
+     "value": "a2",
+     "id": "a2"
+    },
+    {
+     "value": "a3",
+     "id": "a3"
+    }
+   ]
+  },
+  {
+   "op": "commit_batch",
+   "group": "g",
+   "offset": 0,
+   "next": 3,
+   "state": "three"
+  },
+  {
+   "op": "commit_batch",
+   "group": "h",
+   "offset": 0,
+   "next": 1,
+   "state": ""
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "floor": 1
+    }
+   ]
+  },
+  {
+   "op": "verify"
+  },
+  {
+   "op": "inspect",
+   "dir": "store"
+  },
+  {
+   "op": "arm",
+   "point": "backup.write",
+   "kill": false,
+   "skip": 0
+  },
+  {
+   "op": "backup",
+   "dest": "copy"
+  },
+  {
+   "op": "disarm"
+  },
+  {
+   "op": "arm",
+   "point": "backup.rename",
+   "kill": false,
+   "skip": 0
+  },
+  {
+   "op": "backup",
+   "dest": "copy"
+  },
+  {
+   "op": "disarm"
+  },
+  {
+   "op": "arm",
+   "point": "dirsync",
+   "kill": false,
+   "skip": 0
+  },
+  {
+   "op": "backup",
+   "dest": "copy"
+  },
+  {
+   "op": "disarm"
+  },
+  {
+   "op": "arm",
+   "point": "backup.syncparent",
+   "kill": false,
+   "skip": 0
+  },
+  {
+   "op": "backup",
+   "dest": "copy"
+  },
+  {
+   "op": "disarm"
+  },
+  {
+   "op": "backup",
+   "dest": "copy"
+  },
+  {
+   "op": "arm",
+   "point": "backup.write",
+   "kill": true,
+   "skip": 0
+  },
+  {
+   "op": "backup",
+   "dest": "one",
+   "dies": true
+  },
+  {
+   "op": "open"
+  },
+  {
+   "op": "read_batch",
+   "offset": 1,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "arm",
+   "point": "backup.rename",
+   "kill": true,
+   "skip": 0
+  },
+  {
+   "op": "backup",
+   "dest": "one",
+   "dies": true
+  },
+  {
+   "op": "open"
+  },
+  {
+   "op": "arm",
+   "point": "backup.syncparent",
+   "kill": true,
+   "skip": 0
+  },
+  {
+   "op": "backup",
+   "dest": "one",
+   "dies": true
+  },
+  {
+   "op": "open"
+  },
+  {
+   "op": "backup",
+   "dest": "one"
+  },
+  {
+   "op": "publish",
+   "value": "a4",
+   "id": "a4"
+  },
+  {
+   "op": "backup",
+   "dest": "two"
+  },
+  {
+   "op": "backup",
+   "dest": "store"
+  },
+  {
+   "op": "backup",
+   "dest": "two/inner"
+  },
+  {
+   "op": "backup",
+   "dest": "missing/inner"
+  },
+  {
+   "op": "arm",
+   "point": "backup.write",
+   "kill": false,
+   "skip": 0,
+   "only": "legacy"
+  },
+  {
+   "op": "migrate",
+   "dest": "moved",
+   "only": "legacy"
+  },
+  {
+   "op": "disarm",
+   "only": "legacy"
+  },
+  {
+   "op": "arm",
+   "point": "backup.rename",
+   "kill": true,
+   "skip": 0,
+   "only": "legacy"
+  },
+  {
+   "op": "migrate",
+   "dest": "moved",
+   "only": "legacy",
+   "dies": true
+  },
+  {
+   "op": "open",
+   "only": "legacy"
+  },
+  {
+   "op": "arm",
+   "point": "segment.sync",
+   "kill": true,
+   "skip": 0,
+   "only": "legacy"
+  },
+  {
+   "op": "migrate",
+   "dest": "moved",
+   "only": "legacy",
+   "dies": true
+  },
+  {
+   "op": "open",
+   "only": "legacy"
+  },
+  {
+   "op": "migrate",
+   "dest": "moved"
+  },
+  {
+   "op": "migrate",
+   "dest": "moved"
+  },
+  {
+   "op": "close"
+  },
+  {
+   "op": "inspect",
+   "dir": "copy"
+  },
+  {
+   "op": "inspect",
+   "dir": "one"
+  },
+  {
+   "op": "inspect",
+   "dir": "two"
+  },
+  {
+   "op": "repair",
+   "dir": "two"
+  },
+  {
+   "op": "upgrade",
+   "dir": "two"
+  },
+  {
+   "op": "inspect",
+   "dir": "store"
+  },
+  {
+   "op": "repair",
+   "dir": "store"
+  },
+  {
+   "op": "upgrade",
+   "dir": "store"
+  },
+  {
+   "op": "open",
+   "dir": "two",
+   "segmented": false
+  },
+  {
+   "op": "read_batch",
+   "offset": 0,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "read_batch",
+   "offset": 1,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "position",
+   "group": "g"
+  },
+  {
+   "op": "position",
+   "group": "h"
+  },
+  {
+   "op": "verify"
+  },
+  {
+   "op": "publish",
+   "value": "a1 again",
+   "id": "a1"
+  },
+  {
+   "op": "publish",
+   "value": "a0 again",
+   "id": "a0"
+  },
+  {
+   "op": "migrate",
+   "dest": "two-moved"
+  },
+  {
+   "op": "close"
+  },
+  {
+   "op": "open",
+   "dir": "two",
+   "segmented": true
+  },
+  {
+   "op": "open",
+   "dir": "two-moved",
+   "segmented": true
+  },
+  {
+   "op": "read_batch",
+   "offset": 1,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "position",
+   "group": "g"
+  },
+  {
+   "op": "position",
+   "group": "h"
+  },
+  {
+   "op": "verify"
+  },
+  {
+   "op": "publish",
+   "value": "a0 again",
+   "id": "a0"
+  },
+  {
+   "op": "publish",
+   "value": "new"
+  },
+  {
+   "op": "retain",
+   "floors": [
+    {
+     "floor": 3
+    }
+   ]
+  },
+  {
+   "op": "verify"
+  },
+  {
+   "op": "backup",
+   "dest": "two-moved-copy"
+  },
+  {
+   "op": "close"
+  },
+  {
+   "op": "open",
+   "dir": "moved",
+   "segmented": true,
+   "only": "legacy"
+  },
+  {
+   "op": "read_batch",
+   "offset": 1,
+   "records": 100,
+   "bytes": 1048576,
+   "only": "legacy"
+  },
+  {
+   "op": "position",
+   "group": "g",
+   "only": "legacy"
+  },
+  {
+   "op": "verify",
+   "only": "legacy"
+  },
+  {
+   "op": "close",
+   "only": "legacy"
+  },
+  {
+   "op": "inspect",
+   "dir": "two-moved"
+  },
+  {
+   "op": "repair",
+   "dir": "two-moved"
+  },
+  {
+   "op": "upgrade",
+   "dir": "two-moved"
+  },
+  {
+   "op": "open",
+   "dir": "two-moved-copy",
+   "segmented": false
+  },
+  {
+   "op": "read_batch",
+   "offset": 3,
+   "records": 100,
+   "bytes": 1048576
+  },
+  {
+   "op": "position",
+   "group": "g"
+  },
+  {
+   "op": "close"
+  }
+ ]
+}

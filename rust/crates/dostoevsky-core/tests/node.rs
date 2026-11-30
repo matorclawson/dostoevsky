@@ -723,3 +723,124 @@ fn retention_writes_back_a_time_at_the_year_edge_in_the_zone_it_was_read_with() 
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// The names in a directory, sorted.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_backup_is_whole_or_absent_and_a_damaged_segment_is_found() {
+    let _turn = turn();
+    let ctx = Context::background();
+    for (segmented, name) in FORMATS {
+        let top = scratch(&format!("backup-{name}"));
+        std::fs::create_dir_all(&top).unwrap();
+        let dir = top.join("store");
+        let n = open(&dir, segmented);
+        for i in 0..4 {
+            n.publish(&ctx, "events", message(&format!("r{i}"), &format!("id{i}")))
+                .unwrap();
+        }
+        n.commit_batch(&ctx, &events(), "g", 0, 2, Some(b"two")).unwrap();
+        // A step that fails before the rename leaves nothing beside the store, not even the hidden directory.
+        for point in ["backup.write", "dirsync", "backup.rename"] {
+            let (refused, reached) = failing_at(point, 0, || n.backup(&ctx, &top.join("copy")));
+            assert!(reached && refused.is_err(), "{name} {point}");
+            assert_eq!(names(&top), ["store"], "{name} {point}");
+        }
+        // One that fails after it leaves a complete backup, and says that it may not be durable.
+        let (late, reached) = failing_at("backup.syncparent", 0, || n.backup(&ctx, &top.join("copy")));
+        assert!(reached && late.unwrap_err().is(Kind::BackupNotDurable), "{name}");
+        assert_eq!(names(&top), ["copy", "store"], "{name}");
+        assert_eq!(names(&top.join("copy")), ["journal.v1"], "{name}");
+        let taken = n.backup(&ctx, &top.join("copy")).unwrap_err();
+        assert!(taken.is(Kind::Exists), "{name}: {taken}");
+        // A link at the destination counts as something there, wherever it points.
+        std::os::unix::fs::symlink(top.join("nowhere"), top.join("link")).unwrap();
+        assert!(
+            n.backup(&ctx, &top.join("link")).unwrap_err().is(Kind::Exists),
+            "{name}"
+        );
+        // The backup is a legacy journal, whichever format it was taken from, and holds what the store holds.
+        let copy = open(&top.join("copy"), false);
+        assert_eq!(values(&copy, 0), ["r0", "r1", "r2", "r3"], "{name}");
+        let pos = copy.position(&ctx, &events(), "g").unwrap();
+        assert_eq!((pos.next, pos.state.as_deref()), (2, Some(&b"two"[..])), "{name}");
+        assert_eq!(
+            copy.publish(&ctx, "events", message("r3", "id3")).unwrap().offset,
+            3,
+            "{name}"
+        );
+        assert!(
+            copy.verify_segments(&ctx).unwrap_err().is(Kind::Invalid),
+            "{name}: a journal has no segments"
+        );
+        // Migrated, it is a segmented store with the same records, floors and groups.
+        copy.retain(&ctx, &floor(1)).unwrap();
+        copy.migrate_segmented(&ctx, &top.join("moved")).unwrap();
+        assert!(copy
+            .migrate_segmented(&ctx, &top.join("moved"))
+            .unwrap_err()
+            .is(Kind::Exists));
+        copy.close().unwrap();
+        let moved = open(&top.join("moved"), true);
+        moved.verify_segments(&ctx).unwrap();
+        assert!(
+            moved.read(&ctx, &events(), 0, false).unwrap_err().is(Kind::Expired),
+            "{name}"
+        );
+        assert_eq!(values(&moved, 1), ["r1", "r2", "r3"], "{name}");
+        assert_eq!(moved.position(&ctx, &events(), "g").unwrap().next, 2, "{name}");
+        assert_eq!(
+            moved.publish(&ctx, "events", message("r2", "id2")).unwrap().offset,
+            2,
+            "{name}"
+        );
+        assert!(moved
+            .migrate_segmented(&ctx, &top.join("again"))
+            .unwrap_err()
+            .is(Kind::Invalid));
+        moved.close().unwrap();
+        n.close().unwrap();
+        for closed in [
+            n.backup(&ctx, &top.join("late")),
+            n.verify_segments(&ctx),
+            n.migrate_segmented(&ctx, &top.join("late")),
+        ] {
+            assert!(closed.unwrap_err().is(Kind::Closed), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&top);
+    }
+    // A sealed segment with one byte changed in a record: the store opens, since opening reads only the active
+    // segment in full, and verification finds it. A backup of it is refused and leaves nothing.
+    let top = scratch("verify");
+    std::fs::create_dir_all(&top).unwrap();
+    let dir = top.join("store");
+    let n = open(&dir, true);
+    for i in 0..4 {
+        n.publish(&ctx, "events", message(&format!("record number {i}"), ""))
+            .unwrap();
+    }
+    n.commit_batch(&ctx, &events(), "g", 0, 1, None).unwrap();
+    n.retain(&ctx, &floor(1)).unwrap();
+    n.verify_segments(&ctx).unwrap();
+    n.close().unwrap();
+    let sealed = dir.join("segments").join("seg-0000000000000001.log");
+    let mut bytes = std::fs::read(&sealed).unwrap();
+    let at = bytes.windows(15).position(|w| w == b"record number 2").unwrap() + 14;
+    bytes[at] ^= 1;
+    std::fs::write(&sealed, &bytes).unwrap();
+    let n = open(&dir, true);
+    let found = n.verify_segments(&ctx).unwrap_err();
+    assert!(found.is(Kind::CorruptLog), "{found}");
+    assert!(n.backup(&ctx, &top.join("copy")).unwrap_err().is(Kind::CorruptLog));
+    assert_eq!(names(&top), ["store"]);
+    n.close().unwrap();
+    let _ = std::fs::remove_dir_all(&top);
+}

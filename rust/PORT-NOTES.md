@@ -16,12 +16,12 @@ Go behavior the port keeps on purpose, each it changes, and what is not yet know
 | 5 | The segmented store's files: segments, their scan, the segment log, the index and filter hints, the `RANGE` file | Done |
 | 6 | The node: opening, publishing, reading, committing, the publish queue, the size cap, and the node's half of a segmented store with its retention | Done |
 | 7 | Retention of a legacy journal | Done |
-| 8 to 14 | Backup, repair, upgrade, migration, and everything after them | Not started, apart from one check of row 8 that the node needs (note 59) |
+| 8 | Backup, verification, migration, inspection, repair, upgrade | Done. The two command-line tools of the row, `dost-repair` and `dost-storage`, are not ported |
+| 9 to 14 | The workflow store and everything after it | Not started |
 
-The driver's `open`, `close`, `publish`, `publish_batch`, `read`, `read_batch`, `position`, `commit_batch` and `retain`
-work in both formats. `inspect`, `repair`, `upgrade`, `backup`, `migrate`, `verify` and the `wf_` requests answer with
-the error `other` and name the row that brings them. Of the 176 conformance pairings 114 pass; each of the other 62
-stops at one of those requests (`rust/receipts/row-7/conformance.txt`).
+Every request of the driver works in both formats except the `wf_` requests, which answer with the error `other` and
+name the row that brings them. Of the 176 conformance pairings 128 pass; each of the other 48 stops at `wf_open`
+(`rust/receipts/row-8/conformance.txt`). The differential agrees with Go at every comparison.
 
 ## Map from Go to Rust
 
@@ -30,9 +30,9 @@ says so in its first line and names its row.
 
 | Row | Go | Crate | Module | State |
 | ---: | --- | --- | --- | --- |
-| 0, 6 | `cmd/dost-conform/main.go`, `workflow.go` | `dostoevsky-cli` | `conform`, binary `dost-conform` | ported; the requests of rows 8 to 10 answer "not ported" |
+| 0, 6, 8 | `cmd/dost-conform/main.go`, `workflow.go` | `dostoevsky-cli` | `conform`, binary `dost-conform` | ported; the `wf_` requests answer "not ported" |
 | 0 | `internal/seam/seam.go` | `dostoevsky-core` | `seam` | ported |
-| 0 | `internal/seam/points.go` | `dostoevsky-core` | `seam` (`POINTS`, `arm`, `disarm`, `due`, `fire`, `at`) | ported; the points of rows 8 to 10 are not reached yet |
+| 0 | `internal/seam/points.go` | `dostoevsky-core` | `seam` (`POINTS`, `arm`, `disarm`, `due`, `fire`, `at`) | ported; the points of rows 9 and 10 are not reached yet |
 | 0 | the sentinel errors in `node.go` and its neighbours | `dostoevsky-core` | `errors` | ported |
 | 0 | `encoding/json` as the engine uses it | `dostoevsky-format` | `gojson`, `base64` | ported for strings, integers and bytes |
 | 0 | `strconv.Quote`, as `%q` in error texts | `dostoevsky-format` | `goquote` | ported, for text and for bytes that are not UTF-8 |
@@ -66,10 +66,10 @@ says so in its first line and names its row.
 | 6 | `publish_queue.go` | `dostoevsky-core` | `publish_queue` | ported |
 | 6 | `stream.go` | `dostoevsky-core` | `stream` | ported |
 | 7 | `retention.go` | `dostoevsky-core` | `retention` | ported |
-| 8 | `backup.go` | `dostoevsky-core` | `backup` | stub |
-| 8 | `migration.go` | `dostoevsky-core` | `migration` | stub |
-| 8 | `repair.go` | `dostoevsky-core` | `repair` | stub |
-| 8 | `upgrade.go` | `dostoevsky-core` | `upgrade` | `legacyOnly` and `upgradeRequired` are ported with row 6; `UpgradeJournal` is a stub |
+| 8 | `backup.go` | `dostoevsky-core` | `backup` | ported |
+| 8 | `migration.go` | `dostoevsky-core` | `migration` | ported |
+| 8 | `repair.go` | `dostoevsky-core` | `repair` | ported |
+| 8 | `upgrade.go` | `dostoevsky-core` | `upgrade` | ported |
 | 9 | `workflow_log.go` | `dostoevsky-core` | `workflow_log` | stub |
 | 10 | `workflow/store.go` | `dostoevsky-workflow` | `store` | stub |
 | 11 | `wireserver/conn.go` | `dostoevsky-server` | `conn` | stub |
@@ -359,9 +359,8 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     Rust keeps a count of changes for the node and a condition: any change wakes every waiter, and each looks at
     its partition again, as Go's waiters do after their channel closes. A waiter never misses a change: it reads
     the count while it holds the node's lock.
-59. **One check of a later row is ported now.** `openNodeFormat` calls `legacyOnly` and `upgradeRequired`
-    (`upgrade.go`, row 8) before it recovers a legacy journal. Both are ported as Go has them. `UpgradeJournal` is
-    not.
+59. **`legacyOnly` came with the node.** `openNodeFormat` calls `legacyOnly` and `upgradeRequired` (`upgrade.go`) before
+    it recovers a legacy journal, so both were ported with row 6. `UpgradeJournal` came with row 8.
 60. **Go's context is a deadline, a flag, or neither** (`node::Context`). Go's waiter wakes the moment its context
     ends. Rust's sleeps until the deadline, and one that can be cancelled looks at the flag every 2 milliseconds,
     because a cancellation cannot reach the node's condition. `ctx.Err()` is `Context::err`, with Go's two texts.
@@ -456,6 +455,30 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     zone is written back in UTC; one at either edge of the years keeps its zone (note 43). Go on `main` `f6816266`
     does both when it reads a journal, and Rust leaves the same bytes for every row.
 
+## Backup, migration and the tools for a closed store
+
+84. **A result together with an error.** Go's `InspectJournal`, `RepairJournal` and `UpgradeJournal` return a value
+    and an error at once: a refused repair still reports what it found, and a failed upgrade still names the copy
+    it made. Rust's return a pair, the report or the copy's name and a `Result<()>`.
+85. **The hidden sibling's number.** Go's `os.MkdirTemp(parent, "." + name + ".backup-")` ends the name in a random
+    number. Rust ends it in a number from the clock and the process ID and tries the next when the name is taken
+    (as for retention's staging file, note 77). A process killed during a backup or a migration leaves the
+    directory, in both engines, and nothing removes it. The differential compares it by content.
+86. **What a scan's visitor refuses.** The scan of a segment reports a visitor's refusal as text. `scan_retained`
+    keeps the error itself beside the scan, so that a context that ended and a corrupt log keep their kinds (as for
+    replay, note 65).
+87. **The migration writes through the destination's own node.** Go opens the destination with `OpenSegmented` and
+    reaches into its segment log. Rust does the same through the node's lock: the source's records, floors and
+    groups go in through `segment_append`, `apply_record` and `observe`, and the log is rolled before and after.
+    A group's empty state becomes no state, as it does whenever the log state stores one (note 5).
+88. **The text of a system error differs.** Where Go says `stat nowhere/journal.v1: no such file or directory`, Rust
+    says `No such file or directory (os error 2)`. The code is the same, `other`, and so is everything else in the
+    reply. `backup-kills` has five such replies.
+89. **Inspection, repair and upgrade are compared with Go on 461 journal files** (`repair-go.txt`, 1,844 rows): the
+    report, the refusals, the journal afterwards and the file left beside it, byte for byte.
+90. **A copy that ends early.** `copyDurably` uses `io.Copy` on a section of the journal, which copies what there
+    is if the file is shorter than its size said. Rust's loop does the same.
+
 ## Not yet known
 
 - **`seglayer-go.txt` was written with Go 1.24.7.** It holds no JSON and is not guarded.
@@ -468,19 +491,19 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
 - **How calls are grouped under load.** Both engines write one caller's records in its order and give every
   record one offset, and the tests check that for Rust. How many calls share a write depends on timing in both, and
   is not compared: the differential sends one request at a time.
-- **Kill points of rows 8 to 10.** `store-kills` and `retention-kills` kill both engines at the points of an
-  append, of a segmented store's first initialisation and retention, and of every step of a legacy retention. Backup,
-  migration and workflow commits have points of their own, and their requests are not ported.
+- **Kill points of rows 9 and 10.** `store-kills`, `retention-kills` and `backup-kills` kill both engines at the
+  points of an append, of a segmented store's first initialisation and retention, of every step of a legacy
+  retention, and of a backup and a migration. Workflow commits have points of their own, and their requests are not
+  ported.
 - **Seeds split over several frames are not compared with Go byte for byte.** A Rust test writes three groups with a
   mebibyte of state each, which go into three seed frames, and reads them back. A trace with such states would be
   several megabytes; the differential's retention traces have small states and one seed for each partition.
-- **The journal rows have not been written by Go 1.27.0 here.** The writer of `journal-entries-go.txt` now calls Go's
-  `decodeEntry`. Run with Go 1.24.7 on `main` `f6816266` it writes all 5,579 rows as they are in the file, apart from
-  the one row that differs between that release and 1.27.0 (note 42), and it writes `journal-go.txt`,
-  `logstate-go.txt` and `seglayer-go.txt` without a changed row. No Go 1.27.0 is on the machine that made this, so
-  `regenerate.sh` was not run to the end here; it leaves the eight files that need 1.27.0 alone under any other
-  release. `retention-go.txt` is new and was written by Go 1.24.7; its rows hold no JSON that the two releases read
-  differently.
+- **Go 1.27.0 has written the rows, elsewhere.** On the pinned toolchain `regenerate.sh` changes no data row in any
+  file and five header lines. The files here keep the headers of the Go that wrote them on this machine, 1.24.7.
+  `repair-go.txt` is new with row 8 and was written by Go 1.24.7 on `main` `18da5402`; its rows hold no JSON that
+  the two releases read differently. A run of `regenerate.sh` under 1.27.0 should change its header and no row.
+- **The two command-line tools of row 8 are not ported.** `cmd/dost-repair` and `cmd/dost-storage` call the functions
+  this row ports. Neither is reached by the conformance cases or the differential.
 - **Which Go wrote the vector files.** They are as Go 1.24.7 wrote them, with one row set by hand (note 42), and
   `environment.txt` says so. Regenerated under Go 1.27.0 no data row differs, only the header that names the Go;
   the files here keep the header of the Go that wrote them.

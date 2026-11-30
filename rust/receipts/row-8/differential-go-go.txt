@@ -1,14 +1,16 @@
 $ go_go
-run 1: exit status 0: 35 comparisons: 0 different, 0 broken
-run 2: exit status 0: 35 comparisons: 0 different, 0 broken
-run 3: exit status 0: 35 comparisons: 0 different, 0 broken
-run 4: exit status 0: 35 comparisons: 0 different, 0 broken
-run 5: exit status 0: 35 comparisons: 0 different, 0 broken
-run 6: exit status 0: 35 comparisons: 0 different, 0 broken
+run 1: exit status 0: 37 comparisons: 0 different, 0 broken
+run 2: exit status 0: 37 comparisons: 0 different, 0 broken
+run 3: exit status 0: 37 comparisons: 0 different, 0 broken
+run 4: exit status 0: 37 comparisons: 0 different, 0 broken
+run 5: exit status 0: 37 comparisons: 0 different, 0 broken
+run 6: exit status 0: 37 comparisons: 0 different, 0 broken
 
 the last run in full:
 same    backup-and-migrate [legacy]: again against go: 16 replies (16 identical as bytes), 13 files, 1918 bytes
 same    backup-and-migrate [segmented]: again against go: 11 replies (11 identical as bytes), 6 files, 892 bytes
+same    backup-kills [legacy]: again against go: 93 replies (93 identical as bytes), 45 files, 9998 bytes
+same    backup-kills [segmented]: again against go: 79 replies (79 identical as bytes), 26 files, 8019 bytes
 same    node-edges [legacy]: again against go: 105 replies (105 identical as bytes), 6 files, 7116 bytes
 same    node-edges [segmented]: again against go: 113 replies (113 identical as bytes), 18 files, 6985 bytes
 same    publish-read-commit [legacy]: again against go: 24 replies (24 identical as bytes), 2 files, 1488 bytes
@@ -42,6 +44,6 @@ same    seam-rearm [legacy]: again against go: 10 replies (10 identical as bytes
 same    seam-requests [legacy]: again against go: 12 replies (12 identical as bytes), 0 files, 0 bytes
 same    store-kills [legacy]: again against go: 28 replies (28 identical as bytes), 2 files, 1299 bytes
 same    store-kills [segmented]: again against go: 42 replies (42 identical as bytes), 10 files, 1637 bytes
-35 comparisons: 0 different, 0 broken
+37 comparisons: 0 different, 0 broken
 exit status 0
 end of differential-go-go.txt

@@ -6,7 +6,7 @@ PASS  0  CRC-32C backend
 PASS  0  differential self-test
 PASS  0  write deadline
 PASS  0  differential, Go against Go, six runs
-FAIL  1  differential, Go against Rust
+PASS  0  differential, Go against Rust
 FAIL  1  conformance, both engines
 PASS  0  working tree still clean after every part
 end of status.txt

@@ -1,5 +1,5 @@
 {
- "about": "Backup, migration, verification, inspection, repair and upgrade: a backup and a migration that fail at each step and that are killed before the copy, before the rename and before the parent directory is synced; a destination that exists; a backup of each format opened again, migrated, verified, retained and backed up in turn; and inspection, repair and upgrade of sound stores of every kind.",
+ "about": "Backup, migration, verification, inspection, repair and upgrade. A backup that fails at the copy, at the rename, at a directory sync and at the sync of the parent, and that is killed before the copy, before the rename and before the parent directory is synced. A migration of a legacy store that fails at the same four points and at a segment's write, a segment's sync and the publication of RANGE, and that is killed before the copy, before the rename, at a segment's sync and before the parent directory is synced; the directory the last kill leaves is opened and read. A destination that exists; a backup of each format opened again, migrated, verified, retained and backed up in turn; and inspection, repair and upgrade of sound stores of every kind.",
  "formats": [
   "legacy",
   "segmented"
@@ -250,6 +250,136 @@
    "only": "legacy"
   },
   {
+   "op": "arm",
+   "point": "backup.rename",
+   "kill": false,
+   "skip": 0,
+   "only": "legacy"
+  },
+  {
+   "op": "migrate",
+   "dest": "m-rename",
+   "only": "legacy"
+  },
+  {
+   "op": "disarm",
+   "only": "legacy"
+  },
+  {
+   "op": "arm",
+   "point": "dirsync",
+   "kill": false,
+   "skip": 0,
+   "only": "legacy"
+  },
+  {
+   "op": "migrate",
+   "dest": "m-dirsync",
+   "only": "legacy"
+  },
+  {
+   "op": "disarm",
+   "only": "legacy"
+  },
+  {
+   "op": "arm",
+   "point": "backup.syncparent",
+   "kill": false,
+   "skip": 0,
+   "only": "legacy"
+  },
+  {
+   "op": "migrate",
+   "dest": "m-syncparent",
+   "only": "legacy"
+  },
+  {
+   "op": "disarm",
+   "only": "legacy"
+  },
+  {
+   "op": "arm",
+   "point": "segment.write",
+   "kill": false,
+   "skip": 0,
+   "only": "legacy"
+  },
+  {
+   "op": "migrate",
+   "dest": "m-segment-write",
+   "only": "legacy"
+  },
+  {
+   "op": "disarm",
+   "only": "legacy"
+  },
+  {
+   "op": "arm",
+   "point": "segment.sync",
+   "kill": false,
+   "skip": 0,
+   "only": "legacy"
+  },
+  {
+   "op": "migrate",
+   "dest": "m-segment-sync",
+   "only": "legacy"
+  },
+  {
+   "op": "disarm",
+   "only": "legacy"
+  },
+  {
+   "op": "arm",
+   "point": "range.publish",
+   "kill": false,
+   "skip": 0,
+   "only": "legacy"
+  },
+  {
+   "op": "migrate",
+   "dest": "m-range",
+   "only": "legacy"
+  },
+  {
+   "op": "disarm",
+   "only": "legacy"
+  },
+  {
+   "op": "arm",
+   "point": "backup.write",
+   "kill": true,
+   "skip": 0,
+   "only": "legacy"
+  },
+  {
+   "op": "migrate",
+   "dest": "k-write",
+   "dies": true,
+   "only": "legacy"
+  },
+  {
+   "op": "open",
+   "only": "legacy"
+  },
+  {
+   "op": "arm",
+   "point": "backup.syncparent",
+   "kill": true,
+   "skip": 0,
+   "only": "legacy"
+  },
+  {
+   "op": "migrate",
+   "dest": "k-syncparent",
+   "dies": true,
+   "only": "legacy"
+  },
+  {
+   "op": "open",
+   "only": "legacy"
+  },
+  {
    "op": "migrate",
    "dest": "moved"
   },
@@ -394,6 +524,32 @@
   {
    "op": "open",
    "dir": "moved",
+   "segmented": true,
+   "only": "legacy"
+  },
+  {
+   "op": "read_batch",
+   "offset": 1,
+   "records": 100,
+   "bytes": 1048576,
+   "only": "legacy"
+  },
+  {
+   "op": "position",
+   "group": "g",
+   "only": "legacy"
+  },
+  {
+   "op": "verify",
+   "only": "legacy"
+  },
+  {
+   "op": "close",
+   "only": "legacy"
+  },
+  {
+   "op": "open",
+   "dir": "k-syncparent",
    "segmented": true,
    "only": "legacy"
   },

@@ -180,7 +180,7 @@ impl SegError {
 impl std::fmt::Display for SegError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SegError::Io(e) => e.fmt(f),
+            SegError::Io(e) => f.write_str(&crate::errors::go_io_text(e)),
             SegError::Injected(e) => e.fmt(f),
             SegError::Corrupt(e) => e.fmt(f),
             SegError::CorruptLog(what) if what.is_empty() => f.write_str(CORRUPT_LOG),

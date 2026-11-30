@@ -69,14 +69,14 @@ pub enum JournalError {
 impl std::fmt::Display for JournalError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            JournalError::Io(e) => e.fmt(f),
+            JournalError::Io(e) => f.write_str(&crate::errors::go_io_text(e)),
             JournalError::Injected(e) => e.fmt(f),
             JournalError::IncompleteBackup(dir) => write!(
                 f,
                 "incomplete backup directory: {} holds .journal.tmp and no journal.v1",
                 dir.display()
             ),
-            JournalError::Locked(e) => write!(f, "lock data directory: {e}"),
+            JournalError::Locked(e) => write!(f, "lock data directory: {}", crate::errors::go_io_text(e)),
             JournalError::Full => f.write_str("size limit exceeded: the journal is at its size cap"),
             JournalError::Limit => f.write_str("size limit exceeded"),
             JournalError::Marshal(why) => f.write_str(why),

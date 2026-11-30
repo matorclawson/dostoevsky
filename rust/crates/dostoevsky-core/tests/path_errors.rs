@@ -58,6 +58,13 @@ fn errors_of_the_operating_system_name_the_operation_and_the_path() {
         let want = format!("stat {}: no such file or directory", top.join("missing").display());
         assert!(said.ends_with(&want), "{said}");
     }
+
+    // A directory another node holds: the system's reason, in Go's words, with no number after it.
+    let said = match Node::open(&top.join("store"), &config()) {
+        Err(e) => e.to_string(),
+        Ok(_) => panic!("a directory was opened twice"),
+    };
+    assert_eq!(said, "lock data directory: resource temporarily unavailable");
     n.close().unwrap();
     std::fs::remove_dir_all(&top).unwrap();
 }

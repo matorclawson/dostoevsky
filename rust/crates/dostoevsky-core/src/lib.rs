@@ -210,3 +210,5 @@ pub mod workflow_log;
 mod seglayer_tests;
 #[cfg(test)]
 mod seglayer_vector_tests;
+#[cfg(test)]
+mod sync_path_tests;

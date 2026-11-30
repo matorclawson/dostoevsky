@@ -5,7 +5,7 @@
 
 use crate::errors::{Error, Kind, Result};
 use crate::journal::join;
-use crate::journal::{frame_at, later_frames, open_journal, Journal, DAMAGE_ENTRY, DAMAGE_NONE};
+use crate::journal::{frame_at, later_frames, open_journal, sync_path, Journal, DAMAGE_ENTRY, DAMAGE_NONE};
 use crate::node::{from_io, from_journal, path_error};
 use crate::seam;
 use crate::segmented_node::SEGMENT_MARKER;
@@ -193,5 +193,5 @@ pub(crate) fn copy_durably(dir: &Path, name: &Path, src: &File, mut at: i64, siz
     }
     out.sync_all()?;
     drop(out);
-    File::open(dir)?.sync_all()
+    File::open(sync_path(dir))?.sync_all()
 }

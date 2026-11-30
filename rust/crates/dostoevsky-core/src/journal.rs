@@ -165,6 +165,17 @@ pub fn join(dir: &Path, name: impl AsRef<Path>) -> PathBuf {
     clean(&dir.join(name))
 }
 
+/// The directory to open in order to sync the entries made in `dir`. Files are made at paths from [`join`],
+/// which cleans them, so `dir` as spelled can be another directory. The empty path stays empty, and is refused
+/// as before. Go's `syncPath`.
+pub(crate) fn sync_path(dir: &Path) -> PathBuf {
+    if dir.as_os_str().is_empty() {
+        PathBuf::new()
+    } else {
+        clean(dir)
+    }
+}
+
 /// Go's `filepath.Dir`: the cleaned path without its last name; `.` for a single name, the root for the root.
 pub(crate) fn dir_of(path: &Path) -> PathBuf {
     let path = clean(path);
@@ -318,9 +329,9 @@ pub fn open_journal(dir: &Path) -> Result<Journal> {
     lock_exclusive(&lock).map_err(JournalError::Locked)?;
     let file = open_private(&path)?;
     lock_exclusive(&file).map_err(JournalError::Locked)?;
-    // The directory itself is opened as it was spelled, not cleaned, as Go opens it.
-    File::open(dir)
-        .map_err(|e| crate::errors::named("open", dir, e))?
+    let written = sync_path(dir);
+    File::open(&written)
+        .map_err(|e| crate::errors::named("open", &written, e))?
         .sync_all()?;
     // An empty file has nothing to recover and can be written at once.
     let recovered = file.metadata()?.len() == 0;

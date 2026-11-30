@@ -69,14 +69,14 @@ pub enum JournalError {
 impl std::fmt::Display for JournalError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            JournalError::Io(e) => e.fmt(f),
+            JournalError::Io(e) => f.write_str(&crate::errors::go_io_text(e)),
             JournalError::Injected(e) => e.fmt(f),
             JournalError::IncompleteBackup(dir) => write!(
                 f,
                 "incomplete backup directory: {} holds .journal.tmp and no journal.v1",
                 dir.display()
             ),
-            JournalError::Locked(e) => write!(f, "lock data directory: {e}"),
+            JournalError::Locked(e) => write!(f, "lock data directory: {}", crate::errors::go_io_text(e)),
             JournalError::Full => f.write_str("size limit exceeded: the journal is at its size cap"),
             JournalError::Limit => f.write_str("size limit exceeded"),
             JournalError::Marshal(why) => f.write_str(why),
@@ -150,6 +150,28 @@ pub(crate) fn lock_exclusive(file: &File) -> io::Result<()> {
         Ok(())
     } else {
         Err(io::Error::last_os_error())
+    }
+}
+
+/// Go's `filepath.Clean`, for the command-line tools: `filepath.Join` cleans the path it makes.
+pub fn clean_path(path: &Path) -> PathBuf {
+    clean(path)
+}
+
+/// Go's `filepath.Join(dir, name)`: the two joined and then cleaned, so a `..` in `dir` takes the name before
+/// it away in the text and is never given to the system. `link/../store` joined with `journal.v1` is
+/// `store/journal.v1`, whatever `link` points at. Every file of a store is reached through this, as in Go.
+pub fn join(dir: &Path, name: impl AsRef<Path>) -> PathBuf {
+    clean(&dir.join(name))
+}
+
+/// Go's `filepath.Dir`: the cleaned path without its last name; `.` for a single name, the root for the root.
+pub(crate) fn dir_of(path: &Path) -> PathBuf {
+    let path = clean(path);
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        Some(_) => PathBuf::from("."),
+        None => path,
     }
 }
 
@@ -279,23 +301,27 @@ fn open_private(path: &Path) -> io::Result<File> {
         .truncate(false)
         .mode(0o600)
         .open(path)
+        .map_err(|e| crate::errors::named("open", path, e))
 }
 
 /// Opens the journal of `dir`, creating the directory and the file as needed. One descriptor on `journal.lock`
 /// and one on the journal hold advisory locks for as long as the journal is open. Go's `openJournal`.
 pub fn open_journal(dir: &Path) -> Result<Journal> {
     mkdir_durable(dir)?;
-    let path = dir.join("journal.v1");
+    let path = join(dir, "journal.v1");
     if matches!(std::fs::metadata(&path), Err(e) if e.kind() == io::ErrorKind::NotFound)
-        && std::fs::metadata(dir.join(".journal.tmp")).is_ok()
+        && std::fs::metadata(join(dir, ".journal.tmp")).is_ok()
     {
         return Err(JournalError::IncompleteBackup(dir.to_path_buf()));
     }
-    let lock = open_private(&dir.join("journal.lock"))?;
+    let lock = open_private(&join(dir, "journal.lock"))?;
     lock_exclusive(&lock).map_err(JournalError::Locked)?;
     let file = open_private(&path)?;
     lock_exclusive(&file).map_err(JournalError::Locked)?;
-    File::open(dir).and_then(|d| d.sync_all())?;
+    // The directory itself is opened as it was spelled, not cleaned, as Go opens it.
+    File::open(dir)
+        .map_err(|e| crate::errors::named("open", dir, e))?
+        .sync_all()?;
     // An empty file has nothing to recover and can be written at once.
     let recovered = file.metadata()?.len() == 0;
     Ok(Journal {

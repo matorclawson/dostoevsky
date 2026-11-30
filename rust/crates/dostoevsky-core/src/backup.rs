@@ -3,6 +3,7 @@
 
 use crate::entry::{self, Entry, RetentionSeed};
 use crate::errors::{Error, Kind, Result};
+use crate::journal::join;
 use crate::journal::{append_encoded_frame, clean, MAX_FRAME};
 use crate::node::{closed, from_io, from_journal, from_seg, invalid, slice_of, Context, Inner, Node, Record};
 use crate::seam;
@@ -10,6 +11,7 @@ use crate::seglayer::{corrupt_log, scan_segment_core, SegLog};
 use crate::segmented_node::check_segment_range;
 use crate::sync::sync_dir;
 use dostoevsky_format::frame3::{nanos_to_time, Record3};
+use dostoevsky_format::gojson::to_string_like_go;
 use std::collections::BTreeMap;
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{BufWriter, Write};
@@ -51,11 +53,21 @@ impl Stage {
             let mut hidden = std::ffi::OsString::from(".");
             hidden.push(name);
             hidden.push(format!(".backup-{number}"));
-            let path = parent.join(hidden);
+            let path = join(parent, hidden);
             match DirBuilder::new().mode(0o700).create(&path) {
                 Ok(()) => return Ok(Stage { path, renamed: false }),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => number = number.wrapping_add(1),
-                Err(e) => return Err(e),
+                // Go's `os.MkdirTemp`: when the directory cannot be made because something is missing, and that
+                // something is the parent, the error is the one for the parent.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(match std::fs::metadata(parent) {
+                        Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => {
+                            crate::errors::named("stat", parent, missing)
+                        }
+                        _ => crate::errors::named("mkdir", &path, e),
+                    });
+                }
+                Err(e) => return Err(crate::errors::named("mkdir", &path, e)),
             }
         }
         Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
@@ -85,10 +97,7 @@ fn present(dir: &Path) -> Result<bool> {
 /// Builds a snapshot in a hidden sibling of `dir` and renames it into place. Go's `publishSnapshot`.
 pub(crate) fn publish_snapshot(dir: &Path, write: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     let dir = clean(dir);
-    let parent = match dir.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-        _ => PathBuf::from("."),
-    };
+    let parent = crate::journal::dir_of(&dir);
     if present(&dir)? {
         return Err(Error::new(
             Kind::Exists,
@@ -158,7 +167,7 @@ impl Inner {
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(stage.join("journal.v1"))
+            .open(join(stage, "journal.v1"))
             .map_err(from_io)?;
         if let Some(log) = self.seg() {
             self.export_segments(&log, ctx, &file)?;
@@ -206,7 +215,7 @@ impl Inner {
         for (p, ps) in &named {
             let seed = |groups| Entry {
                 seed: Some(RetentionSeed {
-                    topic: String::from_utf8_lossy(&p.topic).into_owned(),
+                    topic: to_string_like_go(&p.topic),
                     number: p.number,
                     base: ps.base,
                     groups,
@@ -219,10 +228,7 @@ impl Inner {
                     next: pos.next,
                     state: slice_of(pos.state.clone()),
                 };
-                emit(&seed(Some(vec![(
-                    String::from_utf8_lossy(group).into_owned(),
-                    position,
-                )])))?;
+                emit(&seed(Some(vec![(to_string_like_go(group), position)])))?;
             }
         }
         Self::scan_retained(
@@ -234,11 +240,11 @@ impl Inner {
                 value.set(r.value.to_vec());
                 emit(&Entry {
                     record: Some(Record {
-                        topic: String::from_utf8_lossy(&p.topic).into_owned(),
+                        topic: to_string_like_go(&p.topic),
                         number: p.number,
-                        key: String::from_utf8_lossy(r.key).into_owned(),
+                        key: to_string_like_go(r.key),
                         value,
-                        id: String::from_utf8_lossy(r.id).into_owned(),
+                        id: to_string_like_go(r.id),
                         offset: r.offset as i64,
                         time: nanos_to_time(r.time),
                         zone: 0,

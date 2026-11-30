@@ -1,20 +1,22 @@
 $ go_go
-run 1: exit status 0: 37 comparisons: 0 different, 0 broken
-run 2: exit status 0: 37 comparisons: 0 different, 0 broken
-run 3: exit status 0: 37 comparisons: 0 different, 0 broken
-run 4: exit status 0: 37 comparisons: 0 different, 0 broken
-run 5: exit status 0: 37 comparisons: 0 different, 0 broken
-run 6: exit status 0: 37 comparisons: 0 different, 0 broken
+run 1: exit status 0: 39 comparisons: 0 different, 0 broken
+run 2: exit status 0: 39 comparisons: 0 different, 0 broken
+run 3: exit status 0: 39 comparisons: 0 different, 0 broken
+run 4: exit status 0: 39 comparisons: 0 different, 0 broken
+run 5: exit status 0: 39 comparisons: 0 different, 0 broken
+run 6: exit status 0: 39 comparisons: 0 different, 0 broken
 
 the last run in full:
 same    backup-and-migrate [legacy]: again against go: 16 replies (16 identical as bytes), 13 files, 1918 bytes
 same    backup-and-migrate [segmented]: again against go: 11 replies (11 identical as bytes), 6 files, 892 bytes
-same    backup-kills [legacy]: again against go: 93 replies (93 identical as bytes), 45 files, 9998 bytes
+same    backup-kills [legacy]: again against go: 122 replies (122 identical as bytes), 63 files, 12392 bytes
 same    backup-kills [segmented]: again against go: 79 replies (79 identical as bytes), 26 files, 8019 bytes
 same    node-edges [legacy]: again against go: 105 replies (105 identical as bytes), 6 files, 7116 bytes
 same    node-edges [segmented]: again against go: 113 replies (113 identical as bytes), 18 files, 6985 bytes
 same    publish-read-commit [legacy]: again against go: 24 replies (24 identical as bytes), 2 files, 1488 bytes
 same    publish-read-commit [segmented]: again against go: 25 replies (25 identical as bytes), 4 files, 773 bytes
+same    relative-destination [legacy]: again against go: 15 replies (15 identical as bytes), 14 files, 2078 bytes
+same    relative-destination [segmented]: again against go: 11 replies (11 identical as bytes), 7 files, 1184 bytes
 same    request-binding [stream 0: bytes as an array of numbers]: again against go: status 0, 1 replies (1 identical as bytes)
 same    request-binding [stream 1: a byte above 255 in such an array]: again against go: status 1, 0 replies (0 identical as bytes)
 same    request-binding [stream 2: names that match only when folded: long s and the kelvin sign]: again against go: status 0, 2 replies (2 identical as bytes)
@@ -44,6 +46,6 @@ same    seam-rearm [legacy]: again against go: 10 replies (10 identical as bytes
 same    seam-requests [legacy]: again against go: 12 replies (12 identical as bytes), 0 files, 0 bytes
 same    store-kills [legacy]: again against go: 28 replies (28 identical as bytes), 2 files, 1299 bytes
 same    store-kills [segmented]: again against go: 42 replies (42 identical as bytes), 10 files, 1637 bytes
-37 comparisons: 0 different, 0 broken
+39 comparisons: 0 different, 0 broken
 exit status 0
 end of differential-go-go.txt

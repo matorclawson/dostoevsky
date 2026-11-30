@@ -19,9 +19,12 @@
 # differential-go-go.txt      the Go driver against itself with the seam fixed, six runs, each with its status
 # differential-go-rust.txt    the Go driver against the Rust driver, every trace
 # conformance.txt             the conformance cases against both engines, each opening the other's stores
-# drivers.txt                 the SHA-256 and the size of the two drivers the comparisons ran. They are the files
-#                             this run built: the Go driver is built into the run's own directory, the Rust driver
-#                             is copied there from the path cargo reports for it, and both are hashed again at the end
+# tools-compare.txt           dost-repair and dost-storage of both engines on the same command lines and the same
+#                             directories: exit status, both streams and the files left (scripts/cli_compare.py)
+# drivers.txt                 the SHA-256 and the size of the two drivers and the four tools the comparisons ran.
+#                             They are the files this run built: Go's are built into the run's own directory,
+#                             Rust's are copied there from the paths cargo reports for them, and all are hashed
+#                             again at the end
 # still-clean.txt             checked after every other part: that the commit, its tree and Cargo.lock are what they
 #                             were at the start, that the drivers still have their hashes, and that no tracked file
 #                             changed and no new file appeared
@@ -29,9 +32,11 @@
 #
 # Every part runs whatever the parts before it did, standard error is kept beside standard output, and the script
 # exits 0 only if every line of status.txt says PASS, the working tree was clean before the build and after it, no
-# NOT_RUN line was written, and every file above was written whole and reads back as it was written. A file that
-# cannot be written, cannot be read back at the end, or does not end with the line the script gave it, fails the
-# run with status 3, whatever the parts themselves did. The outcome is decided from that one checked read.
+# NOT_RUN line was written, and every file above was written whole and reads back as it was written. The digest
+# of each file is taken when it is published, and at the end each file is read once more and must have that
+# digest. A file that cannot be written, cannot be read back at the end, does not end with the line the script
+# gave it, or is not then what was published, fails the run with status 3, whatever the parts themselves did. The
+# outcome is decided from that one checked read.
 # A pairing of the two engines that differs is a FAIL: while rows of the port are missing, the script fails, and
 # status.txt and the two files say where.
 set -u
@@ -84,13 +89,24 @@ io() { broken="$broken
 work=$(mktemp -d) || { echo "rust_receipts.sh: no temporary directory" >&2; exit 3; }
 trap 'rm -rf "$work"' EXIT
 # put <file> <source>: writes the source into the directory under that name, by way of a file beside it, and reads
-# it back. The last line of every file is "end of <file>", so a file that was cut short shows. It is never the last
-# command of a pipeline: what it records must stay in this shell.
+# it back. The last line of every file is "end of <file>", so a file that was cut short shows. The digest of what
+# was published is kept in the run's own directory, for the check at the end. It is never the last command of a
+# pipeline: what it records must stay in this shell.
 put() {
- local file=$1
+ local file=$1 sum
+ rm -f "$work/published/$file"
  { cat "$2" && echo "end of $file"; } > "$work/put" || { io "cannot stage $file"; return 1; }
  cp "$work/put" "$out/$file.part" && mv "$out/$file.part" "$out/$file" || { io "cannot write $out/$file"; return 1; }
  cmp -s "$work/put" "$out/$file" || { io "$out/$file does not read back as it was written"; return 1; }
+ sum=$(sha256 "$work/put") && mkdir -p "$work/published" && echo "$sum" > "$work/published/$file" \
+  || { io "cannot keep the digest of $file"; return 1; }
+}
+# as_published <file> <copy>: whether the copy has the digest the file had when it was published.
+as_published() {
+ local sum
+ [ -s "$work/published/$1" ] || return 1
+ sum=$(sha256 "$2") || return 1
+ [ "$sum" = "$(cat "$work/published/$1")" ]
 }
 if [ "$out" = --self-test ]; then
  # The script's own handling of a directory that holds something, of a file it cannot write and of one that is cut
@@ -127,6 +143,12 @@ if [ "$out" = --self-test ]; then
  [ -n "$broken" ]; expect "that is recorded as broken too" "$?" 0
  out=$kept
  put none.txt "$work/no-such-source" 2>/dev/null; expect "a source that cannot be read" "$?" 1
+ as_published good.txt "$out/good.txt"; expect "a file that is what was published" "$?" 0
+ printf 'TEXT\nend of good.txt\n' > "$out/good.txt"
+ [ "$(tail -n 1 "$out/good.txt")" = "end of good.txt" ]; expect "a file changed after it was published can still end with its last line" "$?" 0
+ as_published good.txt "$out/good.txt"; expect "and it is not what was published" "$?" 1
+ as_published never.txt "$out/good.txt"; expect "nor is a file that was never published" "$?" 1
+ as_published taken.txt "$work/text"; expect "nor one whose publication failed" "$?" 1
  printf 'cut' > "$out/good.txt"
  [ "$(tail -n 1 "$out/good.txt" 2>/dev/null)" = "end of good.txt" ]; expect "a file cut short does not end with its last line" "$?" 1
  # The check of the working tree, for a directory inside the checkout and for one outside it.
@@ -195,27 +217,31 @@ part() {
 # there from the path cargo reports for the binary it has just built, wherever its output is configured to go.
 go_driver="$work/drivers/dost-conform-go"
 rust_driver="$work/drivers/dost-conform-rust"
+# The two offline tools, built the same way.
+built="$go_driver $rust_driver $work/drivers/dost-repair-go $work/drivers/dost-repair-rust $work/drivers/dost-storage-go $work/drivers/dost-storage-rust"
 build() {
- local built
+ local name made
  mkdir -p "$work/drivers" || return 1
- CGO_ENABLED=0 go build -o "$go_driver" ./cmd/dost-conform || return 1
- (cd rust && cargo build --locked --release --bin dost-conform --message-format=json) > "$work/cargo.json" || return 1
- built=$(python3 -c '
+ (cd rust && cargo build --locked --release --bin dost-conform --bin dost-repair --bin dost-storage --message-format=json) > "$work/cargo.json" || return 1
+ for name in dost-conform dost-repair dost-storage; do
+  CGO_ENABLED=0 go build -o "$work/drivers/$name-go" "./cmd/$name" || return 1
+  made=$(python3 -c '
 import json, sys
 found = [m["executable"] for m in map(json.loads, open(sys.argv[1])) if m.get("reason") == "compiler-artifact"
-         and m.get("executable") and m["target"]["name"] == "dost-conform" and "bin" in m["target"]["kind"]]
+         and m.get("executable") and m["target"]["name"] == sys.argv[2] and "bin" in m["target"]["kind"]]
 if len(found) != 1:
-    sys.exit("cargo reported %d dost-conform binaries" % len(found))
-print(found[0])' "$work/cargo.json") || return 1
- echo "cargo built ${built#"$root"/}"
- cp "$built" "$rust_driver"
+    sys.exit("cargo reported %d %s binaries" % (len(found), sys.argv[2]))
+print(found[0])' "$work/cargo.json" "$name") || return 1
+  echo "cargo built ${made#"$root"/}"
+  cp "$made" "$work/drivers/$name-rust" || return 1
+ done
 }
 # The drivers the comparisons below run, by content: a receipt names the bytes it was made with. A hash or a size
 # that cannot be read fails the part.
 drivers() {
  local driver sum size
  : > "$work/driver-hashes" || return 1
- for driver in "$go_driver" "$rust_driver"; do
+ for driver in $built; do
   sum=$(sha256 "$driver") || { echo "cannot hash ${driver##*/}"; return 1; }
   size=$(wc -c < "$driver") || { echo "cannot read the size of ${driver##*/}"; return 1; }
   echo "$sum  $(echo $size) bytes  ${driver##*/}" | tee -a "$work/driver-hashes"
@@ -229,11 +255,11 @@ still_clean() {
  ended=$(identity) || { echo "the commit, its tree or Cargo.lock cannot be read"; return 1; }
  [ "$ended" = "$began" ] || { echo "the source changed during the run: it was $began and is $ended"; return 1; }
  echo "the commit, its tree and Cargo.lock are what they were at the start"
- for driver in "$go_driver" "$rust_driver"; do
+ for driver in $built; do
   sum=$(sha256 "$driver") || { echo "cannot hash ${driver##*/}"; return 1; }
   grep -q "^$sum  .*  ${driver##*/}\$" "$work/driver-hashes" || { echo "${driver##*/} is not the file that was hashed"; return 1; }
  done
- echo "both drivers still have the hashes of drivers.txt"
+ echo "the drivers and the tools still have the hashes of drivers.txt"
  now=$(changed "$out") || { echo "the working tree cannot be read"; return 1; }
  [ -z "$now" ] && echo "no tracked file changed and no new file appeared" && return 0
  echo "$now"
@@ -260,7 +286,7 @@ go_go() {
  return $failed
 }
 
-part "build of both drivers" build.txt build
+part "build of the drivers and the tools" build.txt build
 part "the drivers, by content" drivers.txt drivers
 part "cargo fmt, clippy and test" rust-check.txt check
 part "examples that must not compile" private-calls.txt python3 scripts/rust_private_calls.py
@@ -270,6 +296,9 @@ part "write deadline" write-deadline.txt deadline
 part "differential, Go against Go, six runs" differential-go-go.txt go_go
 part "differential, Go against Rust" differential-go-rust.txt python3 scripts/differential.py --engine go=$go_driver --engine rust=$rust_driver
 part "conformance, both engines" conformance.txt python3 scripts/conformance.py --engine go=$go_driver --engine rust=$rust_driver
+part "the two tools, Go's against Rust's" tools-compare.txt python3 scripts/cli_compare.py --go-driver $go_driver \
+ --go-repair "$work/drivers/dost-repair-go" --rust-repair "$work/drivers/dost-repair-rust" \
+ --go-storage "$work/drivers/dost-storage-go" --rust-storage "$work/drivers/dost-storage-rust"
 
 part "working tree still clean after every part" still-clean.txt still_clean
 
@@ -279,13 +308,14 @@ put status.txt "$work/status"
 # receipts, never an empty answer.
 mkdir "$work/final" || io "cannot make a place to read the receipts back into"
 for file in environment.txt build.txt drivers.txt rust-check.txt private-calls.txt crc32c-backend.txt differential-selftest.txt \
- write-deadline.txt differential-go-go.txt differential-go-rust.txt conformance.txt still-clean.txt status.txt; do
+ write-deadline.txt differential-go-go.txt differential-go-rust.txt conformance.txt tools-compare.txt still-clean.txt \
+ status.txt; do
  cp "$out/$file" "$work/final/$file" 2>/dev/null || { io "$out/$file cannot be read back"; continue; }
  [ "$(tail -n 1 "$work/final/$file")" = "end of $file" ] || io "$out/$file is cut short"
+ as_published "$file" "$work/final/$file" || io "$out/$file is not what was published"
 done
 if [ -z "$broken" ]; then
- [ "$(grep -c -E '^(PASS|FAIL)  ' "$work/final/status.txt")" = 11 ] || io "$out/status.txt does not hold its 11 lines"
- cmp -s "$work/final/environment.txt" "$out/environment.txt" || io "$out/environment.txt changed after it was written"
+ [ "$(grep -c -E '^(PASS|FAIL)  ' "$work/final/status.txt")" = 12 ] || io "$out/status.txt does not hold its 12 lines"
 fi
 if [ -n "$broken" ]; then
  echo "NOT WRITTEN: the receipts could not be written or do not read back:$broken"

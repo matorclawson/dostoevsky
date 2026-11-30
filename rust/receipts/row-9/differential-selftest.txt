@@ -46,6 +46,12 @@ ok    a driver killed after other words: status 2, want 2
 ok    a driver that exits where it was to die: status 2, want 2
 ok    dies as text: status 2, want 2
 ok    no requests: status 2, want 2
+ok    a directory below, and a destination beside it: status 0, want 0
+ok    a destination outside without a directory below: status 2, want 2
+ok    a destination outside despite a directory below: status 2, want 2
+ok    below as a path: status 2, want 2
+ok    below as the parent: status 2, want 2
+ok    below that is not text: status 2, want 2
 ok    no formats: status 2, want 2
 ok    a request without an op: status 2, want 2
 ok    a trace that is not JSON: status 2, want 2
@@ -68,6 +74,6 @@ ok    backup directories with other numbers: the same tree
 ok    backup directories with other content: another tree
 ok    backup directories with another destination: another tree
 ok    backup directories with a file of that name: another tree
-69 cases, 0 failed
+75 cases, 0 failed
 exit status 0
 end of differential-selftest.txt

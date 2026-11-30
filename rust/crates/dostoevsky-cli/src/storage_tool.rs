@@ -66,8 +66,15 @@ fn work(flags: &FlagSet) -> Result<(), String> {
     let c = config_from_json(&raw).map_err(|e| e.to_string())?;
     let n = Node::open(Path::new(data), &c).map_err(|e| e.to_string())?;
     // Go's `signal.NotifyContext`: an interrupt or a termination signal ends the context, so that the work stops
-    // where it looks at the context, what was staged is removed and the node is closed.
-    let watch = signals::Watch::start();
+    // where it looks at the context, what was staged is removed and the node is closed. Go's runtime cannot fail
+    // to take a signal; the system call can, and then nothing is begun.
+    let watch = match signals::Watch::start() {
+        Ok(watch) => watch,
+        Err(e) => {
+            let _ = n.close();
+            return Err(format!("watch for signals: {}", go_io_text(&e)));
+        }
+    };
     let ctx = watch.context();
     let done = match mode {
         "prepare-ids" => n.prepare_id_filters(&ctx),
@@ -92,9 +99,10 @@ pub mod signals {
     use std::sync::Arc;
     use std::time::Duration;
 
-    const SIGINT: i32 = 2;
-    const SIGTERM: i32 = 15;
-    const SIG_DFL: usize = 0;
+    pub const SIGINT: i32 = 2;
+    pub const SIGTERM: i32 = 15;
+    /// What `signal` returns when it could not do what it was asked.
+    const SIG_ERR: usize = usize::MAX;
 
     extern "C" {
         fn signal(signum: i32, handler: usize) -> usize;
@@ -107,26 +115,43 @@ pub mod signals {
         ARRIVED.store(true, Ordering::SeqCst);
     }
 
-    /// While this lives, the two signals end its context instead of the process. Dropping it gives them back
-    /// what they do by default, as Go's `stop` does.
+    /// While this lives, the signals it watches end its context instead of the process. Dropping it gives each of
+    /// them back what it did before: the default, or nothing if it was ignored, as Go's `stop` does.
     pub struct Watch {
         ctx: Context,
         over: Arc<AtomicBool>,
+        /// Each signal with what it did before.
+        before: Vec<(i32, usize)>,
     }
 
     impl Watch {
-        pub fn start() -> Watch {
+        /// Watches for an interrupt and a termination signal.
+        pub fn start() -> std::io::Result<Watch> {
+            Watch::start_on(&[SIGINT, SIGTERM])
+        }
+
+        /// Watches for the given signals. If one of them cannot be taken, those already taken are given back and
+        /// the system's error is returned.
+        pub fn start_on(signals: &[i32]) -> std::io::Result<Watch> {
             let (ctx, cancel) = Context::with_cancel();
             let over = Arc::new(AtomicBool::new(false));
             ARRIVED.store(false, Ordering::SeqCst);
-            // SAFETY: `arrived` only stores to an atomic, which a signal handler may do.
-            unsafe {
-                signal(SIGINT, arrived as extern "C" fn(i32) as usize);
-                signal(SIGTERM, arrived as extern "C" fn(i32) as usize);
+            let mut watch = Watch {
+                ctx,
+                over: over.clone(),
+                before: Vec::new(),
+            };
+            for &number in signals {
+                // SAFETY: `arrived` only stores to an atomic, which a signal handler may do.
+                let was = unsafe { signal(number, arrived as extern "C" fn(i32) as usize) };
+                if was == SIG_ERR {
+                    // Dropping `watch` gives back the ones taken so far.
+                    return Err(std::io::Error::last_os_error());
+                }
+                watch.before.push((number, was));
             }
-            let stop = over.clone();
             std::thread::spawn(move || {
-                while !stop.load(Ordering::SeqCst) {
+                while !over.load(Ordering::SeqCst) {
                     if ARRIVED.load(Ordering::SeqCst) {
                         cancel.cancel();
                         return;
@@ -134,7 +159,7 @@ pub mod signals {
                     std::thread::sleep(Duration::from_millis(2));
                 }
             });
-            Watch { ctx, over }
+            Ok(watch)
         }
 
         pub fn context(&self) -> Context {
@@ -145,10 +170,11 @@ pub mod signals {
     impl Drop for Watch {
         fn drop(&mut self) {
             self.over.store(true, Ordering::SeqCst);
-            // SAFETY: restores the default action of the two signals.
-            unsafe {
-                signal(SIGINT, SIG_DFL);
-                signal(SIGTERM, SIG_DFL);
+            for &(number, was) in self.before.iter().rev() {
+                // SAFETY: puts back the disposition `signal` reported for this signal.
+                unsafe {
+                    signal(number, was);
+                }
             }
         }
     }

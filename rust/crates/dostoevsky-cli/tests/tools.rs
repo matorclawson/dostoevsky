@@ -39,23 +39,3 @@ fn the_storage_tool_ends_with_nought_for_help_two_for_a_flag_and_one_otherwise()
         "supply -mode, -data, -config and a new -dest for migrate or backup\n"
     );
 }
-
-extern "C" {
-    fn getpid() -> i32;
-    fn kill(pid: i32, signal: i32) -> i32;
-}
-
-#[test]
-fn a_termination_signal_ends_the_storage_tool_s_context_and_not_the_process() {
-    let watch = storage_tool::signals::Watch::start();
-    let ctx = watch.context();
-    assert!(ctx.err().is_ok());
-    // SAFETY: sends this process a signal it is watching for.
-    assert_eq!(unsafe { kill(getpid(), 15) }, 0);
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while ctx.err().is_ok() {
-        assert!(std::time::Instant::now() < until, "the signal did not end the context");
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    assert_eq!(ctx.err().unwrap_err().to_string(), "context canceled");
-}

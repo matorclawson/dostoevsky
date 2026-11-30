@@ -289,10 +289,6 @@ struct Parser<'a> {
     input: &'a [u8],
     at: usize,
     at_eof: bool,
-    /// What Go says when the input ends here. Its scanner is given a space after the last byte: inside a literal
-    /// or just after a number's sign that space is an invalid character, and anywhere else the input is merely
-    /// unfinished.
-    cut: Option<String>,
 }
 
 type Parsed<T> = Result<T, ParseError>;
@@ -314,10 +310,7 @@ impl Parser<'_> {
     fn literal(&mut self, word: &'static [u8], v: Value) -> Parsed<Value> {
         for (k, &c) in word.iter().enumerate() {
             match self.input.get(self.at + k) {
-                None => {
-                    self.cut = Some(in_literal(word, k));
-                    return Err(ParseError::Incomplete);
-                }
+                None => return Err(ParseError::Incomplete),
                 Some(&got) if got != c => {
                     self.at += k;
                     return self.bad("invalid character in literal");
@@ -462,10 +455,7 @@ impl Parser<'_> {
             self.at += 1;
         }
         match self.input.get(self.at) {
-            None => {
-                self.cut = Some("in numeric literal".into());
-                return Err(ParseError::Incomplete);
-            }
+            None => return Err(ParseError::Incomplete),
             Some(b'0') => self.at += 1,
             Some(b'1'..=b'9') => {
                 self.digits();
@@ -499,7 +489,6 @@ impl Parser<'_> {
         let mut v = 0u32;
         for k in 0..4 {
             let Some(&c) = self.input.get(self.at + k) else {
-                self.cut = Some("in \\u hexadecimal character escape".into());
                 return Err(ParseError::Incomplete);
             };
             let d = match c {
@@ -534,7 +523,6 @@ impl Parser<'_> {
                 b'\\' => {
                     self.at += 1;
                     let Some(&e) = self.input.get(self.at) else {
-                        self.cut = Some("in string escape code".into());
                         return Err(ParseError::Incomplete);
                     };
                     self.at += 1;
@@ -591,91 +579,120 @@ impl Parser<'_> {
 /// `at_eof` says that no more input can follow. Without it a number that runs to the end of `input` is
 /// [`ParseError::Incomplete`], because more digits may follow.
 pub fn parse_prefix(input: &[u8], at_eof: bool) -> Result<(Value, usize), ParseError> {
-    let mut p = Parser {
-        input,
-        at: 0,
-        at_eof,
-        cut: None,
-    };
+    let mut p = Parser { input, at: 0, at_eof };
     let v = p.value()?;
     Ok((v, p.at))
 }
 
 /// Parses `input` as exactly one value, as Go's `json.Unmarshal`.
 pub fn parse(input: &[u8]) -> Result<Value, ParseError> {
-    whole(input).map_err(|(e, _)| e)
+    whole(input)
 }
 
-/// Parses `input` as exactly one value, and words a failure as Go's `json.Unmarshal` does:
-/// `invalid character 'x' looking for beginning of value`, `unexpected end of JSON input`.
+/// Parses `input` as exactly one value, and words a failure as `json.Unmarshal` of Go 1.27.0 does:
+/// `invalid character 'x' looking for beginning of value`, ``invalid escape sequence `\q` in string``,
+/// `unexpected end of JSON input`. (Go 1.24.7 worded several of these otherwise: it named the part of a number,
+/// said `in string literal` and `in string escape code`, spelled a byte above 0x7F as a character, and gave a
+/// text cut inside a literal, a number or an escape the space its scanner was fed.)
 pub fn unmarshal(input: &[u8]) -> Result<Value, String> {
-    whole(input).map_err(|(e, cut)| match e {
+    whole(input).map_err(|e| match e {
         ParseError::Syntax { offset, message } => said(input, offset, message),
-        ParseError::Incomplete => match cut {
-            Some(where_) => format!("invalid character ' ' {where_}"),
-            None => "unexpected end of JSON input".to_string(),
-        },
+        ParseError::Incomplete => "unexpected end of JSON input".to_string(),
     })
 }
 
-fn whole(input: &[u8]) -> Result<Value, (ParseError, Option<String>)> {
+fn whole(input: &[u8]) -> Result<Value, ParseError> {
     let mut p = Parser {
         input,
         at: 0,
         at_eof: true,
-        cut: None,
     };
-    let v = match p.value() {
-        Ok(v) => v,
-        Err(e) => return Err((e, p.cut)),
-    };
+    let v = p.value()?;
     p.skip_space();
     if p.at != input.len() {
-        return Err((
-            p.bad::<()>("invalid character after top-level value").unwrap_err(),
-            None,
-        ));
+        return p.bad("invalid character after top-level value");
     }
     Ok(v)
 }
 
-/// Go's words for a literal that goes wrong after `k` of its letters.
-fn in_literal(word: &[u8], k: usize) -> String {
-    format!(
-        "in literal {} (expecting {})",
-        String::from_utf8_lossy(word),
-        quote_char(word[k])
-    )
-}
-
-/// Go's `quoteChar`: the byte as a character between single quotes, escaped as `strconv.Quote` escapes it.
+/// The byte between single quotes: itself if it is printable ASCII, and escaped as `strconv.Quote` escapes a
+/// byte otherwise, so a byte above 0x7F is `'\xNN'`.
 fn quote_char(c: u8) -> String {
     match c {
         b'\'' => r"'\''".to_string(),
         b'"' => "'\"'".to_string(),
         _ => {
-            let quoted = crate::goquote::quote(&char::from(c).to_string());
+            let quoted = crate::goquote::quote_bytes(&[c]);
             format!("'{}'", &quoted[1..quoted.len() - 1])
         }
     }
 }
 
-/// Go's text for a syntax error: the character that was not expected, and where the scanner was. A place past the
-/// end of the input is the space Go's scanner is given there.
+/// An escape that is not one, as Go shows it: between backquotes as it stands, or quoted as `strconv.Quote`
+/// quotes it if it holds a backquote, a space, a replacement character, or anything that does not print or is
+/// not UTF-8.
+fn quote_escape(sequence: &[u8]) -> String {
+    let plain = std::str::from_utf8(sequence).ok().filter(|text| {
+        text.chars()
+            .all(|c| c != '`' && c != ' ' && c != '\u{fffd}' && crate::goquote::is_print(c))
+    });
+    match plain {
+        Some(text) => format!("`{text}`"),
+        None => crate::goquote::quote_bytes(sequence),
+    }
+}
+
+/// Go's text for a syntax error: the character that was not expected and where the scanner was, or the escape
+/// that is not one.
 fn said(input: &[u8], offset: usize, message: &str) -> String {
-    let found = quote_char(input.get(offset).copied().unwrap_or(b' '));
+    if message == "exceeded max depth" {
+        return message.to_string();
+    }
+    // Whatever the scanner was in the middle of, a text that ends there is unfinished and nothing else.
+    let Some(&found) = input.get(offset) else {
+        return "unexpected end of JSON input".to_string();
+    };
+    let found = quote_char(found);
     let place = message.strip_prefix("invalid character ").unwrap_or(message);
-    if place == "in literal" {
-        // The literal began at most four bytes back; its letters so far say which it is and what comes next.
-        for word in [&b"null"[..], b"true", b"false"] {
-            for k in (1..word.len()).rev() {
-                if offset >= k && input[offset - k..offset] == word[..k] {
-                    return format!("invalid character {found} {}", in_literal(word, k));
+    match place {
+        "in literal" => {
+            // The literal began at most four bytes back; its letters so far say which it is and what comes next.
+            for word in [&b"null"[..], b"true", b"false"] {
+                for k in (1..word.len()).rev() {
+                    if offset >= k && input[offset - k..offset] == word[..k] {
+                        return format!(
+                            "invalid character {found} in literal {} (expecting {})",
+                            String::from_utf8_lossy(word),
+                            quote_char(word[k])
+                        );
+                    }
                 }
             }
+            format!("invalid character {found} {place}")
         }
+        // The backslash and the byte after it.
+        "in string escape code" => {
+            format!(
+                "invalid escape sequence {} in string",
+                quote_escape(&input[offset - 1..=offset])
+            )
+        }
+        // The backslash, the `u`, and the four bytes after them, or as many as there are. The byte that is no
+        // hexadecimal digit follows `\u` and up to three digits.
+        "in \\u hexadecimal character escape" => {
+            let digits = (0..4)
+                .find(|k| offset >= k + 2 && input[offset - k - 2..offset - k] == *b"\\u")
+                .unwrap_or(0);
+            let start = offset - digits - 2;
+            let end = input.len().min(start + 6);
+            format!("invalid escape sequence {} in string", quote_escape(&input[start..end]))
+        }
+        "in string literal" => format!("invalid character {found} in string"),
+        "after decimal point in numeric literal" | "in exponent of numeric literal" => {
+            format!("invalid character {found} in numeric literal")
+        }
+        _ => format!("invalid character {found} {place}"),
     }
-    format!("invalid character {found} {place}")
 }
 
 #[cfg(test)]

@@ -206,6 +206,59 @@ pub fn set_list<T: Default>(
     }
 }
 
+/// `set_list` for a field whose error names its Go type, with the element's place given to `element`.
+pub fn set_list_at<T: Default>(
+    to: &mut Slice<T>,
+    field: &str,
+    go_type: &str,
+    v: &Value,
+    element: impl Fn(usize, &mut T, &Value) -> Decoded<()>,
+) -> Decoded<()> {
+    match v {
+        Value::Null => {
+            to.clear();
+            Ok(())
+        }
+        Value::Array(values) => {
+            let at = std::cell::Cell::new(0);
+            to.array(values, |item, v| {
+                let place = at.replace(at.get() + 1);
+                element(place, item, v)
+            })
+        }
+        _ => wrong(field, v, go_type),
+    }
+}
+
+/// `set_map` for a field whose error names its Go type, with the member's key given to `element`.
+pub fn set_map_at<T: Default>(
+    to: &mut Option<Vec<(String, T)>>,
+    field: &str,
+    go_type: &str,
+    v: &Value,
+    element: impl Fn(&str, &mut T, &Value) -> Decoded<()>,
+) -> Decoded<()> {
+    match v {
+        Value::Null => {
+            *to = None;
+            Ok(())
+        }
+        Value::Object(members) => {
+            let map = to.get_or_insert_with(Vec::new);
+            for (key, v) in members {
+                let mut value = T::default();
+                element(key, &mut value, v)?;
+                match map.iter_mut().find(|entry| entry.0 == *key) {
+                    Some(entry) => entry.1 = value,
+                    None => map.push((key.clone(), value)),
+                }
+            }
+            Ok(())
+        }
+        _ => wrong(field, v, go_type),
+    }
+}
+
 /// A Go map. `null` makes it nil. An object adds to the map already there; each value starts from zero, so a key
 /// given twice keeps one entry with the last value, and a `null` value leaves zero.
 pub fn set_map<T: Default>(
@@ -267,16 +320,6 @@ pub fn members_of_value<'a>(v: &'a Value, go_type: &str) -> Decoded<Option<&'a [
             "json: cannot unmarshal {} into Go value of type {go_type}",
             kind(v)
         )),
-    }
-}
-
-/// Refuses a value that is neither `null` nor of the kind a field takes, in Go's words, which name the field's
-/// own type: `[]string`, `map[string]int`, `dostoevsky.Config`.
-pub fn of_kind(v: &Value, field: &str, go_type: &str, fits: impl Fn(&Value) -> bool) -> Decoded<()> {
-    if matches!(v, Value::Null) || fits(v) {
-        Ok(())
-    } else {
-        wrong(field, v, go_type)
     }
 }
 

@@ -12,8 +12,8 @@
 
 use dostoevsky_format::frame3::ZERO_INSTANT;
 use dostoevsky_format::gobind::{
-    field_of, members_of_value, of_kind, set_bytes, set_int, set_int_of, set_list, set_map, set_string, wrong, Decoded,
-    Slice,
+    field_of, kind, members_of_value, set_bytes, set_int, set_int_of, set_list_at, set_map_at, set_string, wrong,
+    Decoded, Slice,
 };
 use dostoevsky_format::gojson::{self, Value, WriteOptions};
 use dostoevsky_format::gotime::{self, Instant};
@@ -239,49 +239,46 @@ fn fields<'a>(v: &'a Value, field: &str, go_type: &str) -> Decoded<&'a [(String,
     }
 }
 
-fn is_array(v: &Value) -> bool {
-    matches!(v, Value::Array(_))
-}
-
-fn is_object(v: &Value) -> bool {
-    matches!(v, Value::Object(_))
-}
-
-// The names below are the ones Go's errors give the fields: the struct's type, then the path from the entry,
-// with the embedded structs (`Partition`, `Message`, `Position`) in it.
+// The names below are the ones Go 1.27.0's errors give the fields: the type the text is bound to, then each
+// name on the way as the text wrote it, a member's key or an element's place among them. The embedded structs
+// (`Partition`, `Message`, `Position`) are not in it. (Go 1.24.7 named the struct that holds the field, used the
+// field's own spelling, put the embedded structs in, and stopped at a map or a list.)
 
 fn bind_entry(e: &mut Entry, v: &Value) -> Decoded<()> {
     for (key, v) in members_of_value(v, "dostoevsky.entry")?.unwrap_or_default() {
+        let name = format!("entry.{key}");
         match field_of(key, &["Config", "Record", "Seed", "Check", "Fence"]) {
             Some("Config") => pointer(&mut e.config, v, |c, v| {
-                bind_config_fields(c, fields(v, "entry.Config", "dostoevsky.Config")?, "Config.Config")
+                bind_config_fields(c, fields(v, &name, "dostoevsky.Config")?, &name)
             })?,
-            Some("Record") => pointer(&mut e.record, v, bind_record)?,
-            Some("Seed") => pointer(&mut e.seed, v, bind_seed)?,
-            Some("Check") => pointer(&mut e.check, v, bind_check)?,
-            Some("Fence") => set_int(&mut e.fence, "entry.Fence", v)?,
+            Some("Record") => pointer(&mut e.record, v, |r, v| bind_record(r, v, &name))?,
+            Some("Seed") => pointer(&mut e.seed, v, |s, v| bind_seed(s, v, &name))?,
+            Some("Check") => pointer(&mut e.check, v, |c, v| bind_check(c, v, &name))?,
+            Some("Fence") => set_int(&mut e.fence, &name, v)?,
             _ => {}
         }
     }
     Ok(())
 }
 
-/// Binds a `Config`'s fields. `path` is what Go's errors call the struct here: `Config` when the whole text is a
-/// `Config`, `Config.Config` inside an entry.
+/// Binds a `Config`'s fields. `path` is what Go's errors call the value here: `Config` when the whole text is a
+/// `Config`, `entry.Config` (as the text spelled the key) inside an entry.
 fn bind_config_fields(c: &mut Config, members: &[(String, Value)], path: &str) -> Decoded<()> {
     for (key, v) in members {
+        let name = format!("{path}.{key}");
         match field_of(key, &["Node", "Nodes", "Topics"]) {
-            Some("Node") => set_string(&mut c.node, &format!("{path}.Node"), v)?,
-            Some("Nodes") => {
-                let name = format!("{path}.Nodes");
-                of_kind(v, &name, "[]string", is_array)?;
-                set_list(&mut c.nodes, &name, v, |s, v| set_string(s, &name, v))?
-            }
-            Some("Topics") => {
-                let name = format!("{path}.Topics");
-                of_kind(v, &name, "map[string]int", is_object)?;
-                set_map(&mut c.topics, &name, v, |n, v| set_int(n, &name, v))?
-            }
+            Some("Node") => set_string(&mut c.node, &name, v)?,
+            // An element of a list is not a struct field, and Go's error does not call it one.
+            Some("Nodes") => set_list_at(&mut c.nodes, &name, "[]string", v, |at, s, v| match v {
+                Value::Null | Value::String(_) => set_string(s, &name, v),
+                _ => Err(format!(
+                    "json: cannot unmarshal {} into {name}.{at} of type string",
+                    kind(v)
+                )),
+            })?,
+            Some("Topics") => set_map_at(&mut c.topics, &name, "map[string]int", v, |topic, n, v| {
+                set_int(n, &format!("{name}.{topic}"), v)
+            })?,
             _ => {}
         }
     }
@@ -313,15 +310,16 @@ fn set_time(to: &mut Instant, zone: &mut i32, v: &Value) -> Decoded<()> {
     }
 }
 
-fn bind_record(r: &mut Record, v: &Value) -> Decoded<()> {
-    for (key, v) in fields(v, "entry.Record", "dostoevsky.Record")? {
+fn bind_record(r: &mut Record, v: &Value, path: &str) -> Decoded<()> {
+    for (key, v) in fields(v, path, "dostoevsky.Record")? {
+        let name = format!("{path}.{key}");
         match field_of(key, &["Topic", "Number", "Key", "Value", "ID", "Offset", "Time"]) {
-            Some("Topic") => set_string(&mut r.topic, "Record.Record.Partition.Topic", v)?,
-            Some("Number") => set_int(&mut r.number, "Record.Record.Partition.Number", v)?,
-            Some("Key") => set_string(&mut r.key, "Record.Record.Message.Key", v)?,
-            Some("Value") => set_bytes(&mut r.value, "Record.Record.Message.Value", v)?,
-            Some("ID") => set_string(&mut r.id, "Record.Record.Message.ID", v)?,
-            Some("Offset") => set_int_of(&mut r.offset, "Record.Record.Offset", "int64", v)?,
+            Some("Topic") => set_string(&mut r.topic, &name, v)?,
+            Some("Number") => set_int(&mut r.number, &name, v)?,
+            Some("Key") => set_string(&mut r.key, &name, v)?,
+            Some("Value") => set_bytes(&mut r.value, &name, v)?,
+            Some("ID") => set_string(&mut r.id, &name, v)?,
+            Some("Offset") => set_int_of(&mut r.offset, &name, "int64", v)?,
             Some("Time") => set_time(&mut r.time, &mut r.zone, v)?,
             _ => {}
         }
@@ -329,47 +327,52 @@ fn bind_record(r: &mut Record, v: &Value) -> Decoded<()> {
     Ok(())
 }
 
-fn bind_position(p: &mut Position, v: &Value) -> Decoded<()> {
-    for (key, v) in fields(v, "retentionSeed.Seed.Groups", "dostoevsky.Position")? {
+fn bind_position(p: &mut Position, v: &Value, path: &str) -> Decoded<()> {
+    for (key, v) in fields(v, path, "dostoevsky.Position")? {
+        let name = format!("{path}.{key}");
         match field_of(key, &["Next", "State"]) {
-            Some("Next") => set_int_of(&mut p.next, "Position.Seed.Groups.Next", "int64", v)?,
-            Some("State") => set_bytes(&mut p.state, "Position.Seed.Groups.State", v)?,
+            Some("Next") => set_int_of(&mut p.next, &name, "int64", v)?,
+            Some("State") => set_bytes(&mut p.state, &name, v)?,
             _ => {}
         }
     }
     Ok(())
 }
 
-fn bind_seed(s: &mut RetentionSeed, v: &Value) -> Decoded<()> {
-    for (key, v) in fields(v, "entry.Seed", "dostoevsky.retentionSeed")? {
+fn bind_seed(s: &mut RetentionSeed, v: &Value, path: &str) -> Decoded<()> {
+    for (key, v) in fields(v, path, "dostoevsky.retentionSeed")? {
+        let name = format!("{path}.{key}");
         match field_of(key, &["Topic", "Number", "Base", "Groups"]) {
-            Some("Topic") => set_string(&mut s.topic, "retentionSeed.Seed.Partition.Topic", v)?,
-            Some("Number") => set_int(&mut s.number, "retentionSeed.Seed.Partition.Number", v)?,
-            Some("Base") => set_int_of(&mut s.base, "retentionSeed.Seed.Base", "int64", v)?,
-            Some("Groups") => {
-                let name = "retentionSeed.Seed.Groups";
-                of_kind(v, name, "map[string]dostoevsky.Position", is_object)?;
-                set_map(&mut s.groups, name, v, bind_position)?
-            }
+            Some("Topic") => set_string(&mut s.topic, &name, v)?,
+            Some("Number") => set_int(&mut s.number, &name, v)?,
+            Some("Base") => set_int_of(&mut s.base, &name, "int64", v)?,
+            Some("Groups") => set_map_at(
+                &mut s.groups,
+                &name,
+                "map[string]dostoevsky.Position",
+                v,
+                |group, p, v| bind_position(p, v, &format!("{name}.{group}")),
+            )?,
             _ => {}
         }
     }
     Ok(())
 }
 
-fn bind_check(c: &mut Checkpoint, v: &Value) -> Decoded<()> {
-    for (key, v) in fields(v, "entry.Check", "dostoevsky.checkpoint")? {
+fn bind_check(c: &mut Checkpoint, v: &Value, path: &str) -> Decoded<()> {
+    for (key, v) in fields(v, path, "dostoevsky.checkpoint")? {
+        let name = format!("{path}.{key}");
         match field_of(key, &["Expected", "Topic", "Number", "Group", "Next", "State"]) {
             Some("Expected") => match v {
                 Value::Null => c.expected = None,
-                Value::Number(_) => set_int_of(c.expected.get_or_insert(0), "checkpoint.Check.Expected", "int64", v)?,
-                _ => return wrong("checkpoint.Check.Expected", v, "int64"),
+                Value::Number(_) => set_int_of(c.expected.get_or_insert(0), &name, "int64", v)?,
+                _ => return wrong(&name, v, "int64"),
             },
-            Some("Topic") => set_string(&mut c.topic, "checkpoint.Check.Partition.Topic", v)?,
-            Some("Number") => set_int(&mut c.number, "checkpoint.Check.Partition.Number", v)?,
-            Some("Group") => set_string(&mut c.group, "checkpoint.Check.Group", v)?,
-            Some("Next") => set_int_of(&mut c.next, "checkpoint.Check.Position.Next", "int64", v)?,
-            Some("State") => set_bytes(&mut c.state, "checkpoint.Check.Position.State", v)?,
+            Some("Topic") => set_string(&mut c.topic, &name, v)?,
+            Some("Number") => set_int(&mut c.number, &name, v)?,
+            Some("Group") => set_string(&mut c.group, &name, v)?,
+            Some("Next") => set_int_of(&mut c.next, &name, "int64", v)?,
+            Some("State") => set_bytes(&mut c.state, &name, v)?,
             _ => {}
         }
     }

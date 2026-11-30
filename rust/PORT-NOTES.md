@@ -16,12 +16,15 @@ Go behavior the port keeps on purpose, each it changes, and what is not yet know
 | 5 | The segmented store's files: segments, their scan, the segment log, the index and filter hints, the `RANGE` file | Done |
 | 6 | The node: opening, publishing, reading, committing, the publish queue, the size cap, and the node's half of a segmented store with its retention | Done |
 | 7 | Retention of a legacy journal | Done |
-| 8 | Backup, verification, migration, inspection, repair, upgrade | Done. The two command-line tools of the row, `dost-repair` and `dost-storage`, are not ported |
-| 9 to 14 | The workflow store and everything after it | Not started |
+| 8 | Backup, verification, migration, inspection, repair, upgrade, and the two command-line tools `dost-repair` and `dost-storage` | Done |
+| 9 | The workflow log | Done |
+| 10 to 14 | The workflow layer and everything after it | Not started |
 
 Every request of the driver works in both formats except the `wf_` requests, which answer with the error `other` and
 name the row that brings them. Of the 176 conformance pairings 128 pass; each of the other 48 stops at `wf_open`
-(`rust/receipts/row-8/conformance.txt`). The differential agrees with Go at every comparison.
+(`rust/receipts/row-9/conformance.txt`). The differential agrees with Go at every comparison, and every reply in it
+is the same bytes in both engines. The two tools agree with Go's on each of 224 command lines
+(`rust/receipts/row-9/tools-compare.txt`).
 
 ## Map from Go to Rust
 
@@ -70,7 +73,7 @@ says so in its first line and names its row.
 | 8 | `migration.go` | `dostoevsky-core` | `migration` | ported |
 | 8 | `repair.go` | `dostoevsky-core` | `repair` | ported |
 | 8 | `upgrade.go` | `dostoevsky-core` | `upgrade` | ported |
-| 9 | `workflow_log.go` | `dostoevsky-core` | `workflow_log` | stub |
+| 9 | `workflow_log.go` | `dostoevsky-core` | `workflow_log` | ported |
 | 10 | `workflow/store.go` | `dostoevsky-workflow` | `store` | stub |
 | 11 | `wireserver/conn.go` | `dostoevsky-server` | `conn` | stub |
 | 11 | `wireserver/pool.go` | `dostoevsky-server` | `pool` | stub |
@@ -82,7 +85,7 @@ says so in its first line and names its row.
 | 13 | `sketch/hot_topics.go` | `dostoevsky-core` | `sketch::hot_topics` | stub |
 | 13 | `sketch/latency.go` | `dostoevsky-core` | `sketch::latency` | stub |
 | 4 | `checkpoint3.go` (the replayer) | `dostoevsky-core` | `replay` | ported |
-| 8 | `cmd/dost-repair`, `cmd/dost-storage` | `dostoevsky-cli` | binaries of the same names | not started |
+| 8 | `cmd/dost-repair`, `cmd/dost-storage` | `dostoevsky-cli` | binaries of the same names (`repair_tool`, `storage_tool`, `goflag`) | ported |
 | 11 | `cmd/dostoevsky-server` | `dostoevsky-server` | binary of the same name | not started |
 | 12 | `cmd/dostoevsky-gateway` | `dostoevsky-server` | binary of the same name | not started |
 | 14 | (none) | `dostoevsky-py`, `dostoevsky-node` | | empty |
@@ -471,13 +474,84 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     reaches into its segment log. Rust does the same through the node's lock: the source's records, floors and
     groups go in through `segment_append`, `apply_record` and `observe`, and the log is rolled before and after.
     A group's empty state becomes no state, as it does whenever the log state stores one (note 5).
-88. **The text of a system error differs.** Where Go says `stat nowhere/journal.v1: no such file or directory`, Rust
-    says `No such file or directory (os error 2)`. The code is the same, `other`, and so is everything else in the
-    reply. `backup-kills` has five such replies.
+88. **The text of a system error.** Go prints the system's reason in lower case with nothing after it, and
+    where the `os` package made the call, the operation and the path before it:
+    `stat nowhere/journal.v1: no such file or directory`. Rust's own text for the same error is
+    `No such file or directory (os error 2)`. `errors::go_io_text` takes the number off and lowers the first
+    letter, and `errors::named` puts the operation and the path in front. Every error of the journal and of the
+    segment log is printed with the first. The second is used where a comparison with Go reaches: the journal
+    file's open, the journal an inspection looks for, the staging directory of a backup or a migration (whose
+    missing parent is reported as `os.MkdirTemp` reports it), `RANGE` and the segments it names, the files of the
+    workflow log, and the configuration file of `dost-storage`. Elsewhere an error of the system has Go's reason
+    and no path. No reply of any differential trace differs between the engines as bytes: `backup-kills`, which
+    had five such replies in each format, has none.
 89. **Inspection, repair and upgrade are compared with Go on 461 journal files** (`repair-go.txt`, 1,844 rows): the
     report, the refusals, the journal afterwards and the file left beside it, byte for byte.
 90. **A copy that ends early.** `copyDurably` uses `io.Copy` on a section of the journal, which copies what there
     is if the file is shorter than its size said. Rust's loop does the same.
+91. **The two command-line tools.** `dost-repair` and `dost-storage` are binaries of `dostoevsky-cli`; what they do
+    is in `repair_tool` and `storage_tool`, which take the arguments and the streams, so the tests call them.
+    `goflag` reads flags as Go's `flag` package does: one or two dashes, `-name=value` and `-name value`, a
+    boolean that takes no value unless it is given with `=`, `--` and the first argument that is not a flag ending
+    the flags, Go's messages for a flag that is not defined, a value that is missing and a boolean that does not
+    parse, and Go's usage text. `dost-repair` ends with 0, 1 or 2 as Go's does; `dost-storage` with 0 for `-h`, 2
+    for a flag it cannot read and 1 for every other failure. `scripts/cli_compare.py` runs each tool beside Go's,
+    from a link of the same name and each on its own copy of the same directories, over 224 command lines: 98 for
+    `dost-repair` and 126 for `dost-storage`. It compares the exit status, standard output, standard error and
+    every file left behind, with the numbered names (`journal.v1.damaged-N`, `journal.v1.pre-upgrade-N`,
+    `.NAME.backup-N`) matched by what they hold. `make tools-compare` runs it, and it is a part of the receipts.
+    The upgrade diagnostic says `dost-repair -data DIR -upgrade`, as Go's does, and this build has that tool.
+92. **Signals in `dost-storage`.** Go ends the context of the work on an interrupt or a termination signal
+    (`signal.NotifyContext`), so a long scan stops where it looks at the context, the staging directory is removed
+    and the node is closed. Rust installs a handler for the same two signals that sets a flag, and a thread that
+    looks at the flag every two milliseconds and cancels the context; the default actions come back before the
+    node is closed, as Go's `stop` runs before its `Close`. A test sends the process the signal and waits for the
+    context to end. The comparison of the tools sends no signal: when one arrives relative to the work is timing.
+93. **The words of a JSON error.** A text that is not JSON is refused in the words of Go's `json.Unmarshal`: the
+    character that was not expected, quoted as Go quotes it, and where the scanner was
+    (`invalid character 'x' looking for beginning of value`, `... in literal null (expecting 'l')`), or
+    `unexpected end of JSON input`. Go gives its scanner a space after the last byte, so a text that ends inside a
+    literal, after a sign, after a decimal point, in an exponent or inside an escape names that space. A value of
+    the wrong kind for a field of a journal entry or of a `Config` is refused with the field's path and type as Go
+    names them (`json: cannot unmarshal string into Go struct field Record.Record.Partition.Number of type int`),
+    and a text that is not an object with the type (`... into Go value of type dostoevsky.entry`).
+    `json-errors-go.txt` holds 14,186 such texts with Go's words, and `tests/json_error_vectors.rs` replays every
+    one. Two things keep other words. An error from a field's own decoder, a time or base64 text, is Rust's. And
+    the conformance driver's requests are bound with the same helpers but under the field's bare name and a
+    general type, as before: no case and no trace compares those words.
+94. **The workflow log.** `WorkflowLog` holds the node and, under a mutex, the witness in memory, the running
+    digest and the function that makes a new witness durable. Go keeps those three in the log and writes them
+    under the node's lock; Rust takes the node's lock first and the mutex inside it, in `publish_batch` and at the
+    end of opening, and nowhere else. Go's `persist` field, which its tests replace, is a boxed function that the
+    tests inside the crate replace. Go keeps a 32 KiB scratch array in the log for hashing; Rust allocates it for
+    each call. The digest is `dostoevsky-format::sha256::Hasher`, written to in pieces, whose `sum` does not end
+    it, as Go's `Sum(nil)` does not. The names of the segment directory are read and sorted, which is the order of
+    Go's `os.ReadDir`; a name that is not valid UTF-8 is no segment's name in either engine. `Inner::bare` and
+    `Node::over` build the node the log holds, and `write_range` writes `RANGE` for a given last segment where Go
+    builds a segment log by hand to pass to `writeSegmentRange`.
+95. **The workflow log is compared with Go on 1,157 directories** (`workflowlog-go.txt`): each row holds a
+    directory, the steps done to a log on it, what each step gave, and the directory afterwards, and Rust must
+    give the same outcomes, error texts included, and leave the same bytes in every file. The clock and the
+    randomness are fixed by the seam in both, so the identity, the witness and the segments are the same bytes.
+    The rows cover what Go's own tests cover (a witness that fails, or is written and reported as failed, with and
+    without a roll; damaged evidence; adoption of an older store, whole and damaged; a foreign witness; a missing
+    successor) and every point of the seam at which a write, a roll or a first opening can fail, on each pass.
+    Those failures are errors returned in the process. A process killed at the same points
+    (`workflow_boundary_kill_test.go`) is not driven: the driver has no request for the log alone, and the `wf_`
+    requests of row 10 bring the kills into the differential.
+96. **Text that is not valid UTF-8 in a store another program wrote.** Go carries a key, an ID, a topic or a group
+    name from a segment in a string, whatever its bytes, and Go 1.27.0 writes U+FFFD for each invalid byte when
+    the string goes into JSON. `String::from_utf8_lossy` gives one U+FFFD for a multibyte sequence cut short,
+    which is two or three bytes. `gojson::to_string_like_go` replaces byte by byte, and the export of a backup and
+    the records read from a segment use it. `tests/foreign_text.rs` rewrites two keys in a segment as sequences cut
+    short and reads the export. It is a Rust test and not a row written by Go, because the Go on this machine,
+    1.24.7, writes the escape `\ufffd` where 1.27.0 writes the bytes (note 42 has the other such difference).
+97. **Receipts are bound to what was published.** `scripts/rust_receipts.sh` takes the SHA-256 of each file as it
+    writes it and keeps it in the run's own directory. At the end each file is read once more, and that copy must
+    have the digest: a file changed after it was written fails the run with status 3, as one cut short does. The
+    self-test changes a published file without shortening it. The run also builds the two tools of both engines,
+    records them by content beside the drivers, and compares them (`tools-compare.txt`); `status.txt` has twelve
+    lines.
 
 ## Not yet known
 
@@ -493,8 +567,8 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
   is not compared: the differential sends one request at a time.
 - **Kill points of rows 9 and 10.** `store-kills`, `retention-kills` and `backup-kills` kill both engines at the
   points of an append, of a segmented store's first initialisation and retention, of every step of a legacy
-  retention, and of a backup and a migration. Workflow commits have points of their own, and their requests are not
-  ported.
+  retention, and of a backup and a migration. The workflow log's points are compared as failures returned in the
+  process (note 95), not as kills: the requests that reach them are row 10's.
 - **Seeds split over several frames are not compared with Go byte for byte.** A Rust test writes three groups with a
   mebibyte of state each, which go into three seed frames, and reads them back. A trace with such states would be
   several megabytes; the differential's retention traces have small states and one seed for each partition.
@@ -502,8 +576,13 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
   file and five header lines. The files here keep the headers of the Go that wrote them on this machine, 1.24.7.
   `repair-go.txt` is new with row 8 and was written by Go 1.24.7 on `main` `18da5402`; its rows hold no JSON that
   the two releases read differently. A run of `regenerate.sh` under 1.27.0 should change its header and no row.
-- **The two command-line tools of row 8 are not ported.** `cmd/dost-repair` and `cmd/dost-storage` call the functions
-  this row ports. Neither is reached by the conformance cases or the differential.
+- **`json-errors-go.txt` and `workflowlog-go.txt` were written by Go 1.24.7** on `main` `01c97e66`, the only Go on
+  the machine that wrote them. The first holds the words of `encoding/json`'s errors. If Go 1.27.0 words an error
+  otherwise, `regenerate.sh` under it changes those rows and `tests/json_error_vectors.rs` fails on them: that
+  run decides whether Rust's words are the pinned Go's. The second holds no JSON but the configuration the log
+  writes into its first segment, which both releases write alike.
+- **A signal to `dost-storage` while it works** is handled as Go handles it (note 92), and what the two tools leave
+  when one arrives is not compared.
 - **Which Go wrote the vector files.** They are as Go 1.24.7 wrote them, with one row set by hand (note 42), and
   `environment.txt` says so. Regenerated under Go 1.27.0 no data row differs, only the header that names the Go;
   the files here keep the header of the Go that wrote them.

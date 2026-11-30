@@ -84,7 +84,12 @@ pub(crate) fn from_seg(e: SegError) -> Error {
 }
 
 pub(crate) fn from_io(e: std::io::Error) -> Error {
-    Error::other(e.to_string())
+    Error::other(crate::errors::go_io_text(&e))
+}
+
+/// An error of the system on a path, with Go's wording: the operation, the path, and the system's own words.
+pub(crate) fn path_error(op: &str, path: &Path, e: &std::io::Error) -> Error {
+    Error::other(format!("{op} {}: {}", path.display(), crate::errors::go_io_text(e)))
 }
 
 // ----- Go's context -----

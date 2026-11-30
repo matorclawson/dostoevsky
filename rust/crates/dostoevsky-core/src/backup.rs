@@ -55,7 +55,17 @@ impl Stage {
             match DirBuilder::new().mode(0o700).create(&path) {
                 Ok(()) => return Ok(Stage { path, renamed: false }),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => number = number.wrapping_add(1),
-                Err(e) => return Err(e),
+                // Go's `os.MkdirTemp`: when the directory cannot be made because something is missing, and that
+                // something is the parent, the error is the one for the parent.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(match std::fs::metadata(parent) {
+                        Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => {
+                            crate::errors::named("stat", parent, missing)
+                        }
+                        _ => crate::errors::named("mkdir", &path, e),
+                    });
+                }
+                Err(e) => return Err(crate::errors::named("mkdir", &path, e)),
             }
         }
         Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))

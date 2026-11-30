@@ -136,6 +136,27 @@ impl std::error::Error for Error {}
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// The system's words for an error as Go prints them: "no such file or directory", where Rust's own text is
+/// "No such file or directory (os error 2)". An error with no system number keeps Rust's text.
+pub fn go_io_text(e: &std::io::Error) -> String {
+    let text = e.to_string();
+    let Some(code) = e.raw_os_error() else {
+        return text;
+    };
+    let words = text.strip_suffix(&format!(" (os error {code})")).unwrap_or(&text);
+    let mut letters = words.chars();
+    match letters.next() {
+        Some(first) => first.to_lowercase().chain(letters).collect(),
+        None => String::new(),
+    }
+}
+
+/// An error of the operating system with the operation and the path in front, as Go's `*fs.PathError` prints
+/// it: `open data/journal.v1: is a directory`. The kind is kept.
+pub fn named(op: &str, path: &std::path::Path, e: std::io::Error) -> std::io::Error {
+    std::io::Error::new(e.kind(), format!("{op} {}: {}", path.display(), go_io_text(&e)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

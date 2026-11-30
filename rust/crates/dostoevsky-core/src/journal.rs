@@ -153,6 +153,11 @@ pub(crate) fn lock_exclusive(file: &File) -> io::Result<()> {
     }
 }
 
+/// Go's `filepath.Clean`, for the command-line tools: `filepath.Join` cleans the path it makes.
+pub fn clean_path(path: &Path) -> PathBuf {
+    clean(path)
+}
+
 /// Go's `filepath.Clean`: no `.`, and each `..` taken with the name before it. A `..` with no name before it stays
 /// in a relative path and is dropped at the root. A path with nothing left is `.`.
 pub(crate) fn clean(path: &Path) -> PathBuf {
@@ -279,6 +284,7 @@ fn open_private(path: &Path) -> io::Result<File> {
         .truncate(false)
         .mode(0o600)
         .open(path)
+        .map_err(|e| crate::errors::named("open", path, e))
 }
 
 /// Opens the journal of `dir`, creating the directory and the file as needed. One descriptor on `journal.lock`

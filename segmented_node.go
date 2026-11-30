@@ -125,7 +125,7 @@ func (n *Node) openSegments(dir string, raw []byte, requested, workflow bool) (b
 		if err = writeSegmentRange(log, 1); err != nil {
 			return false, err
 		}
-		if err = syncDir(dir); err != nil {
+		if err = syncDir(syncPath(dir)); err != nil {
 			return false, err
 		}
 		if _, err = n.j.file.WriteAt([]byte(segmentMarker), 0); err != nil {
@@ -191,7 +191,7 @@ func clearAbandonedInit(marker *os.File, dir, path string) error {
 	if err := os.RemoveAll(path); err != nil {
 		return err
 	}
-	return syncDir(dir)
+	return syncDir(syncPath(dir))
 }
 
 // abandonedFirstInit reports whether path holds nothing but what an interrupted first

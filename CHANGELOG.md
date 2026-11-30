@@ -4,6 +4,10 @@ Dostoevsky is an MIT-licensed, pure-Go library for durable messaging and stream 
 
 **Repository status.** The complete 0.2.3 source was merged into this repository on **22 November 2026 at 00:28:38 UTC** (PR #1, before the move to `rodriveracom/dostoevsky`). The versions below follow the six source packages delivered during development.
 
+## Unreleased — sync the directory that was written
+
+- With a `..` after a symbolic link in a data directory path, opening, repair and upgrade, segmented initialization and the workflow identity wrote their files in one directory and synced another, so the new entries were not confirmed durable. Where the other directory did not exist, they failed. They now sync the directory they write in.
+
 ## Unreleased — one armed point at a time
 
 - The test seam refuses to arm a point while another is armed and not yet reported by disarm. No change to the engine.

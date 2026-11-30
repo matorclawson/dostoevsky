@@ -2129,6 +2129,7 @@ func writeSegLayerVectors(t *testing.T) {
 	repairRows(t)
 	jsonErrorRows(t)
 	workflowLogRows(t)
+	foreignTextRows(t)
 }
 
 // retentionRows writes retention-go.txt: what a legacy retention makes of a journal.
@@ -3118,4 +3119,117 @@ func syncsAbove(t *testing.T, dir string) int {
 	}
 	t.Fatalf("%s: the directories above it have no end", dir)
 	return 0
+}
+
+// foreignTextRows writes foreign-text-go.txt: segmented stores another program could have written, whose keys and
+// IDs are not valid UTF-8, and the legacy journal Backup exports from each.
+//
+//	X tree -journal-    the store's files, as in workflowlog-go.txt, and the bytes of the exported journal.v1
+//
+// The encoder writes the text fields, so the rows depend on the release: only go1.27.0 may write this file.
+func foreignTextRows(t *testing.T) {
+	var out vectorFile
+	cfg := Config{Node: "a", Nodes: []string{"a"}, Topics: map[string]int{"events": 1}}
+	type change struct{ from, to, id string }
+	for _, changes := range [][]change{
+		nil,
+		{{from: "abcd", to: "\xe2\x82cd"}},                                  // two bytes of a three-byte character
+		{{from: "abcd", to: "\xf0\x9f\x98d"}},                               // three bytes of a four-byte character
+		{{from: "abcd", to: "ab\xe2\x82"}, {from: "wxyz", to: "\xff\xfe\xfd\xfc"}}, // cut short at the end; no character at all
+		{{from: "abcd", to: "\xc3(\xa9)"}, {from: "wxyz", to: "\xed\xa0\x80z"}},     // a lone lead and a lone continuation; a surrogate
+		{{from: "abcd", to: "\xef\xbf\xbdd"}},                               // the replacement character itself, which is valid
+		{{from: "abcd", to: "abcd", id: "\xe2\x82-1"}},                      // an ID
+		{{from: "abcd", to: "\xe2\x82cd", id: "\xf0\x9f\x98!"}, {from: "wxyz", to: "\x80xyz", id: "\xc0\xaf-2"}},
+	} {
+		dir := filepath.Join(t.TempDir(), "store")
+		seam.Fix(1_700_000_000_000_000_000, 1000, 9)
+		n, err := OpenSegmented(dir, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, key := range []string{"abcd", "wxyz", "plain"} {
+			if _, err = n.Publish(context.Background(), "events", Message{Key: key, ID: fmt.Sprintf("id-%d", i), Value: []byte(key)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err = n.CommitBatch(context.Background(), Partition{Topic: "events"}, "g", 0, 2, []byte("s")); err != nil {
+			t.Fatal(err)
+		}
+		if err = n.Close(); err != nil {
+			t.Fatal(err)
+		}
+		// Write the record again with other bytes of the same length, as a program that does not check them would.
+		name := filepath.Join(dir, "segments", segName(1))
+		file, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range changes {
+			done := false
+			for at := 0; at < len(file) && !done; at++ {
+				_, body, size, err := readFrame3(file[at:])
+				if err != nil {
+					continue
+				}
+				r, err := parseRecord3(body)
+				if err != nil || string(r.Key) != c.from {
+					continue
+				}
+				r.Key = []byte(c.to)
+				if c.id != "" {
+					if len(c.id) != len(r.ID) {
+						t.Fatalf("%q is not as long as %q", c.id, r.ID)
+					}
+					r.ID = []byte(c.id)
+				}
+				frame, err := appendRecord3(nil, r)
+				if err != nil || len(frame) != size {
+					t.Fatal(err, len(frame), size)
+				}
+				copy(file[at:], frame)
+				done = true
+			}
+			if !done {
+				t.Fatalf("no record has the key %q", c.from)
+			}
+		}
+		if err = os.WriteFile(name, file, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before := map[string][]byte{}
+		err = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			b, err := os.ReadFile(path)
+			rel, _ := filepath.Rel(dir, path)
+			before[rel] = b
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := sortedNames(before)
+		parts := make([]string, len(names))
+		for i, name := range names {
+			parts[i] = name + ":" + hex.EncodeToString(before[name])
+		}
+		if n, err = OpenSegmented(dir, cfg); err != nil {
+			t.Fatal(err)
+		}
+		dest := filepath.Join(filepath.Dir(dir), "copy")
+		if err = n.Backup(context.Background(), dest); err != nil {
+			t.Fatal(err)
+		}
+		if err = n.Close(); err != nil {
+			t.Fatal(err)
+		}
+		seam.Restore()
+		journal, err := os.ReadFile(filepath.Join(dest, "journal.v1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out.row("X %s %s", strings.Join(parts, ";"), vx(journal))
+	}
+	out.write(t, "foreign-text-go.txt")
 }

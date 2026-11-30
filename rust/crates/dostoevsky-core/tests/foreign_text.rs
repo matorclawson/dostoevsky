@@ -95,3 +95,55 @@ fn an_export_writes_one_replacement_for_each_invalid_byte() {
     n.close().unwrap();
     std::fs::remove_dir_all(&top).unwrap();
 }
+
+fn unhex(hex: &str) -> Vec<u8> {
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("hex"))
+        .collect()
+}
+
+/// Replays `rust/testdata/foreign-text-go.txt`: stores whose keys and IDs are not valid UTF-8, each with the
+/// journal Go's `Backup` exports from it. Rust must export the same bytes.
+#[test]
+fn an_export_from_a_foreign_store_is_go_s() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/foreign-text-go.txt");
+    let text = std::fs::read_to_string(path).unwrap();
+    let top = own_scratch();
+    let ctx = Context::background();
+    let mut nodes = Slice::default();
+    nodes.set(vec!["a".to_string()]);
+    let config = Config {
+        node: "a".into(),
+        nodes,
+        topics: Some(vec![("events".to_string(), 1)]),
+    };
+    let mut rows = 0;
+    for (row, line) in text.lines().filter(|l| !l.starts_with('#')).enumerate() {
+        let f: Vec<&str> = line.split(' ').collect();
+        assert_eq!(f[0], "X", "row {row}");
+        let store = top.join(format!("store-{row}"));
+        for file in f[1].split(';') {
+            let (name, bytes) = file.split_once(':').unwrap();
+            let path = store.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, unhex(bytes)).unwrap();
+        }
+        let n = Node::open_segmented(&store, &config).unwrap();
+        let copy = top.join(format!("copy-{row}"));
+        n.backup(&ctx, &copy).unwrap();
+        n.close().unwrap();
+        let want = unhex(f[2].strip_prefix('-').and_then(|h| h.strip_suffix('-')).unwrap());
+        let got = std::fs::read(copy.join("journal.v1")).unwrap();
+        assert!(
+            got == want,
+            "row {row}:\n rust {}\n go   {}",
+            String::from_utf8_lossy(&got),
+            String::from_utf8_lossy(&want)
+        );
+        rows += 1;
+    }
+    std::fs::remove_dir_all(&top).unwrap();
+    println!("{rows} exports, each the bytes of its row");
+    assert!(rows >= 8);
+}

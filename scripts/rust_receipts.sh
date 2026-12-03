@@ -296,7 +296,7 @@ part "write deadline" write-deadline.txt deadline
 part "differential, Go against Go, six runs" differential-go-go.txt go_go
 part "differential, Go against Rust" differential-go-rust.txt python3 scripts/differential.py --engine go=$go_driver --engine rust=$rust_driver
 part "conformance, both engines" conformance.txt python3 scripts/conformance.py --engine go=$go_driver --engine rust=$rust_driver
-part "the two tools, Go's against Rust's" tools-compare.txt python3 scripts/cli_compare.py --go-driver $go_driver \
+part "the two tools, Go's against Rust's" tools-compare.txt python3 scripts/cli_compare.py --all-cases --go-driver $go_driver \
  --go-repair "$work/drivers/dost-repair-go" --rust-repair "$work/drivers/dost-repair-rust" \
  --go-storage "$work/drivers/dost-storage-go" --rust-storage "$work/drivers/dost-storage-rust"
 

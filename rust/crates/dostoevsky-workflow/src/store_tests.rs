@@ -502,3 +502,46 @@ fn attributes_that_repeat_a_key_are_a_map_s_before_and_after_reopening() {
     s.close().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A panic in the owner ends the process with Go's status for a panic, so that no caller waits for an answer
+/// that cannot come. The store is used in a second process, which is this test run again.
+#[test]
+fn a_panic_in_the_owner_ends_the_process() {
+    const INSIDE: &str = "DOSTOEVSKY_STORE_OWNER_PANICS_IN";
+    if let Some(dir) = std::env::var_os(INSIDE) {
+        let s = Store::open(Path::new(&dir)).unwrap();
+        let _ = s.call(|_| -> Result<()> { panic!("the owner panics") });
+        // Not reached: the process has ended. A status of its own tells a return from the call apart.
+        std::process::exit(7);
+    }
+    let _turn = turn();
+    let dir = own_scratch("panic");
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "store::tests::a_panic_in_the_owner_ends_the_process",
+            "--test-threads=1",
+        ])
+        .env(INSIDE, &dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() > until {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("the process went on after its owner panicked");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    assert_eq!(status.code(), Some(2));
+    // The process ended without closing: the store it left opens.
+    Store::open(&dir).unwrap().close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

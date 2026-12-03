@@ -682,7 +682,14 @@ impl Store {
             append_group: Mutex::new(None),
         });
         let owner = shared.clone();
-        let thread = std::thread::spawn(move || owner.serve(state));
+        // A panic in Go's owner ends the process, with status 2, and no caller is left waiting for an answer.
+        // A thread that panics would only end itself, so the same is done here once the panic has been
+        // reported.
+        let thread = std::thread::spawn(move || {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| owner.serve(state))).is_err() {
+                std::process::exit(2);
+            }
+        });
         Ok(Store {
             shared,
             closing: Mutex::new(Closing {

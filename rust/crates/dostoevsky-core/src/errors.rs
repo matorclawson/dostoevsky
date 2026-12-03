@@ -26,10 +26,14 @@ pub enum Kind {
     NotRepairable,
     /// Go's `fs.ErrExist`.
     Exists,
+    /// The workflow package's `ErrStartConflict`, `ErrStale` and `ErrMissing`.
+    StartConflict,
+    Stale,
+    Missing,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 16] = [
+    pub const ALL: [Kind; 19] = [
         Kind::JournalFull,
         Kind::Limit,
         Kind::Invalid,
@@ -46,6 +50,9 @@ impl Kind {
         Kind::LaterFrames,
         Kind::NotRepairable,
         Kind::Exists,
+        Kind::StartConflict,
+        Kind::Stale,
+        Kind::Missing,
     ];
 
     pub fn code(self) -> &'static str {
@@ -66,6 +73,9 @@ impl Kind {
             Kind::LaterFrames => "later_frames",
             Kind::NotRepairable => "not_repairable",
             Kind::Exists => "exists",
+            Kind::StartConflict => "start_conflict",
+            Kind::Stale => "stale",
+            Kind::Missing => "missing",
         }
     }
 }
@@ -177,10 +187,8 @@ mod tests {
     fn the_kinds_are_the_go_driver_s_codes_in_its_order() {
         let go = go_driver_codes();
         assert_eq!(go.len(), 19, "{go:?}");
-        // The driver's table ends with the three workflow errors, which arrive with the workflow store.
-        assert_eq!(&go[16..], ["start_conflict", "stale", "missing"]);
         let rust: Vec<&str> = Kind::ALL.iter().map(|k| k.code()).collect();
-        assert_eq!(rust, go[..16], "Kind::ALL against cmd/dost-conform/main.go");
+        assert_eq!(rust, go, "Kind::ALL against cmd/dost-conform/main.go");
     }
 
     #[test]

@@ -1,0 +1,439 @@
+//! The tests of Go's workflow package that need no second process, and what the transitions' JSON is. The
+//! conformance cases and the differential traces drive the store through the driver, kills included.
+
+use super::*;
+use dostoevsky_core::node::{Config, Node};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// The seam is the process's, its clock included: one test at a time uses a store.
+static TURN: Mutex<()> = Mutex::new(());
+
+fn turn() -> std::sync::MutexGuard<'static, ()> {
+    TURN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Makes a directory that was not there, so that what is removed at the end is this test's own.
+fn own_scratch(stem: &str) -> PathBuf {
+    for number in 0.. {
+        let dir = std::env::temp_dir().join(format!("dostoevsky-store-{stem}-{}-{number}", std::process::id()));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return dir,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("{}: {e}", dir.display()),
+        }
+    }
+    unreachable!()
+}
+
+fn activity(name: &str, attempts: i64) -> Step {
+    Step {
+        kind: "activity".into(),
+        name: name.into(),
+        attempts,
+        backoff_millis: 0,
+    }
+}
+
+/// Go's `setup`: a store with the definition `work`, version 1.
+fn setup(dir: &Path) -> Store {
+    let s = Store::open(dir).unwrap();
+    s.register("work", 1, &[activity("send", 1)]).unwrap();
+    s
+}
+
+fn files(dir: &Path, top: &Path, into: &mut Vec<(String, Vec<u8>)>) {
+    let mut names: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+    names.sort();
+    for path in names {
+        if path.is_dir() {
+            files(&path, top, into);
+        } else {
+            let name = path.strip_prefix(top).unwrap().to_str().unwrap().to_string();
+            into.push((name, std::fs::read(&path).unwrap()));
+        }
+    }
+}
+
+fn workflow_config() -> Config {
+    let mut nodes = Slice::default();
+    nodes.set(vec!["workflow".to_string()]);
+    Config {
+        node: "workflow".into(),
+        nodes,
+        topics: Some(vec![(TOPIC.to_string(), 1)]),
+    }
+}
+
+/// Go's `TestFailedReplayLeavesTheOlderFormat`: a frame-valid directory whose content does not replay keeps its
+/// older format.
+#[test]
+fn a_failed_replay_leaves_the_older_format() {
+    let _turn = turn();
+    let dir = own_scratch("older");
+    let cfg = workflow_config();
+    let n = Node::open_segmented(&dir, &cfg).unwrap();
+    let message = Message {
+        key: String::new(),
+        value: Some(b"not a transition".to_vec()),
+        id: String::new(),
+    };
+    n.publish(&Context::background(), TOPIC, message).unwrap();
+    n.close().unwrap();
+    let before = std::fs::read(dir.join("journal.v1")).unwrap();
+    let refused = Store::open(&dir).expect_err("a directory that does not replay was opened");
+    assert_eq!(
+        refused.to_string(),
+        "workflow transition 0: invalid character 'o' in literal null (expecting 'u')"
+    );
+    assert_eq!(std::fs::read(dir.join("journal.v1")).unwrap(), before);
+    assert!(!dir.join("WORKFLOW-ID").exists());
+    Node::open_segmented(&dir, &cfg)
+        .expect("the previous opener reads the directory")
+        .close()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Go's `TestInterruptedWorkflowInitializationCanBeStartedAgain`: a new workflow directory stopped before or
+/// during its format marker opens again.
+#[test]
+fn an_interrupted_initialization_can_be_started_again() {
+    let _turn = turn();
+    for keep in [0, 5] {
+        let dir = own_scratch("interrupted");
+        Store::open(&dir).unwrap().close().unwrap();
+        // Back to the state before the marker was complete: no identity yet, and the beginning of the marker.
+        std::fs::remove_file(dir.join("WORKFLOW-ID")).unwrap();
+        std::fs::write(dir.join("journal.v1"), &b"DOSTOEVSKY-SEGMENTED-01\n"[..keep]).unwrap();
+        let s = Store::open(&dir).unwrap_or_else(|e| panic!("{keep} bytes: {e}"));
+        s.close().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// Go's `TestWorkflowOpensEveryAbandonedShape`: the other shapes a stopped initialization leaves.
+#[test]
+fn every_abandoned_shape_opens() {
+    let _turn = turn();
+    const FIRST: &str = "seg-0000000000000001.log";
+    for shape in ["no range file", "empty", "staging only"] {
+        let dir = own_scratch("abandoned");
+        Store::open(&dir).unwrap().close().unwrap();
+        std::fs::remove_file(dir.join("WORKFLOW-ID")).unwrap();
+        std::fs::write(dir.join("journal.v1"), b"").unwrap();
+        let segments = dir.join("segments");
+        std::fs::remove_file(segments.join("RANGE")).unwrap();
+        match shape {
+            "empty" => std::fs::remove_file(segments.join(FIRST)).unwrap(),
+            "staging only" => std::fs::rename(segments.join(FIRST), segments.join("seg-0000000000000001.tmp")).unwrap(),
+            _ => {}
+        }
+        let s = Store::open(&dir).unwrap_or_else(|e| panic!("{shape}: {e}"));
+        s.close().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// Go's `TestEveryWorkflowCommitPoint`: each point fails the operation, and after reopening the operation is there
+/// only when the point lies after the witness was replaced.
+#[test]
+fn every_commit_point_fails_the_operation() {
+    let _turn = turn();
+    for (point, present) in [
+        ("workflow.before_append", false),
+        ("workflow.mid_append", false),
+        ("workflow.after_segment_sync_before_witness", false),
+        ("workflow.after_witness_before_reply", true),
+    ] {
+        let dir = own_scratch("points");
+        let s = Store::open(&dir).unwrap();
+        seam::arm(point, false, 0).unwrap();
+        let refused = s.register("work", 1, &[activity("send", 1)]);
+        assert!(seam::disarm(), "{point} was not reached ({refused:?})");
+        let said = refused.expect_err("the point fails the operation").to_string();
+        assert!(said.ends_with(&format!("injected failure at {point}")), "{said}");
+        // The store has stopped: a request that writes nothing is refused with the same failure.
+        assert_eq!(s.history("run", 0, 1).unwrap_err().to_string(), said);
+        let _ = s.close();
+        let s = Store::open(&dir).unwrap();
+        let started = s.start_once("run", "work", 1, "q", b"0", &[]);
+        assert_eq!(started.is_ok(), present, "{point}: {started:?}");
+        s.close().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// Go's `TestMidAppendWritesNothingOnASkippedPass`: the first commit succeeds and survives, the second is cut off.
+#[test]
+fn a_skipped_pass_of_the_mid_append_point_writes_nothing() {
+    let _turn = turn();
+    let dir = own_scratch("skipped");
+    let s = Store::open(&dir).unwrap();
+    seam::arm("workflow.mid_append", false, 1).unwrap();
+    s.register("work", 1, &[activity("send", 1)]).expect("the skipped pass");
+    assert!(s.start_once("run", "work", 1, "q", b"0", &[]).is_err());
+    assert!(seam::disarm(), "the point was not reached");
+    let _ = s.close();
+    let s = Store::open(&dir).unwrap();
+    assert_eq!(s.start_once("run", "work", 1, "q", b"0", &[]), Ok(true));
+    s.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Go's `TestWithFixedInputsTwoRunsStoreTheSameBytes`.
+#[test]
+fn with_fixed_inputs_two_runs_store_the_same_bytes() {
+    let _turn = turn();
+    let run = || {
+        seam::fix(1_700_000_000_000_000_000, 1_000_000, 42);
+        let dir = own_scratch("fixed");
+        let s = Store::open(&dir).unwrap();
+        s.register("work", 1, &[activity("send", 2)]).unwrap();
+        let attrs = [("b".to_string(), "2".to_string()), ("a".to_string(), "1".to_string())];
+        s.start_once("run", "work", 1, "q", b"0", &attrs).unwrap();
+        let task = s.poll("q", 60_000).unwrap().expect("a task");
+        s.finish("run", &task.token, Some(b"1"), b"").unwrap();
+        s.close().unwrap();
+        seam::restore();
+        let mut found = Vec::new();
+        files(&dir, &dir, &mut found);
+        std::fs::remove_dir_all(&dir).unwrap();
+        (found, task.token)
+    };
+    let (first, token) = run();
+    let (second, again) = run();
+    assert_eq!(token, again);
+    assert_eq!(
+        first.len(),
+        5,
+        "the journal, its lock, the identity, RANGE and one segment"
+    );
+    assert!(first == second, "two runs with the same inputs stored other bytes");
+}
+
+/// Go's `TestFenceAfterUncertainWrite`.
+#[test]
+fn a_failed_write_stops_the_store_until_it_is_opened_again() {
+    let _turn = turn();
+    let dir = own_scratch("fence");
+    let s = setup(&dir);
+    *s.shared.append_group.lock().unwrap() = Some(Box::new(|_, _, _| Err(Error::other("uncertain sync"))));
+    let made = s.start_once("r", "work", 1, "q", b"0", &[]);
+    assert_eq!(made.unwrap_err().to_string(), "uncertain sync");
+    assert_eq!(s.history("r", 0, 10).unwrap_err().to_string(), "uncertain sync");
+    let _ = s.close();
+    assert_eq!(s.history("r", 0, 10).unwrap_err().code(), "closed");
+    let s = setup(&dir);
+    assert_eq!(s.start_once("r", "work", 1, "q", b"0", &[]), Ok(true));
+    s.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Holds the owner inside its first append until `release` is called, and counts what each append is given.
+fn held(s: &Store) -> (mpsc::Receiver<()>, mpsc::Sender<()>, Arc<Mutex<Vec<usize>>>) {
+    let (entered, has_entered) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let sizes = Arc::new(Mutex::new(Vec::new()));
+    let (seen, first) = (sizes.clone(), AtomicUsize::new(0));
+    *s.shared.append_group.lock().unwrap() = Some(Box::new(move |node, ctx, items| {
+        if first.fetch_add(1, Ordering::SeqCst) == 0 {
+            entered.send(()).unwrap();
+            let _ = released.recv();
+        }
+        seen.lock().unwrap().push(items.len());
+        node.publish_batch(ctx, items)
+    }));
+    (has_entered, release, sizes)
+}
+
+fn waiting_commands(s: &Store, want: usize) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while s.shared.lock().calls.len() < want && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(s.shared.lock().calls.len(), want);
+}
+
+/// Go's `TestGroupedConflicts`: commands that wait while the owner writes are taken as one group, appended as one
+/// write, and each sees what the ones before it in the group did.
+#[test]
+fn commands_that_wait_are_written_as_one_group() {
+    let _turn = turn();
+    let dir = own_scratch("group");
+    let s = Arc::new(setup(&dir));
+    // Hold the writer inside an earlier sync so all four commands enter one group.
+    let (entered, release, sizes) = held(&s);
+    let mut threads = Vec::new();
+    let first = s.clone();
+    threads.push(std::thread::spawn(move || {
+        first.start_once("race", "work", 1, "q", b"0", &[]).unwrap();
+        None
+    }));
+    entered.recv().unwrap();
+    for i in 0..2 {
+        let poller = s.clone();
+        threads.push(std::thread::spawn(move || Some(poller.poll("q", 3_600_000).unwrap())));
+        let starter = s.clone();
+        threads.push(std::thread::spawn(move || {
+            starter
+                .start_once(&i.to_string(), "work", 1, "other", b"0", &[])
+                .unwrap();
+            None
+        }));
+    }
+    waiting_commands(&s, 4);
+    release.send(()).unwrap();
+    let tasks: Vec<Option<Task>> = threads.into_iter().filter_map(|t| t.join().unwrap()).collect();
+    assert_eq!(
+        *sizes.lock().unwrap(),
+        [1, 3],
+        "one start, then two starts and one lease"
+    );
+    assert_eq!(
+        tasks.iter().flatten().count(),
+        1,
+        "one poll leases the run, the other finds none: {tasks:?}"
+    );
+    s.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Go's `TestGroupedPayloadBudget`: a group stops growing before it is more than one write may hold.
+#[test]
+fn a_group_keeps_to_its_payload_budget() {
+    let _turn = turn();
+    let dir = own_scratch("budget");
+    let s = Arc::new(setup(&dir));
+    let (entered, release, sizes) = held(&s);
+    let mut payload = vec![b'x'; (185 << 10) + 2];
+    payload[0] = b'"';
+    *payload.last_mut().unwrap() = b'"';
+    let add = |i: usize| {
+        let (s, payload) = (s.clone(), payload.clone());
+        std::thread::spawn(move || {
+            assert_eq!(
+                s.start_once(&i.to_string(), "work", 1, "q", &payload, &[]),
+                Ok(true),
+                "start {i}"
+            );
+        })
+    };
+    let mut threads = vec![add(0)];
+    entered.recv().unwrap();
+    threads.extend((1..=32).map(add));
+    waiting_commands(&s, WAITING);
+    release.send(()).unwrap();
+    for t in threads {
+        t.join().unwrap();
+    }
+    let sizes = sizes.lock().unwrap().clone();
+    assert_eq!(sizes.iter().sum::<usize>(), 33);
+    // A transition here is about a quarter of a megabyte, and a group is closed once it holds three megabytes.
+    assert!(sizes.iter().all(|n| *n <= 13), "{sizes:?}");
+    assert!(sizes.iter().any(|n| *n > 1), "{sizes:?}");
+    s.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Go's `TestSignalReplay`: a run that waits, is signalled and goes on reads the same from the log.
+#[test]
+fn signals_replay() {
+    let _turn = turn();
+    let dir = own_scratch("signal");
+    let s = Store::open(&dir).unwrap();
+    let wait = Step {
+        kind: "signal".into(),
+        name: "approve".into(),
+        ..Step::default()
+    };
+    s.register("work", 1, &[wait, activity("ship", 1)]).unwrap();
+    s.start_once("r", "work", 1, "q", b"null", &[]).unwrap();
+    assert_eq!(s.poll("q", 1000), Ok(None));
+    assert_eq!(s.signal("r", 1, "approve", b"1").unwrap_err().code(), "conflict");
+    assert_eq!(s.signal("none", 0, "approve", b"1").unwrap_err().code(), "missing");
+    s.signal("r", 0, "approve", br#"{"by":"me"}"#).unwrap();
+    assert_eq!(s.signal("r", 0, "approve", b"1").unwrap_err().code(), "conflict");
+    let before = s.history("r", 0, 100).unwrap();
+    s.close().unwrap();
+    let s = Store::open(&dir).unwrap();
+    assert_eq!(s.history("r", 0, 100).unwrap(), before);
+    let kinds: Vec<&str> = before.iter().map(|e| e.kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "WorkflowStarted",
+            "SignalWaiting",
+            "SignalReceived",
+            "ActivityScheduled"
+        ]
+    );
+    let task = s.poll("q", 1000).unwrap().expect("the activity after the signal");
+    assert_eq!((task.step, task.input.as_slice()), (1, &br#"{"by":"me"}"#[..]));
+    s.close().unwrap();
+    assert_eq!(s.close(), Ok(()), "closing again gives what closing gave");
+    assert_eq!(s.poll("q", 1000).unwrap_err().code(), "closed");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A transition is written as Go's `json.Marshal` writes its struct, and read as `json.Unmarshal` reads it.
+#[test]
+fn a_transition_is_go_s_json() {
+    let _turn = turn();
+    let mut steps = Slice::default();
+    steps.set(vec![
+        activity("<send>", 2),
+        Step {
+            kind: "signal".into(),
+            name: "ok".into(),
+            ..Step::default()
+        },
+    ]);
+    let register = Transition {
+        format: 2,
+        kind: "register".into(),
+        at: 5,
+        definition: Definition {
+            name: "w".into(),
+            version: 1,
+        },
+        steps,
+        ..Transition::default()
+    };
+    let text = concat!(
+        r#"{"Format":2,"Kind":"register","At":5,"Run":"","Queue":"","Token":"","Definition":{"Name":"w","Version":1},"#,
+        r#""Steps":[{"Kind":"activity","Name":"\u003csend\u003e","Attempts":2,"BackoffMillis":0},"#,
+        r#"{"Kind":"signal","Name":"ok","Attempts":0,"BackoffMillis":0}],"Data":null,"Attrs":null,"Due":0}"#
+    );
+    assert_eq!(String::from_utf8(register.marshal()).unwrap(), text);
+    assert_eq!(Transition::unmarshal(text.as_bytes()).unwrap(), register);
+    assert_eq!(register.format_version(), 2);
+
+    let mut data = Slice::default();
+    data.set(b"[1]".to_vec());
+    let signal = Transition {
+        signal_name: "ok".into(),
+        signal_step: 1,
+        format: 2,
+        kind: "signal".into(),
+        run: "r".into(),
+        data,
+        attrs: Some(Vec::new()),
+        ..Transition::default()
+    };
+    let text = concat!(
+        r#"{"SignalName":"ok","SignalStep":1,"Format":2,"Kind":"signal","At":0,"Run":"r","Queue":"","Token":"","#,
+        r#""Definition":{"Name":"","Version":0},"Steps":null,"Data":"WzFd","Attrs":{},"Due":0}"#
+    );
+    assert_eq!(String::from_utf8(signal.marshal()).unwrap(), text);
+    assert_eq!(Transition::unmarshal(text.as_bytes()).unwrap(), signal);
+    // Names are matched without regard to case, a name that is not known is passed over, and what is absent
+    // is zero.
+    let loose = Transition::unmarshal(br#"{"KIND":"start","run":"r","other":[1],"attrs":{"b":"2","a":"1"}}"#).unwrap();
+    assert_eq!((loose.kind.as_str(), loose.run.as_str()), ("start", "r"));
+    assert_eq!(loose.attrs.as_deref().map(<[_]>::len), Some(2));
+    assert_eq!(
+        Transition::unmarshal(br#"{"At":"soon"}"#).unwrap_err(),
+        "json: cannot unmarshal string into Go struct field transition.At of type int64"
+    );
+}

@@ -349,9 +349,8 @@ pub fn open_journal(dir: &Path) -> Result<Journal> {
     let file = open_private(&path)?;
     lock_exclusive(&file).map_err(JournalError::Locked)?;
     let written = sync_path(dir);
-    File::open(&written)
-        .map_err(|e| crate::errors::named("open", &written, e))?
-        .sync_all()?;
+    let opened = File::open(&written).map_err(|e| crate::errors::named("open", &written, e))?;
+    sync_file(&opened, &written)?;
     // An empty file has nothing to recover and can be written at once.
     let recovered = file.metadata()?.len() == 0;
     Ok(Journal {
@@ -581,9 +580,9 @@ impl Journal {
             self.file.write_all_at(frames, self.end as u64)?;
             seam::at("journal.sync").map_err(JournalError::Injected)?;
             if self.synced {
-                sync_journal_data(&self.file)?;
+                sync_journal_data(&self.file, &self.path)?;
             } else {
-                sync_file(&self.file)?;
+                sync_file(&self.file, &self.path)?;
                 self.synced = true;
             }
             Ok(())
@@ -704,9 +703,11 @@ impl Journal {
                 at: self.end,
                 bytes: size - self.end,
             };
-            self.file.set_len(self.end as u64)?;
+            self.file
+                .set_len(self.end as u64)
+                .map_err(|e| crate::errors::named("truncate", &self.path, e))?;
         }
-        sync_file(&self.file)?;
+        sync_file(&self.file, &self.path)?;
         self.synced = true;
         self.recovered = true;
         Ok(())

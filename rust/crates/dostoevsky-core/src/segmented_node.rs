@@ -108,7 +108,7 @@ pub(crate) fn write_range(dir: &Path, first: u64, last: u64) -> Result<()> {
         .map_err(|e| named("open", &tmp, e))?;
     file.write_all(&range_bytes(first, last))
         .map_err(|e| named("write", &tmp, e))?;
-    file.sync_all().map_err(|e| named("sync", &tmp, e))?;
+    crate::sync::sync_file(&file, &tmp)?;
     drop(file);
     seam::at("range.publish").map_err(SegError::Injected)?;
     let to = join(dir, "RANGE");
@@ -137,8 +137,10 @@ pub fn partial_marker(dir: &Path, b: &[u8]) -> bool {
 /// `path` inside `dir`, syncing at each step so that a crash in the middle leaves a state this can undo again.
 /// Go's `clearAbandonedInit`.
 pub(crate) fn clear_abandoned_init(marker: &File, dir: &Path, path: &Path) -> Result<()> {
-    marker.set_len(0)?;
-    marker.sync_all()?;
+    // The marker is the journal file, opened by its joined path.
+    let journal = join(dir, "journal.v1");
+    marker.set_len(0).map_err(|e| named("truncate", &journal, e))?;
+    crate::sync::sync_file(marker, &journal)?;
     match crate::journal::remove(&join(path, "RANGE")) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}
@@ -365,8 +367,11 @@ impl Inner {
             log.start(&cp).map_err(from_seg)?;
             write_segment_range(&log, 1).map_err(from_seg)?;
             sync(&sync_path(dir)).map_err(from_seg)?;
-            j.file().write_all_at(SEGMENT_MARKER.as_bytes(), 0).map_err(from_io)?;
-            j.file().sync_all().map_err(from_io)?;
+            let journal = join(dir, "journal.v1");
+            j.file()
+                .write_all_at(SEGMENT_MARKER.as_bytes(), 0)
+                .map_err(|e| from_io(named("write", &journal, e)))?;
+            crate::sync::sync_file(j.file(), &journal).map_err(from_io)?;
         }
         let active = log.active.as_ref().expect("a store that opened has an active segment");
         log.bytes = active.end;

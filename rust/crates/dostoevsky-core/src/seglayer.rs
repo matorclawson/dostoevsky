@@ -15,12 +15,13 @@
 //!   waits for it on close. Here it is written before `roll` returns, as Go does with `sealAsync` off.
 
 use crate::admission::IndexFrequency;
+use crate::errors::{named, renamed};
 use crate::journal::join;
 use crate::journal::Truncation;
 use crate::logstate::{LogError, LogState};
 use crate::replay::{Applied, ReplayError, Replayer};
 use crate::seam;
-use crate::sync::sync_journal_data;
+use crate::sync::{sync_file, sync_journal_data};
 use dostoevsky_format::checkpoint3::{append_checkpoint3, Checkpoint3, CheckpointError, F3_CP_BEGIN};
 use dostoevsky_format::crc32c;
 use dostoevsky_format::frame3::{
@@ -240,6 +241,8 @@ pub struct Segment {
     /// What a scan cut off the end.
     pub(crate) torn: Truncation,
     file: File,
+    /// The path the file was opened by, which the errors of its syncs name.
+    path: PathBuf,
     pub(crate) id: u64,
     /// The logical end: where the next append goes.
     pub(crate) end: i64,
@@ -279,7 +282,8 @@ fn create_new(path: &Path) -> io::Result<File> {
 }
 
 fn sync_directory(dir: &Path) -> io::Result<()> {
-    File::open(dir)?.sync_all()
+    let opened = File::open(dir).map_err(|e| named("open", dir, e))?;
+    sync_file(&opened, dir)
 }
 
 /// Makes segment `id` with `cp` as its start checkpoint: written under a temporary name, synced, renamed into
@@ -293,8 +297,9 @@ pub(crate) fn create_segment(dir: &Path, id: u64, cp: &Checkpoint3) -> Result<Se
     let file = create_new(&tmp)?;
     let written = file
         .write_all_at(&data, 0)
-        .and_then(|()| file.sync_all())
-        .and_then(|()| std::fs::rename(&tmp, &final_path));
+        .map_err(|e| named("write", &tmp, e))
+        .and_then(|()| sync_file(&file, &tmp))
+        .and_then(|()| std::fs::rename(&tmp, &final_path).map_err(|e| renamed(&tmp, &final_path, e)));
     if let Err(e) = written {
         drop(file);
         let _ = crate::journal::remove(&tmp); // opening the log removes leftovers anyway
@@ -309,6 +314,8 @@ pub(crate) fn create_segment(dir: &Path, id: u64, cp: &Checkpoint3) -> Result<Se
         data_start: data.len() as i64,
         torn: Truncation::default(),
         file,
+        // Go keeps the handle it wrote the segment through, whose name is the staging one.
+        path: tmp,
         id,
         end: data.len() as i64,
         last_pos,
@@ -362,7 +369,7 @@ impl Segment {
             .write_all_at(frames, self.end as u64)
             .map_err(|e| write(e.into()))?;
         seam::at("segment.sync").map_err(|e| write(SegError::Injected(e)))?;
-        sync_journal_data(&self.file).map_err(|e| write(e.into()))?;
+        sync_journal_data(&self.file, &self.path).map_err(|e| write(e.into()))?;
         self.end += frames.len() as i64;
         (self.last_pos, self.last_crc) = (last_pos, last_crc);
         Ok(())
@@ -503,10 +510,8 @@ pub(crate) fn scan_segment_core(
     mut on_record: Option<&mut OnRecord<'_>>,
     mut on_start: Option<&mut OnStart<'_>>,
 ) -> Result<(Segment, LogState)> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(may_truncate)
-        .open(join(dir, seg_name(id)))?;
+    let path = join(dir, seg_name(id));
+    let file = OpenOptions::new().read(true).write(may_truncate).open(&path)?;
     let size = file.metadata()?.len() as i64;
     if size < SEG_HEADER_SIZE as i64 {
         return corrupt(id, 0, format!("{size} bytes, shorter than the header"));
@@ -576,10 +581,10 @@ pub(crate) fn scan_segment_core(
         if !may_truncate {
             return corrupt(id, at, "a sealed segment has a torn or partial tail");
         }
-        file.set_len(at as u64)?;
+        file.set_len(at as u64).map_err(|e| named("truncate", &path, e))?;
     }
     if may_truncate {
-        file.sync_all()?;
+        sync_file(&file, &path)?;
     }
     drop(reader);
     Ok((
@@ -587,6 +592,7 @@ pub(crate) fn scan_segment_core(
             data_start,
             torn: Truncation { at, bytes: size - at },
             file,
+            path,
             id,
             end: at,
             last_pos,
@@ -973,8 +979,9 @@ impl SegLog {
         let file = create_new(&tmp)?;
         let written = file
             .write_all_at(data, 0)
-            .and_then(|()| file.sync_all())
-            .and_then(|()| std::fs::rename(&tmp, &final_path));
+            .map_err(|e| named("write", &tmp, e))
+            .and_then(|()| sync_file(&file, &tmp))
+            .and_then(|()| std::fs::rename(&tmp, &final_path).map_err(|e| renamed(&tmp, &final_path, e)));
         drop(file);
         if let Err(e) = written {
             let _ = crate::journal::remove(&tmp);

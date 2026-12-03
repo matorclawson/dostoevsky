@@ -122,7 +122,7 @@ fn replace_workflow_metadata(dir: &Path, name: &str, data: &[u8]) -> Sealed<()> 
         .open(&tmp)
         .map_err(|e| named("open", &tmp, e))?;
     f.write_all(data).map_err(|e| named("write", &tmp, e))?;
-    f.sync_all().map_err(|e| named("sync", &tmp, e))?;
+    crate::sync::sync_file(&f, &tmp)?;
     drop(f);
     let to = join(dir, name);
     std::fs::rename(&tmp, &to).map_err(|e| crate::errors::renamed(&tmp, &to, e))?;
@@ -251,7 +251,7 @@ impl Seal {
                 .open(&filename)
                 .map_err(|e| named("open", &filename, e))?;
             f.set_len(w.end as u64).map_err(|e| named("truncate", &filename, e))?;
-            f.sync_all().map_err(|e| named("sync", &filename, e))?;
+            crate::sync::sync_file(&f, &filename)?;
         }
         if dirty {
             return sync(path);

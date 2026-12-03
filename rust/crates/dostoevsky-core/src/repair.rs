@@ -196,8 +196,8 @@ pub(crate) fn copy_durably(dir: &Path, name: &Path, src: &File, mut at: i64, siz
         out.write_all(&buf[..n])?;
         at += n as i64;
     }
-    sync_file(&out, name)?;
-    drop(out);
+    // Go closes the copy whatever the sync gave, and reports a close that fails.
+    crate::sync::closing(sync_file(&out, name), out, name, false)?;
     let written = sync_path(dir);
     let opened = File::open(&written).map_err(|e| crate::errors::named("open", &written, e))?;
     sync_file(&opened, &written)

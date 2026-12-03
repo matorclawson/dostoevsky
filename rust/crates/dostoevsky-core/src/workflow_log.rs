@@ -121,9 +121,11 @@ fn replace_workflow_metadata(dir: &Path, name: &str, data: &[u8]) -> Sealed<()> 
         .mode(0o600)
         .open(&tmp)
         .map_err(|e| named("open", &tmp, e))?;
-    f.write_all(data).map_err(|e| named("write", &tmp, e))?;
-    crate::sync::sync_file(&f, &tmp)?;
-    drop(f);
+    let written = f
+        .write_all(data)
+        .map_err(|e| named("write", &tmp, e))
+        .and_then(|()| crate::sync::sync_file(&f, &tmp));
+    crate::sync::closing(written, f, &tmp, true)?;
     let to = join(dir, name);
     std::fs::rename(&tmp, &to).map_err(|e| crate::errors::renamed(&tmp, &to, e))?;
     sync(&sync_path(dir))
@@ -250,8 +252,11 @@ impl Seal {
                 .write(true)
                 .open(&filename)
                 .map_err(|e| named("open", &filename, e))?;
-            f.set_len(w.end as u64).map_err(|e| named("truncate", &filename, e))?;
-            crate::sync::sync_file(&f, &filename)?;
+            let cut = f
+                .set_len(w.end as u64)
+                .map_err(|e| named("truncate", &filename, e))
+                .and_then(|()| crate::sync::sync_file(&f, &filename));
+            crate::sync::closing(cut, f, &filename, true)?;
         }
         if dirty {
             return sync(path);

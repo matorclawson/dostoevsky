@@ -188,7 +188,8 @@ impl Inner {
                 offset += size as i64;
             }
         }
-        crate::sync::sync_file(&file, &journal).map_err(from_io)
+        // Go closes the journal whatever the sync gave, and reports a close that fails.
+        crate::sync::closing(crate::sync::sync_file(&file, &journal), file, &journal, false).map_err(from_io)
     }
 
     /// Writes a segmented store as a legacy journal, so that the backup can be restored by either generation of

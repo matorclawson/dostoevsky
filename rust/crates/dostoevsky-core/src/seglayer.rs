@@ -283,7 +283,7 @@ fn create_new(path: &Path) -> io::Result<File> {
 
 fn sync_directory(dir: &Path) -> io::Result<()> {
     let opened = File::open(dir).map_err(|e| named("open", dir, e))?;
-    sync_file(&opened, dir)
+    crate::sync::closing(sync_file(&opened, dir), opened, dir, true)
 }
 
 /// Makes segment `id` with `cp` as its start checkpoint: written under a temporary name, synced, renamed into

@@ -106,10 +106,13 @@ pub(crate) fn write_range(dir: &Path, first: u64, last: u64) -> Result<()> {
         .mode(0o600)
         .open(&tmp)
         .map_err(|e| named("open", &tmp, e))?;
-    file.write_all(&range_bytes(first, last))
-        .map_err(|e| named("write", &tmp, e))?;
-    crate::sync::sync_file(&file, &tmp)?;
-    drop(file);
+    // Go closes the staging file whatever the write and the sync gave, and a close that fails stops the
+    // publication like either of them.
+    let written = file
+        .write_all(&range_bytes(first, last))
+        .map_err(|e| named("write", &tmp, e))
+        .and_then(|()| crate::sync::sync_file(&file, &tmp));
+    crate::sync::closing(written, file, &tmp, false)?;
     seam::at("range.publish").map_err(SegError::Injected)?;
     let to = join(dir, "RANGE");
     std::fs::rename(&tmp, &to).map_err(|e| crate::errors::renamed(&tmp, &to, e))?;

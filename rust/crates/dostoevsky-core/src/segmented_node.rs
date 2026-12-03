@@ -6,7 +6,7 @@ use crate::batch::{Limits, Page};
 use crate::entry::Checkpoint;
 use crate::errors::named;
 use crate::errors::{Error, Kind};
-use crate::journal::join;
+use crate::journal::{join, sync_path};
 use crate::journal::{Journal, MAX_FRAME};
 use crate::node::{
     bytes_of, closed, config_from_json, conflict, empty, expired, from_io, from_seg, invalid, journal_full, limit,
@@ -145,7 +145,7 @@ pub(crate) fn clear_abandoned_init(marker: &File, dir: &Path, path: &Path) -> Re
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}
     }
-    sync(dir)
+    sync(&sync_path(dir))
 }
 
 /// Whether the segment directory `path` holds nothing but a first initialisation that never completed: at most
@@ -360,7 +360,7 @@ impl Inner {
             let cp = log.state.snapshot(1, 1);
             log.start(&cp).map_err(from_seg)?;
             write_segment_range(&log, 1).map_err(from_seg)?;
-            sync(dir).map_err(from_seg)?;
+            sync(&sync_path(dir)).map_err(from_seg)?;
             j.file().write_all_at(SEGMENT_MARKER.as_bytes(), 0).map_err(from_io)?;
             j.file().sync_all().map_err(from_io)?;
         }

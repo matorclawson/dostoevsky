@@ -245,7 +245,7 @@ func copyDurably(dir, name string, src io.Reader) error {
 	if err != nil {
 		return err
 	}
-	d, err := os.Open(dir)
+	d, err := os.Open(syncPath(dir))
 	if err != nil {
 		return err
 	}

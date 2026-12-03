@@ -86,7 +86,7 @@ func replaceWorkflowMetadata(dir, name string, data []byte) error {
 	if e = os.Rename(tmp, filepath.Join(dir, name)); e != nil {
 		return e
 	}
-	return syncDir(dir)
+	return syncDir(syncPath(dir))
 }
 
 // OpenWorkflowLog verifies an existing witness before permitting any tail

@@ -8,8 +8,8 @@
 
 use crate::errors::named;
 use crate::errors::Result;
-use crate::journal::join;
 use crate::journal::open_journal;
+use crate::journal::{join, sync_path};
 use crate::node::{
     closed, config_from_json, config_json, from_io, from_journal, from_seg, invalid, Config, Context, Inner, Node,
     Partition, Record,
@@ -137,7 +137,7 @@ fn replace_workflow_metadata(dir: &Path, name: &str, data: &[u8]) -> Sealed<()> 
             ),
         )
     })?;
-    sync(dir)
+    sync(&sync_path(dir))
 }
 
 /// Up to seventeen bytes of `WORKFLOW-ID`: one more than it should hold. Go's `readWorkflowID`.

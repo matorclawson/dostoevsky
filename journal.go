@@ -142,6 +142,17 @@ func cannotHaveCreated(dir string, err error) bool {
 	return errors.Is(err, os.ErrPermission) && denied
 }
 
+// syncPath is the directory to open in order to sync the entries made in dir. Files are made at paths from
+// filepath.Join, which cleans them, so dir as spelled can be another directory: with link
+// pointing at other/sub, link/../store is store to Join and other/store to the system. The
+// empty path stays empty, and is refused as before.
+func syncPath(dir string) string {
+	if dir == "" {
+		return dir
+	}
+	return filepath.Clean(dir)
+}
+
 // One file descriptor owns the advisory lock for the lifetime of the node.
 func openJournal(dir string) (*journal, error) {
 	if err := mkdirDurable(dir); err != nil {
@@ -171,7 +182,7 @@ func openJournal(dir string) (*journal, error) {
 		lock.Close()
 		return nil, fmt.Errorf("lock data directory: %w", err)
 	}
-	d, err := os.Open(dir)
+	d, err := os.Open(syncPath(dir))
 	if err == nil {
 		err = d.Sync()
 		d.Close()

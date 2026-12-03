@@ -579,11 +579,12 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     for the journal, its lock and `.journal.tmp`, the segment directory and everything in it, the files of
     retention, of a backup's staging directory, of repair and upgrade, and of the workflow log. `journal::dir_of`
     is `filepath.Dir`, used where Go takes the directory of a cleaned path (retention, the witness, the parent of
-    a backup). Where Go gives the system the directory as it was spelled, Rust does too: `mkdirDurable` makes it
-    absolute, which cleans it, and the directory is opened as spelled for its own sync, so a path whose spelling
-    leads nowhere fails there in both engines, with the same words. `tests/joined_paths.rs` opens a node of each
-    format and a workflow log and repairs a journal through such a path and requires the other directory
-    untouched; the comparison of the tools has the same layout.
+    a backup). The directory that is synced is the one the files were made in: `journal::sync_path` is Go's
+    `syncPath`, used when a journal is opened, by the copy of repair and upgrade, by segmented initialisation and
+    the clearing of an abandoned one, and for the workflow log's identity. `tests/joined_paths.rs` opens a node of
+    each format and a workflow log and repairs a journal through such a path and requires the other directory
+    untouched; `tests/synced_directory.rs` and `sync_path_tests.rs` use a path whose spelling leads nowhere, so a
+    sync of the spelled directory fails; the comparison of the tools has both layouts.
 99. **An argument of a tool is bytes.** Go's strings hold whatever bytes the system gave. The tools keep each
     argument as an `OsString` through the flags and into the system calls, so a directory, a configuration file
     or a destination whose name is not UTF-8 is the one that was named, and what the tools themselves print of a

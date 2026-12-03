@@ -437,3 +437,36 @@ fn a_transition_is_go_s_json() {
         "json: cannot unmarshal string into Go struct field transition.At of type int64"
     );
 }
+
+/// A lease longer than Go's `time.Duration` holds is refused before anything is written, and the store goes on
+/// answering.
+#[test]
+fn a_lease_outside_go_s_range_is_refused_and_the_store_goes_on() {
+    let _turn = turn();
+    let dir = own_scratch("lease");
+    let s = setup(&dir);
+    assert_eq!(s.start_once("r", "work", 1, "q", b"0", &[]), Ok(true));
+    let before = s.history("r", 0, 100).unwrap();
+    for lease in [i64::MAX, MAX_LEASE_MILLIS + 1, 0, -1, i64::MIN] {
+        assert_eq!(s.poll("q", lease).unwrap_err().code(), "invalid", "a lease of {lease}");
+    }
+    assert_eq!(
+        s.history("r", 0, 100).unwrap(),
+        before,
+        "a refused poll wrote something"
+    );
+    let task = s
+        .poll("q", MAX_LEASE_MILLIS)
+        .unwrap()
+        .expect("the longest lease Go can ask for");
+    assert_eq!(task.run, "r");
+    assert_eq!(s.poll("q", 1000), Ok(None), "the activity is leased");
+    s.finish("r", &task.token, Some(b"1"), b"").unwrap();
+    s.close().unwrap();
+    // What was written replays.
+    let s = Store::open(&dir).unwrap();
+    let kinds: Vec<String> = s.history("r", 0, 100).unwrap().into_iter().map(|e| e.kind).collect();
+    assert_eq!(kinds.last().map(String::as_str), Some("WorkflowCompleted"));
+    s.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

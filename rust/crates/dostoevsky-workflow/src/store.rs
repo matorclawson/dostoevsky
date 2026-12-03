@@ -27,6 +27,8 @@ use std::sync::{Arc, Condvar, Mutex};
 const TOPIC: &str = "transitions";
 /// The most bytes a transition, an input, a result, a failure or a run's attributes may have.
 const TRANSITION_LIMIT: usize = 256 << 10;
+/// The longest lease, in milliseconds: what Go's `time.Duration`, a count of nanoseconds, can hold.
+pub const MAX_LEASE_MILLIS: i64 = i64::MAX / 1_000_000;
 /// How many commands may wait for the owner. Go's channel of 16.
 const WAITING: usize = 16;
 /// How many commands the owner takes as one group.
@@ -832,8 +834,12 @@ impl Store {
     /// Leases the activity that has been due longest in `queue`, for `lease_millis`, after expiring the leases
     /// that ran out before it. `None` when nothing is due. Go's `Poll`, which takes a `time.Duration` and uses its
     /// whole milliseconds.
+    ///
+    /// Go's lease is a `time.Duration`, which holds no more than [`MAX_LEASE_MILLIS`]: a longer one is refused,
+    /// and so is one whose deadline is past the last instant a transition can carry. Both are refused before
+    /// the poll writes anything.
     pub fn poll(&self, queue: &str, lease_millis: i64) -> Result<Option<Task>> {
-        if !label(queue) || lease_millis < 1 {
+        if !label(queue) || !(1..=MAX_LEASE_MILLIS).contains(&lease_millis) {
             return Err(invalid());
         }
         let queue = queue.to_string();
@@ -841,6 +847,9 @@ impl Store {
             let mut token = String::new();
             for _ in 0..32 {
                 let now = now_millis();
+                let Some(leased_until) = now.checked_add(lease_millis) else {
+                    return Err(invalid());
+                };
                 let Some((due, run)) = s.queues.get(&queue).and_then(|q| q.first().cloned()) else {
                     return Ok(None);
                 };
@@ -861,7 +870,7 @@ impl Store {
                         kind: "timeout".into(),
                         run,
                         at: now,
-                        due: now + step.backoff_millis,
+                        due: now.wrapping_add(step.backoff_millis), // Go's sum, which wraps
                         token: expired,
                         ..Transition::default()
                     })?;
@@ -871,7 +880,7 @@ impl Store {
                     kind: "lease".into(),
                     run: run.clone(),
                     at: now,
-                    due: now + lease_millis,
+                    due: leased_until,
                     token: token.clone(),
                     ..Transition::default()
                 })?;
@@ -916,7 +925,8 @@ impl Store {
             if !failure.is_empty() {
                 t.kind = "failure".into();
                 t.data.set(failure);
-                t.due = now + s.defs[&r.start.definition][r.step].backoff_millis;
+                // Go's sum, which wraps.
+                t.due = now.wrapping_add(s.defs[&r.start.definition][r.step].backoff_millis);
             } else {
                 // Go's `bytes.Clone` keeps a nil value nil; it is not JSON either way.
                 if !valid_json(value.as_deref().unwrap_or_default()) {

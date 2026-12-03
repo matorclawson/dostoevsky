@@ -761,7 +761,9 @@ impl Store {
     }
 
     /// Starts the run `id` unless it exists. Whether it was made now; the same request again is not an error,
-    /// and another request under the same name is a start conflict. Go's `StartOnce`.
+    /// and another request under the same name is a start conflict. Go's `StartOnce`, whose attributes are a map:
+    /// of pairs that repeat a key the last is the key's value, as it would be in the map, and it is that map
+    /// which is checked, compared with an earlier start, and written.
     pub fn start_once(
         &self,
         id: &str,
@@ -780,8 +782,14 @@ impl Store {
         {
             return Err(invalid());
         }
+        let attrs: Vec<(String, String)> = attrs
+            .iter()
+            .cloned()
+            .collect::<std::collections::BTreeMap<_, _>>()
+            .into_iter()
+            .collect();
         let mut size = 0;
-        for (k, v) in attrs {
+        for (k, v) in &attrs {
             if !label(k) {
                 return Err(invalid());
             }
@@ -794,7 +802,7 @@ impl Store {
             name: name.into(),
             version,
         };
-        let (id, queue, input, attrs) = (id.to_string(), queue.to_string(), input.to_vec(), attrs.to_vec());
+        let (id, queue, input) = (id.to_string(), queue.to_string(), input.to_vec());
         let created = self.call(move |s| {
             if let Some(r) = s.runs.get(&id) {
                 let a = &r.start;

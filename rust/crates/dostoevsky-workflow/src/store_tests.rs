@@ -470,3 +470,35 @@ fn a_lease_outside_go_s_range_is_refused_and_the_store_goes_on() {
     s.close().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Go's attributes are a map. Pairs that repeat a key mean what the map would hold, the last value, in what is
+/// compared and in what is written, so that the store answers the same before and after it is opened again.
+#[test]
+fn attributes_that_repeat_a_key_are_a_map_s_before_and_after_reopening() {
+    let _turn = turn();
+    let dir = own_scratch("attrs");
+    let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+    let repeated = [pair("k", "first"), pair("j", "1"), pair("k", "second")];
+    let as_map = [pair("j", "1"), pair("k", "second")];
+    let s = setup(&dir);
+    assert_eq!(s.start_once("r", "work", 1, "q", b"0", &repeated), Ok(true));
+    let answers = |s: &Store| {
+        assert_eq!(s.start_once("r", "work", 1, "q", b"0", &repeated), Ok(false));
+        assert_eq!(s.start_once("r", "work", 1, "q", b"0", &as_map), Ok(false));
+        for other in [&[pair("j", "1"), pair("k", "first")][..], &[pair("k", "second")][..]] {
+            let refused = s.start_once("r", "work", 1, "q", b"0", other).unwrap_err();
+            assert_eq!(refused.code(), "start_conflict");
+        }
+        let history = s.history("r", 0, 100).unwrap();
+        let updated: Vec<&Event> = history.iter().filter(|e| e.kind == "AttributesUpdated").collect();
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].data, br#"{"j":"1","k":"second"}"#);
+        history
+    };
+    let before = answers(&s);
+    s.close().unwrap();
+    let s = Store::open(&dir).unwrap();
+    assert_eq!(answers(&s), before);
+    s.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

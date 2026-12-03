@@ -655,10 +655,10 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
 - **Seeds split over several frames are not compared with Go byte for byte.** A Rust test writes three groups with a
   mebibyte of state each, which go into three seed frames, and reads them back. A trace with such states would be
   several megabytes; the differential's retention traces have small states and one seed for each partition.
-- **go1.27.0 is not on the machine that wrote this.** Every vector file's first line names go1.27.0 but one: a run
-  of `regenerate.sh` under that release changed no data row of the others. `workflowlog-go.txt` names Go 1.24.7,
-  which wrote the 65 directories added since that run; it holds no JSON but the configuration the log writes into
-  its first segment. A run under go1.27.0 should change its first line and no row.
+- **go1.27.0 is not on the machine that wrote this.** Every vector file's first line names go1.27.0, and the rows
+  under it are that release's: a run of `regenerate.sh` under go1.27.0 on `main` `fbf9e87b` gave each file byte
+  for byte, `workflowlog-go.txt` but for its first line, which named the Go 1.24.7 that had written its newest
+  65 directories and now names go1.27.0. The tests here ran against Go 1.24.7's binaries.
 - **A binding error's path for a key that is a number, or holds a dot,** is not shown by any row of
   `json-errors-go.txt`. Rust writes the key as it is.
 - **A signal to `dost-storage` while it works** is tested for Rust's tool (note 92) and was run by hand for Go's;

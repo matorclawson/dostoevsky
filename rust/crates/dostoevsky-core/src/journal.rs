@@ -176,6 +176,25 @@ pub(crate) fn sync_path(dir: &Path) -> PathBuf {
     }
 }
 
+/// Go's `os.Remove`: removes a file, or a directory that is empty. The name is unlinked; if that fails it is
+/// removed as a directory; and if that fails too the error is the second one, unless the second only says the
+/// name is no directory. The error names the operation and the path, as Go's `*PathError` prints it.
+pub fn remove(path: &Path) -> std::io::Result<()> {
+    const ENOTDIR: i32 = 20;
+    let Err(unlinked) = std::fs::remove_file(path) else {
+        return Ok(());
+    };
+    let Err(removed) = std::fs::remove_dir(path) else {
+        return Ok(());
+    };
+    let e = if removed.raw_os_error() == Some(ENOTDIR) {
+        unlinked
+    } else {
+        removed
+    };
+    Err(crate::errors::named("remove", path, e))
+}
+
 /// Go's `filepath.Dir`: the cleaned path without its last name; `.` for a single name, the root for the root.
 pub(crate) fn dir_of(path: &Path) -> PathBuf {
     let path = clean(path);

@@ -297,7 +297,7 @@ pub(crate) fn create_segment(dir: &Path, id: u64, cp: &Checkpoint3) -> Result<Se
         .and_then(|()| std::fs::rename(&tmp, &final_path));
     if let Err(e) = written {
         drop(file);
-        let _ = std::fs::remove_file(&tmp); // opening the log removes leftovers anyway
+        let _ = crate::journal::remove(&tmp); // opening the log removes leftovers anyway
         return Err(e.into());
     }
     if let Err(e) = sync_directory(dir) {
@@ -772,7 +772,7 @@ pub(crate) fn open_seg_log(dir: &Path) -> Result<SegLog> {
         let name = entry?.file_name();
         let bytes = name.as_bytes();
         if bytes.starts_with(b"seg-") && bytes.ends_with(b".tmp") {
-            std::fs::remove_file(join(dir, &name))?;
+            crate::journal::remove(&join(dir, &name))?;
             continue;
         }
         ids.extend(name.to_str().and_then(parse_seg_name));
@@ -969,7 +969,7 @@ impl SegLog {
     /// Writes a hint file beside the segments: under a temporary name, synced, renamed, the directory synced.
     fn write_hint(&self, name: &str, data: &[u8]) -> io::Result<()> {
         let (tmp, final_path) = (join(&self.dir, format!("{name}.tmp")), join(&self.dir, name));
-        let _ = std::fs::remove_file(&tmp); // a leftover from an attempt that crashed
+        let _ = crate::journal::remove(&tmp); // a leftover from an attempt that crashed
         let file = create_new(&tmp)?;
         let written = file
             .write_all_at(data, 0)
@@ -977,7 +977,7 @@ impl SegLog {
             .and_then(|()| std::fs::rename(&tmp, &final_path));
         drop(file);
         if let Err(e) = written {
-            let _ = std::fs::remove_file(&tmp);
+            let _ = crate::journal::remove(&tmp);
             return Err(e);
         }
         sync_directory(&self.dir)
@@ -1185,7 +1185,7 @@ impl SegLog {
 
     fn remove_segment_files(&self, id: u64) {
         for name in [seg_name(id), idx_name(id), filter_name(id)] {
-            let _ = std::fs::remove_file(join(&self.dir, name));
+            let _ = crate::journal::remove(&join(&self.dir, name));
         }
     }
 

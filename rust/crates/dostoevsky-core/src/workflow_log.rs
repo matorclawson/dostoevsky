@@ -124,19 +124,8 @@ fn replace_workflow_metadata(dir: &Path, name: &str, data: &[u8]) -> Sealed<()> 
     f.write_all(data).map_err(|e| named("write", &tmp, e))?;
     f.sync_all().map_err(|e| named("sync", &tmp, e))?;
     drop(f);
-    // Go's `os.Rename` names both paths in its error.
-    std::fs::rename(&tmp, join(dir, name)).map_err(|e| {
-        let to = join(dir, name);
-        io::Error::new(
-            e.kind(),
-            format!(
-                "rename {} {}: {}",
-                tmp.display(),
-                to.display(),
-                crate::errors::go_io_text(&e)
-            ),
-        )
-    })?;
+    let to = join(dir, name);
+    std::fs::rename(&tmp, &to).map_err(|e| crate::errors::renamed(&tmp, &to, e))?;
     sync(&sync_path(dir))
 }
 
@@ -245,10 +234,10 @@ impl Seal {
             format!("seg-{next:016x}.bloom"),
         ] {
             let name = join(path, name);
-            match std::fs::remove_file(&name) {
+            match crate::journal::remove(&name) {
                 Ok(()) => dirty = true,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(named("remove", &name, e).into()),
+                Err(e) => return Err(e.into()),
             }
         }
         let filename = join(path, seg_name(w.segment));

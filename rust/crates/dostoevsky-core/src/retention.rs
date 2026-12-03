@@ -91,7 +91,7 @@ impl Replacement {
 impl Drop for Replacement {
     fn drop(&mut self) {
         if self.file.take().is_some() {
-            let _ = std::fs::remove_file(&self.path);
+            let _ = crate::journal::remove(&self.path);
         }
     }
 }

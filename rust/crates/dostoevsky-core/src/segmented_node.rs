@@ -97,18 +97,22 @@ pub(crate) fn write_segment_range(log: &SegLog, first: u64) -> Result<()> {
 
 /// Writes `RANGE` in the segment directory `dir` for the segments `first` to `last`.
 pub(crate) fn write_range(dir: &Path, first: u64, last: u64) -> Result<()> {
+    // Each step's error names the step and the path, as the errors of Go's `os` package do.
     let tmp = join(dir, "RANGE.tmp");
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
-        .open(&tmp)?;
-    file.write_all(&range_bytes(first, last))?;
-    file.sync_all()?;
+        .open(&tmp)
+        .map_err(|e| named("open", &tmp, e))?;
+    file.write_all(&range_bytes(first, last))
+        .map_err(|e| named("write", &tmp, e))?;
+    file.sync_all().map_err(|e| named("sync", &tmp, e))?;
     drop(file);
     seam::at("range.publish").map_err(SegError::Injected)?;
-    std::fs::rename(&tmp, join(dir, "RANGE"))?;
+    let to = join(dir, "RANGE");
+    std::fs::rename(&tmp, &to).map_err(|e| crate::errors::renamed(&tmp, &to, e))?;
     sync(dir)
 }
 
@@ -135,7 +139,7 @@ pub fn partial_marker(dir: &Path, b: &[u8]) -> bool {
 pub(crate) fn clear_abandoned_init(marker: &File, dir: &Path, path: &Path) -> Result<()> {
     marker.set_len(0)?;
     marker.sync_all()?;
-    match std::fs::remove_file(join(path, "RANGE")) {
+    match crate::journal::remove(&join(path, "RANGE")) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}
     }
@@ -250,7 +254,7 @@ pub(crate) fn retire_segment(log: &mut SegLog, id: u64) -> Result<Option<i64>> {
     if let Err(e) = write_segment_range(log, id + 1) {
         return Err(log.fail(e));
     }
-    std::fs::remove_file(&path)?;
+    crate::journal::remove(&path)?;
     // Persist each prefix deletion before deleting its successor.
     if let Err(e) = sync(&log.dir) {
         return Err(log.fail(e));

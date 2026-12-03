@@ -167,6 +167,13 @@ pub fn named(op: &str, path: &std::path::Path, e: std::io::Error) -> std::io::Er
     std::io::Error::new(e.kind(), format!("{op} {}: {}", path.display(), go_io_text(&e)))
 }
 
+/// An error of a rename with both paths in front, as Go's `*os.LinkError` prints it:
+/// `rename a/RANGE.tmp a/RANGE: is a directory`. The kind is kept.
+pub fn renamed(from: &std::path::Path, to: &std::path::Path, e: std::io::Error) -> std::io::Error {
+    let text = format!("rename {} {}: {}", from.display(), to.display(), go_io_text(&e));
+    std::io::Error::new(e.kind(), text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

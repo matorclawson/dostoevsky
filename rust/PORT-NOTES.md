@@ -483,8 +483,8 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     file's open, the directory's own open for its sync, the journal an inspection looks for, the staging directory of a backup or a migration (whose
     missing parent is reported as `os.MkdirTemp` reports it), `RANGE` and the segments it names, the files of the
     workflow log, each step of writing `RANGE` (its rename with both paths, as Go's `*LinkError`), every removal, and
-    the configuration file of `dost-storage`. Elsewhere an error of the system has Go's reason
-    and no path. No reply of any differential trace differs between the engines as bytes: `backup-kills`, which
+    the configuration file of `dost-storage`, and every sync, truncation and rename (note 104). Elsewhere an
+    error of the system has Go's reason and no path. No reply of any differential trace differs between the engines as bytes: `backup-kills`, which
     had five such replies in each format, has none.
 89. **Inspection, repair and upgrade are compared with Go on 461 journal files** (`repair-go.txt`, 1,844 rows): the
     report, the refusals, the journal afterwards and the file left beside it, byte for byte.
@@ -517,7 +517,9 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     test is alone in `tests/signals.rs`, so in a process of its own. `tests/signal_cleanup.rs` starts the built tool on a store of 32
     megabytes and sends it each signal as soon as the hidden directory of its destination is there, for a
     migration and for a backup: the tool ends with 1 and `context canceled`, and neither the destination nor the
-    hidden directory is left. Go's tool does the same, run by hand on the same store. The comparison of the
+    hidden directory is left. The test holds the tool in a guard that kills it if it still runs and waits for it
+    however the test leaves; a tool that ends before the signal fails the test at once, and no wait for the tool
+    lasts more than a minute. Go's tool does the same, run by hand on the same store. The comparison of the
     tools sends no signal: when one arrives relative to the work is timing.
 93. **The words of a JSON error are go1.27.0's.** A text that is not JSON is refused in the words of that release's
     `json.Unmarshal`: the character that was not expected and where the scanner was
@@ -638,6 +640,40 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
 103. **`dostoevsky-workflow` depends on `dostoevsky-core` and `dostoevsky-format`, and `dostoevsky-cli` on
     `dostoevsky-workflow`.** The two manifests and `Cargo.lock` say so; no outside crate is added. The three
     errors of the workflow package are kinds of the engine's error, in the order of the driver's table.
+104. **A sync, a truncation and a rename name the step and the path.** Go's `File.Sync`, `File.Truncate` and
+    `os.Rename` give `sync store/segments: input/output error` and `rename A B: input/output error`. `sync_file`
+    takes the path the file was opened by and says the same, and so do the truncations and the renames that
+    publish a segment, an index, a rewritten journal, a backup, `RANGE` and the workflow metadata. A segment keeps
+    the path it was opened by; one it created keeps its staging name, `seg-N.tmp`, because the handle Go keeps
+    was opened by that name, and a later sync of it says so in both engines. The data sync of an append on Linux
+    is `fdatasync` called directly in Go, whose error is the reason alone, and stays so here; where the system
+    has no such call both fall back to the full sync and its named error. With each sync and rename that opening
+    a workflow store makes failed in turn by the system (`EIO`, injected at the call), on a new store and on
+    each of the 22 states a kill leaves, 106 failures in all, the two engines leave the same tree and give the
+    same replies as bytes, once the scratch directory each ran in, which the error of its own sync names, is
+    written the same for both.
+105. **A close is checked where Go checks one.** Dropping a `File` discards the result of the close.
+    `sync::close_file` closes the descriptor and reports `close PATH: reason`, and `sync::closing` gives it the
+    place Go gives it: after `RANGE.tmp` is written and before `RANGE` is published, so that a store whose
+    staging file does not close is refused and `RANGE.tmp` is left, as in Go; after the staged workflow metadata,
+    a cut tail, a repair copy and a backup's journal; and after the sync of a directory. Where Go keeps the first
+    error the close's is reported only if nothing failed before, and where Go joins them both are, one to a line.
+    Not checked, where Go does check: the closes of the journal and its lock when a node closes, of a journal a
+    retention replaced, and of the segment handles a backup and the workflow log's rollover close. Those files
+    are dropped, and an error of their close is lost.
+106. **A lease is at most what Go's duration holds.** `Poll` takes a `time.Duration`, a count of nanoseconds, so
+    its milliseconds are at most `i64::MAX / 1_000_000` (`store::MAX_LEASE_MILLIS`). `Store::poll` takes
+    milliseconds and refuses more as invalid before the command reaches the owner. The deadline is a checked sum
+    made at the top of each pass of the poll, before that pass writes; with the clock a count of nanoseconds and
+    the lease bounded it cannot overflow, and if it did the poll would be refused as invalid where Go's sum
+    wraps. The sums with a step's backoff wrap as Go's do: a backoff is at most 2^45 when it is registered.
+107. **Attributes are a map.** Go's `StartOnce` takes `map[string]string`. `Store::start_once` takes pairs, and
+    of pairs that repeat a key the last is the key's value. The pairs are folded before they are checked against
+    the label rule and the size limit, compared with an earlier start, or written, so a store answers the same
+    request the same way before and after it is opened again.
+108. **A panic in the owner ends the process.** A panic in Go's owner goroutine ends the process with status 2.
+    The owner's loop runs under `catch_unwind`; after the panic is reported in Rust's words the process exits
+    with 2, and no destructor of another thread runs. The text on standard error is Rust's and not Go's.
 
 ## Not yet known
 
@@ -661,6 +697,14 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
   65 directories and now names go1.27.0. The tests here ran against Go 1.24.7's binaries.
 - **A binding error's path for a key that is a number, or holds a dot,** is not shown by any row of
   `json-errors-go.txt`. Rust writes the key as it is.
+- **Errors of the system outside the steps of note 104.** A read or a write of the journal or of a segment that
+  fails, and an open of a sealed segment, an index or a filter, carry Go's reason without the operation and the
+  path that Go's `os` package puts before it. No conformance case, vector or differential trace reaches one, and
+  none was made to fail by injection.
+- **Failures of system calls are compared only while a workflow store opens.** The 106 failures of note 104 and
+  the failed close of `RANGE.tmp` were injected with `strace` on Linux, x86-64, against Go 1.24.7's driver. The
+  same calls during a publish, a retention, a backup, a repair or a migration, and any failure of a system call
+  on macOS, were not injected.
 - **A signal to `dost-storage` while it works** is tested for Rust's tool (note 92) and was run by hand for Go's;
   the comparison of the tools does not send one.
 - **Five rows were added by hand from Go 1.27.0's stated answers,** because that release is not on the machine that

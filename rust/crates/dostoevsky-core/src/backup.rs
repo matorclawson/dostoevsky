@@ -77,7 +77,7 @@ impl Stage {
 impl Drop for Stage {
     fn drop(&mut self) {
         if !self.renamed {
-            let _ = std::fs::remove_dir_all(&self.path);
+            let _ = crate::goos::remove_all(&self.path);
         }
     }
 }

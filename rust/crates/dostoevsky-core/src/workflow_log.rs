@@ -145,12 +145,11 @@ fn read_workflow_id(dir: &Path) -> io::Result<Vec<u8>> {
 
 /// The names in the segment directory `path`, in the order Go's `os.ReadDir` gives them.
 fn names_in(path: &Path) -> Sealed<Vec<std::ffi::OsString>> {
-    let mut names = Vec::new();
-    for entry in std::fs::read_dir(path).map_err(|e| named("open", path, e))? {
-        names.push(entry.map_err(|e| named("readdir", path, e))?.file_name());
-    }
-    names.sort();
-    Ok(names)
+    let listed = crate::goos::read_dir(path).map_err(|e| match e {
+        crate::goos::ListError::Open(e) => named("open", path, e),
+        crate::goos::ListError::Read(e) => named("readdir", path, e),
+    })?;
+    Ok(listed.into_iter().map(|entry| entry.name).collect())
 }
 
 /// Checks a store that has no witness yet without writing to it: `RANGE` must begin at the first segment, and

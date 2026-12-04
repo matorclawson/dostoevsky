@@ -101,6 +101,25 @@ fn remove_is_go_s() {
     std::fs::remove_dir_all(&top).unwrap();
 }
 
+/// A store's directory that is a file: Go's `os.MkdirAll` looks before it makes, finds something that is no
+/// directory, and says so with the operation and the path. The system is not asked to make it, and its answer
+/// to that, that the file exists, is not what is reported.
+#[test]
+fn a_file_where_a_directory_must_be_is_no_directory() {
+    let top = own_scratch();
+    let plain = top.join("plain");
+    std::fs::write(&plain, b"x").unwrap();
+    let said = dostoevsky_core::journal::mkdir_durable(&plain).unwrap_err().to_string();
+    let want = format!("mkdir {}: not a directory", plain.display());
+    assert!(said.ends_with(&want), "{said}");
+    assert_eq!(std::fs::read(&plain).unwrap(), b"x");
+    // A directory that is there, and one made new under it.
+    dostoevsky_core::journal::mkdir_durable(&top).unwrap();
+    dostoevsky_core::journal::mkdir_durable(&top.join("new/inner")).unwrap();
+    assert!(top.join("new/inner").is_dir());
+    std::fs::remove_dir_all(&top).unwrap();
+}
+
 /// Writing `RANGE` names the step that failed and its path.
 #[test]
 fn a_range_that_cannot_be_staged_names_its_staging_file() {

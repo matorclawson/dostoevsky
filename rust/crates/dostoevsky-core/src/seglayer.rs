@@ -36,7 +36,7 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::ops::Range;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -770,12 +770,12 @@ fn start_index(st: &LogState) -> SegIndex {
 /// contiguous, and the highest segment is replayed and its torn tail cut. With no segment the log is empty and
 /// waits for `start`. Go's `openSegLog`.
 pub(crate) fn open_seg_log(dir: &Path) -> Result<SegLog> {
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    crate::goos::mkdir_all(dir)?;
     let mut ids = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
+    for entry in crate::goos::read_dir(dir).map_err(io::Error::from)? {
         // A name is bytes, as in Go, where a string holds any bytes: a staging name that is not UTF-8 is a
         // leftover like any other and is removed.
-        let name = entry?.file_name();
+        let name = entry.name;
         let bytes = name.as_bytes();
         if bytes.starts_with(b"seg-") && bytes.ends_with(b".tmp") {
             crate::journal::remove(&join(dir, &name))?;

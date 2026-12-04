@@ -12,7 +12,7 @@ use dostoevsky_format::crc32c;
 use dostoevsky_format::recordscan::{RecordScanner, Scanned};
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::{Component, Path, PathBuf};
 
@@ -273,7 +273,7 @@ pub fn mkdir_durable(dir: &Path) -> Result<()> {
         created += 1;
         p = parent;
     }
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&abs)?;
+    crate::goos::mkdir_all(&abs)?;
     let real = std::fs::canonicalize(&abs)?;
     let home = std::fs::metadata(&real)?.dev();
     let mut level = 0;

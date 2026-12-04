@@ -149,7 +149,7 @@ pub(crate) fn clear_abandoned_init(marker: &File, dir: &Path, path: &Path) -> Re
         _ => {}
     }
     sync(path)?;
-    match std::fs::remove_dir_all(path) {
+    match crate::goos::remove_all(path) {
         // Go's RemoveAll does not mind a directory that is already gone.
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}
@@ -163,16 +163,14 @@ pub(crate) fn clear_abandoned_init(marker: &File, dir: &Path, path: &Path) -> Re
 /// Go's `abandonedFirstInit`.
 pub fn abandoned_first_init(path: &Path) -> Result<bool> {
     let (mut first, mut ranged) = (false, false);
-    for entry in std::fs::read_dir(path)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        match name.to_str() {
+    for entry in crate::goos::read_dir(path).map_err(io::Error::from)? {
+        match entry.name.to_str() {
             Some(name) if name == seg_name(1) => first = true,
             Some("RANGE") => ranged = true,
             Some(name) if name == seg_tmp_name(1) || name == "RANGE.tmp" => {}
             _ => return Ok(false),
         }
-        if !entry.file_type()?.is_file() {
+        if !entry.is_regular(path)? {
             return Ok(false);
         }
     }

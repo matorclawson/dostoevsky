@@ -328,6 +328,12 @@ impl Segment {
         &self.file
     }
 
+    /// Closes the segment's file and reports what the close gave, where Go checks `seg.f.Close()`. The error
+    /// names the operation and the path the file was opened by.
+    pub(crate) fn close_checked(self) -> io::Result<()> {
+        crate::sync::close_file(self.file, &self.path)
+    }
+
     pub fn id(&self) -> u64 {
         self.id
     }

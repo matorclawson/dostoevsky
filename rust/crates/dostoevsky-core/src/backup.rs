@@ -301,7 +301,9 @@ impl Inner {
             if let Some(e) = refused {
                 return Err(e);
             }
-            scanned.map_err(from_seg)?;
+            // Go closes each segment it has scanned and refuses the backup when that close fails.
+            let (segment, _) = scanned.map_err(from_seg)?;
+            segment.close_checked().map_err(from_io)?;
         }
         for (pid, ps) in state.parts() {
             if next.get(&pid).copied().unwrap_or(0) != ps.next {

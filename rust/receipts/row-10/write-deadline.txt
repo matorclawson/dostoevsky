@@ -1,5 +1,0 @@
-$ deadline
-ok    a driver that stops reading its input: status 2, want 2
-ok    streams: a driver that stops reading its input: status 2, want 2
-exit status 0
-end of write-deadline.txt

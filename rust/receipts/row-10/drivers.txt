@@ -1,9 +1,0 @@
-$ drivers
-4e8083c07b2abc0c93c5da9e07df6d50ab3eb90f36fd158ff762f7c94c00e403  7457931 bytes  dost-conform-go
-33222258be4bcf41ff78853986349b8172956289e7a66758230b928cfa37ccb9  1440416 bytes  dost-conform-rust
-f6e6b341e22ac155950e496026738bf5b8f210752575c604f1ce3b369b77c542  6767591 bytes  dost-repair-go
-a15c7dcf5a84880adfe246f0dbbc5a73300c9af5ab008788501ab61136b236c2  611536 bytes  dost-repair-rust
-732b467c3cbf111e745218c3a8bbb4d44d3b8c2aa04e1912d73b939ce8a80879  7157792 bytes  dost-storage-go
-96a162bb1f833dec4f02b17ec4e9adcb7362ee516e75348c30a9b2dfc10c4f33  1022560 bytes  dost-storage-rust
-exit status 0
-end of drivers.txt

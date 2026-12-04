@@ -685,6 +685,15 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     and then ends the process the same way; a caller whose sender went without an answer waits for an owner that
     stopped by a close, which this one did not, and is never answered. No destructor of another thread runs. The
     text on standard error is Rust's and not Go's.
+109. **A receipts directory is claimed by a file, not by `mkdir`.** `scripts/rust_receipts.sh` refuses a path where
+    anything is, makes the directory, and then creates `claimed` inside it under the shell's `set -C`, which opens
+    with `O_CREAT|O_EXCL`: of any number of runs that reach that open, the system gives the file to one, and only
+    that run writes receipts. Whether `mkdir` tells one caller or several that it made the directory no longer
+    matters; with the earlier claim and a `mkdir` that reports success for a directory that is there, every round
+    of eight callers had more than one winner. `claimed` stays in the directory and is committed with the
+    receipts: a run that saw no directory before the winner made it can come to the file at any time after. The
+    self-test runs 200 rounds of eight with the system's `mkdir` and 200 with such a stand-in, and
+    `scripts/rust_receipts.sh --claim-probe` runs 3000 of each.
 
 ## Not yet known
 
@@ -716,6 +725,9 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
   the failed close of `RANGE.tmp` were injected with `strace` on Linux, x86-64, against Go 1.24.7's driver. The
   same calls during a publish, a retention, a backup, a repair or a migration, and any failure of a system call
   on macOS, were not injected.
+- **The claim of a receipts directory with a `mkdir` other than GNU's.** The probe ran with GNU coreutils 9.4 and
+  with a shell function standing in for a `mkdir` that is not exclusive, under bash 5.2. It was not run with the
+  uutils `mkdir`, nor under the bash 3.2 of macOS.
 - **Stopping and continuing the tool outside Linux.** `tests/signal_cleanup.rs` uses Linux's numbers for the two
   signals on Linux and the BSD numbers, which are macOS's, everywhere else. It was run on Linux only.
 - **A signal to `dost-storage` while it works** is tested for Rust's tool (note 92) and was run by hand for Go's;

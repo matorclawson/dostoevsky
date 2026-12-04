@@ -575,6 +575,11 @@ impl Shared {
     }
 
     /// Go's `serve`: the owner's loop.
+    ///
+    /// A panic in Go's owner ends the process, with status 2, and no caller receives anything. The two pieces of
+    /// work that are not this loop's own, a command and the append of a group, run under [`or_end_the_process`],
+    /// while this frame still holds the sender of every caller it has taken: the command's in `c`, the group's
+    /// in `group`. Nothing a caller waits on is dropped before the process has ended.
     fn serve(&self, mut state: State) {
         let ctx = Context::background();
         let mut fenced: Option<Error> = None;
@@ -596,7 +601,7 @@ impl Shared {
                 let mut result = Ok(());
                 if fenced.is_none() {
                     let before = state.pending.len();
-                    result = act(&mut state);
+                    result = or_end_the_process(|| act(&mut state));
                     for item in &state.pending[before..] {
                         encoded += item.message.value.as_ref().map_or(0, Vec::len) + 128;
                     }
@@ -605,10 +610,10 @@ impl Shared {
             }
             if fenced.is_none() && !state.pending.is_empty() {
                 let mut hook = self.append_group.lock().unwrap_or_else(|e| e.into_inner());
-                let appended = match hook.as_mut() {
+                let appended = or_end_the_process(|| match hook.as_mut() {
                     Some(append) => append(&self.node, &ctx, &state.pending),
                     None => self.node.publish_batch(&ctx, &state.pending),
-                };
+                });
                 fenced = appended.err();
             }
             state.pending.clear();
@@ -646,8 +651,29 @@ impl Shared {
         w.calls.push_back(Command { act, done });
         self.changed.notify_all();
         drop(w);
-        // The sender is dropped without an answer only when the owner stopped first.
-        answer.recv().unwrap_or_else(|_| Err(closed()))
+        match answer.recv() {
+            Ok(answered) => answered,
+            Err(_) => {
+                // The sender went without an answer. When the owner stopped, it had set `stopped` before it
+                // dropped any: the store is closed. Otherwise the owner is going down in a panic of its loop's
+                // own, and the process ends with it: this caller receives nothing, as in Go.
+                let mut w = self.lock();
+                while !w.stopped {
+                    w = self.changed.wait(w).unwrap_or_else(|e| e.into_inner());
+                }
+                Err(closed())
+            }
+        }
+    }
+}
+
+/// Runs a piece of the owner's work. If it panics, the process ends at once with status 2, Go's status for a
+/// panic, after the panic has been reported and before the caller of this function regains control: whatever
+/// that caller holds is never dropped.
+fn or_end_the_process<R>(work: impl FnOnce() -> R) -> R {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        Ok(done) => done,
+        Err(_) => std::process::exit(2),
     }
 }
 
@@ -682,14 +708,9 @@ impl Store {
             append_group: Mutex::new(None),
         });
         let owner = shared.clone();
-        // A panic in Go's owner ends the process, with status 2, and no caller is left waiting for an answer.
-        // A thread that panics would only end itself, so the same is done here once the panic has been
-        // reported.
-        let thread = std::thread::spawn(move || {
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| owner.serve(state))).is_err() {
-                std::process::exit(2);
-            }
-        });
+        // A panic of the loop's own, outside a command and an append, ends the process too. A caller whose
+        // sender that unwinding drops waits in `call` for an owner that stopped, and this one did not.
+        let thread = std::thread::spawn(move || or_end_the_process(|| owner.serve(state)));
         Ok(Store {
             shared,
             closing: Mutex::new(Closing {

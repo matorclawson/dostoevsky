@@ -439,9 +439,11 @@ mod tests {
         unreachable!()
     }
 
+    /// What a test does just before a directory is opened to be emptied, given the directory's name.
+    type Hook = Box<dyn FnMut(&[u8])>;
+
     thread_local! {
-        /// What a test does just before a directory is opened to be emptied, given the directory's name.
-        static BEFORE_OPEN: std::cell::RefCell<Option<Box<dyn FnMut(&[u8])>>> = const { std::cell::RefCell::new(None) };
+        static BEFORE_OPEN: std::cell::RefCell<Option<Hook>> = const { std::cell::RefCell::new(None) };
     }
 
     /// Called by the removal of a tree between the unlink that found a directory and the open of that directory:
@@ -722,7 +724,7 @@ mod tests {
         std::fs::create_dir_all(tree.join("victim")).unwrap();
         std::fs::write(tree.join("victim/inside"), b"x").unwrap();
         let (victim, aside, outside) = (tree.join("victim"), top.join("aside"), kept.clone());
-        let swap: Box<dyn FnMut(&[u8])> = Box::new(move |name: &[u8]| {
+        let swap: Hook = Box::new(move |name: &[u8]| {
             if name == b"victim" {
                 std::fs::rename(&victim, &aside).unwrap();
                 std::os::unix::fs::symlink(&outside, &victim).unwrap();

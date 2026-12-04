@@ -103,12 +103,14 @@ identity() {
  echo "$commit $tree $lock"
 }
 # changed <directory>: the paths of the checkout that differ from the commit, leaving out the directory when it is
-# inside the checkout. Outside it there is nothing to leave out, and git refuses a path that is not its own.
+# inside the checkout. Outside it there is nothing to leave out, and git refuses a path that is not its own. The
+# directory is left out by its name as it is spelled: a `*`, a `?` or a `[` in the name stands for itself, and
+# does not leave out a path beside the directory that it would match as a pattern.
 changed() {
  local inside
  inside=$(cd -- "$1" 2>/dev/null && pwd -P) || inside=$1
  case "$inside/" in
- "$root"/*) git status --porcelain -- . ":(exclude)${inside#"$root"/}" ;;
+ "$root"/*) git status --porcelain -- . ":(exclude,literal)${inside#"$root"/}" ;;
  *) git status --porcelain ;;
  esac
 }
@@ -239,6 +241,19 @@ if [ "$out" = --self-test ]; then
   rm -rf "$inside"   # made by the claim just above
  else
   expect "a directory inside the checkout can be made for the test" 1 0
+ fi
+ # A directory whose name is a pattern: it leaves out itself, and not the file beside it that the pattern matches.
+ starred="$root/rust/receipts/self-test.$$.*"
+ before=$(differing "$starred")
+ if claim "$starred"; then
+  expect "a claimed directory whose name is a pattern does not count" "$(differing "$starred")" "$before"
+  : > "$root/rust/receipts/self-test.$$.beside"
+  expect "a file beside it that the pattern matches does" "$(differing "$starred")" "$((before + 1))"
+  expect "and it is the one that shows" "$(changed "$starred" | grep -c "self-test.$$.beside")" 1
+  rm -f "$root/rust/receipts/self-test.$$.beside"
+  rm -rf "$starred"   # made by the claim just above; quoted, the name is not a pattern to the shell
+ else
+  expect "a directory whose name is a pattern can be made for the test" 1 0
  fi
  # A driver that cannot be hashed is a failure, not an empty hash.
  sha256 "$work/no-such-driver" >/dev/null 2>&1; expect "a file that cannot be hashed" "$?" 1

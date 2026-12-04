@@ -106,11 +106,19 @@ identity() {
 # inside the checkout. Outside it there is nothing to leave out, and git refuses a path that is not its own.
 changed() {
  local inside
- inside=$(cd "$1" 2>/dev/null && pwd -P) || inside=$1
+ inside=$(cd -- "$1" 2>/dev/null && pwd -P) || inside=$1
  case "$inside/" in
  "$root"/*) git status --porcelain -- . ":(exclude)${inside#"$root"/}" ;;
  *) git status --porcelain ;;
  esac
+}
+# differing <directory>: how many paths those are. The directory is the run's own, which the claim has made and
+# written `claimed` into before anything is read: counted, it would make every run inside the checkout one from a
+# working tree that is not clean. Any other path that differs counts.
+differing() {
+ local paths
+ paths=$(changed "$1") || return 1
+ if [ -z "$paths" ]; then echo 0; else echo "$paths" | wc -l | tr -d ' '; fi
 }
 sha256() {
  local sum
@@ -120,7 +128,7 @@ sha256() {
 began=$(identity) || { echo "rust_receipts.sh: the commit, its tree or Cargo.lock cannot be read" >&2; exit 3; }
 commit=${began%% *}
 tree=$(git rev-parse 'HEAD^{tree}')
-dirty=$(git status --porcelain | wc -l | tr -d ' ')
+dirty=$(differing "$out") || { echo "rust_receipts.sh: the working tree cannot be read" >&2; exit 3; }
 locked=$(git show HEAD:rust/Cargo.lock | cksum)
 present=$(cksum < rust/Cargo.lock)
 # A failure to write or to read back what was written. It is kept in a variable, not in a file: the directory may be
@@ -216,7 +224,14 @@ if [ "$out" = --self-test ]; then
  # The check of the working tree, for a directory inside the checkout and for one outside it.
  changed "$work/receipts" >/dev/null 2>&1; expect "a directory outside the checkout: the whole checkout is checked" "$?" 0
  inside="$root/rust/receipts/self-test.$$"
+ before=$(differing "$inside")
  if claim "$inside"; then
+  # What a run reads at its start, with its directory claimed and inside the checkout.
+  expect "a claimed directory inside the checkout does not count as a path that differs" "$(differing "$inside")" "$before"
+  : > "$inside.beside"
+  expect "a new file beside it does" "$(differing "$inside")" "$((before + 1))"
+  rm -f "$inside.beside"
+  expect "and no longer when it is gone" "$(differing "$inside")" "$before"
   : > "$inside/x"
   expect "a directory inside the checkout shows when it is not left out" "$(git status --porcelain | grep -c "self-test.$$")" 1
   changed "$inside" >/dev/null 2>&1; expect "a directory inside the checkout: the check runs" "$?" 0

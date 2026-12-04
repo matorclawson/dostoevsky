@@ -635,7 +635,7 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     leaves its owner waiting, as Go's is left. The store syncs no directory of its own: every sync is the workflow
     log's, and those go through `journal::sync_path` where Go syncs a cleaned path.
 102. **The store is compared with Go through the driver.** The eight `wf_` requests are performed as
-    `cmd/dost-conform/workflow.go` performs them. All 48 conformance pairings of the workflow cases pass, each
+    `cmd/dost-conform/workflow.go` performs them. All 64 conformance pairings of the workflow cases pass, each
     engine opening what the other wrote, the kill and rollover cases among them. Three differential traces of a
     new format, `workflow`, send 532 requests: every request of the store with what it keeps and what it refuses,
     then a start and a two-transition poll killed and failed at each point of a write, then the same while a write
@@ -643,7 +643,12 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     kill lines, and the same bytes in every file. The traces name the tokens the polls return: with the seam's
     inputs fixed they are the same in every engine and every run. The tests inside the crate are the Go
     package's that need no second process: adoption, the commit points as failures, fixed inputs, grouping,
-    the payload budget, the fence after a failed write, and signals.
+    the payload budget, the fence after a failed write, signals, a last write that is damaged or cut short
+    before and after the marker covers it (`TestWorkflowGroupCrashImages`), and 32 workers that poll together
+    for one run (the scenario `competing-workers` of `TestActivityConformance`). The other five scenarios of
+    that test lose a start, a lease, a finish or a failure and open the store again; they have no test of
+    their own in the crate and are reached through the conformance cases and the traces, which kill the
+    driver at each point of a write.
 103. **`dostoevsky-workflow` depends on `dostoevsky-core` and `dostoevsky-format`, and `dostoevsky-cli` on
     `dostoevsky-workflow`.** The two manifests and `Cargo.lock` say so; no outside crate is added. The three
     errors of the workflow package are kinds of the engine's error, in the order of the driver's table.
@@ -665,10 +670,12 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     staging file does not close is refused and `RANGE.tmp` is left, as in Go; after the staged workflow metadata,
     a cut tail, a repair copy and a backup's journal; and after the sync of a directory. Where Go keeps the first
     error the close's is reported only if nothing failed before, and where Go joins them both are, one to a line.
-    Not checked, where Go does check: the closes of the journal and its lock when a node closes, of a journal a
-    retention replaced, and of the segment handle the workflow log's rollover closes. Those files are dropped,
-    and an error of their close is lost. With one of those closes made to fail, Go reports the error and Rust
-    does not; the gate's failure injection on Linux counts them, 64 runs for the journal and its lock.
+    Not checked, where Go does check: the closes of the journal, of its lock and of the active segment's handle
+    when a node closes (note 73), of a journal a retention replaced, and of the segment handle the workflow
+    log's rollover closes. Those files are dropped, and an error of their close is lost. With one of those
+    closes made to fail, Go reports the error in the reply to the close and Rust answers that the close went
+    well; the files are the same. The gate's failure injection on Linux counts 79 such runs: 64 for the journal
+    and its lock and 15 for a segment's handle at a node's close.
     The close of each segment that a backup, a migration or a verification has scanned is checked, as Go's
     `scanRetained` checks it: a backup whose segment does not close is refused with `close PATH: reason`. Before,
     Rust completed a segmented backup that Go refused. No kept test makes that close fail.
@@ -718,28 +725,39 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     from the commit, said `NOT_RUN: a clean working tree`, and ended NOT COMPLETE with every part passed; the
     receipts of row 10 at `2c6e586e` carry that line. The reading at the start now leaves out that directory, as
     the reading at the end already did, and nothing else: any other path that differs counts, and the self-test
-    checks both. A reading that fails ends the run with status 3.
+    checks both. A reading that fails ends the run with status 3. The directory is left out by its name as it
+    is spelled (`:(exclude,literal)`): a `*` in the name does not leave out a path beside the directory that
+    the name would match as a pattern, which the self-test checks with a directory named so and a file beside
+    it.
 111. **Directories are listed, made and removed as Go's `os` package does it** (`goos`). Two differences showed
     when the gate failed single system calls under both engines.
     A close of the segment directory that fails ended Rust's process with status 101: the standard library's
     `ReadDir` panics when it is dropped and `closedir` reports a failure. Go's `os.ReadDir` does nothing with what
     that close gave. `goos::read_dir` lists with the system's `opendir`, `readdir` and `closedir`, drops the
     close's result, and gives the names sorted, as Go does. The type and the name of an entry are read at their
-    places in the system's `struct dirent`, which are written down for 64-bit Linux and macOS; a test compares the
-    listing with the standard library's for names of every length. On any other system the standard library
-    lists, as before. The whole directory is read before anything is done with a name, as in Go; the standard
-    library gave the names one at a time, so a leftover could be removed before a later read failed.
+    places in the system's `struct dirent`, which are written down for Linux on x86-64 and ARM64 and for
+    macOS; a test compares the listing with the standard library's for names of every length. On any other
+    system the standard library lists and removes, as before. The whole directory is read before anything is
+    done with a name, as in Go; the standard library gave the names one at a time, so a leftover could be
+    removed before a later read failed.
     Opening a store asked the system to make directories that were there: `create_dir_all` calls `mkdir` and
     reads the refusal. Go's `os.MkdirAll` looks first and calls nothing for a directory that is there, so with
     that `mkdir` failing Go opened and Rust did not. `goos::mkdir_all` is Go's: it looks, goes up to the first
     parent that is there, makes what is missing, and takes a `mkdir` that failed for a directory another made
     meanwhile as no failure. Its error is Go's, `mkdir PATH: reason`, and a file in the directory's place is
     `not a directory`, not `file exists`.
-    `remove_dir_all` lists with the same `ReadDir`. `goos::remove_all` removes the name as Go's `RemoveAll`
-    first does, as a file or an empty directory, and otherwise lists it and removes what it holds, by path. It
-    does not follow a link. Go and the standard library both go down through descriptors, which this does not:
-    a directory that is replaced by a link while it is being removed is not guarded against. The two trees that
-    are removed are the store's own, an abandoned first initialisation and a backup's staging directory.
+    `remove_dir_all` lists with the same `ReadDir`. `goos::remove_all` is Go's `RemoveAll`: the name is first
+    removed as a file or an empty directory; failing that, the directory above it is opened, and everything
+    after goes down from that descriptor. A name is unlinked relative to the open directory that holds it
+    (`unlinkat`), and a directory is entered by opening it relative to its parent, as a directory and without
+    following a link (`openat` with `O_DIRECTORY` and `O_NOFOLLOW`), and listed through that descriptor. A link
+    put where a directory was while the removal runs is refused or unlinked, and what it leads to is not
+    entered; a test puts one there at that moment. Nothing is done with what the close of a directory gives,
+    as for a listing. The first failure is reported as Go names it, `unlinkat PATH: reason`. Go reads 1024
+    names at a time and opens the directory again while more are left; here every name is read before the
+    first is removed. The numbers of the flags are written down for Linux on x86-64 and ARM64 and for macOS,
+    and a test opens a directory, a file and a link with them. The two trees that are removed are the store's
+    own, an abandoned first initialisation and a backup's staging directory.
     `tests/directories.rs` reads the sources of every crate and fails if anything but `goos` and the tests calls
     the standard library's `read_dir`, `remove_dir_all`, `create_dir_all` or a recursive `DirBuilder`.
 
@@ -779,9 +797,13 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
 - **A failed close of a directory is not made to fail in a kept test.** The test of `goos` reports the close as
   failed after closing, and the reading of the sources keeps the standard library's listing out. The failure
   itself, `EIO` on the close of `store/segments`, is the gate's, injected with `strace` on Linux.
-- **The texts of errors when a tree cannot be removed.** `goos::remove_all` reports the first failure as
-  `remove PATH: reason`; Go's `RemoveAll` names `unlinkat` or `openfdat`. Nothing compares them.
-- **`goos` on a system other than 64-bit Linux and macOS** was not compiled.
+- **The texts of errors when a tree cannot be removed.** `goos::remove_all` names the first failure as Go's
+  `RemoveAll` does, `unlinkat`, `openfdat` or `readdirnames` with the path. Nothing compares them with Go's,
+  and no test makes any but the first of the three.
+- **`goos` on Linux on x86-64.** The flags for entering a directory differ between Linux's architectures. The
+  tests of `goos` ran on Linux ARM64 and on macOS ARM64, not on x86-64. That a directory entered this way is
+  closed across an exec (`O_CLOEXEC`) is not tested anywhere.
+- **`goos` on any other system** lists and removes through the standard library, and was not compiled.
 - **Stopping and continuing the tool outside Linux.** `tests/signal_cleanup.rs` uses Linux's numbers for the two
   signals on Linux and the BSD numbers, which are macOS's, everywhere else. It was run on Linux only.
 - **A signal to `dost-storage` while it works** is tested for Rust's tool (note 92) and was run by hand for Go's;

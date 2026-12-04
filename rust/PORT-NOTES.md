@@ -514,12 +514,18 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     again, which is what Go's runtime does with one that was ignored when the process began. Go's runtime cannot
     fail to take a signal. The system call can: then the signals already taken are given back, the node is closed
     and the tool ends with 1 and `watch for signals:` and the system's reason, words Go has no occasion for. The
-    test is alone in `tests/signals.rs`, so in a process of its own. `tests/signal_cleanup.rs` starts the built tool on a store of 32
-    megabytes and sends it each signal as soon as the hidden directory of its destination is there, for a
-    migration and for a backup: the tool ends with 1 and `context canceled`, and neither the destination nor the
-    hidden directory is left. The test holds the tool in a guard that kills it if it still runs and waits for it
-    however the test leaves; a tool that ends before the signal fails the test at once, and no wait for the tool
-    lasts more than a minute. Go's tool does the same, run by hand on the same store. The comparison of the
+    test is alone in `tests/signals.rs`, so in a process of its own. `tests/signal_cleanup.rs` starts the built
+    tool on a legacy store of 32 records of a megabyte, for a migration and for a backup, and stops it at once (`SIGSTOP`). It lets the tool
+    run a quarter of a millisecond at a time and looks at the directory each time the tool is stopped again. When
+    the hidden directory of the destination is there and holds less than half of the source's bytes, the tool is
+    held inside a copy with more than half of it to do, and the copy looks at its context before every record or
+    every 128 KiB; the signal is sent to the stopped tool and it is continued. The tool ends with 1 and
+    `context canceled`, and neither the destination nor the hidden directory is left. If the tool went past the
+    half, or finished, within one such while, the work is begun again with a while a quarter as long, twelve
+    times at most. The tool is changed in nothing for this: it has no point at which it waits to be told to go
+    on, and neither has Go's. The test kills the tool if it has not ended and waits for it however the test
+    leaves; a tool that ends on its own without a finished destination fails the test at once, and no wait lasts
+    more than a minute. Go's tool does the same, run by hand on the same store. The comparison of the
     tools sends no signal: when one arrives relative to the work is timing.
 93. **The words of a JSON error are go1.27.0's.** A text that is not JSON is refused in the words of that release's
     `json.Unmarshal`: the character that was not expected and where the scanner was
@@ -671,9 +677,14 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     of pairs that repeat a key the last is the key's value. The pairs are folded before they are checked against
     the label rule and the size limit, compared with an earlier start, or written, so a store answers the same
     request the same way before and after it is opened again.
-108. **A panic in the owner ends the process.** A panic in Go's owner goroutine ends the process with status 2.
-    The owner's loop runs under `catch_unwind`; after the panic is reported in Rust's words the process exits
-    with 2, and no destructor of another thread runs. The text on standard error is Rust's and not Go's.
+108. **A panic in the owner ends the process, and no caller is answered.** A panic in Go's owner goroutine ends
+    the process with status 2, and no caller receives anything. A command and the append of a group each run
+    under `catch_unwind` inside the owner's loop, whose frame holds the answer sender of every caller it has
+    taken; a panic there is reported in Rust's words and the process exits with 2 before the loop regains
+    control, so no sender is dropped first. A panic of the loop's own unwinds it and drops the senders it holds,
+    and then ends the process the same way; a caller whose sender went without an answer waits for an owner that
+    stopped by a close, which this one did not, and is never answered. No destructor of another thread runs. The
+    text on standard error is Rust's and not Go's.
 
 ## Not yet known
 
@@ -705,6 +716,8 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
   the failed close of `RANGE.tmp` were injected with `strace` on Linux, x86-64, against Go 1.24.7's driver. The
   same calls during a publish, a retention, a backup, a repair or a migration, and any failure of a system call
   on macOS, were not injected.
+- **Stopping and continuing the tool outside Linux.** `tests/signal_cleanup.rs` uses Linux's numbers for the two
+  signals on Linux and the BSD numbers, which are macOS's, everywhere else. It was run on Linux only.
 - **A signal to `dost-storage` while it works** is tested for Rust's tool (note 92) and was run by hand for Go's;
   the comparison of the tools does not send one.
 - **Five rows were added by hand from Go 1.27.0's stated answers,** because that release is not on the machine that

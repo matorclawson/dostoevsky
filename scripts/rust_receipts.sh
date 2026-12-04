@@ -81,6 +81,16 @@ claim_probe() {
  echo "rounds=$rounds more-than-one-winner=$many no-winner=$none"
  [ "$many" = 0 ] && [ "$none" = 0 ]
 }
+# The system's mkdir, by its path, and a stand-in for a mkdir that is not exclusive: one that answers as `mkdir -p`
+# does, with success, whoever made the directory. The claim must not rest on mkdir at all, and the probe is run
+# with both. The stand-in calls the program by its path and not through `command`: in a group that runs in the
+# background, as each of the probe's callers does, the bash 3.2 of macOS replaces the caller with the program that
+# `command` names, and nothing after it runs. Every caller then ended inside its mkdir and no round had a winner.
+system_mkdir=$(type -P mkdir)
+lenient_mkdir() {
+ [ -x "$system_mkdir" ] || return 1
+ mkdir() { "$system_mkdir" -p "$@"; }
+}
 if [ "$out" != --self-test ] && [ "$out" != --claim-probe ] && ! claim "$out"; then
  echo "rust_receipts.sh: $out cannot be made anew; nothing was written" >&2
  exit 3
@@ -142,11 +152,9 @@ as_published() {
 }
 if [ "$out" = --claim-probe ]; then
  rounds=${2:-3000}; failed=0
- echo "the system's mkdir: $(command -v mkdir)"
+ echo "the system's mkdir: $system_mkdir"
  claim_probe "$rounds" "$work/probe" || failed=1
- # The claim must not rest on mkdir at all. This one answers as `mkdir -p` does: success, whoever made the
- # directory.
- mkdir() { command mkdir -p "$@"; }
+ lenient_mkdir || { echo "the system's mkdir was not found"; exit 1; }
  echo "a mkdir that reports success for a directory that is there:"
  claim_probe "$rounds" "$work/probe" || failed=1
  exit $failed
@@ -165,9 +173,15 @@ if [ "$out" = --self-test ]; then
  ln -s nowhere "$work/link"; claim "$work/link" 2>/dev/null; expect "nor a link that leads nowhere" "$?" 1
  expect "of eight that claim one directory together, one has it, in each of 200 rounds" \
   "$(claim_probe 200 "$work/probe")" "rounds=200 more-than-one-winner=0 no-winner=0"
- # The same when mkdir itself tells every caller that it made the directory: the claim does not rest on it.
- expect "and the same with a mkdir that reports success for a directory that is there" \
-  "$(mkdir() { command mkdir -p "$@"; }; claim_probe 200 "$work/probe")" "rounds=200 more-than-one-winner=0 no-winner=0"
+ # The same when mkdir itself tells every caller that it made the directory: the claim does not rest on it. First
+ # the stand-in is shown to be one: the system's mkdir refuses a directory that is there, the stand-in reports
+ # success for it, and a caller in the background goes on after the stand-in, as the probe's callers must.
+ "$system_mkdir" "$work/there" 2>/dev/null; expect "the system's mkdir refuses a directory that is there" "$?" 1
+ (lenient_mkdir && mkdir "$work/there") 2>/dev/null; expect "the stand-in reports success for it" "$?" 0
+ expect "and a caller in the background goes on after the stand-in" \
+  "$(lenient_mkdir; { mkdir "$work/there" && echo went on; } & wait)" "went on"
+ expect "of eight that claim one directory together with the stand-in, one has it, in each of 200 rounds" \
+  "$(lenient_mkdir; claim_probe 200 "$work/probe")" "rounds=200 more-than-one-winner=0 no-winner=0"
  # The next three run the script as a caller does: it must refuse, and leave what is there as it was.
  mkdir "$work/empty"
  bash scripts/rust_receipts.sh "$work/empty" >/dev/null 2>&1; expect "an empty directory that is there is refused" "$?" 3

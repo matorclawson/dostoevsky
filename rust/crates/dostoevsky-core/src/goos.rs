@@ -15,6 +15,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 
 const ENOTDIR: i32 = 20;
+const EINVAL: i32 = 22;
 /// The system's `d_type` of a name whose kind the file system does not say, and of a regular file.
 const DT_UNKNOWN: u8 = 0;
 const DT_REG: u8 = 8;
@@ -92,39 +93,45 @@ pub fn read_dir(path: &Path) -> Result<Vec<Listed>, ListError> {
     Ok(listed)
 }
 
-/// Go's `os.RemoveAll`: removes `path` and whatever it holds. A path that is not there is no error. A link is
-/// removed and not followed. Everything that can be removed is, and the error is the first one met.
+/// Go's `os.RemoveAll`: removes `path` and whatever it holds. A path that is not there is no error.
+///
+/// As in Go, the name is first removed as a file or as an empty directory. If that fails, the directory above it
+/// is opened, and everything after goes down from that descriptor: each name is unlinked relative to the open
+/// directory that holds it, and a directory is entered by opening it relative to its parent, as a directory and
+/// without following a link. Something that puts a link where a directory was, while this runs, has the link
+/// refused or removed; what the link leads to is never entered. Everything that can be removed is, and the error
+/// is the first one met, named as Go names it: `unlinkat PATH: reason`.
 pub fn remove_all(path: &Path) -> io::Result<()> {
-    // As Go does: the name is removed as a file or as an empty directory first.
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = path.as_os_str().as_bytes();
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    // Go refuses a path whose last element is `.`.
+    if bytes == b"." || bytes.ends_with(b"/.") {
+        return Err(named("RemoveAll", path, io::Error::from_raw_os_error(EINVAL)));
+    }
     let Err(first) = crate::journal::remove(path) else {
         return Ok(());
     };
     if first.kind() == io::ErrorKind::NotFound {
         return Ok(());
     }
-    let listed = match read_dir(path) {
-        Ok(listed) => listed,
-        Err(ListError::Open(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => return Err(first),
-    };
-    let mut failed = None;
-    for entry in listed {
-        failed = failed.or(remove_all(&path.join(&entry.name)).err());
-    }
-    match crate::journal::remove(path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound && failed.is_none() => Err(e),
-        _ => failed.map_or(Ok(()), Err),
-    }
+    sys::remove_tree(path, first)
 }
 
-/// The system's directory stream, where the layout of its entries is known.
-#[cfg(all(target_pointer_width = "64", any(target_os = "linux", target_os = "macos")))]
+/// The system's calls, where the layout of a directory entry and the numbers of the flags are known.
+#[cfg(any(
+    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "macos", target_pointer_width = "64")
+))]
 mod sys {
-    use super::{ListError, Listed};
-    use std::ffi::{c_char, c_int, c_void, CStr, CString, OsString};
+    use super::{named, ListError, Listed};
+    use std::ffi::{c_char, c_int, c_void, CStr, CString, OsStr, OsString};
     use std::io;
+    use std::os::fd::AsRawFd;
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     /// Where `d_type` lies in the system's `struct dirent`; `d_name` follows it. On Linux the entry begins with
     /// the inode number and the offset, eight bytes each, and the record's length in two. On macOS it begins
@@ -136,20 +143,50 @@ mod sys {
     const TYPE_AT: usize = 20;
     const NAME_AT: usize = TYPE_AT + 1;
 
+    /// The flags a directory is opened with to go down into it: for reading, closed across an exec, only if it
+    /// is a directory, and not through a link. Go's `openDirAt`. The numbers are the system's, and Linux gives
+    /// the last two differently on its two architectures here.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    const OPEN_DIRECTORY: c_int = 0o2000000 | 0o200000 | 0o400000;
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    const OPEN_DIRECTORY: c_int = 0o2000000 | 0o40000 | 0o100000;
+    #[cfg(target_os = "macos")]
+    const OPEN_DIRECTORY: c_int = 0x0100_0000 | 0x0010_0000 | 0x0100;
+    /// `AT_REMOVEDIR`: unlink a directory.
+    #[cfg(target_os = "linux")]
+    const REMOVE_DIRECTORY: c_int = 0x200;
+    #[cfg(target_os = "macos")]
+    const REMOVE_DIRECTORY: c_int = 0x80;
+    /// What an open without following gives for a link.
+    #[cfg(target_os = "linux")]
+    const ELOOP: i32 = 40;
+    #[cfg(target_os = "macos")]
+    const ELOOP: i32 = 62;
+    const EPERM: i32 = 1;
+    const EINTR: i32 = 4;
+    const EACCES: i32 = 13;
+    const EISDIR: i32 = 21;
+
     extern "C" {
         #[cfg_attr(all(target_os = "macos", target_arch = "x86_64"), link_name = "opendir$INODE64")]
         fn opendir(path: *const c_char) -> *mut c_void;
+        #[cfg_attr(all(target_os = "macos", target_arch = "x86_64"), link_name = "fdopendir$INODE64")]
+        fn fdopendir(fd: c_int) -> *mut c_void;
         #[cfg_attr(all(target_os = "macos", target_arch = "x86_64"), link_name = "readdir$INODE64")]
         fn readdir(dir: *mut c_void) -> *const u8;
         fn closedir(dir: *mut c_void) -> c_int;
+        fn openat(dir: c_int, path: *const c_char, flags: c_int, ...) -> c_int;
+        fn unlinkat(dir: c_int, path: *const c_char, flags: c_int) -> c_int;
+        fn close(fd: c_int) -> c_int;
         #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
         #[cfg_attr(target_os = "macos", link_name = "__error")]
         fn errno_location() -> *mut c_int;
     }
 
-    /// Closes a stream that [`list_closing`] opened, once.
+    /// Closes a stream that was opened here, once.
     pub(super) fn close_stream(dir: *mut c_void) -> c_int {
-        // SAFETY: `dir` is a stream `opendir` gave, which nothing else holds and which is not used again.
+        // SAFETY: `dir` is a stream `opendir` or `fdopendir` gave, which nothing else holds and which is not
+        // used again.
         unsafe { closedir(dir) }
     }
 
@@ -169,10 +206,24 @@ mod sys {
         if dir.is_null() {
             return Err(ListError::Open(io::Error::last_os_error()));
         }
-        let mut listed = Vec::new();
-        let mut failed = None;
+        let read = read_stream(dir);
+        // Go's `os.ReadDir` closes the directory and does nothing with what the close gave.
+        let _ = close(dir);
+        let listed = read.map_err(ListError::Read)?;
+        Ok(listed
+            .into_iter()
+            .map(|(name, kind)| Listed {
+                name: OsString::from_vec(name),
+                kind,
+            })
+            .collect())
+    }
+
+    /// Every name the open stream `dir` still has to give, but `.` and `..`, each with its `d_type`.
+    fn read_stream(dir: *mut c_void) -> io::Result<Vec<(Vec<u8>, u8)>> {
+        let mut read = Vec::new();
         loop {
-            // SAFETY: `dir` is the open stream, used by this thread alone, and the error number is this
+            // SAFETY: `dir` is an open stream, used by this thread alone, and the error number is this
             // thread's own. It is cleared first, because the end of the directory leaves it as it was.
             let entry = unsafe {
                 *errno_location() = 0;
@@ -182,9 +233,9 @@ mod sys {
                 // SAFETY: as above; nothing has run since `readdir` returned.
                 let code = unsafe { *errno_location() };
                 if code != 0 {
-                    failed = Some(io::Error::from_raw_os_error(code));
+                    return Err(io::Error::from_raw_os_error(code));
                 }
-                break;
+                return Ok(read);
             }
             // SAFETY: `entry` is the system's `struct dirent`, which stays as it is until the next call on the
             // stream; its type is one byte at `TYPE_AT` and its name a NUL-terminated string after it. The
@@ -194,25 +245,151 @@ mod sys {
                 (*entry.add(TYPE_AT), name.to_bytes().to_vec())
             };
             if name != b"." && name != b".." {
-                listed.push(Listed {
-                    name: OsString::from_vec(name),
-                    kind,
-                });
+                read.push((name, kind));
             }
         }
-        // Go's `os.ReadDir` closes the directory and does nothing with what the close gave.
-        let _ = close(dir);
-        match failed {
-            Some(e) => Err(ListError::Read(e)),
-            None => Ok(listed),
+    }
+
+    /// A call that a signal interrupted is made again, as Go's `ignoringEINTR` does.
+    fn again_if_interrupted(mut call: impl FnMut() -> c_int) -> io::Result<c_int> {
+        loop {
+            let gave = call();
+            if gave >= 0 {
+                return Ok(gave);
+            }
+            let e = io::Error::last_os_error();
+            if e.raw_os_error() != Some(EINTR) {
+                return Err(e);
+            }
+        }
+    }
+
+    /// Unlinks `name` in the open directory `parent`: a file or a link with no flags, a directory with
+    /// [`REMOVE_DIRECTORY`].
+    fn unlink_at(parent: c_int, name: &CStr, flags: c_int) -> io::Result<()> {
+        // SAFETY: `parent` is an open descriptor and `name` a NUL-terminated string that lives across the call.
+        again_if_interrupted(|| unsafe { unlinkat(parent, name.as_ptr(), flags) }).map(|_| ())
+    }
+
+    /// Opens the directory `name` in the open directory `parent`, and only a directory, and not through a link.
+    /// The descriptor is the caller's to close.
+    pub(super) fn open_dir_at(parent: c_int, name: &CStr) -> io::Result<c_int> {
+        // SAFETY: `parent` is an open descriptor and `name` a NUL-terminated string that lives across the call.
+        // With these flags the call takes no further argument.
+        again_if_interrupted(|| unsafe { openat(parent, name.as_ptr(), OPEN_DIRECTORY) })
+    }
+
+    /// Closes a descriptor that [`open_dir_at`] gave and that no stream was made over.
+    pub(super) fn close_descriptor(fd: c_int) {
+        // SAFETY: the descriptor is the caller's own and is not used again.
+        let _ = unsafe { close(fd) };
+    }
+
+    /// What could not be removed: the operation in Go's name for it, the path from the directory the removal
+    /// began in, and the system's reason.
+    struct Failed {
+        operation: &'static str,
+        path: PathBuf,
+        reason: io::Error,
+    }
+
+    /// Go's `removeAll` after its first `Remove` has failed with `first`: opens the directory above `path` and
+    /// removes the last name of `path` from there.
+    pub(super) fn remove_tree(path: &Path, first: io::Error) -> io::Result<()> {
+        let above = match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        };
+        let Some(base) = path.file_name().and_then(|name| CString::new(name.as_bytes()).ok()) else {
+            return Err(first);
+        };
+        let parent = match std::fs::File::open(above) {
+            Ok(parent) => parent,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(named("open", above, e)),
+        };
+        // The directory above is closed when `parent` is dropped, and nothing is done with what that close
+        // gives, as Go does nothing with it.
+        remove_all_from(parent.as_raw_fd(), &base)
+            .map_err(|failed| named(failed.operation, &above.join(failed.path), failed.reason))
+    }
+
+    /// Go's `removeAllFrom`: removes `base`, a name in the open directory `parent`, and what it holds.
+    fn remove_all_from(parent: c_int, base: &CStr) -> Result<(), Failed> {
+        let here = || PathBuf::from(OsStr::from_bytes(base.to_bytes()));
+        let failed = |operation: &'static str, reason: io::Error| Failed {
+            operation,
+            path: here(),
+            reason,
+        };
+        // A file or a link goes at once. A link is unlinked, never followed.
+        let unlinked = match unlink_at(parent, base, 0) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => e,
+        };
+        // A directory is refused as one, or, where this user may not write its parent, as not permitted: then
+        // what it holds is removed first. Anything else is the error.
+        if !matches!(unlinked.raw_os_error(), Some(EISDIR | EPERM | EACCES)) {
+            return Err(failed("unlinkat", unlinked));
+        }
+        #[cfg(test)]
+        super::tests::before_a_directory_is_opened(base.to_bytes());
+        let mut within = None;
+        match open_dir_at(parent, base) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            // No directory, or a link where one was: the error is the unlink's.
+            Err(e) if matches!(e.raw_os_error(), Some(super::ENOTDIR | ELOOP)) => {
+                return Err(failed("unlinkat", unlinked));
+            }
+            Err(e) => within = Some(failed("openfdat", e)),
+            Ok(fd) => {
+                // SAFETY: `fd` is the open directory, which the stream takes: it is closed with the stream.
+                let dir = unsafe { fdopendir(fd) };
+                if dir.is_null() {
+                    let e = io::Error::last_os_error();
+                    close_descriptor(fd);
+                    return Err(failed("readdirnames", e));
+                }
+                // Every name is read before any is removed, and each is then removed relative to this open
+                // directory, whatever becomes of its path meanwhile.
+                let names = read_stream(dir);
+                if let Ok(names) = &names {
+                    for (name, _) in names {
+                        let Ok(name) = CString::new(name.as_slice()) else {
+                            continue;
+                        };
+                        if let Err(mut inner) = remove_all_from(fd, &name) {
+                            inner.path = here().join(&inner.path);
+                            within = within.or(Some(inner));
+                        }
+                    }
+                }
+                // As for a listing, nothing is done with what the close gives.
+                let _ = close_stream(dir);
+                match names {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+                    Err(e) => return Err(failed("readdirnames", e)),
+                    Ok(_) => {}
+                }
+            }
+        }
+        match unlink_at(parent, base, REMOVE_DIRECTORY) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(within.unwrap_or_else(|| failed("unlinkat", e))),
         }
     }
 }
 
-/// Elsewhere the standard library lists, and a close that fails is its own to deal with.
-#[cfg(not(all(target_pointer_width = "64", any(target_os = "linux", target_os = "macos"))))]
+/// Elsewhere the standard library lists and removes, and a close that fails is its own to deal with.
+#[cfg(not(any(
+    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "macos", target_pointer_width = "64")
+)))]
 mod sys {
     use super::{ListError, Listed, DT_REG, DT_UNKNOWN};
+    use std::io;
     use std::path::Path;
 
     /// A kind that is neither unknown nor a regular file.
@@ -234,6 +411,13 @@ mod sys {
         }
         Ok(listed)
     }
+
+    pub(super) fn remove_tree(path: &Path, _first: io::Error) -> io::Result<()> {
+        match std::fs::remove_dir_all(path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -253,6 +437,21 @@ mod tests {
             }
         }
         unreachable!()
+    }
+
+    thread_local! {
+        /// What a test does just before a directory is opened to be emptied, given the directory's name.
+        static BEFORE_OPEN: std::cell::RefCell<Option<Box<dyn FnMut(&[u8])>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Called by the removal of a tree between the unlink that found a directory and the open of that directory:
+    /// the moment at which something else may put a link in the directory's place.
+    pub(super) fn before_a_directory_is_opened(name: &[u8]) {
+        BEFORE_OPEN.with(|slot| {
+            if let Some(hook) = slot.borrow_mut().as_mut() {
+                hook(name);
+            }
+        });
     }
 
     /// A mkdir that fails as the gate's injected one does, and counts how often it was asked.
@@ -417,7 +616,10 @@ mod tests {
 
     /// Go lists a directory whose close fails, and goes on. The stream is closed, and the close is then
     /// reported as failed, as the gate's injected close is: the listing is whole and nothing panics.
-    #[cfg(all(target_pointer_width = "64", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(any(
+        all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")),
+        all(target_os = "macos", target_pointer_width = "64")
+    ))]
     #[test]
     fn a_close_that_fails_is_not_an_error_of_the_listing() {
         let top = own_scratch("close");
@@ -452,8 +654,18 @@ mod tests {
         }
         std::os::unix::fs::symlink(&kept, tree.join("a/link-to-a-directory")).unwrap();
         std::os::unix::fs::symlink(kept.join("file"), tree.join("link-to-a-file")).unwrap();
+        // More names in one directory than Go reads at a time.
+        std::fs::create_dir(tree.join("many")).unwrap();
+        for number in 0..1100 {
+            std::fs::write(tree.join(format!("many/{number}")), b"").unwrap();
+        }
         remove_all(&tree).unwrap();
         assert!(!tree.exists());
+        assert_eq!(std::fs::read(kept.join("file")).unwrap(), b"mine");
+        // A path that ends in a dot is refused, as Go refuses it, and nothing is removed.
+        let dot = kept.join(".");
+        let said = remove_all(&dot).unwrap_err().to_string();
+        assert_eq!(said, format!("RemoveAll {}: invalid argument", dot.display()));
         assert_eq!(std::fs::read(kept.join("file")).unwrap(), b"mine");
         // Gone already, a single file, a link to a directory: each as Go's `RemoveAll` has it.
         remove_all(&tree).unwrap();
@@ -464,6 +676,70 @@ mod tests {
         std::os::unix::fs::symlink(&kept, top.join("link")).unwrap();
         remove_all(&top.join("link")).unwrap();
         assert!(std::fs::symlink_metadata(top.join("link")).is_err());
+        assert_eq!(std::fs::read(kept.join("file")).unwrap(), b"mine");
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    /// The flags a directory is entered with: a directory opens, a file is refused as no directory, and a link
+    /// to a directory is refused where an open that followed it would succeed.
+    #[cfg(any(
+        all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")),
+        all(target_os = "macos", target_pointer_width = "64")
+    ))]
+    #[test]
+    fn a_directory_is_entered_as_one_and_not_through_a_link() {
+        use std::os::fd::AsRawFd;
+        let top = own_scratch("enter");
+        std::fs::create_dir(top.join("directory")).unwrap();
+        std::fs::write(top.join("file"), b"x").unwrap();
+        std::os::unix::fs::symlink("directory", top.join("link")).unwrap();
+        let parent = std::fs::File::open(&top).unwrap();
+        let enter = |name: &str| sys::open_dir_at(parent.as_raw_fd(), &std::ffi::CString::new(name).unwrap());
+        sys::close_descriptor(enter("directory").unwrap());
+        assert_eq!(enter("file").unwrap_err().raw_os_error(), Some(ENOTDIR));
+        // Too many links on Linux (40) and on macOS (62), or no directory.
+        let link = enter("link").map(sys::close_descriptor).unwrap_err();
+        assert!(matches!(link.raw_os_error(), Some(ENOTDIR | 40 | 62)), "{link}");
+        assert_eq!(enter("none").unwrap_err().kind(), io::ErrorKind::NotFound);
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    /// While a tree is removed, a directory in it is moved away and a link to a directory outside the tree is
+    /// put in its place, at the one moment that matters: after the directory was found to be one and before it is
+    /// opened. The link is not entered: what it leads to is whole, the removal reports the directory, and a
+    /// second removal takes the link and leaves what it leads to.
+    #[cfg(any(
+        all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")),
+        all(target_os = "macos", target_pointer_width = "64")
+    ))]
+    #[test]
+    fn a_link_put_where_a_directory_was_is_not_entered() {
+        let top = own_scratch("swap");
+        let kept = top.join("kept");
+        std::fs::create_dir(&kept).unwrap();
+        std::fs::write(kept.join("file"), b"mine").unwrap();
+        let tree = top.join("tree");
+        std::fs::create_dir_all(tree.join("victim")).unwrap();
+        std::fs::write(tree.join("victim/inside"), b"x").unwrap();
+        let (victim, aside, outside) = (tree.join("victim"), top.join("aside"), kept.clone());
+        let swap: Box<dyn FnMut(&[u8])> = Box::new(move |name: &[u8]| {
+            if name == b"victim" {
+                std::fs::rename(&victim, &aside).unwrap();
+                std::os::unix::fs::symlink(&outside, &victim).unwrap();
+            }
+        });
+        BEFORE_OPEN.with(|slot| *slot.borrow_mut() = Some(swap));
+        let gave = remove_all(&tree);
+        BEFORE_OPEN.with(|slot| *slot.borrow_mut() = None);
+        let said = gave.unwrap_err().to_string();
+        let want = format!("unlinkat {}: ", tree.join("victim").display());
+        assert!(said.starts_with(&want), "{said}");
+        assert_eq!(std::fs::read(kept.join("file")).unwrap(), b"mine");
+        let left = std::fs::symlink_metadata(tree.join("victim")).unwrap();
+        assert!(left.file_type().is_symlink());
+        assert_eq!(std::fs::read(top.join("aside/inside")).unwrap(), b"x");
+        remove_all(&tree).unwrap();
+        assert!(std::fs::symlink_metadata(&tree).is_err());
         assert_eq!(std::fs::read(kept.join("file")).unwrap(), b"mine");
         std::fs::remove_dir_all(&top).unwrap();
     }

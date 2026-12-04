@@ -584,6 +584,10 @@ impl Shared {
         let ctx = Context::background();
         let mut fenced: Option<Error> = None;
         loop {
+            // For the test of a panic of this loop's own. Declared before the senders the loop takes, it is
+            // dropped after them when the loop unwinds.
+            #[cfg(test)]
+            let _lingers = tests::Lingers;
             // Drain only commands already waiting. Reserve one maximum-sized command before admitting it. A poll
             // can emit at most 32 small expiry or lease records, every other command emits at most one.
             let first = self.take();
@@ -616,6 +620,9 @@ impl Shared {
                 });
                 fenced = appended.err();
             }
+            // The same test's panic: the loop's own, with the sender of every caller of the group in `group`.
+            #[cfg(test)]
+            tests::the_loop_may_panic();
             state.pending.clear();
             for (done, result) in group {
                 // A caller that no longer waits is no one's concern.

@@ -4,7 +4,7 @@
 use super::*;
 use dostoevsky_core::node::{Config, Node};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// The seam is the process's, its clock included: one test at a time uses a store.
 static TURN: Mutex<()> = Mutex::new(());
@@ -503,10 +503,39 @@ fn attributes_that_repeat_a_key_are_a_map_s_before_and_after_reopening() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Set in the second process of the test below, to make the owner's loop itself panic.
+static THE_LOOP_PANICS: AtomicBool = AtomicBool::new(false);
+
+/// Called by the owner's loop on each pass, outside a command and an append, while it holds the senders of the
+/// group it has taken.
+pub(super) fn the_loop_may_panic() {
+    if THE_LOOP_PANICS.load(Ordering::SeqCst) {
+        panic!("the owner's loop panics");
+    }
+}
+
+/// Held by the owner's loop from before it takes a command. When the loop unwinds, this is dropped after the
+/// senders of the group, and keeps the owner from the exit for a while: a caller that takes its dropped sender for
+/// an answer has that long to show it, and does not have to win a race with the end of the process.
+pub(super) struct Lingers;
+
+impl Drop for Lingers {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+}
+
 /// A panic in the owner ends the process with Go's status for a panic, and no caller receives anything: not the
 /// one whose command panicked or whose transition was being appended, and not one that asks at the same time.
 /// The store is used in a second process, which is this test run again, and each kind of panic is made several
 /// times over, because a caller that ran on did so only now and then.
+///
+/// The third kind is a panic of the loop's own, outside a command and an append. It unwinds the loop, which drops
+/// the senders of the callers it has taken, and is caught where the owner's thread began. Those callers find
+/// their channel disconnected and must go on waiting, for the end of the process. [`Lingers`] holds the owner back
+/// between the two, so a caller that returned instead ends the process first, with its own status.
 #[test]
 fn a_panic_in_the_owner_ends_the_process() {
     const INSIDE: &str = "DOSTOEVSKY_STORE_OWNER_PANICS_IN";
@@ -527,13 +556,17 @@ fn a_panic_in_the_owner_ends_the_process() {
                 *s.shared.append_group.lock().unwrap() = Some(Box::new(|_, _, _| panic!("the append panics")));
                 s.start_once("r", "work", 1, "q", b"0", &[]).is_ok()
             }
+            "loop" => {
+                THE_LOOP_PANICS.store(true, Ordering::SeqCst);
+                s.call(|_| Ok(())).is_ok()
+            }
             other => panic!("no such kind: {other}"),
         };
         // Not reached: the process has ended. A status of its own tells an answer apart.
         std::process::exit(if answered { 7 } else { 6 });
     }
     let _turn = turn();
-    for kind in ["command", "append"] {
+    for kind in ["command", "append", "loop"] {
         for run in 0..10 {
             let dir = own_scratch("panic");
             let mut child = std::process::Command::new(std::env::current_exe().unwrap())

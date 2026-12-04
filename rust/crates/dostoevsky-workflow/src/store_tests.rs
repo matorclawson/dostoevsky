@@ -503,6 +503,49 @@ fn attributes_that_repeat_a_key_are_a_map_s_before_and_after_reopening() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A caller whose answer sender goes while the store is open is not answered: it waits, whatever else the owner
+/// does meanwhile, and is told that the store is closed only once a close has stopped the owner. That is the wait
+/// a caller is left in when the owner's loop unwinds, here without a panic: the test takes the caller's command
+/// out of the queue and drops it, sender and all. After a probe of the gate's.
+#[test]
+fn a_caller_whose_sender_went_waits_for_a_close() {
+    let _turn = turn();
+    let dir = own_scratch("disconnect");
+    let s = Arc::new(setup(&dir));
+    let (entered, release, _sizes) = held(&s);
+    let a = s.clone();
+    let first = std::thread::spawn(move || a.start_once("a", "work", 1, "q", b"0", &[]));
+    entered.recv().unwrap();
+    let b = s.clone();
+    let (told, tells) = mpsc::channel();
+    let second = std::thread::spawn(move || {
+        let answer = b.shared.call(Some(Box::new(|_| Ok(()))));
+        told.send(answer).unwrap();
+    });
+    waiting_commands(&s, 1);
+    let taken = s.shared.lock().calls.pop_front();
+    drop(taken.expect("the second command waits"));
+    let early = tells.recv_timeout(std::time::Duration::from_secs(1));
+    assert!(
+        early.is_err(),
+        "answered while the owner was busy and the store open: {early:?}"
+    );
+    release.send(()).unwrap();
+    assert_eq!(first.join().unwrap(), Ok(true));
+    // Other commands wake the caller, which must go on waiting.
+    for _ in 0..50 {
+        s.history("a", 0, 10).unwrap();
+    }
+    let early = tells.recv_timeout(std::time::Duration::from_secs(1));
+    assert!(early.is_err(), "answered while the store was open: {early:?}");
+    s.close().unwrap();
+    let answered = tells.recv_timeout(std::time::Duration::from_secs(10));
+    let answered = answered.expect("a close did not release the caller");
+    assert_eq!(answered.unwrap_err().code(), "closed");
+    second.join().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Set in the second process of the test below, to make the owner's loop itself panic.
 static THE_LOOP_PANICS: AtomicBool = AtomicBool::new(false);
 

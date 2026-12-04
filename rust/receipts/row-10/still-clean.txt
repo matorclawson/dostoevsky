@@ -1,0 +1,6 @@
+$ still_clean
+the commit, its tree and Cargo.lock are what they were at the start
+the drivers and the tools still have the hashes of drivers.txt
+no tracked file changed and no new file appeared
+exit status 0
+end of still-clean.txt

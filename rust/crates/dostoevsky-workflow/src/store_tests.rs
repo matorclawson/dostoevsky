@@ -503,6 +503,84 @@ fn attributes_that_repeat_a_key_are_a_map_s_before_and_after_reopening() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Go's `TestActivityConformance`, the scenario `competing-workers`: of 32 workers that poll one queue at once
+/// for the one run that is due, exactly one is given it.
+#[test]
+fn of_workers_that_poll_together_one_is_given_the_run() {
+    let _turn = turn();
+    let dir = own_scratch("workers");
+    let s = Arc::new(Store::open(&dir).unwrap());
+    s.register("work", 1, &[activity("send", 0)]).unwrap();
+    assert_eq!(s.start_once("run", "work", 1, "q", b"{ }", &[]), Ok(true));
+    let begin = Arc::new(std::sync::Barrier::new(32));
+    let workers: Vec<_> = (0..32)
+        .map(|_| {
+            let (s, begin) = (s.clone(), begin.clone());
+            std::thread::spawn(move || {
+                begin.wait();
+                s.poll("q", 60_000).unwrap()
+            })
+        })
+        .collect();
+    let given: Vec<Task> = workers.into_iter().filter_map(|w| w.join().unwrap()).collect();
+    assert_eq!(given.len(), 1, "{given:?}");
+    assert_eq!(given[0].input, b"{ }");
+    s.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Go's `TestWorkflowGroupCrashImages`: the last write of a store is damaged in its last byte, or cut short by
+/// it. When the marker still says what it said before that write and the one before it, the two are not
+/// committed: the store opens, both are gone whole, and what was there before them is kept. When the marker
+/// covers them, the store is refused and the damaged file is left as it was found.
+#[test]
+fn a_damaged_last_write_is_dropped_whole_or_refused_with_its_bytes_kept() {
+    let _turn = turn();
+    for committed in [false, true] {
+        for short in [false, true] {
+            let dir = own_scratch("images");
+            let s = setup(&dir);
+            assert_eq!(s.start_once("prior", "work", 1, "q", b"0", &[]), Ok(true));
+            let marker = dir.join("journal.v1");
+            let old = std::fs::read(&marker).unwrap();
+            for id in ["one", "two"] {
+                assert_eq!(s.start_once(id, "work", 1, "q", b"0", &[]), Ok(true));
+            }
+            s.close().unwrap();
+            let mut segments = Vec::new();
+            files(&dir.join("segments"), &dir, &mut segments);
+            segments.retain(|(name, _)| name.starts_with("segments/seg-") && name.ends_with(".log"));
+            assert_eq!(segments.len(), 1, "committed={committed} short={short}");
+            let (name, mut bytes) = segments.remove(0);
+            if short {
+                bytes.pop();
+            } else {
+                *bytes.last_mut().unwrap() ^= 1;
+            }
+            std::fs::write(dir.join(&name), &bytes).unwrap();
+            if !committed {
+                std::fs::write(&marker, &old).unwrap();
+            }
+            let opened = Store::open(&dir);
+            if committed {
+                if let Ok(s) = opened {
+                    let _ = s.close();
+                    panic!("short={short}: damaged committed bytes were accepted");
+                }
+                assert_eq!(std::fs::read(dir.join(&name)).unwrap(), bytes, "short={short}");
+            } else {
+                let s = opened.unwrap_or_else(|e| panic!("short={short}: {e}"));
+                for id in ["prior", "one", "two"] {
+                    let made = s.start_once(id, "work", 1, "q", b"0", &[]);
+                    assert_eq!(made, Ok(id != "prior"), "short={short}: {id}");
+                }
+                s.close().unwrap();
+            }
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+}
+
 /// A caller whose answer sender goes while the store is open is not answered: it waits, whatever else the owner
 /// does meanwhile, and is told that the store is closed only once a close has stopped the owner. That is the wait
 /// a caller is left in when the owner's loop unwinds, here without a panic: the test takes the caller's command

@@ -685,6 +685,13 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     and then ends the process the same way; a caller whose sender went without an answer waits for an owner that
     stopped by a close, which this one did not, and is never answered. No destructor of another thread runs. The
     text on standard error is Rust's and not Go's.
+    All three panics are tested in a second process, ten times each: a command's, an append's and the loop's
+    own. For the last, a test build of the loop calls a function of the tests on each pass, after the append and
+    with the senders of its group in hand, and holds a value declared before those senders whose drop during a
+    panic waits a fifth of a second; a caller that returned on its dropped sender ends the process with its own
+    status in that time. With `call` changed to return there, the test fails each time. A further test drops a
+    waiting caller's command without a panic: the caller is not answered while the store is open, and is told
+    `closed` once a close has stopped the owner. Outside a test build the loop is as it was.
 109. **A receipts directory is claimed by a file, not by `mkdir`.** `scripts/rust_receipts.sh` refuses a path where
     anything is, makes the directory, and then creates `claimed` inside it under the shell's `set -C`, which opens
     with `O_CREAT|O_EXCL`: of any number of runs that reach that open, the system gives the file to one, and only
@@ -694,6 +701,19 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     receipts: a run that saw no directory before the winner made it can come to the file at any time after. The
     self-test runs 200 rounds of eight with the system's `mkdir` and 200 with such a stand-in, and
     `scripts/rust_receipts.sh --claim-probe` runs 3000 of each.
+    The stand-in is a shell function named `mkdir` that calls the system's program by its path, read once with
+    `type -P`. It first called `command mkdir -p`, and under the bash 3.2.57 of macOS every round with it had no
+    winner: each of the eight callers is a group that runs in the background, and there that bash replaces the
+    caller with the program `command` names, so the caller ended inside its `mkdir` and never came to the claim.
+    The claim was not at fault; the system's `mkdir` gave one winner in every round. The self-test now shows the
+    stand-in to be one before it uses it: the system's `mkdir` refuses a directory that is there, the stand-in
+    reports success for it, and a caller in the background goes on after it.
+110. **The receipts' own directory is not a change to the working tree.** The claim writes `claimed` before
+    anything is read, so a run into a directory inside the checkout saw its own directory as one path that differs
+    from the commit, said `NOT_RUN: a clean working tree`, and ended NOT COMPLETE with every part passed; the
+    receipts of row 10 at `2c6e586e` carry that line. The reading at the start now leaves out that directory, as
+    the reading at the end already did, and nothing else: any other path that differs counts, and the self-test
+    checks both. A reading that fails ends the run with status 3.
 
 ## Not yet known
 
@@ -725,9 +745,9 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
   the failed close of `RANGE.tmp` were injected with `strace` on Linux, x86-64, against Go 1.24.7's driver. The
   same calls during a publish, a retention, a backup, a repair or a migration, and any failure of a system call
   on macOS, were not injected.
-- **The claim of a receipts directory with a `mkdir` other than GNU's.** The probe ran with GNU coreutils 9.4 and
-  with a shell function standing in for a `mkdir` that is not exclusive, under bash 5.2. It was not run with the
-  uutils `mkdir`, nor under the bash 3.2 of macOS.
+- **The claim of a receipts directory with the uutils `mkdir`.** The probe and the self-test ran with GNU
+  coreutils 9.4 under bash 5.2, and with the `/bin/mkdir` of macOS 27.2.1 under bash 3.2.57 on APFS, each with the
+  stand-in as well. The council did not run them with the uutils `mkdir`; the gate's Linux ARM64 host has it.
 - **Stopping and continuing the tool outside Linux.** `tests/signal_cleanup.rs` uses Linux's numbers for the two
   signals on Linux and the BSD numbers, which are macOS's, everywhere else. It was run on Linux only.
 - **A signal to `dost-storage` while it works** is tested for Rust's tool (note 92) and was run by hand for Go's;
@@ -741,4 +761,6 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
   newer lints object to; that could not be confirmed with a newer release.
 - **Wire bytes of a server.** The differential driver compares stores and driver replies. Comparing wire bytes needs
   the server (row 11).
-- **Other platforms.** Everything ran on one x86-64 Linux machine.
+- **Other platforms.** Up to `2c6e586e` everything the council ran was on one x86-64 Linux machine. What changed
+  after it was run on macOS, ARM64, under go1.27.0, and each set of receipts names its own machine and its Go.
+  The council has run nothing on Linux ARM64.

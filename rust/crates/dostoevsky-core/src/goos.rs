@@ -34,7 +34,9 @@ fn mkdir_all_with(path: &Path, mkdir: &mut dyn FnMut(&Path) -> io::Result<()>) -
         Err(_) => {}
     }
     // Go goes up while there is a parent that is not the root.
-    let above = path.parent().filter(|p| !p.as_os_str().is_empty() && p.parent().is_some());
+    let above = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty() && p.parent().is_some());
     if let Some(parent) = above {
         mkdir_all_with(parent, mkdir)?;
     }
@@ -272,14 +274,20 @@ mod tests {
         for there in ["store", "store/segments", "store/segments/", "store/./segments", "."] {
             mkdir_all_with(&top.join(there), &mut failing(&mut asked)).unwrap();
         }
-        assert_eq!(asked, Vec::<PathBuf>::new(), "the system was asked to make a directory that is there");
+        assert_eq!(
+            asked,
+            Vec::<PathBuf>::new(),
+            "the system was asked to make a directory that is there"
+        );
         // A link to a directory is one, as for Go's `Stat`.
         std::os::unix::fs::symlink("store", top.join("link")).unwrap();
         mkdir_all_with(&top.join("link"), &mut failing(&mut asked)).unwrap();
         assert_eq!(asked, Vec::<PathBuf>::new());
         // A missing one is asked for, once, and the failure names the operation and the path.
         let missing = top.join("store/new");
-        let said = mkdir_all_with(&missing, &mut failing(&mut asked)).unwrap_err().to_string();
+        let said = mkdir_all_with(&missing, &mut failing(&mut asked))
+            .unwrap_err()
+            .to_string();
         assert_eq!(said, format!("mkdir {}: input/output error", missing.display()));
         assert_eq!(asked, [missing]);
         std::fs::remove_dir_all(&top).unwrap();
@@ -347,7 +355,10 @@ mod tests {
 
     fn by_this_module(dir: &Path) -> Vec<(OsString, bool)> {
         let listed = read_dir(dir).map_err(io::Error::from).unwrap();
-        listed.iter().map(|e| (e.name.clone(), e.is_regular(dir).unwrap())).collect()
+        listed
+            .iter()
+            .map(|e| (e.name.clone(), e.is_regular(dir).unwrap()))
+            .collect()
     }
 
     /// The names and the kinds are read out of the system's own structure: they must be what the standard
@@ -359,7 +370,16 @@ mod tests {
         for length in [1, 2, 3, 7, 8, 9, 15, 16, 17, 63, 64, 100, 200, 255] {
             std::fs::write(top.join("n".repeat(length)), b"").unwrap();
         }
-        for name in ["seg-0000000000000001.log", "RANGE", "RANGE.tmp", ".hidden", "é", "a b", "Z", "a"] {
+        for name in [
+            "seg-0000000000000001.log",
+            "RANGE",
+            "RANGE.tmp",
+            ".hidden",
+            "é",
+            "a b",
+            "Z",
+            "a",
+        ] {
             std::fs::write(top.join(name), b"x").unwrap();
         }
         std::fs::create_dir(top.join("directory")).unwrap();

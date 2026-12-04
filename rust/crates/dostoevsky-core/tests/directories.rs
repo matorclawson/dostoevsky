@@ -8,7 +8,12 @@
 use std::path::{Path, PathBuf};
 
 /// The calls that are `goos`'s to make: `read_dir`, `remove_all` and `mkdir_all` there stand for them.
-const CALLS: [&str; 4] = ["fs::read_dir(", "remove_dir_all(", "create_dir_all(", ".recursive(true)"];
+const CALLS: [&str; 4] = [
+    "fs::read_dir(",
+    "remove_dir_all(",
+    "create_dir_all(",
+    ".recursive(true)",
+];
 
 fn sources(dir: &Path, into: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -53,7 +58,12 @@ fn the_standard_library_lists_makes_and_removes_directories_only_in_goos() {
         }
     }
     files.sort();
-    assert!(files.len() > 40, "only {} sources were found under {}", files.len(), crates.display());
+    assert!(
+        files.len() > 40,
+        "only {} sources were found under {}",
+        files.len(),
+        crates.display()
+    );
     let own = crates.join("dostoevsky-core/src/goos.rs");
     let mut found = Vec::new();
     for file in files.iter().filter(|file| **file != own) {
@@ -73,7 +83,10 @@ fn the_standard_library_lists_makes_and_removes_directories_only_in_goos() {
 #[test]
 fn the_reading_leaves_out_tests_and_comments() {
     let text = "fn a() {}\n    // a comment\n#[cfg(test)]\nlet _x = 1;\n#[cfg(test)]\nmod tests {\nfn b() {}\n}\n";
-    let kept: Vec<usize> = lines_that_run(Path::new("src/a.rs"), text).into_iter().map(|(n, _)| n).collect();
+    let kept: Vec<usize> = lines_that_run(Path::new("src/a.rs"), text)
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
     assert_eq!(kept, [1, 3, 4]);
     assert!(lines_that_run(Path::new("src/a_tests.rs"), text).is_empty());
 }

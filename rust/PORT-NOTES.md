@@ -58,6 +58,7 @@ says so in its first line and names its row.
 | 4 | `entry` and the types it points to (`journal.go`, `node.go`, `retention.go`) | `dostoevsky-core` | `entry` | ported |
 | 4 | `logstate.go`; `startNextOf` of `segindex.go` | `dostoevsky-core` | `logstate` | ported |
 | 4 | `sync_linux.go`, `sync_other.go`; `syncDir` of `backup.go` | `dostoevsky-core` | `sync` | ported |
+| 4, 5 | `os.MkdirAll`, `os.ReadDir` and `os.RemoveAll` as the engine uses them | `dostoevsky-core` | `goos` | ported (note 111) |
 | 5 | `seglayer.go` | `dostoevsky-core` | `seglayer` | ported |
 | 5 | `segmented_node.go` (the `RANGE` file, the abandoned first initialisation) | `dostoevsky-core` | `segmented_node` | ported |
 | 6 | `segmented_node.go` (the methods of the node) | `dostoevsky-core` | `segmented_node` | ported |
@@ -665,8 +666,12 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     a cut tail, a repair copy and a backup's journal; and after the sync of a directory. Where Go keeps the first
     error the close's is reported only if nothing failed before, and where Go joins them both are, one to a line.
     Not checked, where Go does check: the closes of the journal and its lock when a node closes, of a journal a
-    retention replaced, and of the segment handles a backup and the workflow log's rollover close. Those files
-    are dropped, and an error of their close is lost.
+    retention replaced, and of the segment handle the workflow log's rollover closes. Those files are dropped,
+    and an error of their close is lost. With one of those closes made to fail, Go reports the error and Rust
+    does not; the gate's failure injection on Linux counts them, 64 runs for the journal and its lock.
+    The close of each segment that a backup, a migration or a verification has scanned is checked, as Go's
+    `scanRetained` checks it: a backup whose segment does not close is refused with `close PATH: reason`. Before,
+    Rust completed a segmented backup that Go refused. No kept test makes that close fail.
 106. **A lease is at most what Go's duration holds.** `Poll` takes a `time.Duration`, a count of nanoseconds, so
     its milliseconds are at most `i64::MAX / 1_000_000` (`store::MAX_LEASE_MILLIS`). `Store::poll` takes
     milliseconds and refuses more as invalid before the command reaches the owner. The deadline is a checked sum
@@ -714,6 +719,29 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     receipts of row 10 at `2c6e586e` carry that line. The reading at the start now leaves out that directory, as
     the reading at the end already did, and nothing else: any other path that differs counts, and the self-test
     checks both. A reading that fails ends the run with status 3.
+111. **Directories are listed, made and removed as Go's `os` package does it** (`goos`). Two differences showed
+    when the gate failed single system calls under both engines.
+    A close of the segment directory that fails ended Rust's process with status 101: the standard library's
+    `ReadDir` panics when it is dropped and `closedir` reports a failure. Go's `os.ReadDir` does nothing with what
+    that close gave. `goos::read_dir` lists with the system's `opendir`, `readdir` and `closedir`, drops the
+    close's result, and gives the names sorted, as Go does. The type and the name of an entry are read at their
+    places in the system's `struct dirent`, which are written down for 64-bit Linux and macOS; a test compares the
+    listing with the standard library's for names of every length. On any other system the standard library
+    lists, as before. The whole directory is read before anything is done with a name, as in Go; the standard
+    library gave the names one at a time, so a leftover could be removed before a later read failed.
+    Opening a store asked the system to make directories that were there: `create_dir_all` calls `mkdir` and
+    reads the refusal. Go's `os.MkdirAll` looks first and calls nothing for a directory that is there, so with
+    that `mkdir` failing Go opened and Rust did not. `goos::mkdir_all` is Go's: it looks, goes up to the first
+    parent that is there, makes what is missing, and takes a `mkdir` that failed for a directory another made
+    meanwhile as no failure. Its error is Go's, `mkdir PATH: reason`, and a file in the directory's place is
+    `not a directory`, not `file exists`.
+    `remove_dir_all` lists with the same `ReadDir`. `goos::remove_all` removes the name as Go's `RemoveAll`
+    first does, as a file or an empty directory, and otherwise lists it and removes what it holds, by path. It
+    does not follow a link. Go and the standard library both go down through descriptors, which this does not:
+    a directory that is replaced by a link while it is being removed is not guarded against. The two trees that
+    are removed are the store's own, an abandoned first initialisation and a backup's staging directory.
+    `tests/directories.rs` reads the sources of every crate and fails if anything but `goos` and the tests calls
+    the standard library's `read_dir`, `remove_dir_all`, `create_dir_all` or a recursive `DirBuilder`.
 
 ## Not yet known
 
@@ -748,6 +776,12 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
 - **The claim of a receipts directory with the uutils `mkdir`.** The probe and the self-test ran with GNU
   coreutils 9.4 under bash 5.2, and with the `/bin/mkdir` of macOS 27.2.1 under bash 3.2.57 on APFS, each with the
   stand-in as well. The council did not run them with the uutils `mkdir`; the gate's Linux ARM64 host has it.
+- **A failed close of a directory is not made to fail in a kept test.** The test of `goos` reports the close as
+  failed after closing, and the reading of the sources keeps the standard library's listing out. The failure
+  itself, `EIO` on the close of `store/segments`, is the gate's, injected with `strace` on Linux.
+- **The texts of errors when a tree cannot be removed.** `goos::remove_all` reports the first failure as
+  `remove PATH: reason`; Go's `RemoveAll` names `unlinkat` or `openfdat`. Nothing compares them.
+- **`goos` on a system other than 64-bit Linux and macOS** was not compiled.
 - **Stopping and continuing the tool outside Linux.** `tests/signal_cleanup.rs` uses Linux's numbers for the two
   signals on Linux and the BSD numbers, which are macOS's, everywhere else. It was run on Linux only.
 - **A signal to `dost-storage` while it works** is tested for Rust's tool (note 92) and was run by hand for Go's;

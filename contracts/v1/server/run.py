@@ -309,6 +309,7 @@ class Run:
                         "[x]\nsubjectAltName=IP:127.0.0.1\nbasicConstraints=critical,CA:TRUE\n"
                         "keyUsage=critical,digitalSignature,keyCertSign\nextendedKeyUsage=serverAuth\n")
             done = subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                                   "-pkeyopt", "ec_param_enc:named_curve",
                                    "-nodes", "-days", "2", "-config", config, "-keyout", key, "-out", cert],
                                   capture_output=True, timeout=TIMEOUT)
             if done.returncode:

@@ -31,6 +31,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOKEN = "0123456789abcdef0123456789abcdef"
 FORMATS = ("legacy", "segmented")
+FEATURES = ("tls",)  # what a case may need and a server may be declared to lack
 TIMEOUT = 20
 MAX_BODY = 1056768
 HEADER = struct.Struct("<IBBI")
@@ -534,7 +535,13 @@ class Run:
 def load(path):
     with open(path) as f:
         case = json.load(f)
-    known(path, case, {"covers", "formats", "steps"})
+    known(path, case, {"covers", "formats", "needs", "steps"})
+    needs = case.get("needs", [])
+    if set(needs) - set(FEATURES):
+        raise Failed("%s: needs features from %s" % (path, FEATURES))
+    # A case that uses TLS says so, so that no server can be excused from a case by accident or fail one unannounced.
+    if any(s.get("tls") for s in case["steps"]) != ("tls" in needs):
+        raise Failed('%s: "needs" and the steps disagree about tls' % path)
     if not case["steps"] or not case["formats"] or set(case["formats"]) - set(FORMATS):
         raise Failed("%s: needs steps and formats from %s" % (path, FORMATS))
     for s in case["steps"]:
@@ -548,6 +555,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--server", action="append", required=True, metavar="NAME=COMMAND")
     parser.add_argument("--case", action="append")
+    parser.add_argument("--lacks", action="append", default=[], metavar="NAME=FEATURE",
+                        help="a server that does not have a feature yet: its cases that need it print NOT COVERED")
     args = parser.parse_args()
     servers = []
     for given in args.server:
@@ -556,11 +565,17 @@ def main():
         if not name or not words or not os.path.isfile(words[0]):
             parser.error("--server %s: no such command" % given)
         servers.append((name, [os.path.abspath(words[0])] + words[1:]))
+    lacks = set()
+    for given in args.lacks:
+        name, _, feature = given.partition("=")
+        if name not in dict(servers) or feature not in FEATURES:
+            parser.error("--lacks %s: not a given server and a known feature" % given)
+        lacks.add((name, feature))
     available = {os.path.basename(f)[:-5]: f for f in glob.glob(os.path.join(HERE, "cases", "*.json"))}
     unknown = set(args.case or []) - set(available)
     if unknown:
         parser.error("unknown case: %s" % ", ".join(sorted(unknown)))
-    passed = failed = 0
+    passed = failed = uncovered = 0
     for name in sorted(args.case or available):
         case = load(available[name])
         switches = any(s["do"] == "switch" for s in case["steps"])
@@ -568,6 +583,11 @@ def main():
         for form in case["formats"]:
             for pair in pairs:
                 label = "%s [%s, %s%s]" % (name, form, pair[0][0], " then " + pair[1][0] if switches else "")
+                missing = sorted({"%s lacks %s" % (s[0], f) for s in pair for f in case.get("needs", []) if (s[0], f) in lacks})
+                if missing:
+                    print("NOT COVERED %s: %s" % (label, ", ".join(missing)), flush=True)
+                    uncovered += 1
+                    continue
                 root = tempfile.mkdtemp(prefix="dsrv-")
                 run = Run(case, pair, form, root)
                 at = 0
@@ -585,7 +605,7 @@ def main():
                 finally:
                     run.end()
                     shutil.rmtree(root, ignore_errors=True)
-    print("%d passed, %d failed" % (passed, failed))
+    print("%d passed, %d failed%s" % (passed, failed, ", %d NOT COVERED" % uncovered if uncovered else ""))
     sys.exit(1 if failed or not passed else 0)
 
 

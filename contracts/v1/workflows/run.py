@@ -321,9 +321,12 @@ def delay(engine, case, step, where):
 def records(db):
     """One [table, SHA-256] for every row of the Go engine's SQLite file, sorted. The hash covers the table name and
     each column in order: a letter for its storage class, then the length as 8 bytes, big endian, then the bytes."""
-    connection = sqlite3.connect(pathlib.Path(db).as_uri() + "?mode=ro", uri=True)
+    # Not mode=ro: a closed write-ahead-log database may have no shared-memory file, and some SQLite builds then refuse
+    # a read-only open. mode=rw still fails on a missing file.
+    connection = sqlite3.connect(pathlib.Path(db).absolute().as_uri() + "?mode=rw", uri=True)
     connection.text_factory = bytes
     try:
+        connection.execute("PRAGMA query_only=ON")
         out = []
         tables = connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         for (name,) in tables:

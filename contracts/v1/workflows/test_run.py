@@ -241,6 +241,17 @@ for line in sys.stdin:
             seen.append(run.records(path)[0][1])
         self.assertEqual(len(set(seen)), 5)
 
+    def test_records_reads_a_closed_write_ahead_log_store(self):
+        path = self.folder / "wal"
+        connection = sqlite3.connect(path)
+        connection.executescript("PRAGMA journal_mode=wal; CREATE TABLE t(a); INSERT INTO t VALUES(1);")
+        connection.close()
+        self.assertEqual(sorted(p.name for p in self.folder.glob("wal*")), ["wal"])
+        self.assertEqual([r[0] for r in run.records(path)], ["t"])
+        with self.assertRaises(sqlite3.OperationalError):
+            run.records(self.folder / "absent")
+        self.assertFalse((self.folder / "absent").exists())
+
 
 # A migrator that copies the fake store and fences what it left, except for the one flaw named by its mode.
 MIGRATOR = """#!{python}

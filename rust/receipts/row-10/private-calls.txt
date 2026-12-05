@@ -1,0 +1,25 @@
+$ python3 scripts/rust_private_calls.py
+ok    example 1, `open_seg_log`: E0603 function `open_seg_log` is private
+ok    example 2, `scan_segment_core`: E0603 function `scan_segment_core` is private
+ok    example 3, `scan_segment`: E0603 function `scan_segment` is private
+ok    example 4, `create_segment`: E0603 function `create_segment` is private
+ok    example 5, `start`: E0624 method `start` is private
+ok    example 6, `append`: E0624 method `append` is private
+ok    example 7, `roll`: E0624 method `roll` is private
+ok    example 8, `retire`: E0624 method `retire` is private
+ok    example 9, `unpin`: E0624 method `unpin` is private
+ok    example 10, `write_segment_range`: E0603 function `write_segment_range` is private
+ok    example 11, `ensure_segment_range`: E0603 function `ensure_segment_range` is private
+ok    example 12, `clear_abandoned_init`: E0603 function `clear_abandoned_init` is private
+ok    example 13, `retire_segment`: E0603 function `retire_segment` is private
+ok    example 14, `sealed_index`: E0624 method `sealed_index` is private
+ok    example 15, `locate`: E0624 method `locate` is private
+ok    example 16, `read_record`: E0624 method `read_record` is private
+ok    example 17, `read_located_record`: E0624 method `read_located_record` is private
+ok    example 18, `find_ids`: E0624 method `find_ids` is private
+ok    example 19, `prepare_id_filters`: E0624 method `prepare_id_filters` is private
+ok    example 20, `remember_filter`: E0624 method `remember_filter` is private
+ok    example 21, `file`: E0624 method `file` is private
+21 examples, 0 not refused for the item they name, 0 other errors
+exit status 0
+end of private-calls.txt

@@ -5,7 +5,11 @@
 A server is a command that takes the flags of `dostoevsky-server` (`-listen`, `-unix`, `-data`, `-segmented`,
 `-partitions`, `-tls-cert`, `-tls-key`, `-journal-cap`, `-read-tasks`), reads the token from `DOSTOEVSKY_TOKEN` and
 prints `listening ADDRESS (tls=BOOL)` once it accepts connections. Every run uses a new temporary directory. The cases
-need loopback and unix-domain sockets; `start-refusals` also binds every address for a moment.
+need loopback and unix-domain sockets; `start-refusals-tls` also binds every address for a moment.
+
+A case that uses TLS lists `"needs": ["tls"]`. A server that does not have it yet is declared with
+`--lacks NAME=tls`: every such case it would take part in prints `NOT COVERED`, is counted apart and is never a pass.
+Without the declaration the cases run and fail. `make contracts` passes `CONTRACT_LACKS`, empty unless a branch sets it.
 
 Several cases assert the command's defaults, which a server that takes its place has to keep: 4,096 waiting reads, 64
 connections not yet authenticated, 5 s to authenticate, 40 s for one frame. The window sizes a server advertises are not

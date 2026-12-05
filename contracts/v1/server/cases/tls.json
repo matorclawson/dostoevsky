@@ -1,6 +1,7 @@
 {
  "covers": "over TLS the same protocol is served; a plaintext HELLO to that server gets no WELCOME",
  "formats": ["legacy"],
+ "needs": ["tls"],
  "steps": [
   {"do": "start", "tls": true},
   {"do": "dial", "conn": "c"},

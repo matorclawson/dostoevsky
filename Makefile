@@ -328,5 +328,7 @@ contracts-workflows: ## Run the workflow contract cases against the Go reference
 	cd $(REFERENCE) && GOPROXY=$${REFERENCE_GOPROXY:-https://proxy.golang.org} CGO_ENABLED=1 "$(GO)" build -o $(CURDIR)/.dev/contracts/system .
 	cd $(REFERENCE) && GOPROXY=$${REFERENCE_GOPROXY:-https://proxy.golang.org} CGO_ENABLED=0 "$(GO)" build -o $(CURDIR)/.dev/contracts/portable .
 	python3 contracts/v1/workflows/run.py --engine system=.dev/contracts/system --engine portable=.dev/contracts/portable \
-		--sqlite system --sqlite portable --without system:start-once-at --without portable:start-once-at
+		--sqlite system --sqlite portable --migrator contracts/v1/workflows/stand_in_migrator.py \
+		--without system:start-once-at --without portable:start-once-at \
+		--without system:migrate-start-at --without portable:migrate-start-at
 .PHONY: contracts-workflows

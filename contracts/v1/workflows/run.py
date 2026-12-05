@@ -1,6 +1,7 @@
 """Run the contract cases against one or more engine drivers.
 
     python3 contracts/v1/workflows/run.py --engine NAME=PATH [--engine NAME=PATH] [--sqlite NAME] [--case NAME]
+        [--migrator PATH]
 
 With several engines every case runs once for each ordered pair, including an
 engine with itself; a "switch" step moves the store to the other one of the pair.
@@ -8,10 +9,12 @@ See README.md. Standard library only.
 """
 import argparse
 import base64
+import hashlib
 import json
 import pathlib
 import queue
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -36,7 +39,11 @@ RUNNER = {
     "sleep": {"ms"},
     "db": {"query", "rows"},
     "delay": {"run", "kind", "ms"},
+    "migrate": {"direction"},
 }
+OPTIONAL = {"delay": {"late", "current"}, "migrate": {"stop", "open", "error"}}
+# Where a migration can be told to die: while copying, and just before and just after the new store takes over.
+STOPS = {"copying", "before_handover", "after_handover"}
 # How far a stored delay may be from the one asked for, in milliseconds.
 EARLY, LATE = 250, 250
 
@@ -266,13 +273,29 @@ def check_shape(steps):
             if "error" in step and ("expect" in step or "save" in step):
                 raise Failed(f"step {number}: a refused request has no result")
         elif do in RUNNER:
-            unknown = set(step) - RUNNER[do] - {"do"} - ({"late", "current"} if do == "delay" else set())
+            unknown = set(step) - RUNNER[do] - {"do"} - OPTIONAL.get(do, set())
             if RUNNER[do] - set(step):
                 raise Failed(f"step {number}: {do} needs {sorted(RUNNER[do])}")
+            if do == "migrate" and (step["direction"] not in ("forward", "back")
+                                    or ("stop" in step and step["stop"] not in STOPS)
+                                    or ("open" in step) != ("error" in step)
+                                    or ("open" in step and (step["open"] is not True or "stop" in step))):
+                raise Failed(f"step {number}: bad migrate step")
         else:
             raise Failed(f"step {number}: unknown action {do!r}")
         if unknown:
             raise Failed(f"step {number}: unknown keys {sorted(unknown)}")
+
+
+def differ(want, got):
+    """Counts per table, and how many records of each side the other lacks."""
+    if not isinstance(got, list):
+        return f"no record report: {got!r}"
+    want, got = [tuple(r) for r in want], [tuple(r) for r in got]
+    tables = sorted({r[0] for r in want + got})
+    counts = {t: (sum(r[0] == t for r in want), sum(r[0] == t for r in got)) for t in tables}
+    return (f"records differ; (expected, got) per table {counts}; {len(set(want) - set(got))} missing, "
+            f"{len(set(got) - set(want))} unexpected")
 
 
 def delay(engine, case, step, where):
@@ -295,13 +318,87 @@ def delay(engine, case, step, where):
         raise Failed(f"{where}: the event says due {due}, the run {described['result']['due']}")
 
 
-def run_case(steps, first, second, sqlite=()):
+def records(db):
+    """One [table, SHA-256] for every row of the Go engine's SQLite file, sorted. The hash covers the table name and
+    each column in order: a letter for its storage class, then the length as 8 bytes, big endian, then the bytes."""
+    connection = sqlite3.connect(pathlib.Path(db).as_uri() + "?mode=ro", uri=True)
+    connection.text_factory = bytes
+    try:
+        out = []
+        tables = connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        for (name,) in tables:
+            table = name.decode()
+            columns = [row[1].decode() for row in connection.execute(f'PRAGMA table_info("{table}")')]
+            select = ",".join(f'typeof("{c}"),"{c}"' for c in columns)
+            for row in connection.execute(f'SELECT {select} FROM "{table}"'):
+                digest = hashlib.sha256()
+                fields = [(b"t", name)]
+                for kind, value in zip(row[::2], row[1::2]):
+                    if value is None:
+                        value = b""
+                    elif not isinstance(value, bytes):
+                        value = str(value).encode()
+                    fields.append((kind[:1], value))
+                for kind, value in fields:
+                    digest.update(kind + len(value).to_bytes(8, "big") + value)
+                out.append([table, digest.hexdigest()])
+        return sorted(out)
+    finally:
+        connection.close()
+
+
+def migrate(migrator, request):
+    """One migration by its own process. Returns the reply, or None if the process died without giving one."""
+    try:
+        done = subprocess.run([migrator], input=(json.dumps(request) + "\n").encode(), stdout=subprocess.PIPE,
+                              timeout=REPLY_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise Failed("the migration did not end") from None
+    lines = done.stdout.splitlines()
+    if done.returncode != 0 and not lines:
+        return None
+    if done.returncode != 0 or len(lines) != 1:
+        raise Failed(f"migrator exited with status {done.returncode} after {done.stdout!r}")
+    reply = json.loads(lines[0])
+    if not isinstance(reply, dict) or not isinstance(reply.get("ok"), bool):
+        raise Failed(f"not a reply to migrate: {reply!r}")
+    return reply
+
+
+def writable(engine, db):
+    """Whether the engine takes new work on the store, tried on a copy so the store itself is not touched."""
+    db = pathlib.Path(db)
+    if not db.exists():
+        return False
+    with tempfile.TemporaryDirectory() as folder:
+        copy = pathlib.Path(folder).resolve() / "store"
+        shutil.copytree(db.parent, copy)
+        try:
+            probe = Engine(engine, str(copy / db.name))
+        except Failed:
+            return False
+        try:
+            steps = [{"kind": "activity", "name": "probe"}]
+            return probe.call({"op": "register", "name": "writable-probe", "version": 1, "steps": steps})["ok"]
+        finally:
+            probe.kill()
+
+
+def run_case(steps, first, second, sqlite=(), migrator=None):
     """Runs one case. The engines whose paths are in "sqlite" keep the Go engine's SQLite file: only while one of
     them has the store open are "db" steps run and the schema compared. Returns the number of "db" steps left out."""
     check_shape(steps)
     skipped = 0
     with tempfile.TemporaryDirectory() as folder:
-        case = Case(str(pathlib.Path(folder).resolve() / "db"))
+        root = pathlib.Path(folder).resolve()
+
+        def place(number):
+            """Where the store lives: each migration gets a new directory of its own."""
+            (root / str(number)).mkdir()
+            return str(root / str(number) / "db")
+
+        case = Case(place(0))
+        migrations = 0
         paths = [first, second]
         engine = Engine(paths[0], case.db)
         try:
@@ -328,6 +425,55 @@ def run_case(steps, first, second, sqlite=()):
                     after = snapshot(engine), schema()
                     if before != after:
                         raise Failed(f"{where}: the other engine reads {after!r}, not {before!r}")
+                elif do == "migrate":
+                    forward = step["direction"] == "forward"
+                    if (forward and paths[0] not in sqlite) or (not forward and paths[1] not in sqlite):
+                        raise Failed(f"{where}: forward leaves a SQLite file, back arrives in one")
+                    before = snapshot(engine)
+                    source = case.db
+                    request = {"op": "migrate", "direction": step["direction"], "from": source}
+                    if "open" in step:
+                        target = place(migrations + 1)
+                        migrations += 1
+                        reply = migrate(migrator, dict(request, to=target))
+                        if reply is None or reply["ok"] or reply.get("error") != step["error"]:
+                            raise Failed(f"{where}: want error {step['error']} while the store is open, got {reply}")
+                        if snapshot(engine) != before or not writable(paths[0], source):
+                            raise Failed(f"{where}: the refused migration changed the open store")
+                        if writable(paths[1], target):
+                            raise Failed(f"{where}: the refused migration left a writable store")
+                        continue
+                    engine.close()
+                    migrations += 1
+                    target = place(migrations)
+                    request["to"] = target
+                    kept = records(source) if forward else None
+                    if "stop" in step:
+                        reply = migrate(migrator, dict(request, stop=step["stop"]))
+                        if reply is not None:
+                            raise Failed(f"{where}: the migration did not die at {step['stop']}: {reply}")
+                        if writable(paths[0], source) and writable(paths[1], target):
+                            raise Failed(f"{where}: after the crash both stores take new work")
+                    reply = migrate(migrator, request)
+                    if reply is None or not reply["ok"]:
+                        raise Failed(f"{where}: the migration was refused or died: {reply}")
+                    reported = (reply.get("result") or {}).get("records")
+                    if forward and reported != kept:
+                        raise Failed(f"{where}: {differ(kept, reported)}")
+                    if writable(paths[0], source):
+                        raise Failed(f"{where}: the store left behind still takes new work")
+                    if not writable(paths[1], target):
+                        raise Failed(f"{where}: the new store takes no new work")
+                    if paths[1] in sqlite:
+                        arrived = records(target)
+                        if reported != arrived:
+                            raise Failed(f"{where}: the report is not what arrived: {differ(arrived, reported)}")
+                    case.db = target
+                    paths.reverse()
+                    engine = Engine(paths[0], case.db)
+                    after = snapshot(engine)
+                    if before != after:
+                        raise Failed(f"{where}: after the migration {after!r}, not {before!r}")
                 elif do == "kill":
                     before = snapshot(engine)
                     engine.kill()
@@ -369,6 +515,7 @@ def main(arguments=None):
     parser.add_argument("--sqlite", action="append", default=[], metavar="NAME", help="an engine on the SQLite file")
     parser.add_argument("--without", action="append", default=[], metavar="NAME:CASE",
                         help="an engine that lacks what a case needs; the case is reported as skipped")
+    parser.add_argument("--migrator", metavar="PATH", help="runs migrations; without it their cases are skipped")
     parser.add_argument("--cases", type=pathlib.Path, default=CASES)
     options = parser.parse_args(arguments)
     engines = {}
@@ -398,6 +545,7 @@ def main(arguments=None):
             parser.error(f"bad --without {text!r}")
         without.add((name, case))
     sqlite = {engines[name] for name in options.sqlite}
+    migrator = str(pathlib.Path(options.migrator).resolve()) if options.migrator else None
     passed = failed = skipped = unread = 0
     for name, path in files.items():
         for first, second in pairs:
@@ -408,7 +556,11 @@ def main(arguments=None):
                 continue
             try:
                 steps = json.loads(path.read_text())["steps"]
-                unread += run_case(steps, engines[first], engines[second], sqlite)
+                if migrator is None and any(step.get("do") == "migrate" for step in steps):
+                    skipped += 1
+                    print("SKIP", label, "(no migrator)")
+                    continue
+                unread += run_case(steps, engines[first], engines[second], sqlite, migrator)
                 passed += 1
                 print("PASS", label)
             except Exception as e:  # whatever an engine does wrong fails its case, and the rest still run

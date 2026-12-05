@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import pathlib
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -176,6 +177,95 @@ for line in sys.stdin:
                 self.assertEqual(run.main(["--engine", "one=" + one, "--cases", str(folder)]), 1)
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             run.main(["--engine", "one=" + one, "--case", "absent"])
+
+
+    def migration(self, mode, step):
+        """A fake engine that stops taking work once "store.fenced" is there, and a fake migrator with one flaw."""
+        engine = self.folder / "engine"
+        engine.write_text(FAKE.format(python=sys.executable, runs="[]").replace(
+            'elif request["op"] == "list":', '''elif request["op"] == "register" and pathlib.Path(db + ".fenced").exists():
+        print(json.dumps({"ok": False, "error": "other"}), flush=True)
+        continue
+    elif request["op"] == "list":''').replace('pathlib.Path(request["db"]).touch()',
+                                              'db = request["db"]; pathlib.Path(db).touch()'))
+        engine.chmod(0o700)
+        migrator = self.folder / "migrator"
+        migrator.write_text(MIGRATOR.format(python=sys.executable, mode=mode))
+        migrator.chmod(0o700)
+        run.run_case([step], str(engine), str(engine), {str(engine)}, str(migrator))
+
+    def test_a_sound_migration_passes(self):
+        self.migration("sound", {"do": "migrate", "direction": "forward"})
+        for stop in sorted(run.STOPS):
+            self.migration("sound", {"do": "migrate", "direction": "back", "stop": stop})
+        self.migration("busy", {"do": "migrate", "direction": "forward", "open": True, "error": "busy"})
+
+    def test_a_flawed_migration_fails(self):
+        plain = {"do": "migrate", "direction": "forward"}
+        stop = dict(plain, stop="copying")
+        for mode, step, message in [
+                ("no-fence", plain, "still takes new work"),
+                ("no-target", plain, "takes no new work"),
+                ("extra-record", plain, "records differ"),
+                ("no-report", plain, "no record report"),
+                ("ignores-stop", stop, "did not die"),
+                ("two-writers", stop, "both stores take new work"),
+                ("refuses", plain, "refused"),
+                ("ignores-open", dict(plain, open=True, error="busy"), "want error busy")]:
+            with self.subTest(mode=mode), self.assertRaisesRegex(run.Failed, message):
+                self.migration(mode, step)
+
+    def test_migrate_shape_and_skip(self):
+        for step in [{"do": "migrate"}, {"do": "migrate", "direction": "up"},
+                     {"do": "migrate", "direction": "back", "stop": "later"},
+                     {"do": "migrate", "direction": "back", "open": True},
+                     {"do": "migrate", "direction": "back", "error": "busy"},
+                     {"do": "migrate", "direction": "back", "open": True, "error": "busy", "stop": "copying"}]:
+            with self.subTest(step=step), self.assertRaises(run.Failed):
+                run.check_shape([step])
+        cases = self.folder / "cases"
+        cases.mkdir()
+        (cases / "m.json").write_text(json.dumps({"steps": [{"do": "migrate", "direction": "forward"}]}))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            run.main(["--engine", "one=" + self.fake("one", "[]"), "--cases", str(cases)])
+        self.assertIn("SKIP m one->one (no migrator)", out.getvalue())
+
+    def test_records_see_every_column_and_storage_class(self):
+        seen = []
+        for number, value in enumerate(["'1'", "1", "x'31'", "NULL", "''"]):
+            path = self.folder / f"r{number}"
+            connection = sqlite3.connect(path)
+            connection.executescript(f"CREATE TABLE t(a,b); INSERT INTO t VALUES('k',{value});")
+            connection.close()
+            seen.append(run.records(path)[0][1])
+        self.assertEqual(len(set(seen)), 5)
+
+
+# A migrator that copies the fake store and fences what it left, except for the one flaw named by its mode.
+MIGRATOR = """#!{python}
+import json, os, pathlib, shutil, sys
+mode = "{mode}"
+request = json.loads(sys.stdin.readline())
+source, target = request["from"], request["to"]
+pending = request.get("stop")
+if mode == "busy":
+    print(json.dumps({{"ok": False, "error": "busy"}}))
+    sys.exit(0)
+if mode == "refuses":
+    print(json.dumps({{"ok": False, "error": "other"}}))
+    sys.exit(0)
+if pending and mode != "ignores-stop":
+    if mode == "two-writers":
+        pathlib.Path(target).touch()
+    os._exit(7)
+if mode not in ("no-target",):
+    shutil.copyfile(source, target)
+if mode not in ("no-fence",):
+    pathlib.Path(source + ".fenced").touch()
+records = {{"extra-record": [["runs", "00"]], "no-report": None}}.get(mode, [])
+print(json.dumps({{"ok": True, "result": {{"records": records}}}}))
+"""
 
 
 if __name__ == "__main__":

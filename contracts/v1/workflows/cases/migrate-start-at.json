@@ -1,0 +1,20 @@
+{
+ "about": "Starts scheduled for an instant keep that instant and their fingerprint through a migration each way.",
+ "steps": [
+  {"do": "register", "name": "job", "version": 1, "steps": [{"kind": "activity", "name": "send"}]},
+  {"do": "start_once_at", "run": "later", "name": "job", "version": 1, "queue": "q", "input": "0", "at_ms": 4102444800000, "expect": {"created": true}},
+  {"do": "migrate", "direction": "forward"},
+  {"do": "poll", "queue": "q", "lease_ms": 600000, "expect": {"task": null}},
+  {"do": "next_due", "queue": "q", "expect": {"due": "4102444800000"}},
+  {"do": "start_once_at", "run": "later", "name": "job", "version": 1, "queue": "q", "input": "0", "at_ms": 4102444800000, "expect": {"created": false}},
+  {"do": "start_once_at", "run": "later", "name": "job", "version": 1, "queue": "q", "input": "0", "at_ms": 4102444800001, "error": "start_conflict"},
+  {"do": "start_once_at", "run": "new", "name": "job", "version": 1, "queue": "qn", "input": "0", "at_ms": 4102444800005, "expect": {"created": true}},
+  {"do": "migrate", "direction": "back"},
+  {"do": "poll", "queue": "qn", "lease_ms": 600000, "expect": {"task": null}},
+  {"do": "next_due", "queue": "qn", "expect": {"due": "4102444800005"}},
+  {"do": "start_once_at", "run": "new", "name": "job", "version": 1, "queue": "qn", "input": "0", "at_ms": 4102444800005, "expect": {"created": false}},
+  {"do": "start_once_at", "run": "new", "name": "job", "version": 1, "queue": "qn", "input": "0", "at_ms": 4102444800000, "error": "start_conflict"},
+  {"do": "start_once_at", "run": "later", "name": "job", "version": 1, "queue": "q", "input": "0", "at_ms": 4102444800000, "expect": {"created": false}},
+  {"do": "describe", "run": "later", "expect": {"state": "ready", "due": "4102444800000"}}
+ ]
+}

@@ -19,11 +19,12 @@ every case for each ordered pair of the two. Another implementation joins with o
 - `--pair FIRST:SECOND` runs only that order.
 - `--sqlite NAME` says an engine keeps the Go engine's SQLite file. `db` steps and the schema comparison apply only
   while such an engine has the store open; the summary counts the `db` steps left out. A `switch` between an engine that
-  keeps the file and one that does not fails: moving a store between them is a migration, which has no cases yet.
+  keeps the file and one that does not fails: moving a store between them is a migration.
+- `--migrator PATH` runs migrations. Without it a case with a `migrate` step is printed as `SKIP`.
 - `--without NAME:CASE` leaves out a case an engine lacks the means for, and prints it as `SKIP`.
 
-`start-once-at` is left out for the public reference: `StartOnceAt` is in use but in no published version of the Go
-module. The case was run privately against source that has it, built with the `startonceat` tag.
+`start-once-at` and `migrate-start-at` are left out for the public reference: `StartOnceAt` is in use but in no
+published version of the Go module. They run only against source that has it, built with the `startonceat` tag.
 
 ## Driver protocol
 
@@ -68,6 +69,7 @@ not compared.
 | `signal_conflict` | a signal ID reused with another name or payload |
 | `run_closed` | a new signal for a finished run |
 | `not_open` | no store is open |
+| `busy` | a migration while the source is open |
 | `other` | anything else |
 
 ## Case files
@@ -81,6 +83,7 @@ and `save`, or an action of the runner:
 | `kill` | kill the driver and start it again; the same reads must be the same |
 | `sleep` | wait `ms` milliseconds; the engine reads the system clock |
 | `db` | run `query` on the SQLite file, read-only; the rows must equal `rows` exactly |
+| `migrate` | move the store, `direction` `forward` (SQLite file into the other engine's store) or `back`; see below |
 | `delay` | the latest `kind` event of `run` set a due time `ms` after its own time, within 250 ms (`late` widens the upper side); with `current` the run still waits for that due time |
 
 `expect` must be contained in the result: objects may hold more keys, lists must have the same length, and values must
@@ -92,6 +95,32 @@ becomes `"due":T`, and child run IDs (as a run ID, in `ChildrenStarted`, and in 
 `cancelled`) become `child#1`, `child#2` and so on in the order a case first sees them. Inputs, results, signals,
 failures and database rows are compared as they are. The runner refuses a case with an unknown action or key, and fails when
 nothing ran.
+
+## Migration
+
+A migrator is a program that reads one request, `{"op": "migrate", "direction": ..., "from": PATH, "to": PATH}`, writes
+one reply and exits. `to` is in a new empty directory, and a store keeps all its files in the directory of its path. The
+result is `records`: one `[table, SHA-256]` for every record of the SQLite file's tables, sorted, whichever side holds
+them. The hash covers the table name and then each column in table order: a storage class letter (`t`, `i`, `r`, `b` or
+`n`), the length as 8 bytes, big endian, and the bytes (integers in decimal, NULL empty). An implementation computes it
+from what its own store holds.
+
+For a `migrate` step the runner closes the engine, runs the migrator, and checks:
+
+- going forward, the report equals what the runner computed from the source file; arriving in a SQLite file, it equals
+  what the runner computes from that file;
+- the store left behind takes no new work and the new one does, each tried on a copy;
+- the public reads, as for `switch`, are the same from the new store.
+
+With `"open": true` and `"error": "busy"` the migrator runs while the engine still has the source open: it must refuse,
+change nothing and leave no store that takes work at `to`. With `stop` (`copying`, `before_handover`,
+`after_handover`) the request carries that word and the migrator must die there without replying. Then at most one of
+the two stores may take new work, and the same request without `stop` must complete the migration.
+
+`stand_in_migrator.py` moves one SQLite file into another. It checks the cases and the runner against the reference; it
+is not the migration into the Dostoevsky log, which does not exist yet. When going forward into another kind of store,
+the runner cannot read the target itself: the report, the public reads and the way back are the evidence. How long a
+migration takes is not covered here.
 
 ## What an implementation on the SQLite file must reproduce byte for byte
 
@@ -118,6 +147,6 @@ An engine on another store must give the same bytes through the driver; the poin
 
 ## Not covered
 
-Power loss, a failing write or sync, migration between kinds of store, the `synchronous` setting,
+Power loss, a failing write or sync, a migration's duration, the `synchronous` setting,
 concurrent drivers on one store, a kill in the middle of a call, clock changes, and the command-line protocol of
 `cmd/ephemeral`.

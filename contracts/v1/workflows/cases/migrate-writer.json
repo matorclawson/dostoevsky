@@ -1,0 +1,14 @@
+{
+ "about": "A store that an engine has open is not migrated; after a migration only the new store takes work.",
+ "steps": [
+  {"do": "register", "name": "job", "version": 1, "steps": [{"kind": "activity", "name": "send"}]},
+  {"do": "start_once", "run": "r", "name": "job", "version": 1, "queue": "q", "input": "0", "expect": {"created": true}},
+  {"do": "migrate", "direction": "forward", "open": true, "error": "busy"},
+  {"do": "start_once", "run": "s", "name": "job", "version": 1, "queue": "q", "input": "0", "expect": {"created": true}},
+  {"do": "migrate", "direction": "forward"},
+  {"do": "start_once", "run": "t", "name": "job", "version": 1, "queue": "q", "input": "0", "expect": {"created": true}},
+  {"do": "migrate", "direction": "back", "open": true, "error": "busy"},
+  {"do": "migrate", "direction": "back"},
+  {"do": "list", "limit": 100, "expect": {"runs": ["r", "s", "t"]}}
+ ]
+}

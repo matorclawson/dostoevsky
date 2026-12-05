@@ -244,8 +244,12 @@ for line in sys.stdin:
     def test_records_reads_a_closed_write_ahead_log_store(self):
         path = self.folder / "wal"
         connection = sqlite3.connect(path)
-        connection.executescript("PRAGMA journal_mode=wal; CREATE TABLE t(a); INSERT INTO t VALUES(1);")
+        connection.executescript(
+            "PRAGMA journal_mode=wal; CREATE TABLE t(a); INSERT INTO t VALUES(1); PRAGMA wal_checkpoint(TRUNCATE);")
         connection.close()
+        # Some SQLite builds remove these on close and some keep them. A renamed store arrives without them.
+        for side in self.folder.glob("wal-*"):
+            side.unlink()
         self.assertEqual(sorted(p.name for p in self.folder.glob("wal*")), ["wal"])
         self.assertEqual([r[0] for r in run.records(path)], ["t"])
         with self.assertRaises(sqlite3.OperationalError):

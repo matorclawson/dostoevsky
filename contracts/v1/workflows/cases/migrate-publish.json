@@ -1,0 +1,29 @@
+{
+ "about": "One activity's result is the next one's input. A store moves while the second is leased, and back while it is leased again: its bytes and lease carry over, an expired lease hands out the same bytes once more, and runs of other definitions in the same store are untouched.",
+ "steps": [
+  {"do": "register", "name": "pipe", "version": 1, "steps": [{"kind": "activity", "name": "execute"}, {"kind": "activity", "name": "publish", "attempts": 3}]},
+  {"do": "register", "name": "waits", "version": 1, "steps": [{"kind": "signal", "name": "go"}, {"kind": "activity", "name": "send"}]},
+  {"do": "start_once", "run": "p", "name": "pipe", "version": 1, "queue": "qp", "input": "0", "expect": {"created": true}},
+  {"do": "start_once", "run": "p2", "name": "pipe", "version": 1, "queue": "qq", "input": "0", "expect": {"created": true}},
+  {"do": "start_once", "run": "other", "name": "waits", "version": 1, "queue": "qo", "input": "0", "expect": {"created": true}},
+  {"do": "poll", "queue": "qp", "lease_ms": 600000, "save": {"a": "task.token"}},
+  {"do": "finish", "run": "p", "token": "$a", "value": "{ \"out\" : \"\u00e9<\", \"n\" : 1e3 }"},
+  {"do": "poll", "queue": "qq", "lease_ms": 600000, "save": {"b": "task.token"}},
+  {"do": "finish", "run": "p2", "token": "$b", "value": "[ \"two\" ]"},
+  {"do": "poll", "queue": "qp", "lease_ms": 600000, "expect": {"task": {"activity": "publish", "step": 1, "attempt": 1, "input": "{ \"out\" : \"\u00e9<\", \"n\" : 1e3 }"}}, "save": {"t": "task.token"}},
+  {"do": "migrate", "direction": "forward"},
+  {"do": "poll", "queue": "qp", "lease_ms": 600000, "expect": {"task": null}},
+  {"do": "finish", "run": "p", "token": "$t", "value": "1"},
+  {"do": "finish", "run": "p", "token": "$t", "value": "1", "error": "stale"},
+  {"do": "poll", "queue": "qq", "lease_ms": 50, "expect": {"task": {"activity": "publish", "attempt": 1, "input": "[ \"two\" ]"}}, "save": {"u": "task.token"}},
+  {"do": "migrate", "direction": "back"},
+  {"do": "sleep", "ms": 100},
+  {"do": "finish", "run": "p2", "token": "$u", "value": "2", "error": "stale"},
+  {"do": "poll", "queue": "qq", "lease_ms": 600000, "expect": {"task": {"run": "p2", "activity": "publish", "step": 1, "attempt": 2, "input": "[ \"two\" ]"}}, "save": {"v": "task.token"}},
+  {"do": "finish", "run": "p2", "token": "$v", "value": "2"},
+  {"do": "signal", "run": "other", "key": "k", "name": "go", "value": "3"},
+  {"do": "poll", "queue": "qo", "lease_ms": 600000, "expect": {"task": {"run": "other", "activity": "send", "input": "3"}}},
+  {"do": "describe", "run": "p", "expect": {"state": "completed", "value": "1"}},
+  {"do": "describe", "run": "p2", "expect": {"state": "completed", "value": "2"}}
+ ]
+}

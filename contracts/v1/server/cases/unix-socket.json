@@ -3,6 +3,7 @@
  "formats": ["legacy"],
  "steps": [
   {"do": "start", "unix": "s/sock"},
+  {"do": "served"},
   {"do": "is", "path": "s", "kind": "dir", "mode": "700"},
   {"do": "is", "path": "s/sock", "kind": "socket", "mode": "600"},
   {"do": "dial", "conn": "c"},
@@ -11,9 +12,11 @@
   {"do": "call", "conn": "c", "frame": {"type": "ping", "id": 2}, "reply": {"type": "ping_ok"}},
   {"do": "stop", "signal": "TERM"},
   {"do": "start", "unix": "s/sock", "args": ["-data", "other"]},
+  {"do": "served"},
   {"do": "stop", "signal": "KILL"},
   {"do": "is", "path": "s/sock", "kind": "socket"},
   {"do": "start", "unix": "s/sock"},
+  {"do": "served"},
   {"do": "dial", "conn": "c"},
   {"do": "call", "conn": "c", "frame": {"type": "ping", "id": 1}, "reply": {"type": "ping_ok"}},
   {"do": "stop", "signal": "TERM"}

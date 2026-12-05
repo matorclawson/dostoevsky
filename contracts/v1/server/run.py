@@ -31,6 +31,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOKEN = "0123456789abcdef0123456789abcdef"
 FORMATS = ("legacy", "segmented")
+CONNECTIONS = 1000  # what fill_waits may open: the default cap of 1,024 less room for the case's own
 FEATURES = ("tls",)  # what a case may need and a server may be declared to lack
 TIMEOUT = 20
 MAX_BODY = 1056768
@@ -44,7 +45,7 @@ ACTIONS = {
     "start": {"args", "unix", "tls", "listen", "token"}, "start_fails": {"args", "unix", "tls", "listen", "token", "name"},
     "stop": {"signal", "status"}, "switch": set(), "dial": {"conn"}, "connect": {"conn"}, "connect_many": {"prefix", "count"},
     "hello": {"conn", "version", "token", "welcome"}, "send": {"conn", "frames"}, "expect": {"conn", "replies", "any_order", "ignore"},
-    "call": {"conn", "frame", "reply"}, "until": {"conn", "frame", "reply", "refused", "within_ms"},
+    "call": {"conn", "frame", "reply"}, "served": set(), "until": {"conn", "frame", "reply", "refused", "within_ms"},
     "closed": {"conn", "after_ms", "within_ms"}, "quiet": {"conn", "ms"}, "close": {"conn"}, "sleep_ms": {"ms"},
     "fill_waits": {"prefix", "count", "per_connection", "topic"}, "make_dir": {"path", "mode"},
     "make_file": {"path", "content"}, "is": {"path", "kind", "mode", "content"}, "set_mode": {"path", "mode"},
@@ -183,7 +184,8 @@ class Connection:
             raise
         self.sock = s
 
-    def write(self, b):
+    def write(self, b, wait=TIMEOUT):
+        self.sock.settimeout(max(wait, 0.001))
         try:
             self.sock.sendall(b)
         except socket.timeout:
@@ -240,8 +242,10 @@ class Connection:
             raise Failed("welcome magic %r" % magic)
         return {"status": status, "version": version, "max_body": max_body, "window": window, "window_bytes": window_bytes}
 
-    def dial(self):
-        accepted(self.hello(1, TOKEN))
+    def dial(self, token=TOKEN):
+        w = self.hello(1, token)
+        accepted(w)
+        self.window = w["window"]
 
     def closed(self, within, after=0.0):
         """Requires that the server closes, sending nothing more, no sooner than after and no later than within."""
@@ -374,8 +378,9 @@ class Run:
         return self.conns[name]
 
     def call(self, c, frame, wait=TIMEOUT):
-        c.write(encode(frame))
-        r = c.reply(wait)
+        end = time.monotonic() + wait
+        c.write(encode(frame), wait)
+        r = c.reply(end - time.monotonic())
         if "id" in frame and r["id"] != frame["id"]:
             raise Failed("sent request %d, reply %s" % (frame["id"], shown(r)))
         return r
@@ -387,7 +392,17 @@ class Run:
             if self.server:
                 raise Failed("a server is already running")
             self.server = self.launch(s)
+            self.token = s.get("token", TOKEN)
             self.server.listening(bool(s.get("tls")))
+        elif do == "served":
+            c = Connection(self.server)
+            try:
+                c.dial(self.token)
+                r = self.call(c, {"type": "ping", "id": 1})
+                if r["type"] != "ping_ok":
+                    raise Failed("ping answered %s" % shown(r))
+            finally:
+                c.close()
         elif do == "start_fails":
             other = self.launch(s)
             self.others.append(other)
@@ -396,6 +411,8 @@ class Run:
                 raise Failed("%s: expected a refusal, status %d" % (s.get("name", ""), status))
         elif do == "stop":
             sig = getattr(signal, "SIG" + s["signal"])
+            if self.server.process.poll() is not None:
+                raise Failed("the server had already ended, status %d: %s" % (self.server.process.returncode, self.server.said()))
             self.server.process.send_signal(sig)
             status = self.server.wait(TIMEOUT)
             want = s.get("status", -sig if sig == signal.SIGKILL else 0)
@@ -463,13 +480,18 @@ class Run:
         elif do == "sleep_ms":
             time.sleep(s["ms"] / 1000)
         elif do == "fill_waits":
-            # count reads that wait for a record of an empty topic; a ping behind each connection's reads is answered
-            # once the server has taken them.
+            # count reads that wait for a record of an empty topic, no more on a connection than per_connection or than
+            # the window the server advertised leaves beside a ping. The ping behind them is answered once the server
+            # has taken the frames in; the protocol cannot show that each read has begun to wait.
             left, i = s["count"], 0
             while left:
-                n = min(left, s["per_connection"])
+                if i == CONNECTIONS:
+                    raise Failed("%d waiting reads do not fit in %d connections of this server's window" % (s["count"], i))
                 c = self.open("%s%d" % (s["prefix"], i))
                 c.dial()
+                n = min(left, s["per_connection"], c.window - 1)
+                if n < 1:
+                    raise Failed("a window of %d leaves no room for a read beside a ping" % c.window)
                 reads = [encode({"type": "read", "id": j + 1, "topic": s["topic"], "wait_ms": 30000}) for j in range(n)]
                 c.write(b"".join(reads) + encode({"type": "ping", "id": n + 1}))
                 r = c.reply()
@@ -548,6 +570,11 @@ def load(path):
         if s.get("do") not in ACTIONS:
             raise Failed("%s: unknown action %r" % (path, s.get("do")))
         known("%s %s" % (path, s["do"]), s, ACTIONS[s["do"]] | {"do"})
+    steps = case["steps"]
+    if any(s["do"] == "start_fails" for s in steps):
+        for i, s in enumerate(steps):
+            if s["do"] == "start" and (i + 1 == len(steps) or steps[i + 1]["do"] != "served"):
+                raise Failed('%s: beside a refusal every "start" is followed by "served"' % path)
     return case
 
 

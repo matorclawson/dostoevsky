@@ -7,11 +7,13 @@
   {"do": "start_fails", "name": "writable ancestor", "unix": "open/own/sock"},
   {"do": "set_mode", "path": "open", "mode": "700"},
   {"do": "start", "unix": "open/own/sock"},
+  {"do": "served"},
   {"do": "stop", "signal": "TERM"},
   {"do": "make_dir", "path": "shared", "mode": "755"},
   {"do": "start_fails", "name": "directory others can enter", "unix": "shared/sock"},
   {"do": "set_mode", "path": "shared", "mode": "700"},
   {"do": "start", "unix": "shared/sock"},
+  {"do": "served"},
   {"do": "stop", "signal": "TERM"},
   {"do": "make_dir", "path": "s", "mode": "700"},
   {"do": "make_file", "path": "s/sock", "content": "not a socket"},
@@ -19,6 +21,7 @@
   {"do": "is", "path": "s/sock", "kind": "file", "content": "not a socket"},
   {"do": "remove", "path": "s/sock"},
   {"do": "start", "unix": "s/sock"},
+  {"do": "served"},
   {"do": "stop", "signal": "TERM"}
  ]
 }

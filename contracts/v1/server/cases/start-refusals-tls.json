@@ -6,9 +6,11 @@
   {"do": "start_fails", "name": "certificate without key", "tls": "certificate only"},
   {"do": "start_fails", "name": "key without certificate", "tls": "key only"},
   {"do": "start", "tls": true},
+  {"do": "served"},
   {"do": "stop", "signal": "TERM"},
   {"do": "start_fails", "name": "plaintext on every address", "listen": "0.0.0.0:0"},
   {"do": "start", "listen": "0.0.0.0:0", "tls": true},
+  {"do": "served"},
   {"do": "dial", "conn": "c"},
   {"do": "call", "conn": "c", "frame": {"type": "ping", "id": 1}, "reply": {"type": "ping_ok"}},
   {"do": "stop", "signal": "TERM"}

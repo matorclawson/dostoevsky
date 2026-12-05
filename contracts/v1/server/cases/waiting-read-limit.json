@@ -1,5 +1,5 @@
 {
- "covers": "with all 4096 waits taken another waiting read is refused, a stored record and a read that does not wait are still served",
+ "covers": "after 4096 waiting reads have been taken in, another waiting read is refused while a stored record and a read that does not wait are served, and a publish then answers each of the 4096 with the record",
  "formats": ["legacy"],
  "steps": [
   {"do": "start"},

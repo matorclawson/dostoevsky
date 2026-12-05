@@ -19,7 +19,7 @@
   {"do": "send", "conn": "e", "frames": [{"hex": "474554202f2048545450"}]},
   {"do": "closed", "conn": "e"},
   {"do": "connect", "conn": "g"},
-  {"do": "hello", "conn": "g", "version": 9, "welcome": {"status": 0, "version": 1, "max_body": 1056768, "window": 256, "window_bytes": 4194304}},
+  {"do": "hello", "conn": "g", "version": 9, "welcome": {"status": 0, "version": 1, "max_body": 1056768}},
   {"do": "call", "conn": "g", "frame": {"type": "ping", "id": 1}, "reply": {"type": "ping_ok"}},
   {"do": "stop", "signal": "TERM"}
  ]

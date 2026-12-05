@@ -4,8 +4,9 @@ Standard library only.
 
     python3 contracts/v1/wire/run.py --server go=PATH/TO/dostoevsky-server [--server other="PATH serve"]
 
-Every vector a client sends is covered: a valid one is answered with its reply type (the "hello" vector with the bytes of
-the "welcome" vector), an invalid one is treated as its scope says. The vectors a server sends are the business of the
+Every vector a client sends is covered: a valid one is answered with its reply type (the "hello" vector with a WELCOME
+that begins as the "welcome" vector does and offers windows the specification allows; the "commit" vector after its group
+has been brought to the position it expects, which must then have moved), an invalid one is treated as its scope says. The vectors a server sends are the business of the
 codecs and clients that decode them; this runner uses only "welcome" and "welcome-unauthorized" of those.
 """
 import argparse
@@ -21,9 +22,29 @@ sys.path.insert(0, os.path.join(HERE, "..", "server"))
 sys.dont_write_bytecode = True
 import run as server  # noqa: E402  the server area's runner: one connection and one server process
 
-REPLY_TO = {"PUBLISH": ("publish_ok",), "READ": ("read_ok",), "POSITION": ("position_ok",),
-            # The commit vector expects position 42, which an empty store does not have.
-            "COMMIT": ("commit_ok", "error"), "PING": ("ping_ok",)}
+REPLY_TO = {"PUBLISH": "publish_ok", "READ": "read_ok", "POSITION": "position_ok", "COMMIT": "commit_ok",
+            "PING": "ping_ok"}
+
+
+def brought_to(c, fields):
+    """Gives the commit vector's group the position the vector expects."""
+    topic, group, expected = fields["topic"], fields["group"], int(fields["expected"])
+    for i in range(expected + 1):
+        c.write(server.encode({"type": "publish", "id": 1000 + i, "topic": topic, "value": "v"}))
+        if c.reply()["type"] != "publish_ok":
+            raise server.Failed("could not publish before the commit")
+    for i in range(expected):
+        c.write(server.encode({"type": "commit", "id": 2000 + i, "topic": topic, "group": group, "expected": i}))
+        r = c.reply()
+        if r["type"] != "commit_ok":
+            raise server.Failed("could not bring the group to its position: %s" % server.shown(r))
+
+
+def moved(c, fields):
+    c.write(server.encode({"type": "position", "id": 3000, "topic": fields["topic"], "group": fields["group"]}))
+    r = c.reply()
+    if r["type"] != "position_ok" or r["next"] != int(fields["expected"]) + 1 or r["state"] != bytes.fromhex(fields["state_hex"]):
+        raise server.Failed("after the commit: %s" % server.shown(r))
 
 
 def check(vector, valid, vectors, running, hello):
@@ -33,10 +54,12 @@ def check(vector, valid, vectors, running, hello):
         if vector["name"].startswith("hello"):
             c.write(sent)
             if valid:
-                want = bytes.fromhex(vectors["welcome"]["hex"])
-                got = c.exactly(len(want))
-                if got != want:
-                    raise server.Failed("welcome %s, expected %s" % (got.hex(), want.hex()))
+                # The version and the body limit are fixed by the protocol; the window sizes are the server's choice.
+                want = bytes.fromhex(vectors["welcome"]["hex"])[:11]
+                got = c.exactly(17)
+                window, window_bytes = int.from_bytes(got[11:13], "little"), int.from_bytes(got[13:], "little")
+                if got[:11] != want or window < 1 or window_bytes < server.MAX_BODY + 10:
+                    raise server.Failed("welcome %s" % got.hex())
             elif vector["scope"] == "close-without-reply":
                 c.closed(server.TIMEOUT)
             elif vector["scope"] == "welcome":
@@ -50,14 +73,16 @@ def check(vector, valid, vectors, running, hello):
         c.write(hello)
         if c.exactly(17)[4]:
             raise server.Failed("the example token was refused")
+        if valid and vector["fields"]["type"] == "COMMIT":
+            brought_to(c, vector["fields"])
         c.write(sent)
         r = c.reply()
         if valid:
             fields = vector["fields"]
-            if r["type"] not in REPLY_TO[fields["type"]] or r["id"] != fields["request_id"]:
+            if r["type"] != REPLY_TO[fields["type"]] or r["id"] != fields["request_id"]:
                 raise server.Failed("reply %s" % server.shown(r))
-            if r["type"] == "error" and r["code"] != "conflict":
-                raise server.Failed("reply %s" % server.shown(r))
+            if fields["type"] == "COMMIT":
+                moved(c, fields)
             return
         rid = int.from_bytes(sent[6:10], "little") if vector["scope"] == "request" else 0
         if vector["scope"] not in ("request", "connection"):

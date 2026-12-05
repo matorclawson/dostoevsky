@@ -40,17 +40,18 @@ CODES = {1: "invalid", 2: "unauthorized", 3: "conflict", 4: "wrong_owner", 5: "e
          8: "timeout", 9: "canceled", 10: "storage_failure", 11: "protocol", 12: "unsupported_version"}
 # Every action and the keys it takes besides "do".
 ACTIONS = {
-    "start": {"args", "unix", "tls", "listen"}, "start_fails": {"args", "unix", "tls", "listen", "token", "name"},
+    "start": {"args", "unix", "tls", "listen", "token"}, "start_fails": {"args", "unix", "tls", "listen", "token", "name"},
     "stop": {"signal", "status"}, "switch": set(), "dial": {"conn"}, "connect": {"conn"}, "connect_many": {"prefix", "count"},
     "hello": {"conn", "version", "token", "welcome"}, "send": {"conn", "frames"}, "expect": {"conn", "replies", "any_order", "ignore"},
     "call": {"conn", "frame", "reply"}, "until": {"conn", "frame", "reply", "refused", "within_ms"},
     "closed": {"conn", "after_ms", "within_ms"}, "quiet": {"conn", "ms"}, "close": {"conn"}, "sleep_ms": {"ms"},
     "fill_waits": {"prefix", "count", "per_connection", "topic"}, "make_dir": {"path", "mode"},
-    "make_file": {"path", "content"}, "is": {"path", "kind", "mode", "content"},
+    "make_file": {"path", "content"}, "is": {"path", "kind", "mode", "content"}, "set_mode": {"path", "mode"},
+    "remove": {"path"}, "plaintext_refused": {"within_ms"}, "release_waits": {"topic"},
 }
 FRAME_KEYS = {"type", "id", "topic", "partition", "offset", "wait_ms", "group", "expected", "key", "mid", "value",
-              "value_size", "state", "hex"}
-REPLY_KEYS = {"type", "id", "code", "partition", "offset", "found", "next", "state", "value", "value_size", "key", "mid"}
+              "value_size", "fill", "state", "hex"}
+REPLY_KEYS = {"type", "id", "code", "partition", "offset", "found", "next", "state", "value", "value_size", "fill", "key", "mid"}
 
 
 class Failed(Exception):
@@ -74,7 +75,7 @@ def str16(s):
 
 def value_of(f, key="value"):
     if key == "value" and "value_size" in f:
-        return b"x" * f["value_size"]
+        return f.get("fill", "x").encode() * f["value_size"]
     return f.get(key, "").encode()
 
 
@@ -139,8 +140,10 @@ def matches(want, got):
     known("reply", want, REPLY_KEYS)
     for k, v in want.items():
         if k == "value_size":
-            if len(got.get("value", b"")) != v:
+            if got.get("value") != want.get("fill", "x").encode() * v:
                 return False
+            continue
+        if k == "fill":
             continue
         have = got.get(k)
         if k in ("value", "state"):
@@ -154,18 +157,26 @@ def shown(r):
     return {k: (v if not isinstance(v, bytes) or len(v) <= 64 else "%d bytes" % len(v)) for k, v in r.items()}
 
 
+def accepted(w):
+    """A WELCOME a client of version 1 may go on with (docs/wire-v1.md); the window sizes are the server's choice."""
+    if (w["status"], w["version"], w["max_body"]) != (0, 1, MAX_BODY) or w["window"] < 1 or w["window_bytes"] < MAX_BODY + 10:
+        raise Failed("welcome %s" % w)
+
+
+def hello_bytes(version, token):
+    t = token.encode()
+    return b"DSTV" + struct.pack("<HHH", version, 0, len(t)) + t
+
+
 class Connection:
-    def __init__(self, server):
+    def __init__(self, server, plain=False):
         family = socket.AF_UNIX if server.unix else socket.AF_INET
         s = socket.socket(family, socket.SOCK_STREAM)
         s.settimeout(TIMEOUT)
         try:
             s.connect(server.address)
-            if server.context:
-                try:
-                    s = server.context.wrap_socket(s, server_hostname="127.0.0.1")
-                except (ConnectionError, ssl.SSLEOFError):
-                    pass  # closed during the handshake: the step that reads sees it
+            if server.context and not plain:
+                s = server.context.wrap_socket(s, server_hostname="127.0.0.1")
         except BaseException:
             s.close()
             raise
@@ -200,26 +211,36 @@ class Connection:
             out += b
         return out
 
-    def reply(self):
-        length, kind, flags, rid = HEADER.unpack(self.exactly(HEADER.size))
+    def reply(self, wait=TIMEOUT):
+        end = time.monotonic() + wait
+        length, kind, flags, rid = HEADER.unpack(self.exactly(HEADER.size, wait))
         if flags or length > MAX_BODY:
             raise Failed("reply header: length %d, flags %d" % (length, flags))
-        r = decode(kind, self.exactly(length))
+        r = decode(kind, self.exactly(length, end - time.monotonic()))
         r["id"] = rid
         return r
 
+    def everything(self, within):
+        """All the bytes the server sends until it closes, which it must do within the time given."""
+        out, end = b"", time.monotonic() + within
+        while len(out) <= 65536:
+            b = self.some(4096, end - time.monotonic())
+            if b is None:
+                raise Failed("still open after %.1f s" % within)
+            if not b:
+                return out
+            out += b
+        raise Failed("more than 64 KiB instead of a close")
+
     def hello(self, version, token):
-        t = token.encode()
-        self.write(b"DSTV" + struct.pack("<HHH", version, 0, len(t)) + t)
+        self.write(hello_bytes(version, token))
         magic, status, version, max_body, window, window_bytes = struct.unpack("<4sBHIHI", self.exactly(17))
         if magic != b"DSTV":
             raise Failed("welcome magic %r" % magic)
         return {"status": status, "version": version, "max_body": max_body, "window": window, "window_bytes": window_bytes}
 
     def dial(self):
-        w = self.hello(1, TOKEN)
-        if (w["status"], w["version"], w["max_body"]) != (0, 1, MAX_BODY) or w["window"] < 1 or w["window_bytes"] < MAX_BODY + 10:
-            raise Failed("welcome %s" % w)
+        accepted(self.hello(1, TOKEN))
 
     def closed(self, within, after=0.0):
         """Requires that the server closes, sending nothing more, no sooner than after and no later than within."""
@@ -297,6 +318,7 @@ class Run:
         self.others = []
         self.conns = {}
         self.pem = None
+        self.waits = []
 
     def certificate(self):
         if not self.pem:
@@ -327,9 +349,13 @@ class Run:
             args += ["-unix", unix]
         else:
             args += ["-listen", step.get("listen", "127.0.0.1:0")]
-        if step.get("tls"):
+        tls = step.get("tls")
+        if tls:
             cert, key = self.certificate()
-            args += ["-tls-cert", cert, "-tls-key", key]
+            if tls not in (True, "certificate only", "key only"):
+                raise Failed("tls: %r" % tls)
+            args += ["-tls-cert", cert] if tls != "key only" else []
+            args += ["-tls-key", key] if tls != "certificate only" else []
             context = ssl.create_default_context(cafile=cert)
         args += step.get("args", [])
         command = self.pair[self.turn % 2][1]
@@ -346,9 +372,9 @@ class Run:
         self.conns[name] = Connection(self.server)
         return self.conns[name]
 
-    def call(self, c, frame):
+    def call(self, c, frame, wait=TIMEOUT):
         c.write(encode(frame))
-        r = c.reply()
+        r = c.reply(wait)
         if "id" in frame and r["id"] != frame["id"]:
             raise Failed("sent request %d, reply %s" % (frame["id"], shown(r)))
         return r
@@ -392,6 +418,8 @@ class Run:
             for k, v in s["welcome"].items():
                 if w[k] != v:
                     raise Failed("welcome %s, expected %s" % (w, s["welcome"]))
+            if not w["status"] and s["version"] >= 1:
+                accepted(w)
             if w["status"] and any(w[k] for k in ("version", "max_body", "window", "window_bytes")):
                 raise Failed("a refusal carries values: %s" % w)
         elif do == "send":
@@ -414,10 +442,13 @@ class Run:
         elif do == "until":
             c, end = self.conn(s["conn"]), time.monotonic() + s["within_ms"] / 1000
             while True:
-                r = self.call(c, s["frame"])
-                if matches(s["reply"], r):
+                left = end - time.monotonic()
+                if left <= 0:
+                    raise Failed("no %s within %d ms" % (s["reply"], s["within_ms"]))
+                r = self.call(c, s["frame"], left)
+                if matches(s["reply"], r) and time.monotonic() <= end:
                     break
-                if not matches(s["refused"], r) or time.monotonic() > end:
+                if not matches(s["refused"], r):
                     raise Failed("reply %s, expected %s" % (shown(r), s["reply"]))
                 time.sleep(0.01)
         elif do == "closed":
@@ -441,9 +472,38 @@ class Run:
                 reads = [encode({"type": "read", "id": j + 1, "topic": s["topic"], "wait_ms": 30000}) for j in range(n)]
                 c.write(b"".join(reads) + encode({"type": "ping", "id": n + 1}))
                 r = c.reply()
-                if r["type"] != "ping_ok":
+                if (r["type"], r["id"]) != ("ping_ok", n + 1):
                     raise Failed("while filling waits: %s" % shown(r))
+                self.waits.append((c, n))
                 left, i = left - n, i + 1
+        elif do == "release_waits":
+            # The caller has just published to the awaited topic. Each read counted by fill_waits must now be answered
+            # with that record: one that had been refused, or had ended, would have said something else.
+            if not self.waits:
+                raise Failed("no waits to release")
+            for c, n in self.waits:
+                ids = set()
+                for _ in range(n):
+                    r = c.reply()
+                    if r["type"] != "read_ok" or not r["found"] or r.get("offset") != 0:
+                        raise Failed("a counted wait was answered %s" % shown(r))
+                    ids.add(r["id"])
+                if ids != set(range(1, n + 1)):
+                    raise Failed("%d of %d waits answered" % (len(ids), n))
+            self.waits = []
+        elif do == "plaintext_refused":
+            c = Connection(self.server, plain=True)
+            try:
+                c.write(hello_bytes(1, TOKEN))
+                got = c.everything(s["within_ms"] / 1000)
+                if b"DSTV" in got:
+                    raise Failed("a plaintext HELLO got a WELCOME: %s" % got[:32].hex())
+            finally:
+                c.close()
+        elif do == "set_mode":
+            os.chmod(os.path.join(self.root, s["path"]), int(s["mode"], 8))
+        elif do == "remove":
+            os.remove(os.path.join(self.root, s["path"]))
         elif do == "make_dir":
             p = os.path.join(self.root, s["path"])
             os.mkdir(p)

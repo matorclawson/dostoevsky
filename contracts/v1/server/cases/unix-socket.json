@@ -9,6 +9,8 @@
   {"do": "call", "conn": "c", "frame": {"type": "ping", "id": 1}, "reply": {"type": "ping_ok"}},
   {"do": "start_fails", "name": "live socket", "unix": "s/sock", "args": ["-data", "other"]},
   {"do": "call", "conn": "c", "frame": {"type": "ping", "id": 2}, "reply": {"type": "ping_ok"}},
+  {"do": "stop", "signal": "TERM"},
+  {"do": "start", "unix": "s/sock", "args": ["-data", "other"]},
   {"do": "stop", "signal": "KILL"},
   {"do": "is", "path": "s/sock", "kind": "socket"},
   {"do": "start", "unix": "s/sock"},

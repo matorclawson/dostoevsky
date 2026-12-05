@@ -1,5 +1,5 @@
 {
- "about": "An idempotent start whose first activity is not leased before an absolute instant; the instant is part of the stored request.",
+ "about": "An idempotent start whose first activity is not leased before an absolute instant; the instant is part of the stored request. The steps passed on both SQLite backends of the Go source that has this operation, which is not published; receipt SHA-256 98e69c2a8e2749ed97da547a1846066770113812e8bd1d6fe0a633df0a928438.",
  "steps": [
   {"do": "register", "name": "job", "version": 1, "steps": [{"kind": "activity", "name": "send"}]},
   {"do": "register", "name": "waits", "version": 1, "steps": [{"kind": "signal", "name": "go"}, {"kind": "activity", "name": "send"}]},

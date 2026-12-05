@@ -1,0 +1,14 @@
+{
+ "covers": "the server refuses a socket below a directory others can write, in a directory others can enter, and where something that is not a socket exists",
+ "formats": ["legacy"],
+ "steps": [
+  {"do": "make_dir", "path": "open", "mode": "777"},
+  {"do": "start_fails", "name": "writable ancestor", "unix": "open/own/sock"},
+  {"do": "make_dir", "path": "shared", "mode": "755"},
+  {"do": "start_fails", "name": "directory others can enter", "unix": "shared/sock"},
+  {"do": "make_dir", "path": "s", "mode": "700"},
+  {"do": "make_file", "path": "s/sock", "content": "not a socket"},
+  {"do": "start_fails", "name": "not a socket", "unix": "s/sock"},
+  {"do": "is", "path": "s/sock", "kind": "file", "content": "not a socket"}
+ ]
+}

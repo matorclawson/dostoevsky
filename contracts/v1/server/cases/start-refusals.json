@@ -1,0 +1,15 @@
+{
+ "covers": "a short token, one TLS flag without the other, negative limits and plaintext off this machine refuse to start; the same address starts with TLS",
+ "formats": ["legacy"],
+ "steps": [
+  {"do": "start_fails", "name": "short token", "token": "short"},
+  {"do": "start_fails", "name": "certificate without key", "args": ["-tls-cert", "cert.pem"]},
+  {"do": "start_fails", "name": "negative journal cap", "args": ["-journal-cap", "-1"]},
+  {"do": "start_fails", "name": "negative read tasks", "args": ["-read-tasks", "-1"]},
+  {"do": "start_fails", "name": "plaintext on every address", "listen": "0.0.0.0:0"},
+  {"do": "start", "listen": "0.0.0.0:0", "tls": true},
+  {"do": "dial", "conn": "c"},
+  {"do": "call", "conn": "c", "frame": {"type": "ping", "id": 1}, "reply": {"type": "ping_ok"}},
+  {"do": "stop", "signal": "TERM"}
+ ]
+}

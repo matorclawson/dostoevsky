@@ -89,6 +89,16 @@ fn retry_restart_and_divergent_versions() {
         (&ids_by_content[0], 10, &hashes[0]),
         (&ids_by_content[1], 2, &hashes[1]),
     ];
+    assert_eq!(ok(&store, &["get", &ids_by_content[0]]), "A");
+    assert_eq!(ok(&store, &["get", &ids_by_content[1]]), "B");
+    assert_eq!(ok(&store, &["chain", "project/editor/SOW-10"]), "[]\n");
+    pairs.sort_by_key(|(id, order, _)| (*order, *id));
+    let chain_json = pairs
+        .iter()
+        .map(|(id, order, hash)| format!(r#"{{"id":"{id}","order":{order},"sha256":"{hash}"}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert_eq!(ok(&store, &["chain", key]), format!("[{chain_json}]\n"));
     pairs.sort();
     let expected = pairs
         .iter()

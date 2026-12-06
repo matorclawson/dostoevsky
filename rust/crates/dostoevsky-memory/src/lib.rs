@@ -111,8 +111,7 @@ pub struct Version {
     pub sha256: String,
 }
 
-pub fn ids(node: &Node, prefix: &str) -> Result<Vec<Version>> {
-    let mut versions = Vec::new();
+fn visit(node: &Node, prefix: &str, mut accept: impl FnMut(Version, &[u8])) -> Result<()> {
     let partition = Partition::new(TOPIC, 0);
     let context = Context::background();
     for offset in 0.. {
@@ -138,13 +137,22 @@ pub fn ids(node: &Node, prefix: &str) -> Result<Vec<Version>> {
             if sha256::hex(&sha256::digest(bytes)) != hash {
                 return Err(corrupt());
             }
-            versions.push(Version {
-                id: id.to_owned(),
-                order: number,
-                sha256: hash.to_owned(),
-            });
+            accept(
+                Version {
+                    id: id.to_owned(),
+                    order: number,
+                    sha256: hash.to_owned(),
+                },
+                bytes,
+            );
         }
     }
+    Ok(())
+}
+
+pub fn ids(node: &Node, prefix: &str) -> Result<Vec<Version>> {
+    let mut versions = Vec::new();
+    visit(node, prefix, |version, _| versions.push(version))?;
     versions.sort_unstable();
     Ok(versions)
 }
@@ -168,4 +176,31 @@ pub fn current<'a>(versions: &'a [Version], key: &str) -> Current<'a> {
     } else {
         Current::Ambiguous(tied)
     }
+}
+
+/// Return the file bytes of an immutable, digest-qualified ID.
+pub fn get(node: &Node, id: &str) -> Result<Option<Vec<u8>>> {
+    parts(id).ok_or_else(|| invalid("invalid memory id"))?;
+    let mut content = None;
+    visit(node, id, |_, bytes| {
+        if content.is_none() {
+            content = Some(bytes.to_vec());
+        }
+    })?;
+    Ok(content)
+}
+
+/// Source order is scoped to one SOW. Keep both sides of a divergent revision.
+pub fn chain(node: &Node, prefix: &str) -> Result<Vec<Version>> {
+    let mut versions = ids(node, prefix)?;
+    fn key(v: &Version) -> &str {
+        v.id.rsplitn(3, '/').last().unwrap()
+    }
+    versions.sort_unstable_by(|left, right| {
+        key(left)
+            .cmp(key(right))
+            .then(left.order.cmp(&right.order))
+            .then(left.id.cmp(&right.id))
+    });
+    Ok(versions)
 }

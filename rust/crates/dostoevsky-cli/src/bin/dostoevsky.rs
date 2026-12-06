@@ -7,7 +7,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | dostoevsky mem ids [--prefix PREFIX] [--store DIR]";
+const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | dostoevsky mem ids [--prefix PREFIX] [--store DIR] | dostoevsky mem get ID [--store DIR] | dostoevsky mem chain PREFIX [--store DIR]";
 type Failure = (u8, String);
 
 fn usage() -> Failure {
@@ -35,20 +35,20 @@ struct Options<'a> {
     repo_path: Option<&'a str>,
 }
 
-fn options(args: &[OsString], put: bool) -> Result<Options<'_>, Failure> {
+fn options(args: &[OsString], command: &str) -> Result<Options<'_>, Failure> {
     let mut opts = Options::default();
     let mut iter = args.iter();
     while let Some(flag) = iter.next() {
         let value = iter.next().ok_or_else(usage)?;
         match flag.to_str() {
             Some("--store") if opts.store.is_none() => opts.store = Some(Path::new(value)),
-            Some("--prefix") if !put && opts.prefix.is_none() => {
+            Some("--prefix") if command == "ids" && opts.prefix.is_none() => {
                 opts.prefix = Some(value.to_str().ok_or_else(|| invalid("prefix must be UTF-8"))?)
             }
-            Some("--repo-path") if put && opts.repo_path.is_none() => {
+            Some("--repo-path") if command == "put" && opts.repo_path.is_none() => {
                 opts.repo_path = Some(value.to_str().ok_or_else(|| invalid("repo path must be UTF-8"))?)
             }
-            Some("--order") if put && opts.order.is_none() => {
+            Some("--order") if command == "put" && opts.order.is_none() => {
                 opts.order = Some(
                     value
                         .to_str()
@@ -68,19 +68,21 @@ fn run() -> Result<(), Failure> {
     if args.first().map(OsString::as_os_str) != Some(OsStr::new("mem")) {
         return Err(usage());
     }
-    let put = match args.get(1).and_then(|a| a.to_str()) {
-        Some("put") if args.len() >= 5 => true,
-        Some("ids") => false,
+    let command = args.get(1).and_then(|a| a.to_str()).ok_or_else(usage)?;
+    let start = match command {
+        "put" if args.len() >= 5 => 5,
+        "ids" => 2,
+        "get" | "chain" if args.len() >= 3 => 3,
         _ => return Err(usage()),
     };
-    let opts = options(&args[if put { 5 } else { 2 }..], put)?;
+    let opts = options(&args[start..], command)?;
     let directory = opts
         .store
         .map(PathBuf::from)
         .or_else(|| env::var_os("DOSTOEVSKY_MEM_DIR").map(PathBuf::from))
         .filter(|path| !path.as_os_str().is_empty())
         .ok_or_else(usage)?;
-    if put {
+    if command == "put" {
         let id = args[2].to_str().ok_or_else(|| invalid("id must be UTF-8"))?;
         let digest = args[3].to_str().ok_or_else(|| invalid("expected SHA-256"))?;
         let order = opts.order.ok_or_else(usage)?;
@@ -93,7 +95,23 @@ fn run() -> Result<(), Failure> {
         return node.close().map_err(report);
     }
     let node = memory::open(&directory).map_err(report)?;
-    let rows = memory::ids(&node, opts.prefix.unwrap_or("")).map_err(report)?;
+    if command == "get" {
+        let id = args[2].to_str().ok_or_else(|| invalid("id must be UTF-8"))?;
+        let bytes = memory::get(&node, id).map_err(report)?;
+        node.close().map_err(report)?;
+        let bytes = bytes.ok_or_else(|| (3, format!("memory id not found: {id}")))?;
+        let mut out = io::stdout().lock();
+        return out
+            .write_all(&bytes)
+            .and_then(|()| out.flush())
+            .map_err(|e| (3, e.to_string()));
+    }
+    let rows = if command == "chain" {
+        memory::chain(&node, args[2].to_str().ok_or_else(|| invalid("prefix must be UTF-8"))?)
+    } else {
+        memory::ids(&node, opts.prefix.unwrap_or(""))
+    }
+    .map_err(report)?;
     node.close().map_err(report)?;
     let array = Value::Array(
         rows.into_iter()

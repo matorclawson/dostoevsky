@@ -116,7 +116,7 @@ func TestRetainedDirectoryIsRefusedAfterTwoSwaps(t *testing.T) {
 	if ok, at := legacyAccepts(t, filepath.Join(dir, "journal.v1")); ok || at != 0 {
 		t.Fatalf("legacy reader would accept a retained journal (accepted=%v, refused at %d)", ok, at)
 	}
-	if es, _ := os.ReadDir(dir); len(es) != 2 {
+	if es, _ := os.ReadDir(dir); len(es) != 3 { // journal.lock, journal.v1 and STAMP
 		t.Fatal("unexpected files:", es)
 	}
 }

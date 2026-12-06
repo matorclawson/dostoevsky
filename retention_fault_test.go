@@ -404,8 +404,8 @@ func TestRetainTwiceThenReopenKeepsEverything(t *testing.T) {
 	for _, f := range es {
 		names = append(names, f.Name())
 	}
-	if len(names) != 2 || names[0] != "journal.lock" || names[1] != "journal.v1" {
-		t.Fatal("directory must hold only journal.lock and journal.v1:", names)
+	if len(names) != 3 || names[0] != "STAMP" || names[1] != "journal.lock" || names[2] != "journal.v1" {
+		t.Fatal("directory must hold only STAMP, journal.lock and journal.v1:", names)
 	}
 	if info, e := os.Stat(filepath.Join(dir, "journal.v1")); e != nil || info.Size() == 0 {
 		t.Fatal("journal.v1 empty or missing:", info, e)

@@ -93,7 +93,8 @@ and `save`, or an action of the runner:
 After its last step every case's final state, everything `describe` and `history` show of every run, must equal the one
 recorded from the reference in `golden/`: times and clock-made due times read `T`, child runs `child#N` in the order
 their parents list them. This holds one engine alone to every field and byte, not only to what the steps expect.
-`--record` writes these files from one engine (`--pair`); they change only with a case, and the commit says why.
+`--record` writes these files from one engine (`--pair`); they change only with a case, and the commit says why. The
+two `start_once_at` records were taken from the private source named above.
 
 `expect` must be contained in the result: objects may hold more keys, lists must have the same length, and values must
 have the same type. `"<nonzero>"` stands for any string that is not empty or `0`. `save` names a value from a result,

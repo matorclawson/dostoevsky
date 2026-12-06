@@ -26,8 +26,8 @@ fn invalid(message: &str) -> Error {
 // The final two components are revision and digest. The preceding key is opaque.
 fn parts(id: &str) -> Option<(&str, &str)> {
     let (revision, digest) = id.rsplit_once('/')?;
-    let key = revision.rsplit_once('/').map_or(revision, |(key, _)| key);
-    if key.is_empty()
+    let (key, _) = revision.rsplit_once('/')?;
+    if key.split('/').count() != 3 || key.split('/').any(str::is_empty)
         || revision.ends_with('/')
         || digest.len() != 64
         || !digest.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
@@ -37,26 +37,43 @@ fn parts(id: &str) -> Option<(&str, &str)> {
     Some((key, digest))
 }
 
-pub fn put(node: &Arc<Node>, id: &str, digest: &str, path: &Path, order: u64) -> Result<()> {
+// A normalized UTF-8 repo path, a NUL separator, then the unmodified file bytes.
+fn valid_repo_path(path: &str) -> bool {
+    !path.contains(['\0', '\\']) && !path.split('/').any(|part| part.is_empty() || part == "." || part == "..")
+}
+
+pub fn stored_content(value: &[u8]) -> Option<(&str, &[u8])> {
+    let end = value.iter().position(|&b| b == 0)?;
+    let path = std::str::from_utf8(&value[..end]).ok()?;
+    valid_repo_path(path).then_some((path, &value[end+1..]))
+}
+
+pub fn put(node: &Arc<Node>, id: &str, digest: &str, path: &Path, order: u64, repo_path: &str) -> Result<()> {
     let (key, suffix) = parts(id).ok_or_else(|| invalid("invalid memory id"))?;
     if suffix != digest {
         return Err(invalid("digest differs from the id suffix"));
     }
+    if !valid_repo_path(repo_path) { return Err(invalid("expected a normalized repository-relative path")); }
+    let max_bytes = MAX_VALUE.checked_sub(repo_path.len() + 1).ok_or_else(|| Error::new(Kind::Limit, "repository path exceeds the value limit"))?;
     let file = File::open(path).map_err(|e| Error::other(format!("{}: {e}", path.display())))?;
     let mut bytes = Vec::new();
-    file.take(MAX_VALUE as u64 + 1)
+    file.take(max_bytes as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| Error::other(e.to_string()))?;
-    if bytes.len() > MAX_VALUE {
+    if bytes.len() > max_bytes {
         return Err(Error::new(Kind::Limit, "file exceeds the node value limit"));
     }
     if sha256::hex(&sha256::digest(&bytes)) != digest {
         return Err(invalid("file digest mismatch"));
     }
+    let mut value = Vec::with_capacity(repo_path.len()+1+bytes.len());
+    value.extend_from_slice(repo_path.as_bytes());
+    value.push(0);
+    value.extend_from_slice(&bytes);
     let message = Message {
         key: key.to_owned(),
         id: format!("{id}/{order}"),
-        value: Some(bytes),
+        value: Some(value),
     };
     node.publish(&Context::background(), TOPIC, message).map_err(|e| {
         if e.is(Kind::Conflict) {
@@ -93,7 +110,7 @@ pub fn ids(node: &Node, prefix: &str) -> Result<Vec<Version>> {
             return Err(corrupt());
         }
         if id.starts_with(prefix) {
-            let bytes = record.value.get().ok_or_else(corrupt)?;
+            let (_, bytes) = record.value.get().and_then(stored_content).ok_or_else(corrupt)?;
             if sha256::hex(&sha256::digest(bytes)) != hash {
                 return Err(corrupt());
             }

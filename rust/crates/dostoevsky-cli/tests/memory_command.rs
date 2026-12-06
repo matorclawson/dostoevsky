@@ -8,9 +8,9 @@ use std::{
 
 fn call(store: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dostoevsky"))
-        .env("DOSTOEVSKY_MEM_DIR", store)
+
         .arg("mem")
-        .args(args)
+        .args(args).arg("--store").arg(store)
         .output()
         .unwrap()
 }
@@ -41,7 +41,7 @@ fn retry_restart_and_divergent_versions() {
                 &hashes[index],
                 file.to_str().unwrap(),
                 "--order",
-                order,
+                order, "--repo-path", "docs/memory.md",
             ],
         );
     };
@@ -53,6 +53,9 @@ fn retry_restart_and_divergent_versions() {
         let node = open(&store).unwrap();
         let rows = ids(&node, "").unwrap();
         assert_eq!(rows.len(), 3);
+        let record = node.read(&Default::default(), &dostoevsky_core::node::Partition::new("memory", 0), 0, false).unwrap();
+        assert_eq!(record.key, key);
+        assert_eq!(dostoevsky_memory::stored_content(record.value.get().unwrap()), Some(("docs/memory.md", b"A".as_slice())));
         assert!(matches!(current(&rows, key), Current::Ambiguous(tied) if tied.len() == 2));
         node.close().unwrap();
     }
@@ -87,10 +90,10 @@ fn retry_restart_and_divergent_versions() {
             &hashes[0],
             file.to_str().unwrap(),
             "--order",
-            "1",
+            "1", "--repo-path", "docs/memory.md",
         ],
     );
-    assert!(!result.status.success());
+    assert_eq!(result.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&result.stderr).contains("invalid"));
     let mismatch = call(
         &store,
@@ -100,10 +103,10 @@ fn retry_restart_and_divergent_versions() {
             &hashes[1],
             file.to_str().unwrap(),
             "--order",
-            "11",
+            "11", "--repo-path", "docs/memory.md",
         ],
     );
-    assert!(!mismatch.status.success());
+    assert_eq!(mismatch.status.code(), Some(2));
     assert_eq!(ok(&store, &["ids"]), format!("[{expected}]\n"));
     fs::remove_dir_all(dir).unwrap();
 }

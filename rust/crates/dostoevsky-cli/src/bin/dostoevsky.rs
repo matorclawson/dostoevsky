@@ -1,72 +1,81 @@
-//! Local memory commands. Open the same directory on every invocation to reconcile durable versions.
+//! Local memory commands.
+use dostoevsky_core::errors::{Error, Kind};
 use dostoevsky_format::gojson::{encode_line, Value};
 use dostoevsky_memory as memory;
 use std::env;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N | dostoevsky mem ids [--prefix PREFIX]";
+const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | dostoevsky mem ids [--prefix PREFIX] [--store DIR]";
+type Failure = (u8, String);
 
-fn run() -> Result<(), String> {
-    let directory = env::var_os("DOSTOEVSKY_MEM_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(".dostoevsky-memory"));
-    let args: Vec<_> = env::args_os().skip(1).collect();
-    let word = |n: usize| args.get(n).and_then(|arg| arg.to_str());
-    if word(0) != Some("mem") {
-        return Err(USAGE.into());
-    }
-    let report = |e: dostoevsky_core::errors::Error| format!("{}: {e}", e.code());
-    match word(1) {
-        Some("put") if args.len() == 7 && word(5) == Some("--order") => {
-            let order = word(6)
-                .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
-                .and_then(|n| n.parse().ok())
-                .ok_or("invalid: expected a nonnegative integer order")?;
-            let node = memory::open(&directory).map_err(report)?;
-            memory::put(
-                &node,
-                word(2).ok_or("invalid: id must be UTF-8")?,
-                word(3).ok_or("invalid: expected SHA-256")?,
-                Path::new(&args[4]),
-                order,
-            )
-            .map_err(report)?;
-            node.close().map_err(report)
-        }
-        Some("ids") if args.len() == 2 || (args.len() == 4 && word(2) == Some("--prefix")) => {
-            let prefix = if args.len() == 4 {
-                word(3).ok_or("invalid: prefix must be UTF-8")?
-            } else {
-                ""
-            };
-            let node = memory::open(&directory).map_err(report)?;
-            let rows = memory::ids(&node, prefix).map_err(report)?;
-            node.close().map_err(report)?;
-            let array = Value::Array(
-                rows.into_iter()
-                    .map(|v| {
-                        Value::Object(vec![
-                            ("id".into(), Value::text(v.id)),
-                            ("order".into(), Value::Number(v.order.to_string())),
-                            ("sha256".into(), Value::text(v.sha256)),
-                        ])
-                    })
-                    .collect(),
-            );
-            let mut stdout = io::stdout().lock();
-            stdout
-                .write_all(&encode_line(&array))
-                .and_then(|()| stdout.flush())
-                .map_err(|e| e.to_string())
-        }
-        _ => Err(USAGE.into()),
-    }
+fn usage() -> Failure { (64, USAGE.into()) }
+fn invalid(message: &str) -> Failure { (2, format!("invalid: {message}")) }
+fn report(e: Error) -> Failure {
+    let code = if e.is(Kind::Invalid) || e.is(Kind::Limit) { 2 } else if e.is(Kind::Conflict) || e.is(Kind::CorruptLog) { 4 } else { 3 };
+    (code, format!("{}: {e}", e.code()))
 }
 
-fn main() {
-    if let Err(e) = run() {
-        eprintln!("{e}");
-        std::process::exit(1);
+#[derive(Default)]
+struct Options<'a> {
+    store: Option<&'a Path>,
+    prefix: Option<&'a str>,
+    order: Option<u64>,
+    repo_path: Option<&'a str>,
+}
+
+fn options(args: &[OsString], put: bool) -> Result<Options<'_>, Failure> {
+    let mut opts = Options::default();
+    let mut iter = args.iter();
+    while let Some(flag) = iter.next() {
+        let value = iter.next().ok_or_else(usage)?;
+        match flag.to_str() {
+            Some("--store") if opts.store.is_none() => opts.store = Some(Path::new(value)),
+            Some("--prefix") if !put && opts.prefix.is_none() => opts.prefix = Some(value.to_str().ok_or_else(|| invalid("prefix must be UTF-8"))?),
+            Some("--repo-path") if put && opts.repo_path.is_none() => opts.repo_path = Some(value.to_str().ok_or_else(|| invalid("repo path must be UTF-8"))?),
+            Some("--order") if put && opts.order.is_none() => {
+                opts.order = Some(value.to_str().filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
+                    .and_then(|n| n.parse().ok()).ok_or_else(|| invalid("expected a nonnegative integer order"))?);
+            }
+            _ => return Err(usage()),
+        }
+    }
+    Ok(opts)
+}
+
+fn run() -> Result<(), Failure> {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.first().map(OsString::as_os_str) != Some(OsStr::new("mem")) { return Err(usage()); }
+    let put = match args.get(1).and_then(|a| a.to_str()) {
+        Some("put") if args.len() >= 5 => true,
+        Some("ids") => false,
+        _ => return Err(usage()),
+    };
+    let opts = options(&args[if put { 5 } else { 2 }..], put)?;
+    let directory = opts.store.map(PathBuf::from).or_else(|| env::var_os("DOSTOEVSKY_MEM_DIR").map(PathBuf::from)).unwrap_or_else(|| ".dostoevsky-memory".into());
+    if put {
+        let id = args[2].to_str().ok_or_else(|| invalid("id must be UTF-8"))?;
+        let digest = args[3].to_str().ok_or_else(|| invalid("expected SHA-256"))?;
+        let order = opts.order.ok_or_else(usage)?;
+        let repo_path = opts.repo_path.ok_or_else(usage)?;
+        let node = memory::open(&directory).map_err(report)?;
+        memory::put(&node, id, digest, Path::new(&args[4]), order, repo_path).map_err(report)?;
+        return node.close().map_err(report);
+    }
+    let node = memory::open(&directory).map_err(report)?;
+    let rows = memory::ids(&node, opts.prefix.unwrap_or("")).map_err(report)?;
+    node.close().map_err(report)?;
+    let array = Value::Array(rows.into_iter().map(|v| Value::Object(vec![
+        ("id".into(), Value::text(v.id)), ("order".into(), Value::Number(v.order.to_string())), ("sha256".into(), Value::text(v.sha256))
+    ])).collect());
+    let mut out = io::stdout().lock();
+    out.write_all(&encode_line(&array)).and_then(|()| out.flush()).map_err(|e| (3, e.to_string()))
+}
+
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err((code, message)) => { eprintln!("{message}"); code.into() }
     }
 }

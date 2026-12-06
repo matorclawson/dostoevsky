@@ -722,3 +722,31 @@ fn a_panic_in_the_owner_ends_the_process() {
         }
     }
 }
+
+#[test]
+fn the_reads_show_a_run_as_the_contract_does() {
+    let _turn = turn();
+    let dir = own_scratch("reads");
+    let s = setup(&dir);
+    assert!(s.describe("nobody").unwrap_err().is(Kind::Missing));
+    s.start_once("a", "work", 1, "q", b"1", &[("k".to_string(), "v".to_string())]).unwrap();
+    s.start_once("b", "work", 1, "q", b"2", &[]).unwrap();
+    let d = s.describe("a").unwrap();
+    assert_eq!((d.state.as_str(), d.name.as_str(), d.version, d.step, d.attempt), ("ready", "work", 1, 0, 0));
+    assert_eq!(d.attributes, vec![("k".to_string(), "v".to_string())]);
+    assert_eq!(s.list("", "", 10).unwrap(), vec!["a".to_string(), "b".to_string()]);
+    assert_eq!(s.list("", "a", 10).unwrap(), vec!["b".to_string()]);
+    assert_eq!(s.find_in_state(Some(("k", "v")), "", "", 10).unwrap(), vec!["a".to_string()]);
+    assert_eq!(s.find_in_state(Some(("k", "v")), "leased", "", 10).unwrap(), Vec::<String>::new());
+    assert!(s.next_due("q").unwrap().is_some());
+    assert_eq!(s.next_due("other").unwrap(), None);
+    let task = s.poll("q", 60_000).unwrap().unwrap();
+    assert_eq!(s.describe(&task.run).unwrap().state, "leased");
+    assert_eq!(s.list("leased", "", 10).unwrap(), vec![task.run.clone()]);
+    s.finish(&task.run, &task.token, Some(b"7"), b"").unwrap();
+    let done = s.describe(&task.run).unwrap();
+    assert_eq!((done.state.as_str(), done.due_millis, done.value.as_slice()), ("completed", 0, &b"7"[..]));
+    assert!(s.list("", "", 0).unwrap_err().is(Kind::Invalid));
+    s.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

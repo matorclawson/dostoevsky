@@ -70,6 +70,24 @@ pub struct Task {
     pub input: Vec<u8>,
 }
 
+/// What `describe` shows of a run, with the fields of the contract: Ephemeral's `Description`. The state is one of
+/// the contract's names, derived from what the store holds: `ready`, `leased`, `waiting`, `completed` or `failed`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Description {
+    pub id: String,
+    pub name: String,
+    pub queue: String,
+    pub state: String,
+    pub version: i64,
+    pub step: i64,
+    pub attempt: i64,
+    /// When the run is next due, as the engine counts it: 0 once it has ended.
+    pub due_millis: i64,
+    /// The value the next activity receives, or the last the run ended with: JSON as it was given.
+    pub value: Vec<u8>,
+    pub attributes: Vec<(String, String)>,
+}
+
 /// One entry of a run's history. Go's `Event`. The data is the bytes of Go's string: a failure need not be UTF-8.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Event {
@@ -335,6 +353,17 @@ impl State {
                 }
             }
             off = page.next;
+        }
+    }
+
+    /// The contract's name for where a run is, from what the store holds. A run that ended says so in its last event.
+    fn state_name(r: &Run) -> &'static str {
+        match r.history.last().map(|e| e.kind.as_str()) {
+            Some("WorkflowCompleted") => "completed",
+            Some("WorkflowFailed") => "failed",
+            _ if !r.token.is_empty() => "leased",
+            _ if r.queued => "ready",
+            _ => "waiting",
         }
     }
 
@@ -1000,6 +1029,75 @@ impl Store {
             Ok(r.history[from..to].to_vec())
         })?;
         Ok(events.unwrap_or_default())
+    }
+
+    /// What the run is, or `missing`. Describes only what the store holds: a run's attributes are those it started
+    /// with, until the store can change them. The contract's `describe`.
+    pub fn describe(&self, id: &str) -> Result<Description> {
+        let id = id.to_string();
+        let found = self.call(move |s| {
+            let Some(r) = s.runs.get(&id) else {
+                return Err(missing());
+            };
+            let state = State::state_name(r);
+            let ended = state == "completed" || state == "failed";
+            Ok(Description {
+                id: id.clone(),
+                name: r.start.definition.name.clone(),
+                queue: r.start.queue.clone(),
+                state: state.to_string(),
+                version: r.start.definition.version,
+                step: r.step as i64,
+                attempt: r.attempt,
+                due_millis: if ended { 0 } else { r.due },
+                value: bytes_of(&r.value),
+                attributes: r.start.attrs.clone().unwrap_or_default(),
+            })
+        })?;
+        found.ok_or_else(missing)
+    }
+
+    /// The ids of the runs in `state` (any state when it is empty), in order, after `after`, at most `limit`. The
+    /// contract's `list`.
+    pub fn list(&self, state: &str, after: &str, limit: i64) -> Result<Vec<String>> {
+        self.find_in_state(None, state, after, limit)
+    }
+
+    /// The runs that have the attribute `key` equal to `value`, filtered like `list`. The contract's `find`.
+    pub fn find_in_state(&self, attribute: Option<(&str, &str)>, state: &str, after: &str, limit: i64) -> Result<Vec<String>> {
+        if !(1..=1000).contains(&limit) {
+            return Err(invalid());
+        }
+        let (state, after) = (state.to_string(), after.to_string());
+        let attribute = attribute.map(|(k, v)| (k.to_string(), v.to_string()));
+        let ids = self.call(move |s| {
+            let mut ids: Vec<&String> = s
+                .runs
+                .iter()
+                .filter(|(id, r)| {
+                    id.as_str() > after.as_str()
+                        && (state.is_empty() || State::state_name(r) == state)
+                        && attribute.as_ref().map_or(true, |(k, v)| {
+                            r.start.attrs.as_deref().unwrap_or_default().iter().any(|(ak, av)| ak == k && av == v)
+                        })
+                })
+                .map(|(id, _)| id)
+                .collect();
+            ids.sort();
+            Ok(ids.into_iter().take(limit as usize).cloned().collect::<Vec<String>>())
+        })?;
+        Ok(ids.unwrap_or_default())
+    }
+
+    /// When the first run of the queue comes due, or `None` when none is waiting for a worker. The contract's
+    /// `next_due`.
+    pub fn next_due(&self, queue: &str) -> Result<Option<i64>> {
+        if !label(queue) {
+            return Err(invalid());
+        }
+        let queue = queue.to_string();
+        let due = self.call(move |s| Ok(s.queues.get(&queue).and_then(|q| q.first()).map(|(due, _)| *due)))?;
+        Ok(due.flatten())
     }
 
     /// Delivers a JSON value to the named wait at the expected zero-based step. Early, repeated and stale signals

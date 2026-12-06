@@ -1,0 +1,15 @@
+{
+ "covers": "a second server on an open store refuses to start and the first goes on; once the first has stopped, the same start succeeds",
+ "formats": ["legacy", "segmented"],
+ "steps": [
+  {"do": "start"},
+  {"do": "served"},
+  {"do": "start_fails", "name": "second server"},
+  {"do": "dial", "conn": "c"},
+  {"do": "call", "conn": "c", "frame": {"type": "ping", "id": 1}, "reply": {"type": "ping_ok"}},
+  {"do": "stop", "signal": "TERM"},
+  {"do": "start"},
+  {"do": "served"},
+  {"do": "stop", "signal": "TERM"}
+ ]
+}

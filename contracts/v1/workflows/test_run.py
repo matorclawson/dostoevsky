@@ -145,16 +145,40 @@ for line in sys.stdin:
             with self.subTest(kind=kind, ms=ms, **more), self.assertRaises(run.Failed):
                 check(kind, ms, **more)
 
-    def test_a_case_left_out_is_reported_and_nothing_run_fails(self):
-        one = self.fake("one", '["a"]')
-        (self.folder / "list.json").write_text(json.dumps({"steps": [{"do": "list", "expect": {"runs": ["a"]}}]}))
-        arguments = ["--engine", "one=" + one, "--cases", str(self.folder)]
+    def outcome(self, engine, cases, *more):
+        """The runner's exit status and output for these case files."""
+        folder = pathlib.Path(tempfile.mkdtemp(dir=self.folder))
+        for name, case in cases.items():
+            (folder / (name + ".json")).write_text(json.dumps(case))
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            self.assertEqual(run.main(arguments + ["--without", "one:list"]), 1)
-        self.assertIn("SKIP list one->one", output.getvalue())
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            run.main(arguments + ["--without", "one:absent"])
+            status = run.main(["--engine", "one=" + engine, "--cases", str(folder), *more])
+        return status, output.getvalue()
+
+    def test_a_declared_lack_is_not_covered_and_never_a_pass(self):
+        one = self.fake("one", '["a"]')
+        plain = {"steps": [{"do": "list", "expect": {"runs": ["a"]}}]}
+        needy = {"needs": ["start_once_at"], "steps": [{"do": "start_once_at", "run": "r"}]}
+        lacks = ["--lacks", "one=start_once_at"]
+        status, output = self.outcome(one, {"plain": plain, "needy": needy}, *lacks)
+        self.assertEqual(status, 0, output)
+        self.assertIn("NOT COVERED needy one->one: one lacks start_once_at", output)
+        self.assertIn("1 passed, 0 failed, 1 NOT COVERED", output)
+        self.assertEqual(self.outcome(one, {"needy": needy}, *lacks)[0], 1)
+        for bad in ["one=other", "two=migrate", "one"]:
+            with self.subTest(lacks=bad), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.outcome(one, {"plain": plain}, "--lacks", bad)
+
+    def test_needs_must_match_the_steps(self):
+        one = self.fake("one", '["a"]')
+        listing = {"do": "list", "expect": {"runs": ["a"]}}
+        for case, message in [({"steps": [{"do": "start_once_at", "run": "r"}]}, '"needs" is []'),
+                              ({"needs": ["migrate"], "steps": [listing]}, "the steps need []"),
+                              ({"need": [], "steps": [listing]}, "unknown keys")]:
+            with self.subTest(case=case):
+                status, output = self.outcome(one, {"c": case}, "--lacks", "one=start_once_at", "--lacks", "one=migrate")
+                self.assertEqual(status, 1)
+                self.assertIn(message, output)
 
     def test_pair_selects_who_opens_first(self):
         one, two = self.fake("one", '["a"]'), self.fake("two", "[]")
@@ -215,7 +239,7 @@ for line in sys.stdin:
             with self.subTest(mode=mode), self.assertRaisesRegex(run.Failed, message):
                 self.migration(mode, step)
 
-    def test_migrate_shape_and_skip(self):
+    def test_migrate_shape_and_no_migrator(self):
         for step in [{"do": "migrate"}, {"do": "migrate", "direction": "up"},
                      {"do": "migrate", "direction": "back", "stop": "later"},
                      {"do": "migrate", "direction": "back", "open": True},
@@ -223,13 +247,10 @@ for line in sys.stdin:
                      {"do": "migrate", "direction": "back", "open": True, "error": "busy", "stop": "copying"}]:
             with self.subTest(step=step), self.assertRaises(run.Failed):
                 run.check_shape([step])
-        cases = self.folder / "cases"
-        cases.mkdir()
-        (cases / "m.json").write_text(json.dumps({"steps": [{"do": "migrate", "direction": "forward"}]}))
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            run.main(["--engine", "one=" + self.fake("one", "[]"), "--cases", str(cases)])
-        self.assertIn("SKIP m one->one (no migrator)", out.getvalue())
+        moving = {"needs": ["migrate"], "steps": [{"do": "migrate", "direction": "forward"}]}
+        status, output = self.outcome(self.fake("two", "[]"), {"m": moving})
+        self.assertEqual(status, 1)
+        self.assertIn("NOT COVERED m one->one: no migrator", output)
 
     def test_records_see_every_column_and_storage_class(self):
         seen = []

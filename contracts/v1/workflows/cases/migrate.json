@@ -1,5 +1,6 @@
 {
  "about": "A store moves into the other engine and back: accepted requests, signals, history and leases survive each way, including what was accepted in between, and nothing is repeated.",
+ "needs": ["migrate"],
  "steps": [
   {"do": "register", "name": "job", "version": 1, "steps": [{"kind": "activity", "name": "send"}]},
   {"do": "register", "name": "again", "version": 1, "steps": [{"kind": "activity", "name": "send", "attempts": 2}]},

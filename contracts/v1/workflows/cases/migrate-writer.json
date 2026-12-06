@@ -1,5 +1,6 @@
 {
  "about": "A store that an engine has open is not migrated; after a migration only the new store takes work.",
+ "needs": ["migrate"],
  "steps": [
   {"do": "register", "name": "job", "version": 1, "steps": [{"kind": "activity", "name": "send"}]},
   {"do": "start_once", "run": "r", "name": "job", "version": 1, "queue": "q", "input": "0", "expect": {"created": true}},

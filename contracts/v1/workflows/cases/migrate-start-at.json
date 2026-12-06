@@ -1,5 +1,6 @@
 {
  "about": "Starts scheduled for an instant keep that instant and their fingerprint through a migration each way.",
+ "needs": ["migrate", "start_once_at"],
  "steps": [
   {"do": "register", "name": "job", "version": 1, "steps": [{"kind": "activity", "name": "send"}]},
   {"do": "start_once_at", "run": "later", "name": "job", "version": 1, "queue": "q", "input": "0", "at_ms": 4102444800000, "expect": {"created": true}},

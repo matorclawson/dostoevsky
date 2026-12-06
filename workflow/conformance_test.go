@@ -75,14 +75,17 @@ func TestActivityConformance(t *testing.T) {
 				}
 				hist("WorkflowStarted", "ActivityScheduled")
 			case "lost-lease-last", "lost-lease-retry":
-				if task := poll(300 * time.Millisecond); task == nil || task.Attempt != 1 {
+				// Long enough that closing and opening the store cannot outlast it on a slow disk.
+				const lease = 3 * time.Second
+				if task := poll(lease); task == nil || task.Attempt != 1 {
 					t.Fatal(task)
 				}
+				granted := time.Now()
 				reopen()
 				if task := poll(time.Second); task != nil {
-					t.Fatal("granted live lease twice", task)
+					t.Fatal("granted live lease twice", time.Since(granted), task)
 				}
-				time.Sleep(310 * time.Millisecond)
+				time.Sleep(time.Until(granted.Add(lease + 10*time.Millisecond)))
 				task := poll(time.Second)
 				if attempts == 0 {
 					if task != nil {

@@ -20,11 +20,13 @@ every case for each ordered pair of the two. Another implementation joins with o
 - `--sqlite NAME` says an engine keeps the Go engine's SQLite file. `db` steps and the schema comparison apply only
   while such an engine has the store open; the summary counts the `db` steps left out. A `switch` between an engine that
   keeps the file and one that does not fails: moving a store between them is a migration.
-- `--migrator PATH` runs migrations. Without it a case with a `migrate` step is printed as `SKIP`.
-- `--without NAME:CASE` leaves out a case an engine lacks the means for, and prints it as `SKIP`.
+- `--migrator PATH` runs migrations. Without it a case that needs one prints `NOT COVERED`.
+- `--lacks NAME=FEATURE` declares that an engine lacks `start_once_at` or `migrate`. The cases that need it print
+  `NOT COVERED` and are counted apart, never as passes.
 
-`start-once-at` and `migrate-start-at` are left out for the public reference: `StartOnceAt` is in use but in no
-published version of the Go module. They run only against source that has it, built with the `startonceat` tag.
+The public reference lacks `start_once_at`: `StartOnceAt` is in use but in no published version of the Go module, so
+`start-once-at` and `migrate-start-at` print `NOT COVERED`. They run only against source that has it, built with the
+`startonceat` tag.
 
 ## Driver protocol
 
@@ -74,7 +76,7 @@ not compared.
 
 ## Case files
 
-`cases/*.json` hold `about` and `steps`. A step is a driver request (`do` is the op) with optionally `error`, `expect`
+`cases/*.json` hold `about`, `steps` and, when the steps use `migrate` or `start_once_at`, `needs` naming them. A step is a driver request (`do` is the op) with optionally `error`, `expect`
 and `save`, or an action of the runner:
 
 | action | meaning |

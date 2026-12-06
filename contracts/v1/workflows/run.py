@@ -1,7 +1,7 @@
 """Run the contract cases against one or more engine drivers.
 
     python3 contracts/v1/workflows/run.py --engine NAME=PATH [--engine NAME=PATH] [--sqlite NAME] [--case NAME]
-        [--migrator PATH]
+        [--migrator PATH] [--lacks NAME=FEATURE]
 
 With several engines every case runs once for each ordered pair, including an
 engine with itself; a "switch" step moves the store to the other one of the pair.
@@ -42,6 +42,8 @@ RUNNER = {
     "migrate": {"direction"},
 }
 OPTIONAL = {"delay": {"late", "current"}, "migrate": {"stop", "open", "error"}}
+# What a case may need that a build under test can lack, and the step that shows a case needs it.
+FEATURES = ("migrate", "start_once_at")
 # Where a migration can be told to die: while copying, and just before and just after the new store takes over.
 STOPS = {"copying", "before_handover", "after_handover"}
 # How far a stored delay may be from the one asked for, in milliseconds.
@@ -298,6 +300,19 @@ def differ(want, got):
             f"{len(set(got) - set(want))} unexpected")
 
 
+def load(path):
+    """A case file's steps and needs. What a case needs is declared, so that no build is excused from a case by
+    accident or fails one unannounced."""
+    case = json.loads(path.read_text())
+    if set(case) - {"about", "needs", "steps"}:
+        raise Failed(f"unknown keys {sorted(set(case) - {'about', 'needs', 'steps'})}")
+    steps, needs = case["steps"], case.get("needs", [])
+    used = sorted({step.get("do") for step in steps} & set(FEATURES))
+    if needs != used:
+        raise Failed(f'"needs" is {needs}, the steps need {used}')
+    return steps, needs
+
+
 def delay(engine, case, step, where):
     """The latest event of "kind" set a time "ms" after its own: the due time in its data where the engine writes one
     there, else the run's. With "current" the run must still be waiting for that same due time."""
@@ -516,9 +531,9 @@ def main(arguments=None):
     parser.add_argument("--case", action="append", help="a case file's name without .json")
     parser.add_argument("--pair", action="append", metavar="FIRST:SECOND", help="run only these ordered pairs")
     parser.add_argument("--sqlite", action="append", default=[], metavar="NAME", help="an engine on the SQLite file")
-    parser.add_argument("--without", action="append", default=[], metavar="NAME:CASE",
-                        help="an engine that lacks what a case needs; the case is reported as skipped")
-    parser.add_argument("--migrator", metavar="PATH", help="runs migrations; without it their cases are skipped")
+    parser.add_argument("--lacks", action="append", default=[], metavar="NAME=FEATURE",
+                        help="an engine that does not have a feature: its cases that need it print NOT COVERED")
+    parser.add_argument("--migrator", metavar="PATH", help="runs migrations; without it their cases print NOT COVERED")
     parser.add_argument("--cases", type=pathlib.Path, default=CASES)
     options = parser.parse_args(arguments)
     engines = {}
@@ -541,27 +556,27 @@ def main(arguments=None):
                 parser.error(f"bad pair {':'.join(pair)!r}")
     if not set(options.sqlite) <= set(engines):
         parser.error("--sqlite names an unknown engine")
-    without = set()
-    for text in options.without:
-        name, _, case = text.partition(":")
-        if name not in engines or case not in {p.stem for p in options.cases.glob("*.json")}:
-            parser.error(f"bad --without {text!r}")
-        without.add((name, case))
+    lacks = set()
+    for text in options.lacks:
+        name, _, feature = text.partition("=")
+        if name not in engines or feature not in FEATURES:
+            parser.error(f"--lacks {text!r}: not a given engine and a known feature")
+        lacks.add((name, feature))
     sqlite = {engines[name] for name in options.sqlite}
     migrator = str(pathlib.Path(options.migrator).resolve()) if options.migrator else None
-    passed = failed = skipped = unread = 0
+    passed = failed = uncovered = unread = 0
     for name, path in files.items():
         for first, second in pairs:
             label = f"{name} {first}->{second}"
-            if (first, name) in without or (second, name) in without:
-                skipped += 1
-                print("SKIP", label)
-                continue
             try:
-                steps = json.loads(path.read_text())["steps"]
-                if migrator is None and any(step.get("do") == "migrate" for step in steps):
-                    skipped += 1
-                    print("SKIP", label, "(no migrator)")
+                steps, needs = load(path)
+                missing = sorted({f"{engine} lacks {feature}" for engine in (first, second) for feature in needs
+                                  if (engine, feature) in lacks})
+                if "migrate" in needs and migrator is None:
+                    missing.append("no migrator")
+                if missing:
+                    uncovered += 1
+                    print(f"NOT COVERED {label}: {', '.join(missing)}")
                     continue
                 unread += run_case(steps, engines[first], engines[second], sqlite, migrator)
                 passed += 1
@@ -569,7 +584,8 @@ def main(arguments=None):
             except Exception as e:  # whatever an engine does wrong fails its case, and the rest still run
                 failed += 1
                 print("FAIL", label, f"{type(e).__name__}: {e}")
-    print(f"{passed} passed, {failed} failed, {skipped} skipped; {unread} db steps left out")
+    counts = f"{passed} passed, {failed} failed" + (f", {uncovered} NOT COVERED" if uncovered else "")
+    print(f"{counts}; {unread} db steps left out")
     return 0 if passed and not failed else 1
 
 

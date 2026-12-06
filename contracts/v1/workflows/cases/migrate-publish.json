@@ -1,5 +1,6 @@
 {
  "about": "One activity's result is the next one's input. A store moves while the second is leased, and back while it is leased again: its bytes and lease carry over, an expired lease hands out the same bytes once more, and runs of other definitions in the same store are untouched.",
+ "needs": ["migrate"],
  "steps": [
   {"do": "register", "name": "pipe", "version": 1, "steps": [{"kind": "activity", "name": "execute"}, {"kind": "activity", "name": "publish", "attempts": 3}]},
   {"do": "register", "name": "waits", "version": 1, "steps": [{"kind": "signal", "name": "go"}, {"kind": "activity", "name": "send"}]},

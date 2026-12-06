@@ -122,9 +122,18 @@ mod tests {
 
     #[test]
     fn a_record_hashes_the_table_and_each_column_with_its_class() {
-        let file = File::new("one", "CREATE TABLE t(a,b,c,d); INSERT INTO t VALUES(CAST(x'ff31' AS TEXT),-7,x'',NULL)");
+        let file = File::new(
+            "one",
+            "CREATE TABLE t(a,b,c,d); INSERT INTO t VALUES(CAST(x'ff31' AS TEXT),-7,x'',NULL)",
+        );
         let mut bytes = Vec::new();
-        for (class, value) in [(b't', &b"t"[..]), (b't', b"\xff1"), (b'i', b"-7"), (b'b', b""), (b'n', b"")] {
+        for (class, value) in [
+            (b't', &b"t"[..]),
+            (b't', b"\xff1"),
+            (b'i', b"-7"),
+            (b'b', b""),
+            (b'n', b""),
+        ] {
             bytes.push(class);
             bytes.extend((value.len() as u64).to_be_bytes());
             bytes.extend(value);
@@ -144,7 +153,12 @@ mod tests {
         let mut seen = Vec::new();
         for (number, value) in ["'1'", "1", "x'31'", "NULL", "''"].iter().enumerate() {
             let sql = format!("CREATE TABLE t(a); INSERT INTO t VALUES({value})");
-            seen.push(records(&File::new(&format!("class{number}"), &sql).0).unwrap().remove(0).sha256);
+            seen.push(
+                records(&File::new(&format!("class{number}"), &sql).0)
+                    .unwrap()
+                    .remove(0)
+                    .sha256,
+            );
         }
         seen.sort();
         seen.dedup();

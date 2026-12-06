@@ -49,7 +49,7 @@ ACTIONS = {
     "closed": {"conn", "after_ms", "within_ms"}, "quiet": {"conn", "ms"}, "close": {"conn"}, "sleep_ms": {"ms"},
     "fill_waits": {"prefix", "count", "per_connection", "topic"}, "make_dir": {"path", "mode"},
     "make_file": {"path", "content"}, "is": {"path", "kind", "mode", "content"}, "set_mode": {"path", "mode"},
-    "remove": {"path"}, "plaintext_refused": {"within_ms"}, "release_waits": {"topic"},
+    "remove": {"path"}, "plaintext_refused": {"within_ms"}, "release_waits": {"topic", "value"},
 }
 FRAME_KEYS = {"type", "id", "topic", "partition", "offset", "wait_ms", "group", "expected", "key", "mid", "value",
               "value_size", "fill", "state", "hex"}
@@ -508,7 +508,7 @@ class Run:
                 ids = set()
                 for _ in range(n):
                     r = c.reply()
-                    if r["type"] != "read_ok" or not r["found"] or r.get("offset") != 0:
+                    if not matches({"type": "read_ok", "found": True, "offset": 0, "value": s["value"]}, r):
                         raise Failed("a counted wait was answered %s" % shown(r))
                     ids.add(r["id"])
                 if ids != set(range(1, n + 1)):
@@ -591,6 +591,8 @@ def main():
         words = shlex.split(command)
         if not name or not words or not os.path.isfile(words[0]):
             parser.error("--server %s: no such command" % given)
+        if name in dict(servers):
+            parser.error("--server %s: the name %s is given twice" % (given, name))
         servers.append((name, [os.path.abspath(words[0])] + words[1:]))
     lacks = set()
     for given in args.lacks:

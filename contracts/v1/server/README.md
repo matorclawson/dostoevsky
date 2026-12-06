@@ -49,7 +49,7 @@ implementation can take over another's store and hand it back.
 | `quiet` | nothing arrives for `ms` |
 | `close`, `sleep_ms` | close `conn`; wait `ms` |
 | `fill_waits` | `count` reads waiting on the empty `topic`, `per_connection` on each connection |
-| `release_waits` | after a publish to that topic: every one of those reads is answered with the record |
+| `release_waits` | after a publish to that topic: every one of those reads is answered with the record at offset 0, with `value` |
 | `plaintext_refused` | a plaintext HELLO to a TLS server: the connection closes `within_ms` and no WELCOME comes |
 | `make_dir`, `make_file`, `set_mode`, `remove`, `is` | prepare, change or check a `path` below the case's directory |
 

@@ -171,6 +171,11 @@ func openJournal(dir string) (*journal, error) {
 		lock.Close()
 		return nil, fmt.Errorf("lock data directory: %w", err)
 	}
+	// Before anything in the directory is written.
+	if err = checkStamp(syncPath(dir)); err != nil {
+		lock.Close()
+		return nil, err
+	}
 	path := filepath.Join(dir, "journal.v1")
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0600)
 	if err != nil {

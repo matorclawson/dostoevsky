@@ -71,6 +71,9 @@ func publishSnapshot(dir string, write func(string) error) error {
 	if err = write(stage); err != nil {
 		return err
 	}
+	if err = writeStamp(stage); err != nil {
+		return err
+	}
 	if err = syncDir(stage); err != nil {
 		return err
 	}

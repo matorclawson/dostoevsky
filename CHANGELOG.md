@@ -4,6 +4,14 @@ Dostoevsky is an MIT-licensed, pure-Go library for durable messaging and stream 
 
 **Repository status.** The complete 0.2.3 source was merged into this repository on **22 November 2026 at 00:28:38 UTC** (PR #1, before the move to `rodriveracom/dostoevsky`). The versions below follow the six source packages delivered during development.
 
+## Unreleased — the store's stamp
+
+- A store directory now holds a file `STAMP` recording the store's format and the version that last opened it for writing. It is written at open and into every backup. A stamp that is damaged, or names a newer format, refuses the open and changes nothing; a store without one opens as before. Older versions ignore the file.
+
+## Unreleased — a listening socket from another process
+
+- `dostoevsky-server` and `dostoevsky-gateway` serve a listening socket handed to them as descriptor 3 (`LISTEN_PID`, `LISTEN_FDS=1`) instead of binding one.
+
 ## Unreleased — sync the directory that was written
 
 - With a `..` after a symbolic link in a data directory path, opening, repair and upgrade, segmented initialization and the workflow identity wrote their files in one directory and synced another, so the new entries were not confirmed durable. Where the other directory did not exist, they failed. They now sync the directory they write in.

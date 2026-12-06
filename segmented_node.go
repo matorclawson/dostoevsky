@@ -155,6 +155,9 @@ func (n *Node) openSegments(dir string, raw []byte, requested, workflow bool) (b
 	if log.active.torn.Bytes > 0 {
 		n.truncated = log.active.torn
 	}
+	if err = writeStamp(syncPath(dir)); err != nil {
+		return false, err
+	}
 	log.filters = &idFilterCache{entries: make(map[uint64]idFilter)}
 	n.segments = log
 	n.rollBytes = segmentTarget

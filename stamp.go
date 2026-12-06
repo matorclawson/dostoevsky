@@ -2,9 +2,14 @@ package dostoevsky
 
 import (
 	"bytes"
+	_ "embed"
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -16,7 +21,19 @@ type stamp struct {
 	engine, version string
 }
 
-var errStamp = errors.New("the STAMP file is not one this version can read")
+const (
+	stampName    = "STAMP"
+	stampStaging = ".STAMP.tmp"
+	// storeFormat is the format this version writes, and the newest it reads. Format 1 is everything a store holds.
+	storeFormat = 1
+	// longestStamp: the largest format number beside a version of 32 bytes.
+	longestStamp = 12 + 18 + 45 + 16
+)
+
+//go:embed VERSION
+var release string
+
+var errStamp = fmt.Errorf("%w: the STAMP file is not one this version can read", ErrCorruptLog)
 
 func versionText(s string) bool {
 	return len(s) >= 1 && len(s) <= 32 && strings.Trim(s, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.+-") == ""
@@ -46,4 +63,67 @@ func parseStamp(b []byte) (stamp, error) {
 		return stamp{}, errStamp
 	}
 	return s, nil
+}
+
+// readStamp returns the stamp of the store in dir, and whether it has one.
+func readStamp(dir string) (stamp, bool, error) {
+	path := filepath.Join(dir, stampName)
+	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return stamp{}, false, nil
+	}
+	if err != nil {
+		return stamp{}, false, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, longestStamp+1))
+	if err != nil {
+		return stamp{}, false, err
+	}
+	s, err := parseStamp(b)
+	if err != nil {
+		return stamp{}, false, fmt.Errorf("store stamp %s: %w", path, err)
+	}
+	return s, true, nil
+}
+
+// checkStamp refuses a store whose stamp cannot be read or names a newer format. A store without one is in format 1.
+// It changes nothing.
+func checkStamp(dir string) error {
+	s, ok, err := readStamp(dir)
+	if err == nil && ok && s.format > storeFormat {
+		err = fmt.Errorf("store format %d in %s is newer than this version reads (%d): open it with the version that wrote it, or a newer one",
+			s.format, dir, storeFormat)
+	}
+	return err
+}
+
+// writeStamp records this version as the store's last writer, unless the file already says so. The caller holds the
+// store's lock, or owns the directory because nothing else knows it yet.
+func writeStamp(dir string) error {
+	if err := checkStamp(dir); err != nil {
+		return err
+	}
+	want := stamp{storeFormat, "go", strings.TrimSpace(release)}
+	if !versionText(want.version) {
+		return fmt.Errorf("the version %q cannot be written in a stamp", want.version)
+	}
+	if have, ok, err := readStamp(dir); err != nil || (ok && have == want) {
+		return err
+	}
+	tmp := filepath.Join(dir, stampStaging)
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(want.encode()); err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	if err = os.Rename(tmp, filepath.Join(dir, stampName)); err != nil {
+		return err
+	}
+	return syncDir(syncPath(dir))
 }

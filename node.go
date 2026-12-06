@@ -278,6 +278,10 @@ func openNodeFormat(dir string, c Config, segmented bool) (*Node, error) {
 		}
 		return n.index(ev, loc)
 	})
+	if e == nil {
+		// After the journal has verified, before anything is appended.
+		e = writeStamp(syncPath(dir))
+	}
 	if e == nil && declared != len(own.Topics) {
 		_, e = j.append(entry{Config: &own})
 	}

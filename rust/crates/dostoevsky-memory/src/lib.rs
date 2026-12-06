@@ -96,7 +96,7 @@ pub fn put(node: &Arc<Node>, id: &str, digest: &str, path: &Path, order: u64, re
     };
     node.publish(&Context::background(), TOPIC, message).map_err(|e| {
         if e.is(Kind::Conflict) {
-            e.with_message(format!("conflicting record {id}/{order}"))
+            e.with_message(format!("{id}/{order} stored with another repository path"))
         } else {
             e
         }

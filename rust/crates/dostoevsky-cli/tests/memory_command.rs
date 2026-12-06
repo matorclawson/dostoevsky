@@ -169,7 +169,16 @@ fn rejects_non_relative_repo_paths_without_publishing() {
     }
     assert_eq!(ok(&store, &["ids"]), "[]\n");
     assert!(put("docs/first version.md").status.success());
+    let conflict = put("docs/second version.md");
+    assert_eq!(conflict.status.code(), Some(4));
+    assert_eq!(
+        String::from_utf8(conflict.stderr).unwrap(),
+        format!("conflict: {id}/1 stored with another repository path\n")
+    );
     let node = open(&store).unwrap();
+    let held = call(&store, &["ids"]);
+    assert_eq!(held.status.code(), Some(3));
+    assert!(held.stdout.is_empty());
     let record = node
         .read(
             &Default::default(),

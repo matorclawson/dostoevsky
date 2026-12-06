@@ -17,7 +17,7 @@ fn invalid(message: &str) -> Failure {
     (2, format!("invalid: {message}"))
 }
 fn report(e: Error) -> Failure {
-    let code = if e.is(Kind::Invalid) || e.is(Kind::Limit) {
+    let code = if e.is(Kind::Invalid) {
         2
     } else if e.is(Kind::Conflict) || e.is(Kind::CorruptLog) {
         4
@@ -121,3 +121,28 @@ fn main() -> std::process::ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dostoevsky_format::sha256;
+
+    #[test]
+    fn full_journal_reports_storage_failure() {
+        let scratch = temp_dir::TempDir::new("memory-cli-cap");
+        let node = memory::open(&scratch.0.join("store")).unwrap();
+        node.set_journal_cap(1).unwrap();
+        let file = scratch.0.join("source");
+        std::fs::write(&file, b"A").unwrap();
+        let hash = sha256::hex(&sha256::digest(b"A"));
+        let id = format!("project/editor/SOW-1/a/{hash}");
+        let error = memory::put(&node, &id, &hash, &file, 1, "note.md").unwrap_err();
+        assert!(error.is(Kind::JournalFull));
+        assert_eq!(report(error).0, 3);
+        node.close().unwrap();
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../../tests/support/temp_dir.rs"]
+mod temp_dir;

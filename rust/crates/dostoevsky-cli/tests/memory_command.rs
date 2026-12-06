@@ -1,3 +1,6 @@
+#[path = "../../../tests/support/temp_dir.rs"]
+mod temp_dir;
+use temp_dir::TempDir;
 use dostoevsky_format::sha256;
 use dostoevsky_memory::{current, ids, open, Current};
 use std::{
@@ -23,8 +26,8 @@ fn ok(store: &Path, args: &[&str]) -> String {
 
 #[test]
 fn retry_restart_and_divergent_versions() {
-    let dir = std::env::temp_dir().join(format!("memory-command-{}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
+    let scratch = TempDir::new("memory-command");
+    let dir = &scratch.0;
     let store = dir.join("store");
     assert_eq!(ok(&store, &["ids"]), "[]\n");
     let hashes = [b"A", b"B"].map(|bytes| sha256::hex(&sha256::digest(bytes)));
@@ -108,13 +111,12 @@ fn retry_restart_and_divergent_versions() {
     );
     assert_eq!(mismatch.status.code(), Some(2));
     assert_eq!(ok(&store, &["ids"]), format!("[{expected}]\n"));
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn rejects_non_relative_repo_paths_without_publishing() {
-    let dir = std::env::temp_dir().join(format!("memory-repo-path-{}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
+    let scratch = TempDir::new("memory-repo-path");
+    let dir = &scratch.0;
     let store = dir.join("store");
     let file = dir.join("source");
     let bytes = b"version\0with binary data";
@@ -135,5 +137,44 @@ fn rejects_non_relative_repo_paths_without_publishing() {
     let record = node.read(&Default::default(), &dostoevsky_core::node::Partition::new("memory", 0), 0, false).unwrap();
     assert_eq!(dostoevsky_memory::stored_content(record.value.get().unwrap()), Some(("docs/first version.md", bytes.as_slice())));
     node.close().unwrap();
-    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn bounds_dedupe_and_component_prefixes() {
+    let scratch = TempDir::new("memory-bounds");
+    let store = scratch.0.join("store");
+    let path = scratch.0.join("source");
+    let submit = |id: &str, digest: &str, order: &str| {
+        call(&store, &["put", id, digest, path.to_str().unwrap(), "--order", order, "--repo-path", "doc.md"])
+    };
+    let big = vec![b'x'; 1_000_001];
+    fs::write(&path, &big).unwrap();
+    let hash = sha256::hex(&sha256::digest(&big));
+    assert_eq!(submit(&format!("a/b/c/d/{hash}"), &hash, "1").status.code(), Some(2));
+    let allowed = &big[..1_000_000];
+    fs::write(&path, allowed).unwrap();
+    let hash = sha256::hex(&sha256::digest(allowed));
+    let id = format!("a/b/C-1/d.1_a/{hash}");
+    for order in ["0", "9007199254740992", "18446744073709551615"] {
+        assert_eq!(submit(&id, &hash, order).status.code(), Some(2));
+    }
+    for stem in ["./b/c/d", "a/../c/d", "a/b/c/d!", "a/b/ç/d", "a//c/d", "a/b/c", "a/b/c/d/e"] {
+        assert_eq!(submit(&format!("{stem}/{hash}"), &hash, "1").status.code(), Some(2));
+    }
+    assert_eq!(ok(&store, &["ids"]), "[]\n");
+    for _ in 0..2 { assert!(submit(&id, &hash, "1").status.success()); }
+    let list = || ok(&store, &["ids", "--prefix", "a/b"]);
+    assert_eq!(list().matches("\"order\"").count(), 1);
+    assert!(submit(&id, &hash, "9007199254740991").status.success());
+    assert!(submit(&format!("a/bc/C-1/d/{hash}"), &hash, "1").status.success());
+    assert_eq!(list().matches("\"order\"").count(), 2);
+    assert_eq!(ok(&store, &["ids", "--prefix", &id]), list());
+    fs::remove_file(&path).unwrap();
+    assert_eq!(submit(&id, &hash, "2").status.code(), Some(2));
+    fs::create_dir(&path).unwrap();
+    assert_eq!(submit(&id, &hash, "2").status.code(), Some(2));
+    let missing = Command::new(env!("CARGO_BIN_EXE_dostoevsky")).current_dir(&scratch.0)
+        .env_remove("DOSTOEVSKY_MEM_DIR").args(["mem","ids"]).output().unwrap();
+    assert_eq!(missing.status.code(), Some(64));
+    assert!(!scratch.0.join(".dostoevsky-memory").exists());
 }

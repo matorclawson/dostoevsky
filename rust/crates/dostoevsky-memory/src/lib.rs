@@ -5,6 +5,8 @@ use dostoevsky_format::{gobind::Slice, sha256};
 use std::{fs::File, io::Read, path::Path, sync::Arc};
 
 const TOPIC: &str = "memory";
+const MAX_FILE_BYTES: usize = 1_000_000;
+pub const MAX_ORDER: u64 = (1 << 53) - 1;
 
 pub fn open(directory: &Path) -> Result<Arc<Node>> {
     let mut nodes = Slice::default();
@@ -27,8 +29,8 @@ fn invalid(message: &str) -> Error {
 fn parts(id: &str) -> Option<(&str, &str)> {
     let (revision, digest) = id.rsplit_once('/')?;
     let (key, _) = revision.rsplit_once('/')?;
-    if key.split('/').count() != 3 || key.split('/').any(str::is_empty)
-        || revision.ends_with('/')
+    let valid_part = |part: &str| !matches!(part, "" | "." | "..") && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    if key.split('/').count() != 3 || !revision.split('/').all(valid_part)
         || digest.len() != 64
         || !digest.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
     {
@@ -49,19 +51,21 @@ pub fn stored_content(value: &[u8]) -> Option<(&str, &[u8])> {
 }
 
 pub fn put(node: &Arc<Node>, id: &str, digest: &str, path: &Path, order: u64, repo_path: &str) -> Result<()> {
+    if !(1..=MAX_ORDER).contains(&order) { return Err(invalid("order outside 1..=9007199254740991")); }
     let (key, suffix) = parts(id).ok_or_else(|| invalid("invalid memory id"))?;
     if suffix != digest {
         return Err(invalid("digest differs from the id suffix"));
     }
     if !valid_repo_path(repo_path) { return Err(invalid("expected a normalized repository-relative path")); }
-    let max_bytes = MAX_VALUE.checked_sub(repo_path.len() + 1).ok_or_else(|| Error::new(Kind::Limit, "repository path exceeds the value limit"))?;
-    let file = File::open(path).map_err(|e| Error::other(format!("{}: {e}", path.display())))?;
+    let file_error = |error: std::io::Error| Error::new(Kind::Invalid, format!("{}: {error}", path.display()));
+    let file = File::open(path).map_err(file_error)?;
     let mut bytes = Vec::new();
-    file.take(max_bytes as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| Error::other(e.to_string()))?;
-    if bytes.len() > max_bytes {
-        return Err(Error::new(Kind::Limit, "file exceeds the node value limit"));
+    file.take(MAX_FILE_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(file_error)?;
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err(invalid("file exceeds 1000000 bytes"));
+    }
+    if repo_path.len() >= MAX_VALUE - bytes.len() {
+        return Err(invalid("repository path exceeds the remaining node value capacity"));
     }
     if sha256::hex(&sha256::digest(&bytes)) != digest {
         return Err(invalid("file digest mismatch"));
@@ -106,10 +110,10 @@ pub fn ids(node: &Node, prefix: &str) -> Result<Vec<Version>> {
         let (id, order) = record.id.rsplit_once('/').ok_or_else(corrupt)?;
         let (key, hash) = parts(id).ok_or_else(corrupt)?;
         let number: u64 = order.parse().map_err(|_| corrupt())?;
-        if key != record.key || number.to_string() != order {
+        if key != record.key || !(1..=MAX_ORDER).contains(&number) || number.to_string() != order {
             return Err(corrupt());
         }
-        if id.starts_with(prefix) {
+        if prefix.is_empty() || id == prefix || id.strip_prefix(prefix.trim_end_matches('/')).is_some_and(|tail| tail.starts_with('/')) {
             let (_, bytes) = record.value.get().and_then(stored_content).ok_or_else(corrupt)?;
             if sha256::hex(&sha256::digest(bytes)) != hash {
                 return Err(corrupt());

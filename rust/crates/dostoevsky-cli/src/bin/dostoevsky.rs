@@ -53,11 +53,12 @@ fn run() -> Result<(), Failure> {
         _ => return Err(usage()),
     };
     let opts = options(&args[if put { 5 } else { 2 }..], put)?;
-    let directory = opts.store.map(PathBuf::from).or_else(|| env::var_os("DOSTOEVSKY_MEM_DIR").map(PathBuf::from)).unwrap_or_else(|| ".dostoevsky-memory".into());
+    let directory = opts.store.map(PathBuf::from).or_else(|| env::var_os("DOSTOEVSKY_MEM_DIR").map(PathBuf::from)).filter(|path| !path.as_os_str().is_empty()).ok_or_else(usage)?;
     if put {
         let id = args[2].to_str().ok_or_else(|| invalid("id must be UTF-8"))?;
         let digest = args[3].to_str().ok_or_else(|| invalid("expected SHA-256"))?;
         let order = opts.order.ok_or_else(usage)?;
+        if !(1..=memory::MAX_ORDER).contains(&order) { return Err(invalid("order outside 1..=9007199254740991")); }
         let repo_path = opts.repo_path.ok_or_else(usage)?;
         let node = memory::open(&directory).map_err(report)?;
         memory::put(&node, id, digest, Path::new(&args[4]), order, repo_path).map_err(report)?;

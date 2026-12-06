@@ -114,8 +114,8 @@ nothing ran.
 A migrator is a program that reads one request, `{"op": "migrate", "direction": ..., "from": PATH, "to": PATH}`, writes
 one reply and exits. `to` is in a new empty directory, and a store keeps all its files in the directory of its path. The
 result is `records`: one `[table, SHA-256]` for every record of the SQLite file's tables, sorted, whichever side holds
-them. The hash covers the table name and then each column in table order: a storage class letter (`t`, `i`, `r`, `b` or
-`n`), the length as 8 bytes, big endian, and the bytes (integers in decimal, NULL empty). An implementation computes it
+them. The hash covers the table name and then each column in table order: a storage class letter (`t`, `i`, `b` or
+`n`; a floating-point value is refused, because the Go engine's store never writes one), the length as 8 bytes, big endian, and the bytes (integers in decimal, NULL empty). An implementation computes it
 from what its own store holds.
 
 For a `migrate` step the runner closes the engine, runs the migrator, and checks:

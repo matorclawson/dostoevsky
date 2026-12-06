@@ -404,6 +404,14 @@ for line in sys.stdin:
             seen.append(run.records(path)[0][1])
         self.assertEqual(len(set(seen)), 5)
 
+    def test_records_refuse_a_floating_point_value(self):
+        path = self.folder / "real"
+        connection = sqlite3.connect(path)
+        connection.executescript("CREATE TABLE t(a,b); INSERT INTO t VALUES('k',1.5);")
+        connection.close()
+        with self.assertRaisesRegex(run.Failed, "floating-point"):
+            run.records(path)
+
     def test_records_reads_a_closed_write_ahead_log_store(self):
         path = self.folder / "wal"
         connection = sqlite3.connect(path)

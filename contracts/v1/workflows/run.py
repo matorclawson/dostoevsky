@@ -461,6 +461,8 @@ def records(db):
                 digest = hashlib.sha256()
                 fields = [(b"t", name)]
                 for kind, value in zip(row[::2], row[1::2]):
+                    if kind == b"real":
+                        raise Failed(f"table {table} holds a floating-point value; the Go engine's store never writes one")
                     if value is None:
                         value = b""
                     elif not isinstance(value, bytes):

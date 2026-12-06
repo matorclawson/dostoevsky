@@ -1,0 +1,111 @@
+{
+ "covers": "the bytes of the STAMP file of a store directory",
+ "good": [
+  {
+   "format": 1,
+   "engine": "go",
+   "version": "0.4.0",
+   "bytes": "DOSTSTAMP 1\nformat 1\nwriter go 0.4.0\ncrc32c 7a19c362\n"
+  },
+  {
+   "format": 1,
+   "engine": "rust",
+   "version": "0.6.0",
+   "bytes": "DOSTSTAMP 1\nformat 1\nwriter rust 0.6.0\ncrc32c dd82c772\n"
+  },
+  {
+   "format": 2,
+   "engine": "rust",
+   "version": "1.0.0-rc.1+build.7",
+   "bytes": "DOSTSTAMP 1\nformat 2\nwriter rust 1.0.0-rc.1+build.7\ncrc32c 0cad6090\n"
+  },
+  {
+   "format": 4294967295,
+   "engine": "go",
+   "version": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "bytes": "DOSTSTAMP 1\nformat 4294967295\nwriter go xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\ncrc32c 79d83fb5\n"
+  }
+ ],
+ "bad": [
+  {
+   "name": "empty",
+   "bytes": ""
+  },
+  {
+   "name": "three lines",
+   "bytes": "DOSTSTAMP 1\nformat 1\nwriter go 0.4.0\n"
+  },
+  {
+   "name": "no final line feed",
+   "bytes": "DOSTSTAMP 1\nformat 1\nwriter go 0.4.0\ncrc32c 7a19c362"
+  },
+  {
+   "name": "a fifth line",
+   "bytes": "DOSTSTAMP 1\nformat 1\nwriter go 0.4.0\ncrc32c 7a19c362\n\n"
+  },
+  {
+   "name": "a carriage return",
+   "bytes": "DOSTSTAMP 1\r\nformat 1\r\nwriter go 0.4.0\r\ncrc32c 7a19c362\r\n"
+  },
+  {
+   "name": "another magic",
+   "bytes": "DOSTSTAMP 2\nformat 1\nwriter go 0.4.0\ncrc32c 985a7482\n"
+  },
+  {
+   "name": "format zero",
+   "bytes": "DOSTSTAMP 1\nformat 0\nwriter go 0.4.0\ncrc32c 7570c149\n"
+  },
+  {
+   "name": "format with a leading zero",
+   "bytes": "DOSTSTAMP 1\nformat 01\nwriter go 0.4.0\ncrc32c 519a32da\n"
+  },
+  {
+   "name": "format with a sign",
+   "bytes": "DOSTSTAMP 1\nformat +1\nwriter go 0.4.0\ncrc32c f65fb9e4\n"
+  },
+  {
+   "name": "format past 32 bits",
+   "bytes": "DOSTSTAMP 1\nformat 4294967296\nwriter go 0.4.0\ncrc32c 260686c2\n"
+  },
+  {
+   "name": "two spaces",
+   "bytes": "DOSTSTAMP 1\nformat  1\nwriter go 0.4.0\ncrc32c e379d031\n"
+  },
+  {
+   "name": "a trailing space",
+   "bytes": "DOSTSTAMP 1\nformat 1\nwriter go 0.4.0 \ncrc32c 7cc2916b\n"
+  },
+  {
+   "name": "unknown engine",
+   "bytes": "DOSTSTAMP 1\nformat 1\nwriter java 0.4.0\ncrc32c fb357d48\n"
+  },
+  {
+   "name": "no version",
+   "bytes": "DOSTSTAMP 1\nformat 1\nwriter go \ncrc32c ee2c4115\n"
+  },
+  {
+   "name": "version of 33 bytes",
+   "bytes": "DOSTSTAMP 1\nformat 1\nwriter go xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\ncrc32c d8b1cdf8\n"
+  },
+  {
+   "name": "version with an underscore",
+   "bytes": "DOSTSTAMP 1\nformat 1\nwriter go 0_4\ncrc32c 4330ee4e\n"
+  },
+  {
+   "name": "lines in another order",
+   "bytes": "DOSTSTAMP 1\nwriter go 0.4.0\nformat 1\ncrc32c 449f34b1\n"
+  },
+  {
+   "name": "upper-case checksum",
+   "bytes": "DOSTSTAMP 1\nformat 1\nwriter go 0.4.0\ncrc32c 7A19C362\n"
+  },
+  {
+   "name": "wrong checksum",
+   "bytes": "DOSTSTAMP 1\nformat 1\nwriter go 0.4.0\ncrc32c 7a19c363\n"
+  },
+  {
+   "name": "one byte changed under the checksum",
+   "bytes": "DOSTSTAMP 1\nformat 1\nwriter go 0.4.1\ncrc32c 7a19c362\n"
+  }
+ ]
+}

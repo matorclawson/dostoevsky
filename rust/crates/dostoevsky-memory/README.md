@@ -12,3 +12,9 @@ The final component of ID and the SHA256 argument must both equal the lowercase 
 Ids emits one JSON array sorted by ID and numeric order. The optional prefix matches a complete ID or a sequence of complete leading path components. A row contains `id`, `order`, and `sha256`. Reconciliation uses the complete array only on exit zero. Until the index is available, every listing scans the full topic and verifies the content digest of each matching record. Keep this scan out of the resume packet. For revisioned IDs, the library's current-version lookup groups by the path preceding the revision and hash. It returns all contenders at a tied highest source order.
 
 The dedicated memory topic keeps every version indefinitely. The memory commands never run retention or advance a retention floor. Preserve the full log when operating this store so that replay of an acknowledged ID and order remains idempotent.
+
+`dostoevsky mem get ID/ORDER` writes the exact file bytes to stdout. Add `--show-path` to print the repository path to stderr. Get currently scans the log once per call. It will use the producer-ID index when the core exposes its lookup. A missing record exits 5 with empty stdout.
+
+`mem chain project/stream/SOW-n` lists revisions by numeric order and then ID bytes. Each row includes the ID, order, SHA-256 and repository path. `mem current KEY` prints the highest-order row. When several records share that order it prints their rows in ID order and exits 6. Both commands exit 2 for malformed keys and 5 for unknown keys.
+
+`mem keys --prefix project/stream` lists keys in byte order with their highest order and version count. The prefix matches whole components. Chain, current and keys each open the store and make one full pass to build their in-memory lists. Step 4 adds persistent indexes.

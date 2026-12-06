@@ -1,8 +1,8 @@
 //! Immutable versions stored in a single segmented topic. The node owns fsync, locking, and producer-ID deduplication.
 use dostoevsky_core::errors::{Error, Kind, Result};
-use dostoevsky_core::node::{Config, Context, Message, Node, Partition, MAX_VALUE};
+use dostoevsky_core::node::{Config, Context, Message, Node, Partition, Record, MAX_VALUE};
 use dostoevsky_format::{gobind::Slice, sha256};
-use std::{fs::File, io::Read, path::Path, sync::Arc};
+use std::{collections::BTreeMap, fs::File, io::Read, path::Path, sync::Arc};
 
 const TOPIC: &str = "memory";
 const MAX_FILE_BYTES: usize = 1_000_000;
@@ -25,16 +25,17 @@ fn invalid(message: &str) -> Error {
     Error::new(Kind::Invalid, message)
 }
 
+fn valid_part(part: &str) -> bool {
+    !matches!(part, "" | "." | "..")
+        && part
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 // The final two components are revision and digest. The preceding key is opaque.
 fn parts(id: &str) -> Option<(&str, &str)> {
     let (revision, digest) = id.rsplit_once('/')?;
     let (key, _) = revision.rsplit_once('/')?;
-    let valid_part = |part: &str| {
-        !matches!(part, "" | "." | "..")
-            && part
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    };
     if key.split('/').count() != 3
         || !revision.split('/').all(valid_part)
         || digest.len() != 64
@@ -99,6 +100,7 @@ pub fn put(node: &Arc<Node>, id: &str, digest: &str, path: &Path, order: u64, re
         value: Some(value),
     };
     node.publish(&Context::background(), TOPIC, message).map_err(|e| {
+        // The ID includes the content hash, so only a different repository path can conflict.
         if e.is(Kind::Conflict) {
             e.with_message(format!("{id}/{order} stored with another repository path"))
         } else {
@@ -115,8 +117,58 @@ pub struct Version {
     pub sha256: String,
 }
 
-pub fn ids(node: &Node, prefix: &str) -> Result<Vec<Version>> {
-    let mut versions = Vec::new();
+fn producer_parts(producer: &str) -> Option<(&str, &str, &str, u64)> {
+    let (id, suffix) = producer.rsplit_once('/')?;
+    let (key, hash) = parts(id)?;
+    let order: u64 = suffix.parse().ok()?;
+    ((1..=MAX_ORDER).contains(&order) && order.to_string() == suffix).then_some((id, key, hash, order))
+}
+
+pub fn valid_key(key: &str) -> bool {
+    let mut parts = key.split('/');
+    matches!((parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some(project), Some(stream), Some(sow), None)
+        if valid_part(project) && valid_part(stream) && sow.strip_prefix("SOW-")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
+}
+
+pub fn matches_prefix(value: &str, prefix: &str) -> bool {
+    prefix.is_empty()
+        || value == prefix
+        || value
+            .strip_prefix(prefix.trim_end_matches('/'))
+            .is_some_and(|s| s.starts_with('/'))
+}
+
+fn corrupt(record: &Record) -> Error {
+    Error::new(Kind::CorruptLog, format!("invalid memory record at {}", record.offset))
+}
+
+fn checked_content<'a>(record: &'a Record, hash: &str) -> Result<(&'a str, &'a [u8])> {
+    let content = record
+        .value
+        .get()
+        .and_then(stored_content)
+        .ok_or_else(|| corrupt(record))?;
+    if sha256::hex(&sha256::digest(content.1)) != hash {
+        return Err(corrupt(record));
+    }
+    Ok(content)
+}
+
+/// Temporary lookup until the core exposes its producer-ID index for reads.
+pub fn get(node: &Node, producer: &str) -> Result<Option<(String, Vec<u8>)>> {
+    let (id, _, _, order) = producer_parts(producer).ok_or_else(|| invalid("expected ID/ORDER"))?;
+    let mut found = None;
+    visit(node, id, |_, version, path, bytes| {
+        if version.id == id && version.order == order {
+            found = Some((path.into(), bytes.into()));
+        }
+    })?;
+    Ok(found)
+}
+
+fn visit(node: &Node, prefix: &str, mut add: impl FnMut(&str, Version, &str, &[u8])) -> Result<()> {
     let partition = Partition::new(TOPIC, 0);
     let context = Context::background();
     for offset in 0.. {
@@ -125,32 +177,51 @@ pub fn ids(node: &Node, prefix: &str) -> Result<Vec<Version>> {
             Err(e) if e.is(Kind::Empty) => break,
             Err(e) => return Err(e),
         };
-        let corrupt = || Error::new(Kind::CorruptLog, format!("invalid memory record at {offset}"));
-        let (id, order) = record.id.rsplit_once('/').ok_or_else(corrupt)?;
-        let (key, hash) = parts(id).ok_or_else(corrupt)?;
-        let number: u64 = order.parse().map_err(|_| corrupt())?;
-        if key != record.key || !(1..=MAX_ORDER).contains(&number) || number.to_string() != order {
-            return Err(corrupt());
+        let (id, key, hash, order) = producer_parts(&record.id).ok_or_else(|| corrupt(&record))?;
+        if record.key != key {
+            return Err(corrupt(&record));
         }
-        if prefix.is_empty()
-            || id == prefix
-            || id
-                .strip_prefix(prefix.trim_end_matches('/'))
-                .is_some_and(|tail| tail.starts_with('/'))
-        {
-            let (_, bytes) = record.value.get().and_then(stored_content).ok_or_else(corrupt)?;
-            if sha256::hex(&sha256::digest(bytes)) != hash {
-                return Err(corrupt());
-            }
-            versions.push(Version {
-                id: id.to_owned(),
-                order: number,
-                sha256: hash.to_owned(),
-            });
+        if matches_prefix(id, prefix) {
+            let (path, bytes) = checked_content(&record, hash)?;
+            add(
+                key,
+                Version {
+                    id: id.into(),
+                    order,
+                    sha256: hash.into(),
+                },
+                path,
+                bytes,
+            );
         }
     }
+    Ok(())
+}
+
+pub fn ids(node: &Node, prefix: &str) -> Result<Vec<Version>> {
+    let mut versions = Vec::new();
+    visit(node, prefix, |_, version, _, _| versions.push(version))?;
     versions.sort_unstable();
     Ok(versions)
+}
+
+pub struct Revision {
+    pub version: Version,
+    pub repo_path: String,
+}
+
+pub fn streams(node: &Node) -> Result<BTreeMap<String, Vec<Revision>>> {
+    let mut streams = BTreeMap::<String, Vec<Revision>>::new();
+    visit(node, "", |key, version, path, _| {
+        streams.entry(key.into()).or_default().push(Revision {
+            version,
+            repo_path: path.into(),
+        });
+    })?;
+    for rows in streams.values_mut() {
+        rows.sort_unstable_by(|a, b| (a.version.order, &a.version.id).cmp(&(b.version.order, &b.version.id)));
+    }
+    Ok(streams)
 }
 
 /// A source-order tie leaves every candidate visible until a later put resolves it.

@@ -175,6 +175,19 @@ fn rejects_non_relative_repo_paths_without_publishing() {
         String::from_utf8(conflict.stderr).unwrap(),
         format!("conflict: {id}/1 stored with another repository path\n")
     );
+    let producer = format!("{id}/1");
+    let get = call(&store, &["get", &producer, "--show-path"]);
+    assert!(get.status.success());
+    assert_eq!(get.stdout.as_slice(), bytes);
+    assert_eq!(get.stderr.as_slice(), b"docs/first version.md\n");
+    let missing = call(&store, &["get", &format!("{id}/2")]);
+    assert_eq!(missing.status.code(), Some(5));
+    assert!(missing.stdout.is_empty());
+    for invalid_key in ["project/editor", "project//SOW-1", "project/editor/SOW-x"] {
+        let chain = call(&store, &["chain", invalid_key]);
+        assert_eq!(chain.status.code(), Some(2));
+        assert!(chain.stdout.is_empty());
+    }
     let node = open(&store).unwrap();
     let held = call(&store, &["ids"]);
     assert_eq!(held.status.code(), Some(3));

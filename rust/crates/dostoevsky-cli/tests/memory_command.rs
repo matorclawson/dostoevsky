@@ -110,3 +110,30 @@ fn retry_restart_and_divergent_versions() {
     assert_eq!(ok(&store, &["ids"]), format!("[{expected}]\n"));
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn rejects_non_relative_repo_paths_without_publishing() {
+    let dir = std::env::temp_dir().join(format!("memory-repo-path-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let store = dir.join("store");
+    let file = dir.join("source");
+    let bytes = b"version\0with binary data";
+    fs::write(&file, bytes).unwrap();
+    let hash = sha256::hex(&sha256::digest(bytes));
+    let id = format!("project/editor/SOW-2/a/{hash}");
+    let put = |path: &str| {
+        call(&store, &["put", &id, &hash, file.to_str().unwrap(), "--order", "1", "--repo-path", path])
+    };
+    for path in ["", "/root.md", "../escape.md", "docs/./note.md", "docs//note.md", "docs/"] {
+        let output = put(path);
+        assert_eq!(output.status.code(), Some(2), "path {path:?}");
+        assert!(output.stdout.is_empty());
+    }
+    assert_eq!(ok(&store, &["ids"]), "[]\n");
+    assert!(put("docs/first version.md").status.success());
+    let node = open(&store).unwrap();
+    let record = node.read(&Default::default(), &dostoevsky_core::node::Partition::new("memory", 0), 0, false).unwrap();
+    assert_eq!(dostoevsky_memory::stored_content(record.value.get().unwrap()), Some(("docs/first version.md", bytes.as_slice())));
+    node.close().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -1,11 +1,11 @@
 //! The memory writer must propagate a failed segment sync to its caller.
 #[path = "../../../tests/support/temp_dir.rs"]
 mod temp_dir;
-use temp_dir::TempDir;
 use dostoevsky_core::seam;
 use dostoevsky_format::sha256;
 use dostoevsky_memory::{ids, open, put};
 use std::fs;
+use temp_dir::TempDir;
 
 #[test]
 fn failed_sync_is_not_acknowledged_and_the_same_input_can_be_retried() {

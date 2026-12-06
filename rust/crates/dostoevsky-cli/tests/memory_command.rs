@@ -1,6 +1,5 @@
 #[path = "../../../tests/support/temp_dir.rs"]
 mod temp_dir;
-use temp_dir::TempDir;
 use dostoevsky_format::sha256;
 use dostoevsky_memory::{current, ids, open, Current};
 use std::{
@@ -8,12 +7,14 @@ use std::{
     path::Path,
     process::{Command, Output},
 };
+use temp_dir::TempDir;
 
 fn call(store: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dostoevsky"))
-
         .arg("mem")
-        .args(args).arg("--store").arg(store)
+        .args(args)
+        .arg("--store")
+        .arg(store)
         .output()
         .unwrap()
 }
@@ -44,7 +45,9 @@ fn retry_restart_and_divergent_versions() {
                 &hashes[index],
                 file.to_str().unwrap(),
                 "--order",
-                order, "--repo-path", "docs/memory.md",
+                order,
+                "--repo-path",
+                "docs/memory.md",
             ],
         );
     };
@@ -56,9 +59,19 @@ fn retry_restart_and_divergent_versions() {
         let node = open(&store).unwrap();
         let rows = ids(&node, "").unwrap();
         assert_eq!(rows.len(), 3);
-        let record = node.read(&Default::default(), &dostoevsky_core::node::Partition::new("memory", 0), 0, false).unwrap();
+        let record = node
+            .read(
+                &Default::default(),
+                &dostoevsky_core::node::Partition::new("memory", 0),
+                0,
+                false,
+            )
+            .unwrap();
         assert_eq!(record.key, key);
-        assert_eq!(dostoevsky_memory::stored_content(record.value.get().unwrap()), Some(("docs/memory.md", b"A".as_slice())));
+        assert_eq!(
+            dostoevsky_memory::stored_content(record.value.get().unwrap()),
+            Some(("docs/memory.md", b"A".as_slice()))
+        );
         assert!(matches!(current(&rows, key), Current::Ambiguous(tied) if tied.len() == 2));
         node.close().unwrap();
     }
@@ -93,7 +106,9 @@ fn retry_restart_and_divergent_versions() {
             &hashes[0],
             file.to_str().unwrap(),
             "--order",
-            "1", "--repo-path", "docs/memory.md",
+            "1",
+            "--repo-path",
+            "docs/memory.md",
         ],
     );
     assert_eq!(result.status.code(), Some(2));
@@ -106,7 +121,9 @@ fn retry_restart_and_divergent_versions() {
             &hashes[1],
             file.to_str().unwrap(),
             "--order",
-            "11", "--repo-path", "docs/memory.md",
+            "11",
+            "--repo-path",
+            "docs/memory.md",
         ],
     );
     assert_eq!(mismatch.status.code(), Some(2));
@@ -124,9 +141,28 @@ fn rejects_non_relative_repo_paths_without_publishing() {
     let hash = sha256::hex(&sha256::digest(bytes));
     let id = format!("project/editor/SOW-2/a/{hash}");
     let put = |path: &str| {
-        call(&store, &["put", &id, &hash, file.to_str().unwrap(), "--order", "1", "--repo-path", path])
+        call(
+            &store,
+            &[
+                "put",
+                &id,
+                &hash,
+                file.to_str().unwrap(),
+                "--order",
+                "1",
+                "--repo-path",
+                path,
+            ],
+        )
     };
-    for path in ["", "/root.md", "../escape.md", "docs/./note.md", "docs//note.md", "docs/"] {
+    for path in [
+        "",
+        "/root.md",
+        "../escape.md",
+        "docs/./note.md",
+        "docs//note.md",
+        "docs/",
+    ] {
         let output = put(path);
         assert_eq!(output.status.code(), Some(2), "path {path:?}");
         assert!(output.stdout.is_empty());
@@ -134,8 +170,18 @@ fn rejects_non_relative_repo_paths_without_publishing() {
     assert_eq!(ok(&store, &["ids"]), "[]\n");
     assert!(put("docs/first version.md").status.success());
     let node = open(&store).unwrap();
-    let record = node.read(&Default::default(), &dostoevsky_core::node::Partition::new("memory", 0), 0, false).unwrap();
-    assert_eq!(dostoevsky_memory::stored_content(record.value.get().unwrap()), Some(("docs/first version.md", bytes.as_slice())));
+    let record = node
+        .read(
+            &Default::default(),
+            &dostoevsky_core::node::Partition::new("memory", 0),
+            0,
+            false,
+        )
+        .unwrap();
+    assert_eq!(
+        dostoevsky_memory::stored_content(record.value.get().unwrap()),
+        Some(("docs/first version.md", bytes.as_slice()))
+    );
     node.close().unwrap();
 }
 
@@ -145,7 +191,19 @@ fn bounds_dedupe_and_component_prefixes() {
     let store = scratch.0.join("store");
     let path = scratch.0.join("source");
     let submit = |id: &str, digest: &str, order: &str| {
-        call(&store, &["put", id, digest, path.to_str().unwrap(), "--order", order, "--repo-path", "doc.md"])
+        call(
+            &store,
+            &[
+                "put",
+                id,
+                digest,
+                path.to_str().unwrap(),
+                "--order",
+                order,
+                "--repo-path",
+                "doc.md",
+            ],
+        )
     };
     let big = vec![b'x'; 1_000_001];
     fs::write(&path, &big).unwrap();
@@ -158,11 +216,21 @@ fn bounds_dedupe_and_component_prefixes() {
     for order in ["0", "9007199254740992", "18446744073709551615"] {
         assert_eq!(submit(&id, &hash, order).status.code(), Some(2));
     }
-    for stem in ["./b/c/d", "a/../c/d", "a/b/c/d!", "a/b/ç/d", "a//c/d", "a/b/c", "a/b/c/d/e"] {
+    for stem in [
+        "./b/c/d",
+        "a/../c/d",
+        "a/b/c/d!",
+        "a/b/ç/d",
+        "a//c/d",
+        "a/b/c",
+        "a/b/c/d/e",
+    ] {
         assert_eq!(submit(&format!("{stem}/{hash}"), &hash, "1").status.code(), Some(2));
     }
     assert_eq!(ok(&store, &["ids"]), "[]\n");
-    for _ in 0..2 { assert!(submit(&id, &hash, "1").status.success()); }
+    for _ in 0..2 {
+        assert!(submit(&id, &hash, "1").status.success());
+    }
     let list = || ok(&store, &["ids", "--prefix", "a/b"]);
     assert_eq!(list().matches("\"order\"").count(), 1);
     assert!(submit(&id, &hash, "9007199254740991").status.success());
@@ -173,8 +241,12 @@ fn bounds_dedupe_and_component_prefixes() {
     assert_eq!(submit(&id, &hash, "2").status.code(), Some(2));
     fs::create_dir(&path).unwrap();
     assert_eq!(submit(&id, &hash, "2").status.code(), Some(2));
-    let missing = Command::new(env!("CARGO_BIN_EXE_dostoevsky")).current_dir(&scratch.0)
-        .env_remove("DOSTOEVSKY_MEM_DIR").args(["mem","ids"]).output().unwrap();
+    let missing = Command::new(env!("CARGO_BIN_EXE_dostoevsky"))
+        .current_dir(&scratch.0)
+        .env_remove("DOSTOEVSKY_MEM_DIR")
+        .args(["mem", "ids"])
+        .output()
+        .unwrap();
     assert_eq!(missing.status.code(), Some(64));
     assert!(!scratch.0.join(".dostoevsky-memory").exists());
 }

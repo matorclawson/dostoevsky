@@ -29,8 +29,14 @@ fn invalid(message: &str) -> Error {
 fn parts(id: &str) -> Option<(&str, &str)> {
     let (revision, digest) = id.rsplit_once('/')?;
     let (key, _) = revision.rsplit_once('/')?;
-    let valid_part = |part: &str| !matches!(part, "" | "." | "..") && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
-    if key.split('/').count() != 3 || !revision.split('/').all(valid_part)
+    let valid_part = |part: &str| {
+        !matches!(part, "" | "." | "..")
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    };
+    if key.split('/').count() != 3
+        || !revision.split('/').all(valid_part)
         || digest.len() != 64
         || !digest.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
     {
@@ -41,26 +47,35 @@ fn parts(id: &str) -> Option<(&str, &str)> {
 
 // A normalized UTF-8 repo path, a NUL separator, then the unmodified file bytes.
 fn valid_repo_path(path: &str) -> bool {
-    !path.contains(['\0', '\\']) && !path.split('/').any(|part| part.is_empty() || part == "." || part == "..")
+    !path.contains(['\0', '\\'])
+        && !path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
 }
 
 pub fn stored_content(value: &[u8]) -> Option<(&str, &[u8])> {
     let end = value.iter().position(|&b| b == 0)?;
     let path = std::str::from_utf8(&value[..end]).ok()?;
-    valid_repo_path(path).then_some((path, &value[end+1..]))
+    valid_repo_path(path).then_some((path, &value[end + 1..]))
 }
 
 pub fn put(node: &Arc<Node>, id: &str, digest: &str, path: &Path, order: u64, repo_path: &str) -> Result<()> {
-    if !(1..=MAX_ORDER).contains(&order) { return Err(invalid("order outside 1..=9007199254740991")); }
+    if !(1..=MAX_ORDER).contains(&order) {
+        return Err(invalid("order outside 1..=9007199254740991"));
+    }
     let (key, suffix) = parts(id).ok_or_else(|| invalid("invalid memory id"))?;
     if suffix != digest {
         return Err(invalid("digest differs from the id suffix"));
     }
-    if !valid_repo_path(repo_path) { return Err(invalid("expected a normalized repository-relative path")); }
+    if !valid_repo_path(repo_path) {
+        return Err(invalid("expected a normalized repository-relative path"));
+    }
     let file_error = |error: std::io::Error| Error::new(Kind::Invalid, format!("{}: {error}", path.display()));
     let file = File::open(path).map_err(file_error)?;
     let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(file_error)?;
+    file.take(MAX_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(file_error)?;
     if bytes.len() > MAX_FILE_BYTES {
         return Err(invalid("file exceeds 1000000 bytes"));
     }
@@ -70,7 +85,7 @@ pub fn put(node: &Arc<Node>, id: &str, digest: &str, path: &Path, order: u64, re
     if sha256::hex(&sha256::digest(&bytes)) != digest {
         return Err(invalid("file digest mismatch"));
     }
-    let mut value = Vec::with_capacity(repo_path.len()+1+bytes.len());
+    let mut value = Vec::with_capacity(repo_path.len() + 1 + bytes.len());
     value.extend_from_slice(repo_path.as_bytes());
     value.push(0);
     value.extend_from_slice(&bytes);
@@ -113,7 +128,12 @@ pub fn ids(node: &Node, prefix: &str) -> Result<Vec<Version>> {
         if key != record.key || !(1..=MAX_ORDER).contains(&number) || number.to_string() != order {
             return Err(corrupt());
         }
-        if prefix.is_empty() || id == prefix || id.strip_prefix(prefix.trim_end_matches('/')).is_some_and(|tail| tail.starts_with('/')) {
+        if prefix.is_empty()
+            || id == prefix
+            || id
+                .strip_prefix(prefix.trim_end_matches('/'))
+                .is_some_and(|tail| tail.starts_with('/'))
+        {
             let (_, bytes) = record.value.get().and_then(stored_content).ok_or_else(corrupt)?;
             if sha256::hex(&sha256::digest(bytes)) != hash {
                 return Err(corrupt());

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 # No compiled files beside the sources: the source release copies this directory.
 sys.dont_write_bytecode = True
@@ -61,7 +62,7 @@ class RunnerTest(unittest.TestCase):
         case = run.Case("unused")
         case.match({"a": [1, "<nonzero>"]}, {"a": [1, "x"], "b": 2}, "")
         for want, got in [(1, True), (1, "1"), ({"a": 1}, {}), ([1], [1, 2]), ("<nonzero>", "0"), ("<nonzero>", []),
-                          ("<nonzero>", {}), (None, {})]:
+                          ("<nonzero>", {}), ("<nonzero>", 1), ("<nonzero>", True), (None, {})]:
             with self.subTest(want=want, got=got), self.assertRaises(run.Failed):
                 case.match(want, got, "")
 
@@ -208,7 +209,7 @@ for line in sys.stdin:
             run.main(["--engine", "one=" + one, "--case", "absent"])
 
 
-    def migration(self, mode, step, fences=("register", "start", "poll"), code="fenced"):
+    def migration(self, mode, step, fences=("register", "start", "poll"), code="fenced", other_source=False):
         """A fake engine that refuses the ops in "fences" with "code" once "store.fenced" is there, and refuses "start"
         once "store.half" is; and a fake migrator with one flaw."""
         engine = self.folder / "engine"
@@ -229,7 +230,12 @@ for line in sys.stdin:
         migrator.chmod(0o700)
         steps = [{"do": "register", "name": "job", "version": 1, "steps": [{"kind": "activity", "name": "a"}]},
                  {"do": "start", "run": "r", "name": "job", "version": 1, "queue": "q", "input": "0"}, step]
-        run.run_case(steps, str(engine), str(engine), {str(engine)}, str(migrator))
+        if not other_source:
+            run.run_case(steps, str(engine), str(engine), {str(engine)}, str(migrator))
+            return
+        second = self.folder / "second"
+        shutil.copy(engine, second)
+        run.run_case(steps, str(engine), str(second), {str(second)}, str(migrator))
 
     def test_only_a_fence_that_stops_all_new_work_counts(self):
         plain = {"do": "migrate", "direction": "forward"}
@@ -279,6 +285,58 @@ for line in sys.stdin:
             with self.subTest(mode=mode), self.assertRaisesRegex(run.Failed, message):
                 self.migration(mode, step)
 
+    def test_a_crash_point_has_to_be_reached_and_leave_the_right_store(self):
+        for stop, mode, message in [
+                ("copying", "dies-early", "without one line"),
+                ("after_handover", "wrong-point", "stopped at 'copying'"),
+                ("copying", "fences-early", "source no longer takes all work"),
+                ("after_handover", "keeps-source", "does not take all work alone")]:
+            with self.subTest(mode=mode), self.assertRaisesRegex(run.Failed, message):
+                self.migration(mode, {"do": "migrate", "direction": "forward", "stop": stop})
+
+    def test_a_refused_migration_changes_nothing_and_arrivals_are_checked(self):
+        busy = {"do": "migrate", "direction": "forward", "open": True, "error": "busy"}
+        for mode, step, message in [("busy-fences", busy, "changed the open store"),
+                                    ("busy-leaves-target", busy, "left a writable store"),
+                                    ("extra-table", {"do": "migrate", "direction": "forward"}, "another schema")]:
+            with self.subTest(mode=mode), self.assertRaisesRegex(run.Failed, message):
+                self.migration(mode, step)
+        with self.assertRaisesRegex(run.Failed, "the report is not what arrived"):
+            self.migration("extra-record", {"do": "migrate", "direction": "back"}, other_source=True)
+
+    def test_a_migration_that_never_ends_fails(self):
+        path = self.folder / "hangs"
+        path.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(30)\n")
+        path.chmod(0o700)
+        with unittest.mock.patch.object(run, "REPLY_SECONDS", 1), self.assertRaisesRegex(run.Failed, "did not end"):
+            run.migrate(str(path), {"op": "migrate"})
+
+    def test_a_reply_nobody_asked_for_fails(self):
+        path = self.folder / "twice"
+        path.write_text(f"#!{sys.executable}\nimport sys\nfor line in sys.stdin:\n"
+                        "    print('{\"ok\": true}\\n{\"ok\": true}', flush=True)\n")
+        path.chmod(0o700)
+        with self.assertRaisesRegex(run.Failed, "nobody asked for"):
+            run.run_case([{"do": "sleep", "ms": 1}], str(path), str(path))
+
+    def test_the_final_state_is_held_to_the_recorded_one(self):
+        engine = self.folder / "states"
+        engine.write_text(FAKE.format(python=sys.executable, runs='["a"]').replace(
+            'result = {"id": request["run"]}', 'result = {"id": request["run"], "due": "123", "state": "ready"}'))
+        engine.chmod(0o700)
+        golden = self.folder / "golden" / "c.json"
+        steps = [{"do": "sleep", "ms": 1}]
+        with self.assertRaisesRegex(run.Failed, "no recorded final state"):
+            run.run_case(steps, str(engine), str(engine), golden=golden)
+        run.run_case(steps, str(engine), str(engine), golden=golden, record=True)
+        run.run_case(steps, str(engine), str(engine), golden=golden)
+        recorded = golden.read_text()
+        self.assertIn('"due": "T"', recorded)
+        for old, new in [('"ready"', '"done"'), ('"events": []', '"events": [{}]')]:
+            golden.write_text(recorded.replace(old, new))
+            with self.subTest(change=new), self.assertRaisesRegex(run.Failed, "differs"):
+                run.run_case(steps, str(engine), str(engine), golden=golden)
+
     def test_migrate_shape_and_no_migrator(self):
         for step in [{"do": "migrate"}, {"do": "migrate", "direction": "up"},
                      {"do": "migrate", "direction": "back", "stop": "later"},
@@ -320,27 +378,43 @@ for line in sys.stdin:
 
 # A migrator that copies the fake store and fences what it left, except for the one flaw named by its mode.
 MIGRATOR = """#!{python}
-import json, os, pathlib, shutil, sys
+import json, os, pathlib, shutil, sqlite3, sys
 mode = "{mode}"
 request = json.loads(sys.stdin.readline())
 source, target = request["from"], request["to"]
 pending = request.get("stop")
-if mode == "busy":
+if mode.startswith("busy"):
+    if mode == "busy-fences":
+        pathlib.Path(source + ".fenced").touch()
+    if mode == "busy-leaves-target":
+        pathlib.Path(target).touch()
     print(json.dumps({{"ok": False, "error": "busy"}}))
     sys.exit(0)
 if mode == "refuses":
     print(json.dumps({{"ok": False, "error": "other"}}))
     sys.exit(0)
-if pending and mode != "ignores-stop":
-    if mode == "two-writers":
-        pathlib.Path(target).touch()
+def stop(point):
+    if pending == point and mode != "ignores-stop":
+        said = "copying" if mode == "wrong-point" else point
+        print(json.dumps({{"stopped": said}}), flush=True)
+        os._exit(7)
+if pending and mode == "dies-early":
     os._exit(7)
-if mode not in ("no-target",):
-    shutil.copyfile(source, target)
-if mode not in ("no-fence",):
+if pending and mode == "two-writers":
+    pathlib.Path(target).touch()
+if mode == "fences-early":
     pathlib.Path(source + ".fenced").touch()
+stop("copying")
+if mode not in ("no-fence", "keeps-source"):
+    pathlib.Path(source + ".fenced").touch()
+stop("before_handover")
+if mode not in ("no-target", "keeps-source"):
+    shutil.copyfile(source, target)
 if mode == "half-target":
     pathlib.Path(target + ".half").touch()
+if mode == "extra-table":
+    sqlite3.connect(target).executescript("CREATE TABLE extra(a);")
+stop("after_handover")
 records = {{"extra-record": [["runs", "00"]], "no-report": None}}.get(mode, [])
 print(json.dumps({{"ok": True, "result": {{"records": records}}}}))
 """

@@ -20,6 +20,7 @@ FENCE = "migrated_away"
 
 def die(request, point):
     if request.get("stop") == point:
+        print(json.dumps({"stopped": point}), flush=True)
         os._exit(7)
 
 

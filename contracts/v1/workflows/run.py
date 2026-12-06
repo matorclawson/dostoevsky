@@ -1,7 +1,7 @@
 """Run the contract cases against one or more engine drivers.
 
     python3 contracts/v1/workflows/run.py --engine NAME=PATH [--engine NAME=PATH] [--sqlite NAME] [--case NAME]
-        [--migrator PATH] [--lacks NAME=FEATURE]
+        [--migrator PATH] [--lacks NAME=FEATURE] [--golden DIR] [--record]
 
 With several engines every case runs once for each ordered pair, including an
 engine with itself; a "switch" step moves the store to the other one of the pair.
@@ -23,6 +23,9 @@ import threading
 import time
 
 CASES = pathlib.Path(__file__).resolve().parent / "cases"
+GOLDEN = CASES.parent / "golden"
+# A due time this large was given by a case as an absolute instant; smaller ones come from the clock.
+GIVEN = 4_000_000_000_000
 BYTES = {"input", "value", "failure", "data"}
 CHILD = "child-[0-9a-f]{32}"
 # Events whose data the engine builds around its own due time.
@@ -96,6 +99,9 @@ class Engine:
         status = self._end()
         if status != 0:
             raise Failed(f"driver exited with status {status}")
+        extra = [line for line in iter(self.lines.get_nowait, None)]
+        if extra:
+            raise Failed(f"driver wrote replies nobody asked for: {extra[:3]}")
 
     def kill(self):
         self.process.kill()
@@ -202,8 +208,8 @@ class Case:
 
     def match(self, want, got, where):
         if want == "<nonzero>":
-            if got in (None, 0, "", "0", False, [], {}):
-                raise Failed(f"{where}: want a value, got {got!r}")
+            if not isinstance(got, str) or got in ("", "0"):
+                raise Failed(f"{where}: want a string that is not empty or zero, got {got!r}")
             return
         if isinstance(want, dict) and isinstance(got, dict):
             for key, value in want.items():
@@ -258,6 +264,75 @@ def snapshot(engine):
 
 
 SCHEMA = "SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name"
+
+
+def full_state(engine):
+    """Everything describe and history show of every run, in an order and form that do not differ from run to run:
+    runs started by a case by ID, then child runs in the order their parents list them and named child#N in that order;
+    times and clock-made due times as "T"."""
+    def ask(request):
+        reply = engine.call(request)
+        if not reply["ok"] or not isinstance(reply.get("result"), dict):
+            raise Failed(f"full state {request['op']}: {reply}")
+        return decode(reply["result"])
+
+    runs = ask({"op": "list", "limit": 1000})["runs"]
+    if len(runs) >= 1000:
+        raise Failed("too many runs for a full state")
+    order = sorted(run for run in runs if not re.fullmatch(CHILD, run))
+    histories = {}
+    for run in order:  # grows while it is walked
+        events = ask({"op": "history", "run": run, "limit": 1000})["events"]
+        if len(events) >= 1000:
+            raise Failed("too many events for a full state")
+        histories[run] = events
+        for event in events:
+            if event["kind"] == "ChildrenStarted":
+                order += [child for child in json.loads(event["data"]) if child not in order]
+    if sorted(order) != sorted(runs):
+        raise Failed(f"runs that no parent lists, or listed runs that are gone: {sorted(set(order) ^ set(runs))}")
+    children = [run for run in order if re.fullmatch(CHILD, run)]
+    names = {run: f"child#{number}" for number, run in enumerate(children, 1)}
+
+    def rename(value):
+        if isinstance(value, str):
+            return re.sub(CHILD, lambda m: names.get(m[0], m[0]), value)
+        if isinstance(value, dict):
+            return {key: rename(v) for key, v in value.items()}
+        return value
+
+    def clock(due):
+        return due if due == "0" or int(due) >= GIVEN else "T"
+
+    out = []
+    for run in order:
+        described = ask({"op": "describe", "run": run})
+        described["due"] = clock(described["due"])
+        events = []
+        for event in histories[run]:
+            if event["kind"] in DUE_EVENTS:
+                event = dict(event, data=re.sub(r'\A\{"due":\d+,"name":', '{"due":T,"name":', event["data"]))
+            events.append(rename(dict(event, time="T")))
+        out.append({"run": rename(described), "events": events})
+    return out
+
+
+def compare_golden(state, path, record):
+    """A case's final state against the one recorded from the reference, so that one engine alone is held to every
+    field and byte, not only to what the steps expect."""
+    if record:
+        path.parent.mkdir(exist_ok=True)
+        lines = ",\n".join(" " + json.dumps(run, sort_keys=True) for run in state)
+        path.write_text("[\n" + lines + "\n]\n" if state else "[]\n")
+        return
+    if not path.exists():
+        raise Failed(f"no recorded final state {path.name}")
+    want = json.loads(path.read_text())
+    if want != state:
+        for number, (w, g) in enumerate(zip(want, state)):
+            if w != g:
+                raise Failed(f"final state differs from {path.name} at run {number}: want {w}, got {g}")
+        raise Failed(f"final state differs from {path.name}: want {len(want)} runs, got {len(state)}")
 
 
 def request_for(case, step):
@@ -373,20 +448,20 @@ def records(db):
 
 
 def migrate(migrator, request):
-    """One migration by its own process. Returns the reply, or None if the process died without giving one."""
+    """One migration by its own process: its reply, or {"stopped": POINT} from one that died at a stop and said so."""
     try:
         done = subprocess.run([migrator], input=(json.dumps(request) + "\n").encode(), stdout=subprocess.PIPE,
                               timeout=REPLY_SECONDS)
     except subprocess.TimeoutExpired:
         raise Failed("the migration did not end") from None
     lines = done.stdout.splitlines()
-    if done.returncode != 0 and not lines:
-        return None
-    if done.returncode != 0 or len(lines) != 1:
-        raise Failed(f"migrator exited with status {done.returncode} after {done.stdout!r}")
+    if len(lines) != 1:
+        raise Failed(f"migrator exited with status {done.returncode} without one line: {done.stdout!r}")
     reply = json.loads(lines[0])
-    if not isinstance(reply, dict) or not isinstance(reply.get("ok"), bool):
-        raise Failed(f"not a reply to migrate: {reply!r}")
+    if isinstance(reply, dict) and set(reply) == {"stopped"} and done.returncode != 0:
+        return reply
+    if done.returncode != 0 or not isinstance(reply, dict) or not isinstance(reply.get("ok"), bool):
+        raise Failed(f"not a reply to migrate, status {done.returncode}: {reply!r}")
     return reply
 
 
@@ -435,7 +510,21 @@ def takes_all(engine, db, case):
     return bool(took) and not refused
 
 
-def run_case(steps, first, second, sqlite=(), migrator=None):
+def after_crash(where, stop, source, target, case):
+    """What a migration that died at "stop" must have left: while copying, the source as it was and nothing to use at
+    the target; before the handover, still nothing to use at the target; after it, only the target."""
+    left, arrived = admits(source[0], source[1], case)[0], admits(target[0], target[1], case)[0]
+    if left and arrived:
+        raise Failed(f"{where}: after the crash both stores take new work")
+    if stop == "copying" and not takes_all(source[0], source[1], case):
+        raise Failed(f"{where}: after a crash while copying the source no longer takes all work")
+    if stop != "after_handover" and arrived:
+        raise Failed(f"{where}: the target takes work before the handover")
+    if stop == "after_handover" and (left or not takes_all(target[0], target[1], case)):
+        raise Failed(f"{where}: after the handover the target does not take all work alone")
+
+
+def run_case(steps, first, second, sqlite=(), migrator=None, golden=None, record=False):
     """Runs one case. The engines whose paths are in "sqlite" keep the Go engine's SQLite file: only while one of
     them has the store open are "db" steps run and the schema compared. Returns the number of "db" steps left out."""
     check_shape(steps)
@@ -453,6 +542,7 @@ def run_case(steps, first, second, sqlite=(), migrator=None):
         paths = [first, second]
         engine = Engine(paths[0], case.db)
         try:
+            fresh = case.query(SCHEMA) if paths[0] in sqlite else None
             for number, step in enumerate(steps, 1):
                 do = step["do"]
                 where = f"step {number} {do}"
@@ -486,10 +576,12 @@ def run_case(steps, first, second, sqlite=(), migrator=None):
                     if "open" in step:
                         target = place(migrations + 1)
                         migrations += 1
+                        held = records(source) if paths[0] in sqlite else None
                         reply = migrate(migrator, dict(request, to=target))
-                        if reply is None or reply["ok"] or reply.get("error") != step["error"]:
+                        if reply.get("ok") is not False or reply.get("error") != step["error"]:
                             raise Failed(f"{where}: want error {step['error']} while the store is open, got {reply}")
-                        if snapshot(engine) != before or not takes_all(paths[0], source, case):
+                        if (snapshot(engine) != before or (held is not None and records(source) != held)
+                                or not takes_all(paths[0], source, case)):
                             raise Failed(f"{where}: the refused migration changed the open store")
                         if admits(paths[1], target, case)[0]:
                             raise Failed(f"{where}: the refused migration left a writable store")
@@ -498,19 +590,19 @@ def run_case(steps, first, second, sqlite=(), migrator=None):
                     migrations += 1
                     target = place(migrations)
                     request["to"] = target
-                    kept = records(source) if forward else None
+                    kept = records(source) if paths[0] in sqlite else None
                     if "stop" in step:
                         reply = migrate(migrator, dict(request, stop=step["stop"]))
-                        if reply is not None:
+                        if "stopped" not in reply:
                             raise Failed(f"{where}: the migration did not die at {step['stop']}: {reply}")
-                        left, arrived = admits(paths[0], source, case)[0], admits(paths[1], target, case)[0]
-                        if left and arrived:
-                            raise Failed(f"{where}: after the crash both stores take new work")
+                        if reply["stopped"] != step["stop"]:
+                            raise Failed(f"{where}: stopped at {reply['stopped']!r}, not {step['stop']}")
+                        after_crash(where, step["stop"], (paths[0], source), (paths[1], target), case)
                     reply = migrate(migrator, request)
-                    if reply is None or not reply["ok"]:
+                    if not reply.get("ok"):
                         raise Failed(f"{where}: the migration was refused or died: {reply}")
                     reported = (reply.get("result") or {}).get("records")
-                    if forward and reported != kept:
+                    if kept is not None and reported != kept:
                         raise Failed(f"{where}: {differ(kept, reported)}")
                     took = admits(paths[0], source, case)[0]
                     if took:
@@ -530,6 +622,8 @@ def run_case(steps, first, second, sqlite=(), migrator=None):
                     after = snapshot(engine)
                     if before != after:
                         raise Failed(f"{where}: after the migration {after!r}, not {before!r}")
+                    if fresh is not None and paths[0] in sqlite and case.query(SCHEMA) != fresh:
+                        raise Failed(f"{where}: the SQLite file arrived with another schema: {case.query(SCHEMA)}")
                 elif do == "kill":
                     before = snapshot(engine)
                     engine.kill()
@@ -560,6 +654,8 @@ def run_case(steps, first, second, sqlite=(), migrator=None):
                                 raise Failed(f"{where}: nothing at {path} in {result!r}")
                             value = value[part]
                         case.saved[name] = value
+            if golden is not None:
+                compare_golden(full_state(engine), golden, record)
             engine.close()
         finally:
             if engine.process.poll() is None:
@@ -577,6 +673,9 @@ def main(arguments=None):
                         help="an engine that does not have a feature: its cases that need it print NOT COVERED")
     parser.add_argument("--migrator", metavar="PATH", help="runs migrations; without it their cases print NOT COVERED")
     parser.add_argument("--cases", type=pathlib.Path, default=CASES)
+    parser.add_argument("--golden", type=pathlib.Path,
+                        help="the recorded final states; by default those beside the built-in cases")
+    parser.add_argument("--record", action="store_true", help="write the recorded final states instead of comparing")
     options = parser.parse_args(arguments)
     engines = {}
     for text in options.engine:
@@ -606,6 +705,9 @@ def main(arguments=None):
         lacks.add((name, feature))
     sqlite = {engines[name] for name in options.sqlite}
     migrator = str(pathlib.Path(options.migrator).resolve()) if options.migrator else None
+    golden = options.golden or (GOLDEN if options.cases == CASES else None)
+    if options.record and (golden is None or len(pairs) != 1):
+        parser.error("--record writes one engine's states: give one --pair and, with other cases, --golden")
     passed = failed = uncovered = unread = 0
     for name, path in files.items():
         for first, second in pairs:
@@ -620,7 +722,8 @@ def main(arguments=None):
                     uncovered += 1
                     print(f"NOT COVERED {label}: {', '.join(missing)}")
                     continue
-                unread += run_case(steps, engines[first], engines[second], sqlite, migrator)
+                unread += run_case(steps, engines[first], engines[second], sqlite, migrator,
+                                   golden / path.name if golden else None, options.record)
                 passed += 1
                 print("PASS", label)
             except Exception as e:  # whatever an engine does wrong fails its case, and the rest still run

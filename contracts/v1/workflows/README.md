@@ -25,8 +25,8 @@ every case for each ordered pair of the two. Another implementation joins with o
   `NOT COVERED` and are counted apart, never as passes.
 
 The public reference lacks `start_once_at`: `StartOnceAt` is in use but in no published version of the Go module, so
-`start-once-at` and `migrate-start-at` print `NOT COVERED`. They run only against source that has it, built with the
-`startonceat` tag.
+`start-once-at` and `migrate-start-at` print `NOT COVERED`. Nothing in this repository runs them: they run only against
+source that has the call, built with the `startonceat` tag.
 
 ## Driver protocol
 
@@ -36,7 +36,8 @@ One JSON object per line in, one per line out, until end of input; the driver th
 
 `input`, `value`, `failure` and history `data` are base64 on the wire, in the standard alphabet with padding. A case file
 writes them as text, or as `{"base64": ...}` for bytes that are not UTF-8. A driver's standard error is free text and is
-not compared.
+not compared. A driver answers each request once. An unknown op gets an error reply; the reference driver may instead
+end on a request it cannot read, which fails the case.
 
 | op | fields | result |
 |---|---|---|
@@ -89,8 +90,13 @@ and `save`, or an action of the runner:
 | `migrate` | move the store, `direction` `forward` (SQLite file into the other engine's store) or `back`; see below |
 | `delay` | the latest `kind` event of `run` set a due time `ms` after its own time, within 250 ms (`late` widens the upper side); with `current` the run still waits for that due time |
 
+After its last step every case's final state, everything `describe` and `history` show of every run, must equal the one
+recorded from the reference in `golden/`: times and clock-made due times read `T`, child runs `child#N` in the order
+their parents list them. This holds one engine alone to every field and byte, not only to what the steps expect.
+`--record` writes these files from one engine (`--pair`); they change only with a case, and the commit says why.
+
 `expect` must be contained in the result: objects may hold more keys, lists must have the same length, and values must
-have the same type. `"<nonzero>"` stands for any value that is not empty or zero. `save` names a value from a result,
+have the same type. `"<nonzero>"` stands for any string that is not empty or `0`. `save` names a value from a result,
 and `"$name"` uses it later, anywhere but inside
 `steps`, whose labels such as `$end` are sent as written. Before comparing, only values the engine itself makes random
 or time-dependent are replaced: the due time in the data of `ActivityScheduled`, `SignalWaitStarted` and `TimerStarted`
@@ -121,8 +127,18 @@ For a `migrate` step the runner closes the engine, runs the migrator, and checks
 
 With `"open": true` and `"error": "busy"` the migrator runs while the engine still has the source open: it must refuse,
 change nothing and leave no store that takes work at `to`. With `stop` (`copying`, `before_handover`,
-`after_handover`) the request carries that word and the migrator must die there without replying. Then at most one of
-the two stores may take new work, and the same request without `stop` must complete the migration.
+`after_handover`) the request carries that word; on reaching that point the migrator writes the one line
+`{"stopped": POINT}` and dies with a non-zero status. A migrator that dies anywhere else fails. Then:
+
+| stop | the source | the target |
+|---|---|---|
+| `copying` | takes all work, as before | takes none |
+| `before_handover` | either, never together with the target | takes none |
+| `after_handover` | takes none | takes all work |
+
+The same request without `stop` must then complete the migration. A refused or completed migration into or out of a
+SQLite file is also compared record by record with that file, and a file that arrives must have the schema a new one
+has.
 
 `stand_in_migrator.py` moves one SQLite file into another. It checks the cases and the runner against the reference; it
 is not the migration into the Dostoevsky log, which does not exist yet. When going forward into another kind of store,

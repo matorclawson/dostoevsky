@@ -37,7 +37,12 @@ func Listener() (net.Listener, error) {
 	if kind != syscall.SOCK_STREAM {
 		return nil, errors.New("inherited descriptor 3 is not a stream socket")
 	}
+	// macOS does not answer SO_ACCEPTCONN (ENOPROTOOPT); there a socket that is not listening is only found
+	// when the first connection is awaited. Linux, the production platform, answers.
 	accepting, err := syscall.GetsockoptInt(descriptor, syscall.SOL_SOCKET, syscall.SO_ACCEPTCONN)
+	if err == syscall.ENOPROTOOPT {
+		accepting, err = 1, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("inherited descriptor 3: %w", err)
 	}

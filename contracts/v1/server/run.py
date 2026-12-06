@@ -55,7 +55,7 @@ CODES = {1: "invalid", 2: "unauthorized", 3: "conflict", 4: "wrong_owner", 5: "e
 # Every action and the keys it takes besides "do".
 ACTIONS = {
     "start": {"args", "unix", "tls", "listen", "token", "inherit", "fds", "pid"},
-    "start_fails": {"args", "unix", "tls", "listen", "token", "inherit", "fds", "pid", "name"},
+    "start_fails": {"args", "unix", "tls", "listen", "token", "inherit", "fds", "pid", "name", "skip_on"},
     "hold": {"held", "kind", "path"}, "queue": {"conn", "held"}, "welcomed": {"conn"}, "absent": {"path"},
     "stop": {"signal", "status"}, "switch": set(), "dial": {"conn"}, "connect": {"conn"}, "connect_many": {"prefix", "count"},
     "hello": {"conn", "version", "token", "welcome"}, "send": {"conn", "frames"}, "expect": {"conn", "replies", "any_order", "ignore"},
@@ -490,6 +490,8 @@ class Run:
             finally:
                 c.close()
         elif do == "start_fails":
+            if sys.platform in s.get("skip_on", []):
+                return
             other = self.launch(s)
             self.others.append(other)
             status = other.wait(TIMEOUT)

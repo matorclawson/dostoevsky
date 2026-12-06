@@ -42,7 +42,7 @@ implementation can take over another's store and hand it back.
 | do | what happens |
 |---|---|
 | `start` | start the server and wait for its listening line; `args`, `listen` (`as held`: the inherited socket's address), `unix` (socket path), `tls`, `token`, `inherit` (a held socket), `fds`, `pid` (`other`: the socket is meant for another process) |
-| `start_fails` | a start that must end with a non-zero status; also `token`, `name`, and `tls` as `certificate only` or `key only` |
+| `start_fails` | a start that must end with a non-zero status; also `token`, `name`, `skip_on` (platform names, such as `darwin`, on which the step is skipped because the platform cannot tell), and `tls` as `certificate only` or `key only` |
 | `hold` | the runner opens descriptor `held` of `kind` (`tcp`, `tcp every address`, `tcp not listening`, `udp`, `file`, or `unix` at `path`) and keeps it for the whole case |
 | `queue` | connect to a held socket and send HELLO, whether or not a server runs |
 | `welcomed` | the WELCOME of a queued connection arrives and accepts it |

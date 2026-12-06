@@ -12,7 +12,7 @@
   {"do": "hold", "held": "u", "kind": "unix", "path": "entered/sock"},
   {"do": "start_fails", "name": "two descriptors", "inherit": "s", "fds": "2"},
   {"do": "start_fails", "name": "no descriptors", "inherit": "s", "fds": "0"},
-  {"do": "start_fails", "name": "a socket that is not listening", "inherit": "idle"},
+  {"do": "start_fails", "name": "a socket that is not listening", "inherit": "idle", "skip_on": ["darwin"]},
   {"do": "start_fails", "name": "a datagram socket", "inherit": "datagram"},
   {"do": "start_fails", "name": "a file", "inherit": "file"},
   {"do": "absent", "path": "data"},

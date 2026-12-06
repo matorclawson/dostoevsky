@@ -294,27 +294,44 @@ def full_state(engine):
     children = [run for run in order if re.fullmatch(CHILD, run)]
     names = {run: f"child#{number}" for number, run in enumerate(children, 1)}
 
-    def rename(value):
-        if isinstance(value, str):
-            return re.sub(CHILD, lambda m: names.get(m[0], m[0]), value)
-        if isinstance(value, dict):
-            return {key: rename(v) for key, v in value.items()}
-        return value
+    def named(text, pattern):
+        """Child IDs replaced where the whole of "text" is something the engine builds around them; else "text"."""
+        if isinstance(text, str) and re.fullmatch(pattern, text):
+            return re.sub(CHILD, lambda m: names.get(m[0], m[0]), text)
+        return text
 
     def clock(due):
+        if not isinstance(due, str) or not due.isdigit():
+            raise Failed(f"a due time that is not a decimal string: {due!r}")
         return due if due == "0" or int(due) >= GIVEN else "T"
 
+    reason = rf"child {CHILD} (failed|cancelled)"
     out = []
     for run in order:
         described = ask({"op": "describe", "run": run})
-        described["due"] = clock(described["due"])
+        described["id"] = named(described.get("id"), CHILD)
+        described["due"] = clock(described.get("due"))
+        if described.get("state") == "failed":
+            described["value"] = named(described.get("value"), reason)
         events = []
         for event in histories[run]:
-            if event["kind"] in DUE_EVENTS:
-                event = dict(event, data=re.sub(r'\A\{"due":\d+,"name":', '{"due":T,"name":', event["data"]))
-            events.append(rename(dict(event, time="T")))
-        out.append({"run": rename(described), "events": events})
+            kind, data, when = event.get("kind"), event.get("data"), event.get("time")
+            if not isinstance(when, str) or not when.isdigit() or when == "0":
+                raise Failed(f"an event time that is not a decimal string of a time: {when!r}")
+            if kind in DUE_EVENTS and isinstance(data, str):
+                data = re.sub(r'\A\{"due":\d+,"name":', '{"due":T,"name":', data)
+            elif kind == "ChildrenStarted":
+                data = named(data, rf'\["{CHILD}"(,"{CHILD}")*\]')
+            elif kind == "WorkflowFailed":
+                data = named(data, reason)
+            events.append(dict(event, data=data, time="T"))
+        out.append({"run": described, "events": events})
     return out
+
+
+def exact(value):
+    """A value as text that differs whenever a key set, a value or the type of a value differs."""
+    return json.dumps(value, sort_keys=True)
 
 
 def compare_golden(state, path, record):
@@ -328,9 +345,9 @@ def compare_golden(state, path, record):
     if not path.exists():
         raise Failed(f"no recorded final state {path.name}")
     want = json.loads(path.read_text())
-    if want != state:
+    if exact(want) != exact(state):
         for number, (w, g) in enumerate(zip(want, state)):
-            if w != g:
+            if exact(w) != exact(g):
                 raise Failed(f"final state differs from {path.name} at run {number}: want {w}, got {g}")
         raise Failed(f"final state differs from {path.name}: want {len(want)} runs, got {len(state)}")
 
@@ -512,7 +529,10 @@ def takes_all(engine, db, case):
 
 def after_crash(where, stop, source, target, case):
     """What a migration that died at "stop" must have left: while copying, the source as it was and nothing to use at
-    the target; before the handover, still nothing to use at the target; after it, only the target."""
+    the target; before the handover, still nothing to use at the target; after it, only the target. Which stop was
+    reached is the migrator's own word; before the handover the runner can see only that something was written."""
+    if stop != "after_handover" and not any(pathlib.Path(target[1]).parent.iterdir()):
+        raise Failed(f"{where}: said it stopped at {stop} without having written anything at the target")
     left, arrived = admits(source[0], source[1], case)[0], admits(target[0], target[1], case)[0]
     if left and arrived:
         raise Failed(f"{where}: after the crash both stores take new work")

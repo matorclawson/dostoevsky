@@ -288,6 +288,8 @@ for line in sys.stdin:
     def test_a_crash_point_has_to_be_reached_and_leave_the_right_store(self):
         for stop, mode, message in [
                 ("copying", "dies-early", "without one line"),
+                ("copying", "claims-early", "without having written anything"),
+                ("before_handover", "claims-early", "without having written anything"),
                 ("after_handover", "wrong-point", "stopped at 'copying'"),
                 ("copying", "fences-early", "source no longer takes all work"),
                 ("after_handover", "keeps-source", "does not take all work alone")]:
@@ -319,10 +321,45 @@ for line in sys.stdin:
         with self.assertRaisesRegex(run.Failed, "nobody asked for"):
             run.run_case([{"do": "sleep", "ms": 1}], str(path), str(path))
 
+    def test_only_identities_are_renamed_in_a_final_state(self):
+        parent, child = "p", "child-" + "a" * 32
+        payload = f'{{"note":"{child}"}}'
+        events = {parent: [("WorkflowStarted", payload), ("ChildrenStarted", f'["{child}"]'),
+                           ("SignalReceived", f'["{child}"]'), ("ChildrenJoined", payload),
+                           ("WorkflowFailed", f"child {child} failed")],
+                  child: [("WorkflowStarted", f"child {child} failed"), ("ActivityFailed", child)]}
+        values = {parent: ("failed", f"child {child} failed"), child: ("completed", f"child {child} failed")}
+
+        class Fake:
+            def call(self, request):
+                encoded = run.encode
+                if request["op"] == "list":
+                    result = {"runs": [child, parent]}
+                elif request["op"] == "history":
+                    result = {"events": [{"kind": k, "data": encoded(d), "time": "5"} for k, d in events[request["run"]]]}
+                else:
+                    state, value = values[request["run"]]
+                    result = {"id": request["run"], "due": "0", "state": state, "value": encoded(value),
+                              "attrs": {"k": child}}
+                return {"ok": True, "result": result}
+
+        first, second = run.full_state(Fake())
+        self.assertEqual([e["data"] for e in first["events"]],
+                         [payload, '["child#1"]', f'["{child}"]', payload, "child child#1 failed"])
+        self.assertEqual((first["run"]["value"], first["run"]["attrs"]), ("child child#1 failed", {"k": child}))
+        self.assertEqual(second["run"]["id"], "child#1")
+        self.assertEqual((second["run"]["value"], second["run"]["attrs"]), (f"child {child} failed", {"k": child}))
+        self.assertEqual([e["data"] for e in second["events"]], [f"child {child} failed", child])
+
+    def test_a_missing_driver_fails_its_case(self):
+        status, output = self.outcome(str(self.folder / "absent"), {"c": {"steps": [{"do": "sleep", "ms": 1}]}})
+        self.assertEqual(status, 1)
+        self.assertIn("FileNotFoundError", output)
+
     def test_the_final_state_is_held_to_the_recorded_one(self):
         engine = self.folder / "states"
         engine.write_text(FAKE.format(python=sys.executable, runs='["a"]').replace(
-            'result = {"id": request["run"]}', 'result = {"id": request["run"], "due": "123", "state": "ready"}'))
+            'result = {"id": request["run"]}', 'result = {"id": request["run"], "due": "123", "state": "ready", "step": 1}'))
         engine.chmod(0o700)
         golden = self.folder / "golden" / "c.json"
         steps = [{"do": "sleep", "ms": 1}]
@@ -332,7 +369,8 @@ for line in sys.stdin:
         run.run_case(steps, str(engine), str(engine), golden=golden)
         recorded = golden.read_text()
         self.assertIn('"due": "T"', recorded)
-        for old, new in [('"ready"', '"done"'), ('"events": []', '"events": [{}]')]:
+        for old, new in [('"ready"', '"done"'), ('"events": []', '"events": [{}]'), ('"step": 1', '"step": true'),
+                         ('"step": 1', '"step": 1.0'), ('"step": 1', '"step": 1, "more": null')]:
             golden.write_text(recorded.replace(old, new))
             with self.subTest(change=new), self.assertRaisesRegex(run.Failed, "differs"):
                 run.run_case(steps, str(engine), str(engine), golden=golden)
@@ -404,6 +442,10 @@ if pending and mode == "two-writers":
     pathlib.Path(target).touch()
 if mode == "fences-early":
     pathlib.Path(source + ".fenced").touch()
+if mode == "claims-early":
+    stop("copying")
+    stop("before_handover")
+pathlib.Path(target + ".partial").touch()
 stop("copying")
 if mode not in ("no-fence", "keeps-source"):
     pathlib.Path(source + ".fenced").touch()

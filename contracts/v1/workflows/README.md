@@ -91,8 +91,10 @@ and `save`, or an action of the runner:
 | `delay` | the latest `kind` event of `run` set a due time `ms` after its own time, within 250 ms (`late` widens the upper side); with `current` the run still waits for that due time |
 
 After its last step every case's final state, everything `describe` and `history` show of every run, must equal the one
-recorded from the reference in `golden/`: times and clock-made due times read `T`, child runs `child#N` in the order
-their parents list them. This holds one engine alone to every field and byte, not only to what the steps expect.
+recorded from the reference in `golden/`, in keys, values and value types. Times and clock-made due times read `T`.
+Child runs read `child#N`, in the order their parents list them, only where the engine writes their IDs: a run's own
+ID, `ChildrenStarted`, and the reason `child ID failed` or `cancelled`. Inputs, results, signals and attributes are
+compared as they are. This holds one engine alone to every field and byte, not only to what the steps expect.
 `--record` writes these files from one engine (`--pair`); they change only with a case, and the commit says why. The
 two `start_once_at` records were taken from the private source named above.
 
@@ -129,7 +131,10 @@ For a `migrate` step the runner closes the engine, runs the migrator, and checks
 With `"open": true` and `"error": "busy"` the migrator runs while the engine still has the source open: it must refuse,
 change nothing and leave no store that takes work at `to`. With `stop` (`copying`, `before_handover`,
 `after_handover`) the request carries that word; on reaching that point the migrator writes the one line
-`{"stopped": POINT}` and dies with a non-zero status. A migrator that dies anywhere else fails. Then:
+`{"stopped": POINT}` and dies with a non-zero status. A migrator that dies without saying so fails. Which point was
+reached is the migrator's own word: from outside, the runner sees only that something was written at the target
+directory before `copying` and `before_handover`, and what each store takes afterwards; it cannot tell those two stops
+apart. After the crash:
 
 | stop | the source | the target |
 |---|---|---|

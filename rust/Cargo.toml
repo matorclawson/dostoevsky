@@ -4,6 +4,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/dostoevsky-memory",
     "crates/dostoevsky-wire",
     "crates/dostoevsky-format",
     "crates/dostoevsky-core",

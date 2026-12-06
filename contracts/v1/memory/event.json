@@ -1,0 +1,6 @@
+{
+  "id": "decision-12", "collections": ["atlas"], "type": "decision",
+  "actor": "editor", "timestamp": "2026-01-04T12:00:00Z", "content": "Use blue ink.",
+  "references": [{"relation": "supersedes", "event_id": "decision-9"}],
+  "source": {"repo": "atlas", "commit": "ab12", "path": "notes.md", "lines": [2, 4]}
+}

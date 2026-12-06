@@ -93,8 +93,9 @@ and `save`, or an action of the runner:
 After its last step every case's final state, everything `describe` and `history` show of every run, must equal the one
 recorded from the reference in `golden/`, in keys, values and value types. Times and clock-made due times read `T`.
 Child runs read `child#N`, in the order their parents list them, only where the engine writes their IDs: a run's own
-ID, `ChildrenStarted`, and the reason `child ID failed` or `cancelled`. Inputs, results, signals and attributes are
-compared as they are. This holds one engine alone to every field and byte, not only to what the steps expect.
+ID, `ChildrenStarted`, and the `WorkflowFailed` reason `child ID failed` or `cancelled` on a step at which that run
+started that child. Inputs, results, signals, failure texts, attributes and the value a failed run keeps are compared
+as they are. This holds one engine alone to every field and byte, not only to what the steps expect.
 `--record` writes these files from one engine (`--pair`); they change only with a case, and the commit says why. The
 two `start_once_at` records were taken from the private source named above.
 
@@ -103,8 +104,8 @@ have the same type. `"<nonzero>"` stands for any string that is not empty or `0`
 and `"$name"` uses it later, anywhere but inside
 `steps`, whose labels such as `$end` are sent as written. Before comparing, only values the engine itself makes random
 or time-dependent are replaced: the due time in the data of `ActivityScheduled`, `SignalWaitStarted` and `TimerStarted`
-becomes `"due":T`, and child run IDs (as a run ID, in `ChildrenStarted`, and in the reason `child ID failed` or
-`cancelled`) become `child#1`, `child#2` and so on in the order a case first sees them. Inputs, results, signals,
+becomes `"due":T`, and child run IDs (as a run ID, in `ChildrenStarted`, and in the join's `WorkflowFailed` reason
+`child ID failed` or `cancelled` on a step that started that child) become `child#1`, `child#2` and so on in the order a case first sees them. Inputs, results, signals,
 failures and database rows are compared as they are. The runner refuses a case with an unknown action or key, and fails when
 nothing ran.
 

@@ -322,34 +322,40 @@ for line in sys.stdin:
             run.run_case([{"do": "sleep", "ms": 1}], str(path), str(path))
 
     def test_only_identities_are_renamed_in_a_final_state(self):
-        parent, child = "p", "child-" + "a" * 32
+        parent, other, child = "p", "q", "child-" + "a" * 32
         payload = f'{{"note":"{child}"}}'
-        events = {parent: [("WorkflowStarted", payload), ("ChildrenStarted", f'["{child}"]'),
-                           ("SignalReceived", f'["{child}"]'), ("ChildrenJoined", payload),
-                           ("WorkflowFailed", f"child {child} failed")],
-                  child: [("WorkflowStarted", f"child {child} failed"), ("ActivityFailed", child)]}
-        values = {parent: ("failed", f"child {child} failed"), child: ("completed", f"child {child} failed")}
+        reason = f"child {child} failed"
+        events = {parent: [("WorkflowStarted", 0, payload), ("ChildrenStarted", 0, f'["{child}"]'),
+                           ("SignalReceived", 0, f'["{child}"]'), ("ChildrenJoined", 0, payload),
+                           ("WorkflowFailed", 0, reason), ("WorkflowFailed", 1, reason)],
+                  # A caller's own failure text, shaped like the engine's reason, in a run without that child.
+                  other: [("ActivityFailed", 0, reason), ("WorkflowFailed", 0, reason)],
+                  child: [("WorkflowStarted", 0, reason), ("ActivityFailed", 0, child)]}
 
         class Fake:
             def call(self, request):
-                encoded = run.encode
                 if request["op"] == "list":
-                    result = {"runs": [child, parent]}
+                    result = {"runs": [child, parent, other]}
                 elif request["op"] == "history":
-                    result = {"events": [{"kind": k, "data": encoded(d), "time": "5"} for k, d in events[request["run"]]]}
+                    result = {"events": [{"kind": k, "step": s, "data": run.encode(d), "time": "5"}
+                                         for k, s, d in events[request["run"]]]}
                 else:
-                    state, value = values[request["run"]]
-                    result = {"id": request["run"], "due": "0", "state": state, "value": encoded(value),
+                    # A failed run keeps the value it had, which is the caller's.
+                    result = {"id": request["run"], "due": "0", "state": "failed", "value": run.encode(reason),
                               "attrs": {"k": child}}
                 return {"ok": True, "result": result}
 
-        first, second = run.full_state(Fake())
+        first, second, third = run.full_state(Fake())
         self.assertEqual([e["data"] for e in first["events"]],
-                         [payload, '["child#1"]', f'["{child}"]', payload, "child child#1 failed"])
-        self.assertEqual((first["run"]["value"], first["run"]["attrs"]), ("child child#1 failed", {"k": child}))
-        self.assertEqual(second["run"]["id"], "child#1")
-        self.assertEqual((second["run"]["value"], second["run"]["attrs"]), (f"child {child} failed", {"k": child}))
-        self.assertEqual([e["data"] for e in second["events"]], [f"child {child} failed", child])
+                         [payload, '["child#1"]', f'["{child}"]', payload, "child child#1 failed", reason])
+        self.assertEqual([e["data"] for e in second["events"]], [reason, reason])
+        self.assertEqual([e["data"] for e in third["events"]], [reason, child])
+        self.assertEqual(third["run"]["id"], "child#1")
+        for state in (first, second, third):
+            self.assertEqual((state["run"]["value"], state["run"]["attrs"]), (reason, {"k": child}))
+        seen = run.Case("unused").stable({"events": [{"kind": "ActivityFailed", "step": 0, "data": reason},
+                                                    {"kind": "WorkflowFailed", "step": 0, "data": reason}]})
+        self.assertEqual([e["data"] for e in seen["events"]], [reason, reason])
 
     def test_a_missing_driver_fails_its_case(self):
         status, output = self.outcome(str(self.folder / "absent"), {"c": {"steps": [{"do": "sleep", "ms": 1}]}})

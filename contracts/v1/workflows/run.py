@@ -148,6 +148,24 @@ def decode(result):
     return out
 
 
+def join_reason(event, started):
+    """The child ID in the reason the engine writes when a join fails, or None. A caller's failure text can have the
+    same shape, so it counts only on a step at which this run started that very child; "started" maps the steps of one
+    run's history so far to the children started there."""
+    data = event.get("data")
+    found = isinstance(data, str) and re.fullmatch(rf"child ({CHILD}) (failed|cancelled)", data)
+    return found[1] if found and found[1] in started.get(event.get("step"), ()) else None
+
+
+def note_children(event, started):
+    data = event.get("data")
+    if event.get("kind") == "ChildrenStarted" and isinstance(data, str):
+        if re.fullmatch(rf'\["{CHILD}"(,"{CHILD}")*\]', data):
+            started.setdefault(event.get("step"), set()).update(re.findall(CHILD, data))
+            return True
+    return False
+
+
 class Case:
     def __init__(self, db):
         self.db = db
@@ -176,21 +194,20 @@ class Case:
         if isinstance(out.get("runs"), list):
             out["runs"] = [self.alias(run) for run in out["runs"]]
         if isinstance(out.get("events"), list):
-            out["events"] = [self.event(event) for event in out["events"]]
+            started = {}
+            out["events"] = [self.event(event, started) for event in out["events"]]
         return out
 
-    def event(self, event):
+    def event(self, event, started):
         kind, data = event.get("kind"), event.get("data")
         if not isinstance(data, str):
             return event
         if kind in DUE_EVENTS:
             data = re.sub(r'\A\{"due":\d+,"name":', '{"due":T,"name":', data)
-        elif kind == "ChildrenStarted" and re.fullmatch(rf'\["{CHILD}"(,"{CHILD}")*\]', data):
+        elif note_children(event, started):
             data = re.sub(CHILD, lambda m: self.alias(m[0]), data)
-        elif kind == "WorkflowFailed":
-            found = re.fullmatch(rf"child ({CHILD}) (failed|cancelled)", data)
-            if found:
-                data = f"child {self.alias(found[1])} {found[2]}"
+        elif kind == "WorkflowFailed" and join_reason(event, started):
+            data = re.sub(CHILD, lambda m: self.alias(m[0]), data)
         return dict(event, data=data)
 
     def substitute(self, value, expected=False):
@@ -294,36 +311,29 @@ def full_state(engine):
     children = [run for run in order if re.fullmatch(CHILD, run)]
     names = {run: f"child#{number}" for number, run in enumerate(children, 1)}
 
-    def named(text, pattern):
-        """Child IDs replaced where the whole of "text" is something the engine builds around them; else "text"."""
-        if isinstance(text, str) and re.fullmatch(pattern, text):
-            return re.sub(CHILD, lambda m: names.get(m[0], m[0]), text)
-        return text
+    def named(text):
+        return re.sub(CHILD, lambda m: names.get(m[0], m[0]), text)
 
     def clock(due):
         if not isinstance(due, str) or not due.isdigit():
             raise Failed(f"a due time that is not a decimal string: {due!r}")
         return due if due == "0" or int(due) >= GIVEN else "T"
 
-    reason = rf"child {CHILD} (failed|cancelled)"
     out = []
     for run in order:
         described = ask({"op": "describe", "run": run})
-        described["id"] = named(described.get("id"), CHILD)
+        if re.fullmatch(CHILD, str(described.get("id"))):
+            described["id"] = named(described["id"])
         described["due"] = clock(described.get("due"))
-        if described.get("state") == "failed":
-            described["value"] = named(described.get("value"), reason)
-        events = []
+        events, started = [], {}
         for event in histories[run]:
             kind, data, when = event.get("kind"), event.get("data"), event.get("time")
             if not isinstance(when, str) or not when.isdigit() or when == "0":
                 raise Failed(f"an event time that is not a decimal string of a time: {when!r}")
             if kind in DUE_EVENTS and isinstance(data, str):
                 data = re.sub(r'\A\{"due":\d+,"name":', '{"due":T,"name":', data)
-            elif kind == "ChildrenStarted":
-                data = named(data, rf'\["{CHILD}"(,"{CHILD}")*\]')
-            elif kind == "WorkflowFailed":
-                data = named(data, reason)
+            elif note_children(event, started) or (kind == "WorkflowFailed" and join_reason(event, started)):
+                data = named(data)
             events.append(dict(event, data=data, time="T"))
         out.append({"run": described, "events": events})
     return out

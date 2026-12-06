@@ -1077,7 +1077,7 @@ impl Store {
                 .filter(|(id, r)| {
                     id.as_str() > after.as_str()
                         && (state.is_empty() || State::state_name(r) == state)
-                        && attribute.as_ref().map_or(true, |(k, v)| {
+                        && attribute.as_ref().is_none_or(|(k, v)| {
                             r.start.attrs.as_deref().unwrap_or_default().iter().any(|(ak, av)| ak == k && av == v)
                         })
                 })

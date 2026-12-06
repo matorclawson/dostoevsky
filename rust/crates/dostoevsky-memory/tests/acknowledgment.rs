@@ -17,7 +17,7 @@ fn failed_sync_is_not_acknowledged_and_the_same_input_can_be_retried() {
         let node = open(&store).unwrap();
         seam::arm("segment.sync", false, 0).unwrap();
         let result = put(&node, &id, &hash, &file, 7);
-        seam::disarm();
+        assert!(seam::disarm());
         assert!(result.is_err());
         node.close().unwrap();
     }

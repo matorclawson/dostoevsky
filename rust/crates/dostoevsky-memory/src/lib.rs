@@ -9,11 +9,14 @@ const TOPIC: &str = "memory";
 pub fn open(directory: &Path) -> Result<Arc<Node>> {
     let mut nodes = Slice::default();
     nodes.set(vec!["local".to_owned()]);
-    Node::open_segmented(directory, &Config {
-        node: "local".into(),
-        nodes,
-        topics: Some(vec![(TOPIC.into(), 1)]),
-    })
+    Node::open_segmented(
+        directory,
+        &Config {
+            node: "local".into(),
+            nodes,
+            topics: Some(vec![(TOPIC.into(), 1)]),
+        },
+    )
 }
 
 fn invalid(message: &str) -> Error {
@@ -24,8 +27,11 @@ fn invalid(message: &str) -> Error {
 fn parts(id: &str) -> Option<(&str, &str)> {
     let (revision, digest) = id.rsplit_once('/')?;
     let key = revision.rsplit_once('/').map_or(revision, |(key, _)| key);
-    if key.is_empty() || revision.ends_with('/') || digest.len() != 64 ||
-        !digest.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
+    if key.is_empty()
+        || revision.ends_with('/')
+        || digest.len() != 64
+        || !digest.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    {
         return None;
     }
     Some((key, digest))
@@ -38,16 +44,26 @@ pub fn put(node: &Arc<Node>, id: &str, digest: &str, path: &Path, order: u64) ->
     }
     let file = File::open(path).map_err(|e| Error::other(format!("{}: {e}", path.display())))?;
     let mut bytes = Vec::new();
-    file.take(MAX_VALUE as u64 + 1).read_to_end(&mut bytes).map_err(|e| Error::other(e.to_string()))?;
+    file.take(MAX_VALUE as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| Error::other(e.to_string()))?;
     if bytes.len() > MAX_VALUE {
         return Err(Error::new(Kind::Limit, "file exceeds the node value limit"));
     }
     if sha256::hex(&sha256::digest(&bytes)) != digest {
         return Err(invalid("file digest mismatch"));
     }
-    let message = Message { key: key.to_owned(), id: format!("{id}/{order}"), value: Some(bytes) };
+    let message = Message {
+        key: key.to_owned(),
+        id: format!("{id}/{order}"),
+        value: Some(bytes),
+    };
     node.publish(&Context::background(), TOPIC, message).map_err(|e| {
-        if e.is(Kind::Conflict) { e.with_message(format!("conflicting record {id}/{order}")) } else { e }
+        if e.is(Kind::Conflict) {
+            e.with_message(format!("conflicting record {id}/{order}"))
+        } else {
+            e
+        }
     })?;
     Ok(())
 }
@@ -81,7 +97,11 @@ pub fn ids(node: &Node, prefix: &str) -> Result<Vec<Version>> {
             if sha256::hex(&sha256::digest(bytes)) != hash {
                 return Err(corrupt());
             }
-            versions.push(Version { id: id.to_owned(), order: number, sha256: hash.to_owned() });
+            versions.push(Version {
+                id: id.to_owned(),
+                order: number,
+                sha256: hash.to_owned(),
+            });
         }
     }
     versions.sort_unstable();
@@ -98,7 +118,13 @@ pub enum Current<'a> {
 
 pub fn current<'a>(versions: &'a [Version], key: &str) -> Current<'a> {
     let matches = || versions.iter().filter(|v| parts(&v.id).is_some_and(|(k, _)| k == key));
-    let Some(highest) = matches().map(|v| v.order).max() else { return Current::Missing };
+    let Some(highest) = matches().map(|v| v.order).max() else {
+        return Current::Missing;
+    };
     let tied: Vec<_> = matches().filter(|v| v.order == highest).collect();
-    if tied.len() == 1 { Current::One(tied[0]) } else { Current::Ambiguous(tied) }
+    if tied.len() == 1 {
+        Current::One(tied[0])
+    } else {
+        Current::Ambiguous(tied)
+    }
 }

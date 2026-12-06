@@ -8,6 +8,7 @@ version = "0.0.0"
 dependencies = [
  "dostoevsky-core",
  "dostoevsky-format",
+ "dostoevsky-memory",
 ]
 
 [[package]]
@@ -20,6 +21,14 @@ dependencies = [
 [[package]]
 name = "dostoevsky-format"
 version = "0.0.0"
+
+[[package]]
+name = "dostoevsky-memory"
+version = "0.0.0"
+dependencies = [
+ "dostoevsky-core",
+ "dostoevsky-format",
+]
 
 [[package]]
 name = "dostoevsky-node"

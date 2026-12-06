@@ -3,6 +3,7 @@ package workflow_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	engine "github.com/rodriveracom/dostoevsky/workflow"
 	"path/filepath"
 	"reflect"
@@ -75,15 +76,24 @@ func TestActivityConformance(t *testing.T) {
 				}
 				hist("WorkflowStarted", "ActivityScheduled")
 			case "lost-lease-last", "lost-lease-retry":
-				// Long enough that closing and opening the store cannot outlast it on a slow disk.
+				// A margin over a slow reopen, not a bound on it: a loaded disk has taken most of this.
 				const lease = 3 * time.Second
+				asked := time.Now()
 				if task := poll(lease); task == nil || task.Attempt != 1 {
 					t.Fatal(task)
 				}
 				granted := time.Now()
 				reopen()
+				reopened := time.Now()
 				if task := poll(time.Second); task != nil {
-					t.Fatal("granted live lease twice", time.Since(granted), task)
+					// The store counts the lease in whole milliseconds, from a moment between asked and granted.
+					took := time.Since(asked)
+					times := fmt.Sprintf("first grant returned after %v, reopen done after %v, second grant after %v",
+						granted.Sub(asked), reopened.Sub(asked), took)
+					if took < lease-time.Millisecond {
+						t.Fatal("granted live lease twice:", times, task)
+					}
+					t.Skip("the lease may have ended before the second poll, so this run shows nothing:", times)
 				}
 				time.Sleep(time.Until(granted.Add(lease + 10*time.Millisecond)))
 				task := poll(time.Second)

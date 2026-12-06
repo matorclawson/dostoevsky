@@ -2,6 +2,10 @@
 //
 // The token in DOSTOEVSKY_TOKEN grants access to the whole store, so the server listens on loopback by default and
 // refuses any other address unless TLS is configured. Make a token with: dostoevsky-gateway -gen-token
+//
+// It serves a listening socket handed to it as descriptor 3 (LISTEN_PID, LISTEN_FDS=1) instead of binding one, so
+// that whoever holds the socket can replace the server while new connections wait. Connections already open when a
+// server stops still end.
 package main
 
 import (
@@ -19,6 +23,7 @@ import (
 	"syscall"
 
 	d "github.com/rodriveracom/dostoevsky"
+	"github.com/rodriveracom/dostoevsky/internal/inherit"
 	"github.com/rodriveracom/dostoevsky/wireserver"
 )
 
@@ -132,9 +137,9 @@ func trustedDir(dir string) (string, error) {
 	return at, nil
 }
 
-// listenUnix creates the socket at path inside a directory only this user can enter. A socket this user left behind
-// is removed only under the path's lock and when nothing answers on it.
-func listenUnix(path string) (net.Listener, error) {
+// socketPlace checks the directories above the socket at path and returns the socket's own directory and the path
+// to bind, both below directories no other user can redirect. It creates nothing.
+func socketPlace(path string) (string, string, error) {
 	// The directory above the socket's own is resolved and checked before anything is
 	// created, and the socket is bound at the resolved path.
 	given, name := filepath.Split(path)
@@ -151,23 +156,40 @@ func listenUnix(path string) (net.Listener, error) {
 		above, own = ".", ""
 	}
 	if (own == "" && given != ".") || own == "." || own == ".." || name == "" {
-		return nil, fmt.Errorf("socket path %s must name a socket inside its own directory", path)
+		return "", "", fmt.Errorf("socket path %s must name a socket inside its own directory", path)
 	}
 	parent, err := trustedDir(above)
 	if err != nil {
-		return nil, err
+		return "", "", err
 	}
 	dir := filepath.Join(parent, own)
-	path = filepath.Join(dir, name)
-	if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
-		return nil, err
-	}
+	return dir, filepath.Join(dir, name), nil
+}
+
+// privateDir refuses a socket directory that anyone but this user can enter.
+func privateDir(dir string) error {
 	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode().Perm()&0077 != 0 || !ownedByUs(info) {
+		return fmt.Errorf("socket directory %s must be a directory of this user with mode 0700, not a link", dir)
+	}
+	return nil
+}
+
+// listenUnix creates the socket at path inside a directory only this user can enter. A socket this user left behind
+// is removed only under the path's lock and when nothing answers on it.
+func listenUnix(path string) (net.Listener, error) {
+	dir, path, err := socketPlace(path)
 	if err != nil {
 		return nil, err
 	}
-	if !info.IsDir() || info.Mode().Perm()&0077 != 0 || !ownedByUs(info) {
-		return nil, fmt.Errorf("socket directory %s must be a directory of this user with mode 0700, not a link", dir)
+	if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return nil, err
+	}
+	if err := privateDir(dir); err != nil {
+		return nil, err
 	}
 	lock, err := lockPath(path)
 	if err != nil {
@@ -215,6 +237,47 @@ func bindUnix(path string) (*net.UnixListener, error) {
 	return ln, nil
 }
 
+// checkInherited holds an inherited socket to the rules a socket of our own is held to, judged on the address it
+// has. A -listen or -unix that was given must name that address: a mismatch is a mistake to stop at.
+func checkInherited(ln net.Listener, given map[string]bool, listen, unix string, useTLS bool) error {
+	switch a := ln.Addr().(type) {
+	case *net.TCPAddr:
+		if given["unix"] || (given["listen"] && !inherit.Names(a, listen)) {
+			return fmt.Errorf("the inherited socket is bound to %v, which is not what -listen or -unix names", a)
+		}
+		if !useTLS && !a.IP.IsLoopback() {
+			return fmt.Errorf("refusing to serve the whole-store token in plaintext: the inherited socket is bound to %v, which is not loopback", a)
+		}
+		return nil
+	case *net.UnixAddr:
+		dir, path, err := socketPlace(a.Name)
+		if err != nil {
+			return err
+		}
+		if err := privateDir(dir); err != nil {
+			return err
+		}
+		if given["listen"] {
+			return fmt.Errorf("the inherited socket is the unix socket %s, and -listen was given", a.Name)
+		}
+		if given["unix"] {
+			want, err := os.Stat(unix)
+			if err != nil {
+				return err
+			}
+			have, err := os.Stat(path)
+			if err != nil {
+				return err
+			}
+			if !os.SameFile(want, have) {
+				return fmt.Errorf("the inherited socket is the unix socket %s, not %s", a.Name, unix)
+			}
+		}
+		return nil
+	}
+	return fmt.Errorf("inherited socket of an unknown kind: %v", ln.Addr())
+}
+
 func run() error {
 	addr := flag.String("listen", "127.0.0.1:8788", "TCP listen address; non-loopback requires -tls-cert and -tls-key")
 	unix := flag.String("unix", "", "listen on this unix socket path instead of TCP")
@@ -243,6 +306,19 @@ func run() error {
 		}
 		cfg.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}}
 	}
+	// Taken and checked before the store is opened.
+	ln, err := inherit.Listener()
+	if err != nil {
+		return err
+	}
+	if ln != nil {
+		defer ln.Close()
+		given := map[string]bool{}
+		flag.Visit(func(f *flag.Flag) { given[f.Name] = true })
+		if err := checkInherited(ln, given, *addr, *unix, cfg.TLS != nil); err != nil {
+			return err
+		}
+	}
 	open := d.Open
 	if *segmented {
 		open = d.OpenSegmented
@@ -260,10 +336,11 @@ func run() error {
 		return err
 	}
 	defer srv.Close() // runs before node.Close
-	var ln net.Listener
-	if *unix != "" {
+	switch {
+	case ln != nil: // inherited
+	case *unix != "":
 		ln, err = listenUnix(*unix)
-	} else {
+	default:
 		ln, err = net.Listen("tcp", *addr)
 	}
 	if err != nil {

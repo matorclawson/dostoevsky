@@ -27,22 +27,36 @@ import sys
 import tempfile
 import threading
 import time
+import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOKEN = "0123456789abcdef0123456789abcdef"
 FORMATS = ("legacy", "segmented")
 CONNECTIONS = 1000  # what fill_waits may open: the default cap of 1,024 less room for the case's own
-FEATURES = ("tls",)  # what a case may need and a server may be declared to lack
+FEATURES = ("tls", "inherit")  # what a case may need and a server may be declared to lack
 TIMEOUT = 20
 MAX_BODY = 1056768
 HEADER = struct.Struct("<IBBI")
+# Gives a server a socket the runner holds, as descriptor 3. It replaces itself with the server, so LISTEN_PID can
+# name the server's own process.
+HANDOVER = """import os, sys
+given = int(sys.argv[1])
+if given != 3:
+    os.dup2(given, 3)
+    os.close(given)
+os.set_inheritable(3, True)
+os.environ["LISTEN_PID"] = str(os.getpid()) if sys.argv[2] == "own" else "1"
+os.execv(sys.argv[3], sys.argv[3:])
+"""
 TYPES = {"publish": 0x01, "read": 0x02, "position": 0x03, "commit": 0x04, "ping": 0x05}
 REPLIES = {0x81: "publish_ok", 0x82: "read_ok", 0x83: "position_ok", 0x84: "commit_ok", 0x85: "ping_ok", 0xFF: "error"}
 CODES = {1: "invalid", 2: "unauthorized", 3: "conflict", 4: "wrong_owner", 5: "expired", 6: "limit", 7: "closed",
          8: "timeout", 9: "canceled", 10: "storage_failure", 11: "protocol", 12: "unsupported_version"}
 # Every action and the keys it takes besides "do".
 ACTIONS = {
-    "start": {"args", "unix", "tls", "listen", "token"}, "start_fails": {"args", "unix", "tls", "listen", "token", "name"},
+    "start": {"args", "unix", "tls", "listen", "token", "inherit", "fds", "pid"},
+    "start_fails": {"args", "unix", "tls", "listen", "token", "inherit", "fds", "pid", "name"},
+    "hold": {"held", "kind", "path"}, "queue": {"conn", "held"}, "welcomed": {"conn"}, "absent": {"path"},
     "stop": {"signal", "status"}, "switch": set(), "dial": {"conn"}, "connect": {"conn"}, "connect_many": {"prefix", "count"},
     "hello": {"conn", "version", "token", "welcome"}, "send": {"conn", "frames"}, "expect": {"conn", "replies", "any_order", "ignore"},
     "call": {"conn", "frame", "reply"}, "served": set(), "until": {"conn", "frame", "reply", "refused", "within_ms"},
@@ -237,6 +251,9 @@ class Connection:
 
     def hello(self, version, token):
         self.write(hello_bytes(version, token))
+        return self.welcome()
+
+    def welcome(self):
         magic, status, version, max_body, window, window_bytes = struct.unpack("<4sBHIHI", self.exactly(17))
         if magic != b"DSTV":
             raise Failed("welcome magic %r" % magic)
@@ -265,11 +282,19 @@ class Connection:
 class Server:
     """One running server process."""
 
-    def __init__(self, command, root, args, token, unix, context):
+    def __init__(self, command, root, args, token, unix, context, held=None, fds="1", pid="own"):
         self.unix, self.context, self.address = unix, context, None
+        self.must_name = held.name if held and pid == "own" else None
         self.errors = tempfile.TemporaryFile()
         env = dict(os.environ, DOSTOEVSKY_TOKEN=token)
-        self.process = subprocess.Popen(command + args, cwd=root, env=env, stdin=subprocess.DEVNULL,
+        for name in ("LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES"):
+            env.pop(name, None)
+        run, pass_fds = command + args, ()
+        if held:
+            env["LISTEN_FDS"] = fds
+            run = [sys.executable, "-I", "-c", HANDOVER, str(held.fileno()), pid] + run
+            pass_fds = (held.fileno(),)
+        self.process = subprocess.Popen(run, cwd=root, env=env, stdin=subprocess.DEVNULL, pass_fds=pass_fds,
                                         stdout=subprocess.PIPE, stderr=self.errors, start_new_session=True)
         self.lines = queue.Queue()
         threading.Thread(target=self.drain, daemon=True).start()
@@ -293,6 +318,8 @@ class Server:
         words = line.split()
         if len(words) != 3 or words[0] != "listening" or words[2] != "(tls=%s)" % ("true" if tls else "false"):
             raise Failed("listening line %r" % line)
+        if self.must_name and words[1] != self.must_name:
+            raise Failed("listening line %r does not name the inherited socket, %s" % (line, self.must_name))
         if self.unix:
             self.address = self.unix
         else:
@@ -315,6 +342,37 @@ class Server:
         self.errors.close()
 
 
+class Held:
+    """A descriptor the runner keeps open while servers come and go."""
+
+    def __init__(self, root, kind, path):
+        self.unix, self.address, self.file, self.socket = None, None, None, None
+        if kind == "file":
+            self.file = tempfile.TemporaryFile(dir=root)
+            self.name = None
+            return
+        if kind == "unix":
+            self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.unix = self.address = self.name = os.path.join(root, path)
+            self.socket.bind(self.address)
+            os.chmod(self.address, 0o600)
+        elif kind in ("tcp", "tcp every address", "tcp not listening", "udp"):
+            self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM if kind == "udp" else socket.SOCK_STREAM)
+            self.socket.bind(("0.0.0.0" if kind == "tcp every address" else "127.0.0.1", 0))
+            host, port = self.socket.getsockname()
+            self.address, self.name = ("127.0.0.1", port), "%s:%d" % (host, port)
+        else:
+            raise Failed("hold: unknown kind %r" % kind)
+        if kind not in ("udp", "tcp not listening"):
+            self.socket.listen(64)
+
+    def fileno(self):
+        return (self.socket or self.file).fileno()
+
+    def close(self):
+        (self.socket or self.file).close()
+
+
 class Run:
     def __init__(self, case, pair, form, root):
         self.case, self.pair, self.form, self.root = case, pair, form, root
@@ -324,6 +382,7 @@ class Run:
         self.conns = {}
         self.pem = None
         self.waits = []
+        self.held = {}
 
     def certificate(self):
         if not self.pem:
@@ -348,12 +407,21 @@ class Run:
         args = ["-data", "data"]
         if self.form == "segmented":
             args.append("-segmented")
-        unix = context = None
+        unix = context = held = None
+        pid = step.get("pid", "own")
+        if "inherit" in step:
+            held = self.held[step["inherit"]]
+            if pid not in ("own", "other"):
+                raise Failed("pid: %r" % pid)
         if "unix" in step:
             unix = os.path.join(self.root, step["unix"])
             args += ["-unix", unix]
-        else:
-            args += ["-listen", step.get("listen", "127.0.0.1:0")]
+        elif "listen" in step:
+            args += ["-listen", held.name if step["listen"] == "as held" else step["listen"]]
+        elif not held or pid == "other":
+            args += ["-listen", "127.0.0.1:0"]
+        if held and pid == "own":
+            unix = held.unix
         tls = step.get("tls")
         if tls:
             cert, key = self.certificate()
@@ -364,7 +432,7 @@ class Run:
             context = ssl.create_default_context(cafile=cert)
         args += step.get("args", [])
         command = self.pair[self.turn % 2][1]
-        return Server(command, self.root, args, step.get("token", TOKEN), unix, context)
+        return Server(command, self.root, args, step.get("token", TOKEN), unix, context, held, step.get("fds", "1"), pid)
 
     def conn(self, name):
         if name not in self.conns:
@@ -394,6 +462,24 @@ class Run:
             self.server = self.launch(s)
             self.token = s.get("token", TOKEN)
             self.server.listening(bool(s.get("tls")))
+        elif do == "hold":
+            self.held[s["held"]] = Held(self.root, s["kind"], s.get("path"))
+        elif do == "queue":
+            # Connect and say HELLO whether or not a server is running: the connection waits in the held socket.
+            held = self.held[s["held"]]
+            if s["conn"] in self.conns:
+                self.conns.pop(s["conn"]).close()
+            c = Connection(types.SimpleNamespace(unix=held.unix, address=held.address, context=None))
+            self.conns[s["conn"]] = c
+            c.write(hello_bytes(1, TOKEN))
+        elif do == "welcomed":
+            c = self.conn(s["conn"])
+            w = c.welcome()
+            accepted(w)
+            c.window = w["window"]
+        elif do == "absent":
+            if os.path.lexists(os.path.join(self.root, s["path"])):
+                raise Failed("%s exists" % s["path"])
         elif do == "served":
             c = Connection(self.server)
             try:
@@ -552,6 +638,8 @@ class Run:
             c.close()
         for s in self.others + ([self.server] if self.server else []):
             s.end()
+        for held in self.held.values():
+            held.close()
 
 
 def load(path):
@@ -564,6 +652,8 @@ def load(path):
     # A case that uses TLS says so, so that no server can be excused from a case by accident or fail one unannounced.
     if any(s.get("tls") for s in case["steps"]) != ("tls" in needs):
         raise Failed('%s: "needs" and the steps disagree about tls' % path)
+    if any("inherit" in s for s in case["steps"]) != ("inherit" in needs):
+        raise Failed('%s: "needs" and the steps disagree about an inherited socket' % path)
     if not case["steps"] or not case["formats"] or set(case["formats"]) - set(FORMATS):
         raise Failed("%s: needs steps and formats from %s" % (path, FORMATS))
     for s in case["steps"]:

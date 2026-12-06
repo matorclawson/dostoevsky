@@ -1,0 +1,28 @@
+{
+ "covers": "a server handed a listening socket serves it, answers connections made while no server was running, and leaves the socket to its holder when it stops; the next server, of either implementation, takes it over",
+ "formats": ["legacy"],
+ "needs": ["inherit"],
+ "steps": [
+  {"do": "hold", "held": "s", "kind": "tcp"},
+  {"do": "queue", "conn": "first", "held": "s"},
+  {"do": "start", "inherit": "s"},
+  {"do": "welcomed", "conn": "first"},
+  {"do": "call", "conn": "first", "frame": {"type": "publish", "id": 1, "topic": "jobs", "value": "before"}, "reply": {"type": "publish_ok", "offset": 0}},
+  {"do": "served"},
+  {"do": "close", "conn": "first"},
+  {"do": "stop", "signal": "TERM"},
+  {"do": "queue", "conn": "waiting", "held": "s"},
+  {"do": "switch"},
+  {"do": "start", "inherit": "s", "listen": "as held"},
+  {"do": "welcomed", "conn": "waiting"},
+  {"do": "call", "conn": "waiting", "frame": {"type": "read", "id": 2, "topic": "jobs", "offset": 0, "wait_ms": 0}, "reply": {"type": "read_ok", "found": true, "value": "before"}},
+  {"do": "served"},
+  {"do": "stop", "signal": "INT"},
+  {"do": "queue", "conn": "after", "held": "s"},
+  {"do": "switch"},
+  {"do": "start", "inherit": "s"},
+  {"do": "welcomed", "conn": "after"},
+  {"do": "call", "conn": "after", "frame": {"type": "ping", "id": 3}, "reply": {"type": "ping_ok"}},
+  {"do": "stop", "signal": "TERM"}
+ ]
+}

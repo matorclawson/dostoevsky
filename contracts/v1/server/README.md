@@ -20,6 +20,14 @@ The protocol cannot show that a read has begun to wait. The waiting-read case th
 taken in, that one more waiting read was then refused, and that a publish answered each of the 4,096; it does not prove
 that all of them were waiting at the instant of the refusal.
 
+A server may be handed its listening socket: descriptor 3, `LISTEN_PID` equal to its own process id and
+`LISTEN_FDS=1`. Cases that do this list `"needs": ["inherit"]`. The server then serves that socket instead of binding
+one, names its address in the listening line, and on stopping closes only its own copy: a unix socket's path stays.
+Any other `LISTEN_FDS`, or a descriptor that is not a listening TCP or unix stream socket, refuses the start before the
+store is opened; plaintext needs a loopback address or a unix socket, whose directory is checked as for `-unix`; a
+`-listen` or `-unix` that was given must name the socket's address. With another process's `LISTEN_PID` the socket is
+ignored. That a server also removes the `LISTEN_` variables from its environment cannot be seen from outside.
+
 A refusal at start is judged by a non-zero exit alone, since contracts do not compare message text. So that it cannot
 pass for another reason, every `start_fails` stands beside a `start` that differs only in what is refused, and each such
 `start` is followed by `served`; keep it so.
@@ -33,8 +41,12 @@ implementation can take over another's store and hand it back.
 
 | do | what happens |
 |---|---|
-| `start` | start the server and wait for its listening line; `args`, `listen`, `unix` (socket path), `tls`, `token` |
+| `start` | start the server and wait for its listening line; `args`, `listen` (`as held`: the inherited socket's address), `unix` (socket path), `tls`, `token`, `inherit` (a held socket), `fds`, `pid` (`other`: the socket is meant for another process) |
 | `start_fails` | a start that must end with a non-zero status; also `token`, `name`, and `tls` as `certificate only` or `key only` |
+| `hold` | the runner opens descriptor `held` of `kind` (`tcp`, `tcp every address`, `tcp not listening`, `udp`, `file`, or `unix` at `path`) and keeps it for the whole case |
+| `queue` | connect to a held socket and send HELLO, whether or not a server runs |
+| `welcomed` | the WELCOME of a queued connection arrives and accepts it |
+| `absent` | nothing exists at `path` |
 | `served` | on a connection of its own, with the token of the last `start` and its transport: handshake and ping |
 | `stop` | the server must still be running; send `signal` (`TERM`, `INT`, `KILL`) and require the end, with status 0 unless killed |
 | `switch` | the next `start` uses the other server of the pair |

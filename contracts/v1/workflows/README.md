@@ -72,6 +72,7 @@ not compared.
 | `run_closed` | a new signal for a finished run |
 | `not_open` | no store is open |
 | `busy` | a migration while the source is open |
+| `fenced` | the store was migrated away: it refuses to open, or to take new work |
 | `other` | anything else |
 
 ## Case files
@@ -111,7 +112,11 @@ For a `migrate` step the runner closes the engine, runs the migrator, and checks
 
 - going forward, the report equals what the runner computed from the source file; arriving in a SQLite file, it equals
   what the runner computes from that file;
-- the store left behind takes no new work and the new one does, each tried on a copy;
+- the store left behind takes no new work and the new one takes it all, each tried on a copy: a lease from every queue
+  the case started a run on, a new definition, and a new run of every definition the case registered. A refusal counts
+  only as `fenced`, from `open` or from the request; anything else, a missing reply included, fails because it shows
+  nothing. A path with nothing at it takes no work. The stand-in fences a SQLite file with triggers that raise
+  `the store was migrated away`, which the reference driver reports as `fenced`;
 - the public reads, as for `switch`, are the same from the new store.
 
 With `"open": true` and `"error": "busy"` the migrator runs while the engine still has the source open: it must refuse,

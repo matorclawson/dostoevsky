@@ -54,6 +54,10 @@ class Failed(Exception):
     pass
 
 
+class Fenced(Failed):
+    """The engine refused to open a store that was migrated away."""
+
+
 class Engine:
     def __init__(self, path, db):
         self.process = subprocess.Popen([path], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -63,7 +67,7 @@ class Engine:
         try:
             reply = self.call({"op": "open", "db": db})
             if not reply["ok"]:
-                raise Failed(f"open: {reply}")
+                raise (Fenced if reply.get("error") == "fenced" else Failed)(f"open: {reply}")
         except BaseException:
             self.kill()
             raise
@@ -143,6 +147,9 @@ class Case:
         self.db = db
         self.saved = {}
         self.children = {}
+        # What the case has registered and where it has started runs, for trying whether a store takes new work.
+        self.definitions = set()
+        self.queues = set()
 
     def alias(self, run):
         """child#1, child#2 and so on for random child run IDs; other IDs as they are."""
@@ -383,23 +390,49 @@ def migrate(migrator, request):
     return reply
 
 
-def writable(engine, db):
-    """Whether the engine takes new work on the store, tried on a copy so the store itself is not touched."""
+def admits(engine, db, case):
+    """The new work the engine takes on the store and the work it refuses as fenced, each a list of ops. It is tried on
+    a copy: a lease from every queue the case started a run on, a new definition, and a new run of every definition the
+    case registered. Any other refusal fails, since it does not show that the store is fenced. A path with nothing at it
+    takes no work."""
     db = pathlib.Path(db)
     if not db.exists():
-        return False
+        return [], []
     with tempfile.TemporaryDirectory() as folder:
         copy = pathlib.Path(folder).resolve() / "store"
         shutil.copytree(db.parent, copy)
         try:
             probe = Engine(engine, str(copy / db.name))
-        except Failed:
-            return False
+        except Fenced:
+            return [], ["open"]
+        except Failed as e:
+            raise Failed(f"cannot tell whether the store takes work: {e}") from None
         try:
+            requests = [{"op": "poll", "queue": q, "lease_ms": 60000} for q in sorted(case.queues)]
             steps = [{"kind": "activity", "name": "probe"}]
-            return probe.call({"op": "register", "name": "writable-probe", "version": 1, "steps": steps})["ok"]
+            requests.append({"op": "register", "name": "writable-probe", "version": 1, "steps": steps})
+            for number, (name, version) in enumerate(sorted(case.definitions)):
+                requests.append({"op": "start", "run": f"writable-probe-{number}", "name": name, "version": version,
+                                 "queue": "writable-probe", "input": encode("0")})
+            took, refused = [], []
+            for request in requests:
+                reply = probe.call(request)
+                if reply["ok"]:
+                    # A poll that finds nothing shows neither.
+                    if request["op"] != "poll" or (reply.get("result") or {}).get("task") is not None:
+                        took.append(request["op"])
+                elif reply.get("error") == "fenced":
+                    refused.append(request["op"])
+                else:
+                    raise Failed(f"cannot tell whether the store takes work: {request['op']} got {reply}")
+            return took, refused
         finally:
             probe.kill()
+
+
+def takes_all(engine, db, case):
+    took, refused = admits(engine, db, case)
+    return bool(took) and not refused
 
 
 def run_case(steps, first, second, sqlite=(), migrator=None):
@@ -456,9 +489,9 @@ def run_case(steps, first, second, sqlite=(), migrator=None):
                         reply = migrate(migrator, dict(request, to=target))
                         if reply is None or reply["ok"] or reply.get("error") != step["error"]:
                             raise Failed(f"{where}: want error {step['error']} while the store is open, got {reply}")
-                        if snapshot(engine) != before or not writable(paths[0], source):
+                        if snapshot(engine) != before or not takes_all(paths[0], source, case):
                             raise Failed(f"{where}: the refused migration changed the open store")
-                        if writable(paths[1], target):
+                        if admits(paths[1], target, case)[0]:
                             raise Failed(f"{where}: the refused migration left a writable store")
                         continue
                     engine.close()
@@ -470,7 +503,8 @@ def run_case(steps, first, second, sqlite=(), migrator=None):
                         reply = migrate(migrator, dict(request, stop=step["stop"]))
                         if reply is not None:
                             raise Failed(f"{where}: the migration did not die at {step['stop']}: {reply}")
-                        if writable(paths[0], source) and writable(paths[1], target):
+                        left, arrived = admits(paths[0], source, case)[0], admits(paths[1], target, case)[0]
+                        if left and arrived:
                             raise Failed(f"{where}: after the crash both stores take new work")
                     reply = migrate(migrator, request)
                     if reply is None or not reply["ok"]:
@@ -478,10 +512,14 @@ def run_case(steps, first, second, sqlite=(), migrator=None):
                     reported = (reply.get("result") or {}).get("records")
                     if forward and reported != kept:
                         raise Failed(f"{where}: {differ(kept, reported)}")
-                    if writable(paths[0], source):
-                        raise Failed(f"{where}: the store left behind still takes new work")
-                    if not writable(paths[1], target):
+                    took = admits(paths[0], source, case)[0]
+                    if took:
+                        raise Failed(f"{where}: the store left behind still takes new work: {took}")
+                    took, refused = admits(paths[1], target, case)
+                    if not took:
                         raise Failed(f"{where}: the new store takes no new work")
+                    if refused:
+                        raise Failed(f"{where}: the new store takes only some work, not {refused}")
                     if paths[1] in sqlite:
                         arrived = records(target)
                         if reported != arrived:
@@ -507,6 +545,10 @@ def run_case(steps, first, second, sqlite=(), migrator=None):
                         continue
                     if not reply.get("ok"):
                         raise Failed(f"{where}: {reply}")
+                    if do == "register":
+                        case.definitions.add((step.get("name"), step.get("version")))
+                    elif do in ("start", "start_once", "start_once_at"):
+                        case.queues.add(case.substitute(step.get("queue")))
                     result = decode(reply.get("result"))
                     stable = case.stable(result)
                     if "expect" in step:

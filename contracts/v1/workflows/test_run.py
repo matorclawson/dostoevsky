@@ -3,12 +3,17 @@ import base64
 import contextlib
 import io
 import json
+import os
 import pathlib
+import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
 
+# No compiled files beside the sources: the source release copies this directory.
+sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run  # noqa: E402
 
@@ -203,20 +208,55 @@ for line in sys.stdin:
             run.main(["--engine", "one=" + one, "--case", "absent"])
 
 
-    def migration(self, mode, step):
-        """A fake engine that stops taking work once "store.fenced" is there, and a fake migrator with one flaw."""
+    def migration(self, mode, step, fences=("register", "start", "poll"), code="fenced"):
+        """A fake engine that refuses the ops in "fences" with "code" once "store.fenced" is there, and refuses "start"
+        once "store.half" is; and a fake migrator with one flaw."""
         engine = self.folder / "engine"
-        engine.write_text(FAKE.format(python=sys.executable, runs="[]").replace(
-            'elif request["op"] == "list":', '''elif request["op"] == "register" and pathlib.Path(db + ".fenced").exists():
-        print(json.dumps({"ok": False, "error": "other"}), flush=True)
+        text = FAKE.format(python=sys.executable, runs="[]")
+        text = text.replace('pathlib.Path(request["db"]).touch()', 'db = request["db"]; pathlib.Path(db).touch()')
+        text = text.replace('    if request["op"] == "open":', '''    at = request.get("db") or db
+    fenced = request["op"] in %r and pathlib.Path(at + ".fenced").exists()
+    if fenced or (request["op"] == "start" and pathlib.Path(at + ".half").exists()):
+        print(json.dumps({"ok": False, "error": %r if fenced else "fenced"}), flush=True)
         continue
-    elif request["op"] == "list":''').replace('pathlib.Path(request["db"]).touch()',
-                                              'db = request["db"]; pathlib.Path(db).touch()'))
+    if request["op"] == "poll":
+        result = {"task": {"run": "r"}}
+    if request["op"] == "open":''' % (tuple(fences), code))
+        engine.write_text(text)
         engine.chmod(0o700)
         migrator = self.folder / "migrator"
         migrator.write_text(MIGRATOR.format(python=sys.executable, mode=mode))
         migrator.chmod(0o700)
-        run.run_case([step], str(engine), str(engine), {str(engine)}, str(migrator))
+        steps = [{"do": "register", "name": "job", "version": 1, "steps": [{"kind": "activity", "name": "a"}]},
+                 {"do": "start", "run": "r", "name": "job", "version": 1, "queue": "q", "input": "0"}, step]
+        run.run_case(steps, str(engine), str(engine), {str(engine)}, str(migrator))
+
+    def test_only_a_fence_that_stops_all_new_work_counts(self):
+        plain = {"do": "migrate", "direction": "forward"}
+        self.migration("sound", plain, fences=("open",))
+        for fences, code, mode, message in [
+                (("register",), "fenced", "sound", r"still takes new work: \['poll', 'start'\]"),
+                (("register", "start"), "fenced", "sound", r"still takes new work: \['poll'\]"),
+                (("register", "poll"), "fenced", "sound", r"still takes new work: \['start'\]"),
+                (("register", "start", "poll"), "other", "sound", "cannot tell"),
+                (("open",), "other", "sound", "cannot tell"),
+                (("register", "start", "poll"), "fenced", "half-target", "takes only some work")]:
+            with self.subTest(fences=fences, code=code, mode=mode), self.assertRaisesRegex(run.Failed, message):
+                self.migration(mode, plain, fences, code)
+
+    def test_importing_the_runner_leaves_no_compiled_files(self):
+        here = pathlib.Path(run.__file__).resolve().parent
+        for name in ["test_run.py", "stand_in_migrator.py"]:
+            copy = self.folder / name.replace(".py", "")
+            copy.mkdir()
+            for file in ["run.py", name]:
+                shutil.copy(here / file, copy / file)
+            code = ("import runpy,sys; sys.pycache_prefix = None; sys.dont_write_bytecode = False; "
+                    "runpy.run_path(sys.argv[1], run_name='imported')")
+            env = {k: v for k, v in os.environ.items() if k not in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX")}
+            subprocess.run([sys.executable, "-c", code, str(copy / name)], check=True, env=env)
+            with self.subTest(file=name):
+                self.assertEqual(sorted(p.name for p in copy.iterdir()), sorted(["run.py", name]))
 
     def test_a_sound_migration_passes(self):
         self.migration("sound", {"do": "migrate", "direction": "forward"})
@@ -299,6 +339,8 @@ if mode not in ("no-target",):
     shutil.copyfile(source, target)
 if mode not in ("no-fence",):
     pathlib.Path(source + ".fenced").touch()
+if mode == "half-target":
+    pathlib.Path(target + ".half").touch()
 records = {{"extra-record": [["runs", "00"]], "no-report": None}}.get(mode, [])
 print(json.dumps({{"ok": True, "result": {{"records": records}}}}))
 """

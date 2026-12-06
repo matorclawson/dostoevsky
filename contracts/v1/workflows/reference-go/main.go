@@ -62,6 +62,10 @@ func code(e error) string {
 		return "not_open"
 	}
 	m := e.Error()
+	// The stand-in migrator fences a SQLite file with triggers that raise this.
+	if strings.Contains(m, "the store was migrated away") {
+		return "fenced"
+	}
 	switch m {
 	case "stale activity lease":
 		return "stale"

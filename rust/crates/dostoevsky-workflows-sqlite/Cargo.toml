@@ -1,0 +1,17 @@
+# Reads the SQLite file of the Go workflow engine, for its migration into the Dostoevsky log and back. It stands outside
+# the workspace above until the repository's crate layout takes it in.
+[workspace]
+
+[package]
+name = "dostoevsky-workflows-sqlite"
+description = "The workflow engine's SQLite file, read for migration."
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.89"
+license = "MIT"
+publish = false
+
+[dependencies]
+rusqlite = "=0.40.2"
+serde_json = "=1.0.151"
+sha2 = "=0.10.9"

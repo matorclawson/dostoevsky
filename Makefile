@@ -346,3 +346,15 @@ contracts-workflows: ## Run the workflow contract cases against the Go reference
 		--sqlite system --sqlite portable --migrator contracts/v1/workflows/stand_in_migrator.py \
 		--lacks system=start_once_at --lacks portable=start_once_at
 .PHONY: contracts-workflows
+
+WORKFLOW_SQLITE = rust/crates/dostoevsky-workflows-sqlite
+WORKFLOW_TARGET = $(CURDIR)/.dev/workflows-sqlite
+
+.PHONY: contracts-workflows-records
+contracts-workflows-records: contracts-workflows ## Check the Rust record reader and hold its reading against the runner's
+	cd $(WORKFLOW_SQLITE) && "$(CARGO)" fmt --check && CARGO_TARGET_DIR=$(WORKFLOW_TARGET) "$(CARGO)" clippy --locked --all-targets -- -D warnings
+	cd $(WORKFLOW_SQLITE) && CARGO_TARGET_DIR=$(WORKFLOW_TARGET) "$(CARGO)" test --locked && CARGO_TARGET_DIR=$(WORKFLOW_TARGET) "$(CARGO)" build --locked --release
+	WORKFLOW_RECORDS=$(WORKFLOW_TARGET)/release/workflow-records PYTHONDONTWRITEBYTECODE=1 python3 contracts/v1/workflows/run.py \
+		--engine system=.dev/contracts/system --engine portable=.dev/contracts/portable --sqlite system --sqlite portable \
+		--migrator contracts/v1/workflows/stand_in_migrator.py --case migrate --case migrate-crash --case migrate-publish \
+		--case migrate-writer

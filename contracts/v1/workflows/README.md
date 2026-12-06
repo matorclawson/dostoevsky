@@ -147,6 +147,9 @@ The same request without `stop` must then complete the migration. A refused or c
 SQLite file is also compared record by record with that file, and a file that arrives must have the schema a new one
 has.
 
+`rust/crates/dostoevsky-workflows-sqlite` computes the same records in Rust, the first part of the migration reader.
+`make contracts-workflows-records` runs the migration cases with the stand-in reporting what that program reads.
+
 `stand_in_migrator.py` moves one SQLite file into another. It checks the cases and the runner against the reference; it
 is not the migration into the Dostoevsky log, which does not exist yet. When going forward into another kind of store,
 the runner cannot read the target itself: the report, the public reads and the way back are the evidence. How long a

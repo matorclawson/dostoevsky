@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import sqlite3
+import subprocess
 import sys
 
 # No compiled files beside the sources: the source release copies this directory.
@@ -16,6 +17,15 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run  # noqa: E402
 
 FENCE = "migrated_away"
+
+
+def report(db):
+    """The records that arrived, as another program reads them if WORKFLOW_RECORDS names one: a second reading of the
+    record definition, which the runner then holds against its own."""
+    reader = os.environ.get("WORKFLOW_RECORDS")
+    if not reader:
+        return run.records(db)
+    return json.loads(subprocess.run([reader, db], check=True, stdout=subprocess.PIPE).stdout)
 
 
 def die(request, point):
@@ -83,7 +93,7 @@ def migrate(request):
             die(request, "before_handover")
             os.rename(partial, to)
             die(request, "after_handover")
-        return {"ok": True, "result": {"records": run.records(to)}}
+        return {"ok": True, "result": {"records": report(to)}}
     finally:
         source.close()
 

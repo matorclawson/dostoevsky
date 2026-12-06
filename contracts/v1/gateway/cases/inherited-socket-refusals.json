@@ -1,0 +1,31 @@
+{
+ "covers": "a count other than one, a descriptor that is not a listening TCP stream socket (a unix socket too: the gateway serves TCP only), refused before the store is created, plaintext off this machine and a -listen that names something else refuse to start; a socket meant for another process is ignored",
+ "needs": ["inherit"],
+ "steps": [
+  {"do": "hold", "held": "s", "kind": "tcp"},
+  {"do": "hold", "held": "idle", "kind": "tcp not listening"},
+  {"do": "hold", "held": "datagram", "kind": "udp"},
+  {"do": "hold", "held": "file", "kind": "file"},
+  {"do": "hold", "held": "every", "kind": "tcp every address"},
+  {"do": "make_dir", "path": "own", "mode": "700"},
+  {"do": "hold", "held": "u", "kind": "unix", "path": "own/sock"},
+  {"do": "start_fails", "name": "two descriptors", "inherit": "s", "fds": "2"},
+  {"do": "start_fails", "name": "no descriptors", "inherit": "s", "fds": "0"},
+  {"do": "start_fails", "name": "a socket that is not listening", "inherit": "idle"},
+  {"do": "start_fails", "name": "a datagram socket", "inherit": "datagram"},
+  {"do": "start_fails", "name": "a file", "inherit": "file"},
+  {"do": "start_fails", "name": "a unix socket", "inherit": "u"},
+  {"do": "start_fails", "name": "plaintext on every address", "inherit": "every"},
+  {"do": "start_fails", "name": "-listen naming another address", "inherit": "s", "listen": "127.0.0.1:1"},
+  {"do": "absent", "path": "data"},
+  {"do": "start", "inherit": "s", "listen": "as held"},
+  {"do": "served"},
+  {"do": "stop", "signal": "TERM"},
+  {"do": "start", "inherit": "s", "fds": "1"},
+  {"do": "served"},
+  {"do": "stop", "signal": "TERM"},
+  {"do": "start", "inherit": "s", "pid": "other"},
+  {"do": "served"},
+  {"do": "stop", "signal": "TERM"}
+ ]
+}

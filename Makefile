@@ -135,17 +135,21 @@ conformance: ## Run the conformance cases against this engine (Linux, Python 3.1
 # What every implementation must do, from outside (contracts/v1/README.md). Add an implementation by extending these.
 CONTRACT_ENGINES ?= --engine go=.dev/bin/dost-conform
 CONTRACT_SERVERS ?= --server go=.dev/bin/dostoevsky-server
+CONTRACT_GATEWAYS ?= --gateway go=.dev/bin/dostoevsky-gateway
 # Features a server under test does not have yet, as --lacks NAME=FEATURE. Their cases print NOT COVERED.
 CONTRACT_LACKS ?=
+CONTRACT_GATEWAY_LACKS ?=
 
 .PHONY: contracts
 contracts: ## Run the contracts/v1 cases of every area (Linux, Python 3.10+, openssl)
 	@mkdir -p .dev/bin
 	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dost-conform ./cmd/dost-conform
 	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dostoevsky-server ./cmd/dostoevsky-server
+	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dostoevsky-gateway ./cmd/dostoevsky-gateway
 	@PYTHONDONTWRITEBYTECODE=1 python3 contracts/v1/engine/run.py $(CONTRACT_ENGINES)
 	@PYTHONDONTWRITEBYTECODE=1 python3 contracts/v1/wire/run.py $(CONTRACT_SERVERS)
 	@PYTHONDONTWRITEBYTECODE=1 python3 contracts/v1/server/run.py $(CONTRACT_SERVERS) $(CONTRACT_LACKS)
+	@PYTHONDONTWRITEBYTECODE=1 python3 contracts/v1/gateway/run.py $(CONTRACT_GATEWAYS) $(CONTRACT_GATEWAY_LACKS)
 
 # The Rust engine (rust/README.md). Its build output goes to .dev/rust-target.
 CARGO ?= cargo

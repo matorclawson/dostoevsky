@@ -1,0 +1,12 @@
+{
+ "covers": "the gateway starts on loopback, answers, stops with status 0 on SIGTERM and SIGINT, and refuses plaintext on every address",
+ "steps": [
+  {"do": "start"},
+  {"do": "served"},
+  {"do": "stop", "signal": "TERM"},
+  {"do": "start_fails", "name": "plaintext on every address", "listen": "0.0.0.0:0"},
+  {"do": "start"},
+  {"do": "served"},
+  {"do": "stop", "signal": "INT"}
+ ]
+}

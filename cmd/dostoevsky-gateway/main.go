@@ -3,6 +3,9 @@
 // The bearer token grants access to the whole store, so the gateway listens on
 // loopback by default and refuses any other address unless TLS is configured.
 // Create a token with: dostoevsky-gateway -gen-token
+//
+// It serves a listening TCP socket handed to it as descriptor 3 (LISTEN_PID, LISTEN_FDS=1) instead of binding one,
+// so that whoever holds the socket can replace the gateway while new connections wait.
 package main
 
 import (
@@ -15,6 +18,7 @@ import (
 	"fmt"
 	d "github.com/rodriveracom/dostoevsky"
 	"github.com/rodriveracom/dostoevsky/clienthttp"
+	"github.com/rodriveracom/dostoevsky/internal/inherit"
 	"log"
 	"net"
 	"net/http"
@@ -81,6 +85,18 @@ func checkBound(a net.Addr, useTLS bool) error {
 	return nil
 }
 
+// checkInherited holds an inherited socket to the rules the gateway's own is held to, judged on the address it has.
+func checkInherited(ln net.Listener, listenGiven bool, listen string, useTLS bool) error {
+	a, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		return fmt.Errorf("the gateway serves TCP only: the inherited socket is %v", ln.Addr())
+	}
+	if listenGiven && !inherit.Names(a, listen) {
+		return fmt.Errorf("the inherited socket is bound to %v, which is not what -listen names", a)
+	}
+	return checkBound(a, useTLS)
+}
+
 func run() error {
 	addr := flag.String("listen", "127.0.0.1:8787", "HTTP listen address; non-loopback requires -tls-cert and -tls-key")
 	dir := flag.String("data", ".dev/client-data", "journal directory")
@@ -102,7 +118,19 @@ func run() error {
 		return fmt.Errorf("set both -tls-cert and -tls-key, or neither")
 	}
 	useTLS := *cert != ""
-	if err := checkListen(*addr, useTLS); err != nil {
+	// Taken and checked before the store is opened. Without one, the flag is checked before as well.
+	ln, err := inherit.Listener()
+	if err != nil {
+		return err
+	}
+	if ln != nil {
+		defer ln.Close()
+		given := false
+		flag.Visit(func(f *flag.Flag) { given = given || f.Name == "listen" })
+		if err := checkInherited(ln, given, *addr, useTLS); err != nil {
+			return err
+		}
+	} else if err := checkListen(*addr, useTLS); err != nil {
 		return err
 	}
 	token := os.Getenv("DOSTOEVSKY_TOKEN")
@@ -128,9 +156,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	ln, err := listen(*addr, useTLS)
-	if err != nil {
-		return err
+	if ln == nil {
+		if ln, err = listen(*addr, useTLS); err != nil {
+			return err
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

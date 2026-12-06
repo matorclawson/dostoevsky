@@ -8,6 +8,7 @@ implementation is changed to meet it.
 | [`engine`](engine) | a conformance driver ([protocol and steps](../../cmd/dost-conform/README.md)) | `engine/cases/*.json` |
 | [`wire`](wire) | a server, with the byte strings of the [wire protocol](../../docs/wire-v1.md) | `wire/vectors.json` |
 | [`server`](server) | the server command: protocol behaviour, start, stop and the store it holds | `server/cases/*.json` |
+| [`gateway`](gateway) | the gateway command: start, stop and a listening socket handed to it | `gateway/cases/*.json` |
 
 Each area has a `run.py` that needs only Python 3.10 or later and its standard library (the server cases that use TLS
 also call the `openssl` command). It takes the programs under test as arguments, exits non-zero on any failure and fails

@@ -105,7 +105,7 @@ and `"$name"` uses it later, anywhere but inside
 `steps`, whose labels such as `$end` are sent as written. Before comparing, only values the engine itself makes random
 or time-dependent are replaced: the due time in the data of `ActivityScheduled`, `SignalWaitStarted` and `TimerStarted`
 becomes `"due":T`, and child run IDs (as a run ID, in `ChildrenStarted`, and in the join's `WorkflowFailed` reason
-`child ID failed` or `cancelled` on a step that started that child) become `child#1`, `child#2` and so on in the order a case first sees them. Inputs, results, signals,
+`child ID failed` or `cancelled` on a step that started that child) become `child#1`, `child#2` and so on in the order a case first sees them. The join reason is renamed only when the same `history` reply also holds the `ChildrenStarted` of that step: a step that reads a history in pages must read both events in one page, or it sees the random ID and fails. Inputs, results, signals,
 failures and database rows are compared as they are. The runner refuses a case with an unknown action or key, and fails when
 nothing ran.
 

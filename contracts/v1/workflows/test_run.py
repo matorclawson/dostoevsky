@@ -82,6 +82,17 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(case.stable({"task": {"run": first, "input": payload}})["task"],
                          {"run": "child#2", "input": payload})
 
+    def test_a_join_reason_on_another_page_keeps_its_random_id(self):
+        case = run.Case("unused")
+        child = "child-" + "a" * 32
+        started = {"kind": "ChildrenStarted", "step": 3, "data": f'["{child}"]'}
+        failed = {"kind": "WorkflowFailed", "step": 3, "data": f"child {child} failed"}
+        both = [e["data"] for e in case.stable({"events": [started, failed]})["events"]]
+        self.assertEqual(both, ['["child#1"]', "child child#1 failed"])
+        # The reply that holds only the failure does not know the child was started there: it is left as it is.
+        alone = case.stable({"events": [failed]})["events"][0]["data"]
+        self.assertEqual(alone, f"child {child} failed")
+
     def test_expected_error_and_result(self):
         one = self.fake("one", '["a"]')
         run.run_case([{"do": "list", "expect": {"runs": ["a"]}}], one, one)

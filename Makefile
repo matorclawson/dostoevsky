@@ -352,6 +352,7 @@ WORKFLOW_TARGET = $(CURDIR)/.dev/workflows-sqlite
 
 .PHONY: contracts-workflows-records
 contracts-workflows-records: contracts-workflows ## Check the Rust record reader and hold its reading against the runner's
+	@echo "NOT part of rust-check or make verify: a nested workspace with its own lock and crates (sqlite); not run by the gate's offline verify"
 	cd $(WORKFLOW_SQLITE) && "$(CARGO)" fmt --check && CARGO_TARGET_DIR=$(WORKFLOW_TARGET) "$(CARGO)" clippy --locked --all-targets -- -D warnings
 	cd $(WORKFLOW_SQLITE) && CARGO_TARGET_DIR=$(WORKFLOW_TARGET) "$(CARGO)" test --locked && CARGO_TARGET_DIR=$(WORKFLOW_TARGET) "$(CARGO)" build --locked --release
 	WORKFLOW_RECORDS=$(WORKFLOW_TARGET)/release/workflow-records PYTHONDONTWRITEBYTECODE=1 python3 contracts/v1/workflows/run.py \

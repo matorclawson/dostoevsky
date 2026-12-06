@@ -28,7 +28,7 @@ Failed, TOKEN, TIMEOUT = server.Failed, server.TOKEN, server.TIMEOUT
 PREFIX = "/dostoevsky/client/v1/"
 FEATURES = ("inherit",)
 START = {"listen", "inherit", "fds", "pid"}
-ACTIONS = {"start": START, "start_fails": START | {"name"}, "stop": {"signal"}, "switch": set(), "served": set(),
+ACTIONS = {"start": START, "start_fails": START | {"name", "skip_on"}, "stop": {"signal"}, "switch": set(), "served": set(),
            "hold": {"held", "kind", "path"}, "queue": {"conn", "held", "request"}, "answered": {"conn", "status", "body"},
            "make_dir": {"path", "mode"}, "absent": {"path"}}
 
@@ -92,6 +92,8 @@ class Run:
             # A held unix socket is only ever refused, so a start that listens has a TCP address.
             self.gateway.listening(False)
         elif do == "start_fails":
+            if sys.platform in s.get("skip_on", []):
+                return
             other = self.launch(s)
             self.others.append(other)
             status = other.wait(TIMEOUT)

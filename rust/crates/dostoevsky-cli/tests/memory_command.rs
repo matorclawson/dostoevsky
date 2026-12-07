@@ -26,11 +26,90 @@ fn ok(store: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+fn put_validates_inputs_before_opening_the_store() {
+    let scratch = TempDir::new("put-before-open");
+    let absent = scratch.0.join("absent");
+    let empty = scratch.0.join("empty");
+    let held = scratch.0.join("held");
+    fs::create_dir(&empty).unwrap();
+    let node = open(&held).unwrap();
+    let file = scratch.0.join("source");
+    let large = scratch.0.join("large");
+    let missing = scratch.0.join("missing");
+    fs::write(&file, b"A").unwrap();
+    fs::write(&large, vec![0; 1_000_001]).unwrap();
+    let hash = sha256::hex(&sha256::digest(b"A"));
+    let wrong = "0".repeat(64);
+    let id = format!("project/editor/SOW-1/a/{hash}");
+    let wrong_id = format!("project/editor/SOW-1/a/{wrong}");
+    for store in [&absent, &empty, &held] {
+        for (producer, digest, input, repo) in [
+            (&id, &wrong, &file, "note.md"),
+            (&wrong_id, &wrong, &file, "note.md"),
+            (&id, &hash, &file, "/note.md"),
+            (&id, &hash, &file, "../note.md"),
+            (&id, &hash, &missing, "note.md"),
+            (&id, &hash, &large, "note.md"),
+        ] {
+            let args = [
+                "put",
+                producer,
+                digest,
+                input.to_str().unwrap(),
+                "--order",
+                "1",
+                "--repo-path",
+                repo,
+            ];
+            let output = call(store, &args);
+            assert_eq!(output.status.code(), Some(2), "{args:?} on {store:?}");
+            assert!(output.stdout.is_empty());
+            assert!(!absent.try_exists().unwrap());
+            assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+        }
+    }
+    assert!(ids(&node, "").unwrap().is_empty());
+    node.close().unwrap();
+}
+
+#[test]
+fn read_commands_require_an_initialized_store() {
+    let scratch = TempDir::new("read-existing");
+    let absent = scratch.0.join("absent");
+    let empty = scratch.0.join("empty");
+    let unrelated = scratch.0.join("unrelated");
+    fs::create_dir(&empty).unwrap();
+    fs::create_dir(&unrelated).unwrap();
+    fs::write(unrelated.join("notes"), b"original").unwrap();
+    let producer = format!("project/editor/SOW-1/a/{}/1", "0".repeat(64));
+    for store in [&absent, &empty, &unrelated] {
+        for args in [
+            &["ids"][..],
+            &["get", &producer],
+            &["chain", "project/editor/SOW-1"],
+            &["current", "project/editor/SOW-1"],
+            &["keys", "--prefix", "project"],
+        ] {
+            let output = call(store, args);
+            assert_eq!(output.status.code(), Some(2), "{args:?}");
+            assert!(output.stdout.is_empty());
+            assert_eq!(
+                output.stderr,
+                format!("store not found: {}\n", store.display()).as_bytes()
+            );
+            assert!(!absent.try_exists().unwrap());
+            assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+            assert_eq!(fs::read_dir(&unrelated).unwrap().count(), 1);
+            assert_eq!(fs::read(unrelated.join("notes")).unwrap(), b"original");
+        }
+    }
+}
+
+#[test]
 fn retry_restart_and_divergent_versions() {
     let scratch = TempDir::new("memory-command");
     let dir = &scratch.0;
     let store = dir.join("store");
-    assert_eq!(ok(&store, &["ids"]), "[]\n");
     let hashes = [b"A", b"B"].map(|bytes| sha256::hex(&sha256::digest(bytes)));
     let key = "project/editor/SOW-1";
     let ids_by_content = hashes.each_ref().map(|hash| format!("{key}/b/{hash}"));
@@ -139,7 +218,8 @@ fn rejects_non_relative_repo_paths_without_publishing() {
     let bytes = b"version\0with binary data";
     fs::write(&file, bytes).unwrap();
     let hash = sha256::hex(&sha256::digest(bytes));
-    let id = format!("project/editor/SOW-2/a/{hash}");
+    let key = "mail/seat/abc123";
+    let id = format!("{key}/a/{hash}");
     let put = |path: &str| {
         call(
             &store,
@@ -167,7 +247,7 @@ fn rejects_non_relative_repo_paths_without_publishing() {
         assert_eq!(output.status.code(), Some(2), "path {path:?}");
         assert!(output.stdout.is_empty());
     }
-    assert_eq!(ok(&store, &["ids"]), "[]\n");
+    assert!(!store.try_exists().unwrap());
     assert!(put("docs/first version.md").status.success());
     let conflict = put("docs/second version.md");
     assert_eq!(conflict.status.code(), Some(4));
@@ -175,7 +255,45 @@ fn rejects_non_relative_repo_paths_without_publishing() {
         String::from_utf8(conflict.stderr).unwrap(),
         format!("conflict: {id}/1 stored with another repository path\n")
     );
+    let producer = format!("{id}/1");
+    let get = call(&store, &["get", &producer, "--show-path"]);
+    assert!(get.status.success());
+    assert_eq!(get.stdout.as_slice(), bytes);
+    assert_eq!(get.stderr.as_slice(), b"docs/first version.md\n");
+    let missing = call(&store, &["get", &format!("{id}/2")]);
+    assert_eq!(missing.status.code(), Some(5));
+    assert!(missing.stdout.is_empty());
+    let row = format!(r#"{{"id":"{id}","order":1,"sha256":"{hash}","repo_path":"docs/first version.md"}}"#);
+    assert_eq!(ok(&store, &["chain", key]), format!("[{row}]\n"));
+    assert_eq!(ok(&store, &["current", key]), format!("{row}\n"));
+    for invalid_key in ["a/b", "a/b/c/d", "a//c", "a/./c", "a/b/..", "a/b/ç"] {
+        for command in ["chain", "current"] {
+            let output = call(&store, &[command, invalid_key]);
+            assert_eq!(output.status.code(), Some(2), "{command} {invalid_key}");
+            assert!(output.stdout.is_empty());
+        }
+    }
     let node = open(&store).unwrap();
+    for args in [
+        &["get", "bad"][..],
+        &["chain", "a/.."],
+        &["current", "a/b"],
+        &["keys", "--prefix", "a//b"],
+        &[
+            "put",
+            "bad",
+            &hash,
+            file.to_str().unwrap(),
+            "--order",
+            "1",
+            "--repo-path",
+            "doc.md",
+        ],
+    ] {
+        let output = call(&store, args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty());
+    }
     let held = call(&store, &["ids"]);
     assert_eq!(held.status.code(), Some(3));
     assert!(held.stdout.is_empty());
@@ -236,11 +354,11 @@ fn bounds_dedupe_and_component_prefixes() {
     ] {
         assert_eq!(submit(&format!("{stem}/{hash}"), &hash, "1").status.code(), Some(2));
     }
-    assert_eq!(ok(&store, &["ids"]), "[]\n");
+    assert!(!store.try_exists().unwrap());
     let boundary_id = format!("{}/b/c/d/{hash}", "p".repeat(183));
     assert_eq!(format!("{boundary_id}/10").len(), 257);
     assert_eq!(submit(&boundary_id, &hash, "10").status.code(), Some(2));
-    assert_eq!(ok(&store, &["ids"]), "[]\n");
+    assert!(!store.try_exists().unwrap());
     assert_eq!(format!("{boundary_id}/9").len(), 256);
     assert!(submit(&boundary_id, &hash, "9").status.success());
     for _ in 0..2 {

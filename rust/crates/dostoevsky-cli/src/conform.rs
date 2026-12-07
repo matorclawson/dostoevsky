@@ -509,6 +509,7 @@ impl Driver {
                         backoff_millis: v.backoff_ms,
                         millis: 0,
                         retry_delays: Vec::new(),
+                        ..Step::default()
                     })
                     .collect();
                 w.register(&q.name, q.version, &steps)?;

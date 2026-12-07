@@ -34,6 +34,7 @@ fn activity(name: &str, attempts: i64) -> Step {
         backoff_millis: 0,
         millis: 0,
         retry_delays: Vec::new(),
+        ..Step::default()
     }
 }
 
@@ -1128,6 +1129,92 @@ fn retry_delays_are_per_step_and_attempt_and_kept_across_a_restart() {
     assert_eq!((t3.step, t3.attempt), (1, 1));
     s.finish("a", &t3.token, None, b"y").unwrap();
     assert!(s.poll("q", 60_000).unwrap().is_none());
+    s.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn switch(field: &str, cases: &[(&str, &str)], default: &str) -> Step {
+    Step {
+        kind: "switch".into(),
+        field: field.into(),
+        cases: cases.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        default_target: default.into(),
+        ..Step::default()
+    }
+}
+
+fn labelled(label: &str, step: Step) -> Step {
+    Step {
+        label: label.into(),
+        ..step
+    }
+}
+
+#[test]
+fn a_switch_is_decided_when_written_and_replays_to_the_same_step_whatever_the_value_would_say_now() {
+    let _turn = turn();
+    let dir = own_scratch("branch");
+    let s = Store::open(&dir).unwrap();
+    let steps = [
+        activity("make", 1),
+        switch("mode", &[("full", "full")], "quick"),
+        labelled("quick", Step { next: "$end".into(), ..activity("quick", 1) }),
+        labelled("full", activity("full", 1)),
+    ];
+    s.register("b", 1, &steps).unwrap();
+    s.start_once("a", "b", 1, "q", b"{}", &[]).unwrap();
+    let t = s.poll("q", 60_000).unwrap().unwrap();
+    s.finish("a", &t.token, Some(b"{\"mode\":\"x\",\"mode\":\"full\"}"), b"").unwrap();
+    let before = s.history("a", 0, 100).unwrap();
+    assert_eq!(before.iter().filter(|e| e.kind == "BranchSelected").count(), 1);
+    let chosen = before.iter().find(|e| e.kind == "BranchSelected").unwrap();
+    assert_eq!((chosen.step, chosen.data.as_slice()), (1, b"full".as_slice()));
+    // The target is in the record: what the log says is read back, the value is not read again.
+    s.close().unwrap();
+    let mut seen = Vec::new();
+    let mut all = Vec::new();
+    files(&dir, &dir, &mut all);
+    for (name, bytes) in &all {
+        let text = String::from_utf8_lossy(bytes);
+        if text.contains("\"Branches\":[\"full\"]") {
+            seen.push(name.clone());
+        }
+    }
+    assert!(!seen.is_empty(), "no record carries the target");
+    let s = Store::open(&dir).unwrap();
+    let after = s.history("a", 0, 100).unwrap();
+    assert_eq!(before.len(), after.len());
+    assert_eq!(s.describe("a").unwrap().step, 3);
+    let t = s.poll("q", 60_000).unwrap().unwrap();
+    assert_eq!((t.activity.as_str(), t.step), ("full", 3));
+    s.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_definition_with_a_switch_is_refused_unless_its_jumps_go_forward_to_labels() {
+    let _turn = turn();
+    let dir = own_scratch("graph");
+    let s = Store::open(&dir).unwrap();
+    let end = |step: Step| Step { next: "$end".into(), ..step };
+    let bad = |steps: &[Step]| s.register("g", 1, steps).unwrap_err().is(Kind::Invalid);
+    // A target no later step has, a backward target, a duplicate label, `$end` as a label, a switch without its parts,
+    // a jump on a switch, and branch fields on another kind.
+    assert!(bad(&[switch("m", &[("x", "nowhere")], "$end"), activity("a", 1)]));
+    assert!(bad(&[labelled("l", activity("a", 1)), switch("m", &[("x", "l")], "$end")]));
+    assert!(bad(&[labelled("l", activity("a", 1)), labelled("l", activity("b", 1))]));
+    assert!(bad(&[labelled("$end", activity("a", 1))]));
+    assert!(bad(&[switch("", &[("x", "$end")], "$end"), activity("a", 1)]));
+    assert!(bad(&[switch("m", &[], "$end"), activity("a", 1)]));
+    assert!(bad(&[switch("m", &[("x", "$end")], ""), activity("a", 1)]));
+    assert!(bad(&[Step { next: "$end".into(), ..switch("m", &[("x", "$end")], "$end") }, activity("a", 1)]));
+    assert!(bad(&[Step { field: "m".into(), ..activity("a", 1) }]));
+    s.register(
+        "g",
+        1,
+        &[switch("m", &[("x", "l")], "$end"), labelled("l", end(activity("a", 1)))],
+    )
+    .unwrap();
     s.close().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }

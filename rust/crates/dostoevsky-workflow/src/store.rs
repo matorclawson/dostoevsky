@@ -19,7 +19,7 @@ use dostoevsky_format::gobind::{
     Slice,
 };
 use dostoevsky_format::gojson::{self, Value, WriteOptions};
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::Path;
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
@@ -61,9 +61,83 @@ pub struct Step {
     /// The delay before each retry of an activity step, one fewer than its attempts; empty for a fixed backoff.
     /// Written to the log only when it is not empty.
     pub retry_delays: Vec<i64>,
+    /// A name a step can be gone on to by; empty for none. Written to the log only when set.
+    pub label: String,
+    /// The label an activity, signal or timer step goes on to; empty for the next step. Written only when set.
+    pub next: String,
+    /// The field of the run's value a switch step reads; empty for the other kinds. Written only when set.
+    pub field: String,
+    /// The label a switch goes on to for each value of its field. Written only when not empty.
+    pub cases: BTreeMap<String, String>,
+    /// The label a switch goes on to when no case matches. Written only when set.
+    pub default_target: String,
+}
+
+/// Go's `destination`: the step a run goes on to from step `i` for a label: the next step for none, and the end for a
+/// label no later step has (`$end` is one).
+fn destination(steps: &[Step], i: usize, label: &str) -> usize {
+    if label.is_empty() {
+        return i + 1;
+    }
+    (i + 1..steps.len())
+        .find(|&j| steps[j].label == label)
+        .unwrap_or(steps.len())
+}
+
+/// Go's `validateGraph`: labels are not duplicated and are not `$end`, and every jump goes forward to a label.
+fn graph_ok(steps: &[Step]) -> bool {
+    let mut labels: HashMap<&str, usize> = HashMap::new();
+    for (i, x) in steps.iter().enumerate() {
+        if !x.label.is_empty() && (x.label == "$end" || labels.insert(x.label.as_str(), i).is_some()) {
+            return false;
+        }
+    }
+    steps.iter().enumerate().all(|(i, x)| {
+        let targets = std::iter::once(&x.next)
+            .filter(|n| !n.is_empty())
+            .chain(if x.kind == "switch" { Some(&x.default_target) } else { None })
+            .chain(x.cases.values());
+        targets
+            .into_iter()
+            .all(|t| t == "$end" || labels.get(t.as_str()).is_some_and(|&j| j > i))
+    })
+}
+
+/// The targets the switches take, from step `index` on, for `value`: until a step that is not a switch, or the end.
+fn plan_branches(steps: &[Step], mut index: usize, value: &[u8]) -> Vec<String> {
+    let mut targets = Vec::new();
+    while index < steps.len() && steps[index].kind == "switch" {
+        let target = steps[index].choose(value);
+        index = destination(steps, index, &target);
+        targets.push(target);
+    }
+    targets
 }
 
 impl Step {
+    /// Whether the step uses what only row F's definitions have: a switch, a label or a jump.
+    fn branching(&self) -> bool {
+        self.kind == "switch"
+            || !(self.label.is_empty()
+                && self.next.is_empty()
+                && self.field.is_empty()
+                && self.cases.is_empty()
+                && self.default_target.is_empty())
+    }
+
+    /// The label a switch goes on to for the run's value, as Go's `advanceRun` reads it: the last of equal keys of an
+    /// object, and only a string that is a case matches; anything else, the default.
+    fn choose(&self, value: &[u8]) -> String {
+        if let Ok(Value::Object(members)) = gojson::parse(value) {
+            if let Some((_, Value::String(key))) = members.iter().rev().find(|m| m.0 == self.field) {
+                if let Some(target) = self.cases.get(key) {
+                    return target.clone();
+                }
+            }
+        }
+        self.default_target.clone()
+    }
+
     /// When the retry after the failed attempt `attempt` (counted from 1) is due, given when it failed. The Go engine's
     /// sum, which wraps.
     fn retry_due(&self, attempt: i64, now: i64) -> i64 {
@@ -138,6 +212,9 @@ struct Transition {
     data: Slice<u8>,
     attrs: Option<Vec<(String, String)>>,
     due: i64,
+    /// The label each switch the transition passes goes on to, in the order it passes them: chosen when the transition
+    /// is made and read from the record, never from the value again. Written only when not empty.
+    branches: Vec<String>,
 }
 
 fn object(members: Vec<(&str, Value)>) -> Value {
@@ -171,7 +248,8 @@ impl Transition {
             .get()
             .unwrap_or_default()
             .iter()
-            .any(|s| s.kind == "timer" || !s.retry_delays.is_empty())
+            .any(|s| s.kind == "timer" || !s.retry_delays.is_empty() || s.branching())
+            || !self.branches.is_empty()
         {
             3
         } else if self.kind == "signal" || self.steps.get().unwrap_or_default().iter().any(|s| s.kind == "signal") {
@@ -211,6 +289,22 @@ impl Transition {
                                 Value::Array(s.retry_delays.iter().map(|d| Value::int(*d)).collect()),
                             ));
                         }
+                        for (name, text) in [
+                            ("Label", &s.label),
+                            ("Next", &s.next),
+                            ("Field", &s.field),
+                            ("Default", &s.default_target),
+                        ] {
+                            if !text.is_empty() {
+                                step.push((name, Value::text(text.as_str())));
+                            }
+                        }
+                        if !s.cases.is_empty() {
+                            step.push((
+                                "Cases",
+                                object(s.cases.iter().map(|(k, v)| (k.as_str(), Value::text(v.as_str()))).collect()),
+                            ));
+                        }
                         object(step)
                     })
                     .collect(),
@@ -235,6 +329,12 @@ impl Transition {
             ("Attrs", self.attrs.as_deref().map_or(Value::Null, attrs_value)),
             ("Due", Value::int(self.due)),
         ]);
+        if !self.branches.is_empty() {
+            fields.push((
+                "Branches",
+                Value::Array(self.branches.iter().map(|b| Value::text(b.as_str())).collect()),
+            ));
+        }
         marshal(&object(fields))
     }
 
@@ -242,7 +342,7 @@ impl Transition {
     fn unmarshal(value: &[u8]) -> Decoded<Transition> {
         let v = gojson::unmarshal(value)?;
         let mut t = Transition::default();
-        const FIELDS: [&str; 13] = [
+        const FIELDS: [&str; 14] = [
             "SignalName",
             "SignalStep",
             "Format",
@@ -256,6 +356,7 @@ impl Transition {
             "Data",
             "Attrs",
             "Due",
+            "Branches",
         ];
         for (key, v) in members_of_value(&v, "workflow.transition")?.unwrap_or_default() {
             let name = format!("transition.{key}");
@@ -298,8 +399,35 @@ impl Transition {
                         let name = format!("{name}.{key}");
                         match field_of(
                             key,
-                            &["Kind", "Name", "Attempts", "BackoffMillis", "Millis", "RetryDelays"],
+                            &[
+                                "Kind",
+                                "Name",
+                                "Attempts",
+                                "BackoffMillis",
+                                "Millis",
+                                "RetryDelays",
+                                "Label",
+                                "Next",
+                                "Field",
+                                "Cases",
+                                "Default",
+                            ],
                         ) {
+                            Some("Label") => set_string(&mut step.label, &name, v)?,
+                            Some("Next") => set_string(&mut step.next, &name, v)?,
+                            Some("Field") => set_string(&mut step.field, &name, v)?,
+                            Some("Default") => set_string(&mut step.default_target, &name, v)?,
+                            Some("Cases") => match v {
+                                Value::Null => {}
+                                Value::Object(items) => {
+                                    for (key, item) in items {
+                                        let mut target = String::new();
+                                        set_string(&mut target, &format!("{name}.{key}"), item)?;
+                                        step.cases.insert(key.clone(), target);
+                                    }
+                                }
+                                other => return dostoevsky_format::gobind::wrong(&name, other, "map[string]string"),
+                            },
                             Some("Kind") => set_string(&mut step.kind, &name, v)?,
                             Some("Name") => set_string(&mut step.name, &name, v)?,
                             Some("Attempts") => set_int(&mut step.attempts, &name, v)?,
@@ -327,6 +455,17 @@ impl Transition {
                     set_string(value, &format!("{name}.{key}"), v)
                 })?,
                 Some("Due") => set_int_of(&mut t.due, &name, "int64", v)?,
+                Some("Branches") => match v {
+                    Value::Null => {}
+                    Value::Array(items) => {
+                        for (i, item) in items.iter().enumerate() {
+                            let mut b = String::new();
+                            set_string(&mut b, &format!("{name}[{i}]"), item)?;
+                            t.branches.push(b);
+                        }
+                    }
+                    other => return dostoevsky_format::gobind::wrong(&name, other, "[]string"),
+                },
                 _ => {}
             }
         }
@@ -418,7 +557,11 @@ impl State {
     /// every step, so it is read from the history. A run that ended on a signal has none.
     fn completed_attempt(r: &Run) -> i64 {
         let history = &r.history;
-        if history.len() >= 2 && history[history.len() - 2].kind == "ActivityCompleted" {
+        let mut last = history.len().saturating_sub(1);
+        while last > 0 && history[last - 1].kind == "BranchSelected" {
+            last -= 1;
+        }
+        if last >= 1 && history.len() >= 2 && history[last - 1].kind == "ActivityCompleted" {
             let started = history.iter().rev().find(|e| e.kind == "ActivityStarted");
             return started
                 .and_then(|e| std::str::from_utf8(&e.data).ok()?.parse().ok())
@@ -446,6 +589,7 @@ impl State {
 
     /// Go's `emit`: applies the transition and stages it for the group's write.
     fn emit(&mut self, mut t: Transition) -> Result<()> {
+        t.branches = self.plan(&t);
         t.format = t.format_version();
         let b = t.marshal();
         if b.len() > TRANSITION_LIMIT {
@@ -461,6 +605,26 @@ impl State {
             },
         });
         Ok(())
+    }
+
+    /// The switches a transition passes on the way to the step it ends at: those after the step a start, a finish, a
+    /// signal or a fired timer leaves, for the value it leaves with.
+    fn plan(&self, t: &Transition) -> Vec<String> {
+        let leaving = |run: &str| self.runs.get(run).map(|r| (&self.defs[&r.start.definition], r));
+        match t.kind.as_str() {
+            "start" | "plain" => match self.defs.get(&t.definition) {
+                Some(steps) => plan_branches(steps, 0, t.data.get().unwrap_or_default()),
+                None => Vec::new(),
+            },
+            "finish" | "signal" | "fire" => match leaving(&t.run) {
+                Some((steps, r)) if r.step < steps.len() => {
+                    let value = if t.kind == "fire" { bytes_of(&r.value) } else { bytes_of(&t.data) };
+                    plan_branches(steps, destination(steps, r.step, &steps[r.step].next), &value)
+                }
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        }
     }
 
     fn event(&mut self, run: &str, t: &Transition, kind: &str, data: Vec<u8>, step: i64) {
@@ -499,10 +663,27 @@ impl State {
     }
 
     /// Go's `advance`: the run goes on to its step, which is its end, a signal to wait for, or an activity.
-    fn advance(&mut self, run: &str, t: &Transition) {
+    fn advance(&mut self, run: &str, t: &Transition) -> Result<()> {
         let r = self.runs.get_mut(run).expect("a run that exists");
         r.token.clear();
         r.attempt = 0;
+        let mut taken = t.branches.iter();
+        loop {
+            let r = &self.runs[run];
+            let steps = &self.defs[&r.start.definition];
+            if r.step >= steps.len() || steps[r.step].kind != "switch" {
+                break;
+            }
+            let at = r.step;
+            // The record says where the switch goes; a record that does not is not read.
+            let Some(target) = taken.next() else {
+                return Err(Error::other("workflow transition: a switch has no recorded branch".to_string()));
+            };
+            let to = destination(steps, at, target);
+            self.event(run, t, "BranchSelected", target.clone().into_bytes(), at as i64);
+            self.runs.get_mut(run).expect("a run that exists").step = to;
+        }
+        let r = &self.runs[run];
         let (step, queued, value) = (r.step, r.queued, bytes_of(&r.value));
         let steps = &self.defs[&r.start.definition];
         if step == steps.len() {
@@ -510,7 +691,7 @@ impl State {
             if queued {
                 self.remove(run);
             }
-            return;
+            return Ok(());
         }
         let (kind, name) = (steps[step].kind.clone(), steps[step].name.clone());
         if kind == "timer" {
@@ -518,19 +699,28 @@ impl State {
             let b = marshal(&object(vec![("due", Value::int(due)), ("name", Value::text(""))]));
             self.event(run, t, "TimerStarted", b, step as i64);
             self.schedule(run, due);
-            return;
+            return Ok(());
         }
         if kind == "signal" {
             if queued {
                 self.remove(run);
             }
             self.event(run, t, "SignalWaiting", name.into_bytes(), step as i64);
-            return;
+            return Ok(());
         }
         // Go's `json.Marshal` of a map: the keys in order.
         let b = marshal(&object(vec![("due", Value::int(t.at)), ("name", Value::text(name))]));
         self.event(run, t, "ActivityScheduled", b, step as i64);
         self.schedule(run, t.at);
+        Ok(())
+    }
+
+    /// Where the run goes on to from the step it is at: the next step, or the label the step names.
+    fn leave(&mut self, run: &str) {
+        let r = &self.runs[run];
+        let steps = &self.defs[&r.start.definition];
+        let to = destination(steps, r.step, &steps[r.step].next);
+        self.runs.get_mut(run).expect("a run that exists").step = to;
     }
 
     /// Go's `waiting`: whether the run is at `step` and that step waits for the signal `name`.
@@ -580,7 +770,7 @@ impl State {
                 if let Some(attrs) = t.attrs.as_deref().filter(|attrs| !attrs.is_empty()) {
                     self.event(run, t, "AttributesUpdated", marshal(&attrs_value(attrs)), -1);
                 }
-                self.advance(run, t);
+                self.advance(run, t)?;
             }
             "signal" => {
                 if !self.waiting(run, &t.signal_name, t.signal_step) || !valid_json(t.data.get().unwrap_or_default()) {
@@ -590,8 +780,8 @@ impl State {
                 self.event(run, t, "SignalReceived", bytes_of(&t.data), step as i64);
                 let r = self.runs.get_mut(run).expect("a run that waits");
                 r.value = t.data.clone();
-                r.step += 1;
-                self.advance(run, t);
+                self.leave(run);
+                self.advance(run, t)?;
             }
             "lease" => {
                 let Some(r) = self.runs.get_mut(run) else {
@@ -618,9 +808,8 @@ impl State {
                 }
                 let step = r.step;
                 self.event(run, t, "TimerFired", Vec::new(), step as i64);
-                let r = self.runs.get_mut(run).expect("a run that exists");
-                r.step += 1;
-                self.advance(run, t);
+                self.leave(run);
+                self.advance(run, t)?;
             }
             "attributes" => {
                 let Some(r) = self.runs.get_mut(run) else {
@@ -658,8 +847,8 @@ impl State {
                     self.event(run, t, "ActivityCompleted", bytes_of(&t.data), step as i64);
                     let r = self.runs.get_mut(run).expect("a run that exists");
                     r.value = t.data.clone();
-                    r.step += 1;
-                    self.advance(run, t);
+                    self.leave(run);
+                    self.advance(run, t)?;
                     return Ok(());
                 }
                 let mut reason = bytes_of(&t.data);
@@ -916,10 +1105,14 @@ impl Store {
         }
         for v in steps {
             let timer = v.kind == "timer";
-            if (v.kind != "activity" && v.kind != "signal" && !timer)
+            let switch = v.kind == "switch";
+            if (v.kind != "activity" && v.kind != "signal" && !timer && !switch)
                 || (v.kind == "signal" && (v.attempts != 0 || v.backoff_millis != 0))
-                || (!timer && !label(&v.name))
+                || (!timer && !switch && !label(&v.name))
                 || (timer && !v.name.is_empty())
+                || (switch && !v.next.is_empty())
+                || (!switch && (!v.field.is_empty() || !v.cases.is_empty() || !v.default_target.is_empty()))
+                || (switch && (v.field.is_empty() || v.default_target.is_empty() || v.cases.is_empty()))
                 || v.attempts < 0
                 || v.backoff_millis < 0
                 || v.backoff_millis > 1 << 45
@@ -934,6 +1127,9 @@ impl Store {
             {
                 return Err(invalid());
             }
+        }
+        if !graph_ok(steps) {
+            return Err(invalid());
         }
         let key = Definition {
             name: name.into(),

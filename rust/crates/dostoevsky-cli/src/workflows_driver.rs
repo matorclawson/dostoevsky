@@ -111,6 +111,20 @@ fn attrs_of(o: &Members) -> Result<Vec<(String, String)>, Failure> {
     }
 }
 
+/// The labels a switch step goes on to, by the value of its field; entries that are not strings are left out.
+fn cases(m: &Members) -> std::collections::BTreeMap<String, String> {
+    match field(m, "cases") {
+        Some(Value::Object(items)) => items
+            .iter()
+            .filter_map(|(k, v)| match v {
+                Value::String(s) => Some((k.clone(), s.clone())),
+                _ => None,
+            })
+            .collect(),
+        _ => Default::default(),
+    }
+}
+
 fn steps_of(o: &Members) -> Result<Vec<Step>, Failure> {
     let Some(Value::Array(items)) = field(o, "steps") else {
         return Ok(Vec::new());
@@ -120,11 +134,21 @@ fn steps_of(o: &Members) -> Result<Vec<Step>, Failure> {
         let Value::Object(m) = item else {
             return Err(fail("other", "a step is not an object"));
         };
-        // Only the fields the store has: anything else (timers, branches, children, retry delays) is not implemented.
+        // Only the fields the store has: anything else (children) is not implemented.
         if let Some((k, _)) = m.iter().find(|(k, _)| {
             !matches!(
                 k.as_str(),
-                "kind" | "name" | "attempts" | "backoff_ms" | "millis" | "retry_delays_ms"
+                "kind"
+                    | "name"
+                    | "attempts"
+                    | "backoff_ms"
+                    | "millis"
+                    | "retry_delays_ms"
+                    | "label"
+                    | "next"
+                    | "field"
+                    | "cases"
+                    | "default"
             )
         }) {
             return Err(not_implemented(&format!("step field {k}")));
@@ -136,6 +160,11 @@ fn steps_of(o: &Members) -> Result<Vec<Step>, Failure> {
             backoff_millis: number(m, "backoff_ms"),
             millis: number(m, "millis"),
             retry_delays: numbers(m, "retry_delays_ms"),
+            label: text(m, "label").to_string(),
+            next: text(m, "next").to_string(),
+            field: text(m, "field").to_string(),
+            cases: cases(m),
+            default_target: text(m, "default").to_string(),
         });
     }
     Ok(steps)

@@ -410,11 +410,13 @@ def differ(want, got):
 
 
 def rich_step(step):
-    """Whether a register step has a step of a kind beyond activity, signal and timer, or fields beyond the store's."""
+    """Whether a register step has a step of a kind beyond activity, signal, timer and switch, or fields beyond the
+    store's: labels, jumps and switches are the store's now; children are not."""
     if step.get("do") not in ("register",):
         return False
-    return any(s.get("kind") not in ("activity", "signal", "timer")
-               or set(s) - {"kind", "name", "attempts", "backoff_ms", "millis", "retry_delays_ms"}
+    return any(s.get("kind") not in ("activity", "signal", "timer", "switch")
+               or set(s) - {"kind", "name", "attempts", "backoff_ms", "millis", "retry_delays_ms",
+                            "label", "next", "field", "cases", "default"}
                for s in step.get("steps", []))
 
 

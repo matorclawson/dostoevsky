@@ -73,6 +73,19 @@ fn number(o: &Members, key: &str) -> i64 {
     }
 }
 
+fn numbers(o: &Members, key: &str) -> Vec<i64> {
+    match field(o, key) {
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|v| match v {
+                Value::Number(n) => n.parse().unwrap_or(0),
+                _ => 0,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// A base64 field: `None` when it is missing or null.
 fn bytes_of(o: &Members, key: &str) -> Result<Option<Vec<u8>>, Failure> {
     match field(o, key) {
@@ -110,7 +123,7 @@ fn steps_of(o: &Members) -> Result<Vec<Step>, Failure> {
         // Only the fields the store has: anything else (timers, branches, children, retry delays) is not implemented.
         if let Some((k, _)) = m
             .iter()
-            .find(|(k, _)| !matches!(k.as_str(), "kind" | "name" | "attempts" | "backoff_ms" | "millis"))
+            .find(|(k, _)| !matches!(k.as_str(), "kind" | "name" | "attempts" | "backoff_ms" | "millis" | "retry_delays_ms"))
         {
             return Err(not_implemented(&format!("step field {k}")));
         }
@@ -120,6 +133,7 @@ fn steps_of(o: &Members) -> Result<Vec<Step>, Failure> {
             attempts: number(m, "attempts"),
             backoff_millis: number(m, "backoff_ms"),
             millis: number(m, "millis"),
+            retry_delays: numbers(m, "retry_delays_ms"),
         });
     }
     Ok(steps)

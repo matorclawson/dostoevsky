@@ -33,6 +33,7 @@ fn activity(name: &str, attempts: i64) -> Step {
         attempts,
         backoff_millis: 0,
         millis: 0,
+        retry_delays: Vec::new(),
     }
 }
 
@@ -863,6 +864,16 @@ fn format_three_is_written_only_for_a_heartbeat_or_a_permanent_failure() {
         ..Transition::default()
     };
     assert_eq!(fire.format_version(), 3);
+    let delayed = Transition {
+        kind: "register".into(),
+        steps: {
+            let mut steps = Slice::default();
+            steps.set(vec![Step { retry_delays: vec![1], ..Step::default() }]);
+            steps
+        },
+        ..Transition::default()
+    };
+    assert_eq!(delayed.format_version(), 3);
 }
 
 #[test]
@@ -1056,6 +1067,44 @@ fn a_timer_step_waits_without_a_lease_and_fires_once_when_due() {
             "ActivityStarted"
         ]
     );
+    s.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn retry_delays_are_per_step_and_attempt_and_kept_across_a_restart() {
+    let _turn = turn();
+    let dir = own_scratch("delays");
+    let s = Store::open(&dir).unwrap();
+    let with = |attempts: i64, delays: &[i64]| Step {
+        retry_delays: delays.to_vec(),
+        ..activity("send", attempts)
+    };
+    // One delay per retry, activity steps only, no fixed backoff, each in range.
+    assert!(s.register("bad", 1, &[with(3, &[1])]).unwrap_err().is(Kind::Invalid));
+    assert!(s.register("bad", 1, &[with(2, &[-1])]).unwrap_err().is(Kind::Invalid));
+    assert!(s.register("bad", 1, &[Step { backoff_millis: 1, ..with(2, &[1]) }]).unwrap_err().is(Kind::Invalid));
+    assert!(s.register("bad", 1, &[Step { retry_delays: vec![1], ..timer(1) }]).unwrap_err().is(Kind::Invalid));
+    s.register("d", 1, &[with(2, &[200]), with(3, &[400, 0])]).unwrap();
+    s.start_once("a", "d", 1, "q", b"0", &[]).unwrap();
+    let t1 = s.poll("q", 60_000).unwrap().unwrap();
+    s.finish("a", &t1.token, None, b"x").unwrap();
+    let due = s.describe("a").unwrap().due_millis;
+    assert!(s.poll("q", 60_000).unwrap().is_none());
+    // The due time is the one in the log: reopened before it, the run still waits.
+    s.close().unwrap();
+    let s = Store::open(&dir).unwrap();
+    assert_eq!(s.describe("a").unwrap().due_millis, due);
+    assert!(s.poll("q", 60_000).unwrap().is_none());
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let t2 = s.poll("q", 60_000).unwrap().expect("the retry");
+    assert_eq!((t2.step, t2.attempt), (0, 2));
+    s.finish("a", &t2.token, Some(b"1"), b"").unwrap();
+    // The next step's first retry uses its own first delay (400), not the second (0).
+    let t3 = s.poll("q", 60_000).unwrap().unwrap();
+    assert_eq!((t3.step, t3.attempt), (1, 1));
+    s.finish("a", &t3.token, None, b"y").unwrap();
+    assert!(s.poll("q", 60_000).unwrap().is_none());
     s.close().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }

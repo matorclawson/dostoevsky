@@ -58,6 +58,20 @@ pub struct Step {
     pub backoff_millis: i64,
     /// How long a timer step waits; 0 for the other kinds. Written to the log only when it is not 0.
     pub millis: i64,
+    /// The delay before each retry of an activity step, one fewer than its attempts; empty for a fixed backoff.
+    /// Written to the log only when it is not empty.
+    pub retry_delays: Vec<i64>,
+}
+
+impl Step {
+    /// When the retry after the failed attempt `attempt` (counted from 1) is due, given when it failed. The Go engine's
+    /// sum, which wraps.
+    fn retry_due(&self, attempt: i64, now: i64) -> i64 {
+        match self.retry_delays.len() {
+            0 => now.wrapping_add(self.backoff_millis),
+            n => now.wrapping_add(self.retry_delays[(attempt.max(1) as usize - 1).min(n - 1)]),
+        }
+    }
 }
 
 /// An activity leased to a worker. Go's `Task`.
@@ -152,7 +166,7 @@ impl Transition {
         if matches!(
             self.kind.as_str(),
             "heartbeat" | "permanent" | "attributes" | "plain" | "fire"
-        ) || self.steps.get().unwrap_or_default().iter().any(|s| s.kind == "timer")
+        ) || self.steps.get().unwrap_or_default().iter().any(|s| s.kind == "timer" || !s.retry_delays.is_empty())
         {
             3
         } else if self.kind == "signal" || self.steps.get().unwrap_or_default().iter().any(|s| s.kind == "signal") {
@@ -185,6 +199,9 @@ impl Transition {
                         ];
                         if s.millis != 0 {
                             step.push(("Millis", Value::int(s.millis)));
+                        }
+                        if !s.retry_delays.is_empty() {
+                            step.push(("RetryDelays", Value::Array(s.retry_delays.iter().map(|d| Value::int(*d)).collect())));
                         }
                         object(step)
                     })
@@ -271,12 +288,24 @@ impl Transition {
                     };
                     for (key, v) in members {
                         let name = format!("{name}.{key}");
-                        match field_of(key, &["Kind", "Name", "Attempts", "BackoffMillis", "Millis"]) {
+                        match field_of(key, &["Kind", "Name", "Attempts", "BackoffMillis", "Millis", "RetryDelays"]) {
                             Some("Kind") => set_string(&mut step.kind, &name, v)?,
                             Some("Name") => set_string(&mut step.name, &name, v)?,
                             Some("Attempts") => set_int(&mut step.attempts, &name, v)?,
                             Some("BackoffMillis") => set_int_of(&mut step.backoff_millis, &name, "int64", v)?,
                             Some("Millis") => set_int_of(&mut step.millis, &name, "int64", v)?,
+                            Some("RetryDelays") => match v {
+                                Value::Null => {}
+                                Value::Array(items) => {
+                                    step.retry_delays = Vec::new();
+                                    for (i, item) in items.iter().enumerate() {
+                                        let mut d = 0;
+                                        set_int_of(&mut d, &format!("{name}[{i}]"), "int64", item)?;
+                                        step.retry_delays.push(d);
+                                    }
+                                }
+                                other => return dostoevsky_format::gobind::wrong(&name, other, "[]int64"),
+                            },
                             _ => {}
                         }
                     }
@@ -886,6 +915,11 @@ impl Store {
                 || v.millis < 0
                 || v.millis > 315_360_000_000
                 || (!timer && v.millis != 0)
+                || (!v.retry_delays.is_empty()
+                    && (v.kind != "activity"
+                        || v.retry_delays.len() as i64 != v.attempts - 1
+                        || v.backoff_millis != 0
+                        || v.retry_delays.iter().any(|d| !(0..=315_360_000_000).contains(d))))
             {
                 return Err(invalid());
             }
@@ -1065,11 +1099,12 @@ impl Store {
                 let step = s.defs[&r.start.definition][r.step].clone();
                 if !r.token.is_empty() {
                     let expired = r.token.clone();
+                    let due = step.retry_due(r.attempt, now);
                     s.emit(Transition {
                         kind: "timeout".into(),
                         run,
                         at: now,
-                        due: now.wrapping_add(step.backoff_millis), // Go's sum, which wraps
+                        due,
                         token: expired,
                         ..Transition::default()
                     })?;
@@ -1135,7 +1170,7 @@ impl Store {
                 t.kind = "failure".into();
                 t.data.set(failure);
                 // Go's sum, which wraps.
-                t.due = now.wrapping_add(s.defs[&r.start.definition][r.step].backoff_millis);
+                t.due = s.defs[&r.start.definition][r.step].retry_due(r.attempt, now);
             } else {
                 // Go's `bytes.Clone` keeps a nil value nil; it is not JSON either way.
                 if !valid_json(value.as_deref().unwrap_or_default()) {

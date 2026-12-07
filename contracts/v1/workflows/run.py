@@ -414,7 +414,7 @@ def rich_step(step):
     if step.get("do") not in ("register",):
         return False
     return any(s.get("kind") not in ("activity", "signal", "timer")
-               or set(s) - {"kind", "name", "attempts", "backoff_ms", "millis"}
+               or set(s) - {"kind", "name", "attempts", "backoff_ms", "millis", "retry_delays_ms"}
                for s in step.get("steps", []))
 
 

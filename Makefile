@@ -339,11 +339,12 @@ dev-bench-workflow-scale: ## Measure 3 and 30 activities and 100,000 durable sig
 
 # Workflow contract cases against the Go reference, with each SQLite backend opening the other's stores. The reference
 # lacks StartOnceAt in any published version (see the cases' README).
+# On Linux the system-SQLite build links a library by file name, which cgo refuses unless it is allowed.
 REFERENCE := contracts/v1/workflows/reference-go
 contracts-workflows: ## Run the workflow contract cases against the Go reference
 	PYTHONDONTWRITEBYTECODE=1 python3 contracts/v1/workflows/test_run.py
 	@mkdir -p .dev/contracts
-	cd $(REFERENCE) && GOPROXY=$${REFERENCE_GOPROXY:-https://proxy.golang.org} CGO_ENABLED=1 "$(GO)" build -o $(CURDIR)/.dev/contracts/system .
+	cd $(REFERENCE) && GOPROXY=$${REFERENCE_GOPROXY:-https://proxy.golang.org} CGO_ENABLED=1 CGO_LDFLAGS_ALLOW="$${CGO_LDFLAGS_ALLOW:--l:libsqlite3\.so\.0}" "$(GO)" build -o $(CURDIR)/.dev/contracts/system .
 	cd $(REFERENCE) && GOPROXY=$${REFERENCE_GOPROXY:-https://proxy.golang.org} CGO_ENABLED=0 "$(GO)" build -o $(CURDIR)/.dev/contracts/portable .
 	PYTHONDONTWRITEBYTECODE=1 python3 contracts/v1/workflows/run.py --engine system=.dev/contracts/system --engine portable=.dev/contracts/portable \
 		--sqlite system --sqlite portable --migrator contracts/v1/workflows/stand_in_migrator.py \

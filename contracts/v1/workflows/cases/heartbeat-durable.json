@@ -1,0 +1,18 @@
+{
+ "about": "A heartbeat is kept when the process is killed: the lease it renewed is still alive after the restart, and a worker that holds the token can still finish.",
+ "steps": [
+  {"do": "register", "name": "job", "version": 1, "steps": [{"kind": "activity", "name": "send"}]},
+  {"do": "start", "run": "d", "name": "job", "version": 1, "queue": "qd", "input": "0"},
+  {"do": "poll", "queue": "qd", "lease_ms": 1500, "save": {"d": "task.token"}},
+  {"do": "heartbeat", "run": "d", "token": "$d", "lease_ms": 60000},
+  {"do": "kill"},
+  {"do": "sleep", "ms": 1800},
+  {"do": "poll", "queue": "qd", "lease_ms": 60000, "expect": {"task": null}},
+  {"do": "describe", "run": "d", "expect": {"state": "leased", "attempt": 1}},
+  {"do": "finish", "run": "d", "token": "$d", "value": "1"},
+  {"do": "describe", "run": "d", "expect": {"state": "completed", "value": "1", "due": "0"}},
+  {"do": "history", "run": "d", "limit": 100, "expect": {"events": [
+   {"kind": "WorkflowStarted"}, {"kind": "ActivityScheduled"}, {"kind": "ActivityStarted", "data": "1"},
+   {"kind": "ActivityCompleted", "data": "1"}, {"kind": "WorkflowCompleted", "data": "1"}]}}
+ ]
+}

@@ -1,0 +1,19 @@
+{
+ "about": "A permanent failure ends the run at once even when attempts are left: ActivityFailed, then WorkflowFailed, no retry. A wrong token is stale and an empty reason is invalid.",
+ "steps": [
+  {"do": "register", "name": "spare", "version": 1, "steps": [{"kind": "activity", "name": "send", "attempts": 3, "backoff_ms": 10}]},
+  {"do": "start", "run": "p", "name": "spare", "version": 1, "queue": "qp", "input": "0"},
+  {"do": "poll", "queue": "qp", "lease_ms": 60000, "save": {"p": "task.token"}},
+  {"do": "fail_permanent", "run": "p", "token": "$p", "failure": "", "error": "invalid"},
+  {"do": "fail_permanent", "run": "p", "token": "wrong", "failure": "no", "error": "stale"},
+  {"do": "fail_permanent", "run": "absent", "token": "$p", "failure": "no", "error": "missing"},
+  {"do": "fail_permanent", "run": "p", "token": "$p", "failure": "rejected"},
+  {"do": "sleep", "ms": 100},
+  {"do": "poll", "queue": "qp", "lease_ms": 60000, "expect": {"task": null}},
+  {"do": "describe", "run": "p", "expect": {"state": "failed", "attempt": 1, "due": "0"}},
+  {"do": "history", "run": "p", "limit": 100, "expect": {"events": [
+   {"kind": "WorkflowStarted"}, {"kind": "ActivityScheduled"}, {"kind": "ActivityStarted", "data": "1"},
+   {"kind": "ActivityFailed", "data": "rejected"}, {"kind": "WorkflowFailed", "data": "rejected"}]}},
+  {"do": "fail_permanent", "run": "p", "token": "$p", "failure": "again", "error": "stale"}
+ ]
+}

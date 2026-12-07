@@ -42,3 +42,40 @@ fn pins_read_only_the_matching_prefix() {
     }
     node.close().unwrap();
 }
+
+#[test]
+fn catalog_selects_highest_order_per_key_at_the_verified_pin() {
+    use dostoevsky_memory::catalog_view;
+    let dir = TempDir::new("catalog-view");
+    let node = open(&dir.0.join("store")).unwrap();
+    let file = dir.0.join("source");
+    let add = |key: &str, rev: &str, order, bytes: &[u8]| {
+        std::fs::write(&file, bytes).unwrap();
+        let hash = sha256::hex(&sha256::digest(bytes));
+        let id = format!("p/s/{key}/{rev}/{hash}");
+        put(&node, &id, &hash, &file, order, rev).unwrap();
+    };
+    add("first", "b", 4, b"B");
+    add("other", "x", 1, b"X");
+    add("first", "a", 4, b"A");
+    add("first", "old", 2, b"obsolete");
+    let tied = snapshot(&node).unwrap();
+    add("first", "new", 5, b"new");
+    let project = |path: &str, bytes: &[u8]| (path.to_owned(), bytes.to_owned());
+    let before = catalog_view(&node, Some(&SnapshotPin::parse(&tied).unwrap()), project).unwrap();
+    assert_eq!(before.snapshot, tied);
+    let rows = &before.streams["p/s/first"];
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].1, project("a", b"A"));
+    assert_eq!(rows[1].1, project("b", b"B"));
+    let after = catalog_view(&node, None, project).unwrap();
+    assert_eq!(after.snapshot, snapshot(&node).unwrap());
+    assert_eq!(after.streams["p/s/first"].len(), 1);
+    assert_eq!(after.streams["p/s/first"][0].1, project("new", b"new"));
+    assert_eq!(after.streams["p/s/other"][0].1, project("x", b"X"));
+    let wrong = format!("4:{}", "0".repeat(64));
+    assert!(catalog_view(&node, Some(&SnapshotPin::parse(&wrong).unwrap()), project)
+        .unwrap_err()
+        .is(Kind::Invalid));
+    node.close().unwrap();
+}

@@ -354,6 +354,40 @@ pub fn visit_snapshot(
     Ok(snapshot.token())
 }
 
+/// Current revisions at a verified snapshot, grouped by stream key.
+/// Equal source orders have no winner. Candidates are sorted by revision ID.
+#[derive(Debug)]
+pub struct CatalogView<T> {
+    pub snapshot: String,
+    pub streams: BTreeMap<String, Vec<(Version, T)>>,
+}
+
+/// Scan the requested prefix once. The projection selects the metadata to retain
+/// from each candidate's path and bytes. The completed view is returned only
+/// after the entire prefix and its token have been verified.
+pub fn catalog_view<T>(
+    node: &Node,
+    pin: Option<&SnapshotPin<'_>>,
+    project: impl Fn(&str, &[u8]) -> T,
+) -> Result<CatalogView<T>> {
+    let mut streams = BTreeMap::<String, Vec<(Version, T)>>::new();
+    let snapshot = visit_snapshot(node, pin, |record, version, path, bytes| {
+        let candidates = streams.entry(record.key.clone()).or_default();
+        if let Some((current, _)) = candidates.first() {
+            match version.order.cmp(&current.order) {
+                std::cmp::Ordering::Less => return,
+                std::cmp::Ordering::Greater => candidates.clear(),
+                std::cmp::Ordering::Equal => {}
+            }
+        }
+        candidates.push((version, project(path, bytes)));
+    })?;
+    for candidates in streams.values_mut() {
+        candidates.sort_unstable_by(|a, b| a.0.id.cmp(&b.0.id));
+    }
+    Ok(CatalogView { snapshot, streams })
+}
+
 fn scan_snapshot(node: &Node, mut add: impl FnMut(&str, &str)) -> Result<String> {
     visit_snapshot(node, None, |record, _, path, _| add(&record.id, path))
 }

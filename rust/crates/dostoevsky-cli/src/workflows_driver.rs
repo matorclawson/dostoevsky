@@ -184,14 +184,25 @@ impl Driver {
             }
             "start" | "start_once" => {
                 let input = bytes_of(q, "input")?.unwrap_or_default();
-                let created = self.store()?.start_once(
+                let store = self.store()?;
+                let started = store.start_once(
                     text(q, "run"),
                     text(q, "name"),
                     number(q, "version"),
                     text(q, "queue"),
                     &input,
                     &attrs_of(q)?,
-                )?;
+                );
+                // The store refuses an unregistered definition as invalid, like any bad argument; the cases tell them apart.
+                let created = match started {
+                    Ok(created) => created,
+                    Err(e) => {
+                        if e.is(Kind::Invalid) && !store.has_definition(text(q, "name"), number(q, "version"))? {
+                            return Err(fail("unknown_definition", e.to_string()));
+                        }
+                        return Err(e.into());
+                    }
+                };
                 if op == "start" {
                     if created {
                         Ok(None)

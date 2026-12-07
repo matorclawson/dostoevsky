@@ -903,3 +903,19 @@ fn the_edges_of_a_heartbeat_lease() {
     s.close().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_completed_run_keeps_the_attempt_it_ended_with_and_a_definition_can_be_asked_for() {
+    let _turn = turn();
+    let dir = own_scratch("attempt");
+    let s = setup(&dir);
+    assert!(s.has_definition("work", 1).unwrap());
+    assert!(!s.has_definition("work", 2).unwrap());
+    s.start_once("a", "work", 1, "q", b"0", &[]).unwrap();
+    let task = s.poll("q", 60_000).unwrap().unwrap();
+    s.finish("a", &task.token, Some(b"1"), b"").unwrap();
+    let done = s.describe("a").unwrap();
+    assert_eq!((done.state.as_str(), done.attempt), ("completed", 1));
+    s.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

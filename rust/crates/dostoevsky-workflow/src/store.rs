@@ -359,6 +359,19 @@ impl State {
         }
     }
 
+    /// The attempt a run that completed ended with, which the Go engine keeps: the store counts it from zero again at
+    /// every step, so it is read from the history. A run that ended on a signal has none.
+    fn completed_attempt(r: &Run) -> i64 {
+        let history = &r.history;
+        if history.len() >= 2 && history[history.len() - 2].kind == "ActivityCompleted" {
+            let started = history.iter().rev().find(|e| e.kind == "ActivityStarted");
+            return started
+                .and_then(|e| std::str::from_utf8(&e.data).ok()?.parse().ok())
+                .unwrap_or(0);
+        }
+        0
+    }
+
     /// The contract's name for where a run is, from what the store holds. A run that ended says so in its last event.
     fn state_name(r: &Run) -> &'static str {
         match r.history.last().map(|e| e.kind.as_str()) {
@@ -1123,13 +1136,23 @@ impl Store {
                 state: state.to_string(),
                 version: r.start.definition.version,
                 step: r.step as i64,
-                attempt: r.attempt,
+                attempt: if state == "completed" { State::completed_attempt(r) } else { r.attempt },
                 due_millis: if ended { 0 } else { r.due },
                 value: bytes_of(&r.value),
                 attributes: r.start.attrs.clone().unwrap_or_default(),
             })
         })?;
         found.ok_or_else(missing)
+    }
+
+    /// Whether a definition of this name and version is registered.
+    pub fn has_definition(&self, name: &str, version: i64) -> Result<bool> {
+        let key = Definition {
+            name: name.into(),
+            version,
+        };
+        let found = self.call(move |s| Ok(s.defs.contains_key(&key)))?;
+        Ok(found.unwrap_or(false))
     }
 
     /// The ids of the runs in `state` (any state when it is empty), in order, after `after`, at most `limit`. The

@@ -86,7 +86,9 @@ present=$(cksum < rust/Cargo.lock)
 broken=
 io() { broken="$broken
   $*"; echo "rust_receipts.sh: $*" >&2; }
-work=$(mktemp -d) || { echo "rust_receipts.sh: no temporary directory" >&2; exit 3; }
+# under $ZEO_ROOT/tmp where a host sets ZEO_ROOT, else $TMPDIR (a bare `mktemp -d` on macOS ignores TMPDIR)
+parent=${ZEO_ROOT:+$ZEO_ROOT/tmp}
+work=$(mktemp -d "${parent:-${TMPDIR:-/tmp}}/dost-receipts.XXXXXX") || { echo "rust_receipts.sh: no temporary directory" >&2; exit 3; }
 trap 'rm -rf "$work"' EXIT
 # put <file> <source>: writes the source into the directory under that name, by way of a file beside it, and reads
 # it back. The last line of every file is "end of <file>", so a file that was cut short shows. The digest of what

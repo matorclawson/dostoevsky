@@ -36,7 +36,7 @@ struct Options<'a> {
     repo_path: Option<&'a str>,
 }
 
-fn options(args: &[OsString], command: &str) -> Result<Options<'_>, Failure> {
+fn options<'a>(args: &'a [OsString], command: &str) -> Result<Options<'a>, Failure> {
     let mut opts = Options::default();
     let mut iter = args.iter();
     while let Some(flag) = iter.next() {

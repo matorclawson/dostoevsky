@@ -249,6 +249,10 @@ impl Driver {
                     .heartbeat(text(q, "run"), text(q, "token"), number(q, "lease_ms"))?;
                 Ok(None)
             }
+            "attributes" => {
+                self.store()?.set_attributes(text(q, "run"), &attrs_of(q)?)?;
+                Ok(None)
+            }
             "describe" => Ok(Some(describe_value(self.store()?.describe(text(q, "run"))?))),
             "history" => {
                 let events = self

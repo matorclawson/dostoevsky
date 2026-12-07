@@ -548,6 +548,10 @@ impl Driver {
                 w.heartbeat(&q.run, &q.token, q.lease_ms)?;
                 Ok(None)
             }
+            "wf_attributes" => {
+                w.set_attributes(&q.run, q.attrs.as_deref().unwrap_or_default())?;
+                Ok(None)
+            }
             "wf_fail_permanent" => {
                 w.fail_permanent(&q.run, &q.token, q.failure.get().unwrap_or_default())?;
                 Ok(None)

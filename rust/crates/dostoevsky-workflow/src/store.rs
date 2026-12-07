@@ -145,9 +145,9 @@ fn attrs_value(attrs: &[(String, String)]) -> Value {
 
 impl Transition {
     /// Go's `formatVersion`: 2 for anything that has to do with a signal, which an older reader must refuse; 3 for a
-    /// heartbeat or a permanent failure, written only when one is used, so that a log without them is as it was.
+    /// heartbeat, a permanent failure or a change of attributes, written only when one is used, so that a log without them is as it was.
     fn format_version(&self) -> i64 {
-        if self.kind == "heartbeat" || self.kind == "permanent" {
+        if self.kind == "heartbeat" || self.kind == "permanent" || self.kind == "attributes" {
             3
         } else if self.kind == "signal" || self.steps.get().unwrap_or_default().iter().any(|s| s.kind == "signal") {
             2
@@ -286,6 +286,8 @@ impl Transition {
 /// Go's `run`.
 struct Run {
     start: Transition,
+    /// The run's attributes now: those it started with, changed by later `attributes` records. Sorted by key.
+    attrs: Vec<(String, String)>,
     /// The value the next activity receives. Go's `[]byte`, which may be nil.
     value: Slice<u8>,
     step: usize,
@@ -497,6 +499,7 @@ impl State {
                 }
                 let r = Run {
                     start: t.clone(),
+                    attrs: t.attrs.clone().unwrap_or_default(),
                     value: t.data.clone(),
                     step: 0,
                     attempt: 0,
@@ -535,6 +538,20 @@ impl State {
                 let (attempt, step) = (r.attempt, r.step);
                 self.schedule(run, t.due);
                 self.event(run, t, "ActivityStarted", attempt.to_string().into_bytes(), step as i64);
+            }
+            "attributes" => {
+                let Some(r) = self.runs.get_mut(run) else {
+                    return Err(invalid());
+                };
+                let given = t.attrs.clone().unwrap_or_default();
+                for (k, v) in &given {
+                    match r.attrs.iter_mut().find(|(old, _)| old == k) {
+                        Some(slot) => slot.1 = v.clone(),
+                        None => r.attrs.push((k.clone(), v.clone())),
+                    }
+                }
+                r.attrs.sort();
+                self.event(run, t, "AttributesUpdated", marshal(&attrs_value(&given)), -1);
             }
             "heartbeat" => {
                 let Some(r) = self.runs.get(run) else {
@@ -1143,10 +1160,49 @@ impl Store {
                 },
                 due_millis: if ended { 0 } else { r.due },
                 value: bytes_of(&r.value),
-                attributes: r.start.attrs.clone().unwrap_or_default(),
+                attributes: r.attrs.clone(),
             })
         })?;
         found.ok_or_else(missing)
+    }
+
+    /// Changes the attributes of a run: each given key is set, the others stay, and one `AttributesUpdated` event
+    /// records what was given. A run that does not exist is missing; nothing given changes nothing; an empty key is
+    /// invalid. Go's `SetAttributes`.
+    pub fn set_attributes(&self, id: &str, attrs: &[(String, String)]) -> Result<()> {
+        let attrs: Vec<(String, String)> = attrs
+            .iter()
+            .cloned()
+            .collect::<std::collections::BTreeMap<_, _>>()
+            .into_iter()
+            .collect();
+        let mut size = 0;
+        for (k, v) in &attrs {
+            size += k.len() + v.len();
+        }
+        if size > TRANSITION_LIMIT {
+            return Err(limit());
+        }
+        let id = id.to_string();
+        self.call(move |s| {
+            if !s.runs.contains_key(&id) {
+                return Err(missing());
+            }
+            if attrs.is_empty() {
+                return Ok(());
+            }
+            if attrs.iter().any(|(k, _)| !label(k)) {
+                return Err(invalid());
+            }
+            s.emit(Transition {
+                kind: "attributes".into(),
+                at: now_millis(),
+                run: id,
+                attrs: Some(attrs),
+                ..Transition::default()
+            })
+        })?;
+        Ok(())
     }
 
     /// Whether a definition of this name and version is registered.
@@ -1186,12 +1242,7 @@ impl Store {
                     id.as_str() > after.as_str()
                         && (state.is_empty() || State::state_name(r) == state)
                         && attribute.as_ref().is_none_or(|(k, v)| {
-                            r.start
-                                .attrs
-                                .as_deref()
-                                .unwrap_or_default()
-                                .iter()
-                                .any(|(ak, av)| ak == k && av == v)
+                            r.attrs.iter().any(|(ak, av)| ak == k && av == v)
                         })
                 })
                 .map(|(id, _)| id)

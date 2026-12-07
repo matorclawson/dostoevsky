@@ -848,6 +848,8 @@ fn format_three_is_written_only_for_a_heartbeat_or_a_permanent_failure() {
     };
     assert_eq!((finish.format_version(), signal.format_version()), (1, 2));
     assert_eq!((heartbeat.format_version(), permanent.format_version()), (3, 3));
+    let attributes = Transition { kind: "attributes".into(), ..Transition::default() };
+    assert_eq!(attributes.format_version(), 3);
 }
 
 #[test]
@@ -916,6 +918,32 @@ fn a_completed_run_keeps_the_attempt_it_ended_with_and_a_definition_can_be_asked
     s.finish("a", &task.token, Some(b"1"), b"").unwrap();
     let done = s.describe("a").unwrap();
     assert_eq!((done.state.as_str(), done.attempt), ("completed", 1));
+    s.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn attributes_are_merged_and_kept_across_a_restart() {
+    let _turn = turn();
+    let dir = own_scratch("attributes");
+    let s = setup(&dir);
+    assert!(s.set_attributes("nobody", &[("k".to_string(), "v".to_string())]).unwrap_err().is(Kind::Missing));
+    s.start_once("a", "work", 1, "q", b"0", &[("x".to_string(), "1".to_string())]).unwrap();
+    s.set_attributes("a", &[]).unwrap();
+    assert!(s.set_attributes("a", &[(String::new(), "v".to_string())]).unwrap_err().is(Kind::Invalid));
+    s.set_attributes("a", &[("y".to_string(), "2".to_string()), ("x".to_string(), "9".to_string())]).unwrap();
+    let want = vec![("x".to_string(), "9".to_string()), ("y".to_string(), "2".to_string())];
+    assert_eq!(s.describe("a").unwrap().attributes, want);
+    assert_eq!(s.find_in_state(Some(("x", "9")), "", "", 10).unwrap(), vec!["a".to_string()]);
+    assert!(s.find_in_state(Some(("x", "1")), "", "", 10).unwrap().is_empty());
+    // One event for the change, none for the empty map; its data is what was given, keys in order.
+    let events = s.history("a", 0, 100).unwrap();
+    let updated: Vec<&Event> = events.iter().filter(|e| e.kind == "AttributesUpdated").collect();
+    assert_eq!(updated.len(), 2);
+    assert_eq!((updated[1].step, updated[1].data.as_slice()), (-1, &br#"{"x":"9","y":"2"}"#[..]));
+    s.close().unwrap();
+    let s = Store::open(&dir).unwrap();
+    assert_eq!(s.describe("a").unwrap().attributes, want);
     s.close().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }

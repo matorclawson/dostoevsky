@@ -41,3 +41,14 @@ make tools-compare       # dost-repair and dost-storage of both engines on the s
 ```
 
 The toolchain is pinned in `rust-toolchain.toml`. Build output goes to `.dev/rust-target`.
+
+## Install the command
+
+On the machine that will run it, with the toolchain of `rust-toolchain.toml`, from the repository root:
+
+```sh
+make rust-install DESTDIR="$HOME/.local/bin"
+```
+
+It builds `dostoevsky` in release mode and puts it in DESTDIR in one rename, so a running copy is not overwritten in place.
+

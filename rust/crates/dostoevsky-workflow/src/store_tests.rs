@@ -858,7 +858,10 @@ fn format_three_is_written_only_for_a_heartbeat_or_a_permanent_failure() {
         ..Transition::default()
     };
     assert_eq!((attributes.format_version(), plain.format_version()), (3, 3));
-    let fire = Transition { kind: "fire".into(), ..Transition::default() };
+    let fire = Transition {
+        kind: "fire".into(),
+        ..Transition::default()
+    };
     assert_eq!(fire.format_version(), 3);
 }
 
@@ -1012,9 +1015,13 @@ fn a_timer_step_waits_without_a_lease_and_fires_once_when_due() {
     let _turn = turn();
     let dir = own_scratch("timer");
     let s = Store::open(&dir).unwrap();
-    s.register("later", 1, &[timer(300), timer(0), activity("send", 1)]).unwrap();
+    s.register("later", 1, &[timer(300), timer(0), activity("send", 1)])
+        .unwrap();
     assert!(s.register("bad", 1, &[timer(-1)]).unwrap_err().is(Kind::Invalid));
-    assert!(s.register("bad", 1, &[timer(315_360_000_001)]).unwrap_err().is(Kind::Invalid));
+    assert!(s
+        .register("bad", 1, &[timer(315_360_000_001)])
+        .unwrap_err()
+        .is(Kind::Invalid));
     s.start_once("u", "later", 1, "q", b"9", &[]).unwrap();
     let d = s.describe("u").unwrap();
     assert_eq!((d.state.as_str(), d.step, d.attempt), ("timer", 0, 0));

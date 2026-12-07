@@ -149,8 +149,10 @@ impl Transition {
     /// Go's `formatVersion`: 2 for anything that has to do with a signal, which an older reader must refuse; 3 for a
     /// heartbeat, a permanent failure or a change of attributes, written only when one is used, so that a log without them is as it was.
     fn format_version(&self) -> i64 {
-        if matches!(self.kind.as_str(), "heartbeat" | "permanent" | "attributes" | "plain" | "fire")
-            || self.steps.get().unwrap_or_default().iter().any(|s| s.kind == "timer")
+        if matches!(
+            self.kind.as_str(),
+            "heartbeat" | "permanent" | "attributes" | "plain" | "fire"
+        ) || self.steps.get().unwrap_or_default().iter().any(|s| s.kind == "timer")
         {
             3
         } else if self.kind == "signal" || self.steps.get().unwrap_or_default().iter().any(|s| s.kind == "signal") {
@@ -387,7 +389,11 @@ impl State {
 
     /// The contract's name for where a run is, from what the store holds. A run that ended says so in its last event.
     fn state_name(&self, r: &Run) -> &'static str {
-        let at_a_timer = self.defs.get(&r.start.definition).and_then(|d| d.get(r.step)).is_some_and(|s| s.kind == "timer");
+        let at_a_timer = self
+            .defs
+            .get(&r.start.definition)
+            .and_then(|d| d.get(r.step))
+            .is_some_and(|s| s.kind == "timer");
         match r.history.last().map(|e| e.kind.as_str()) {
             Some("WorkflowCompleted") => "completed",
             Some("WorkflowFailed") => "failed",
@@ -564,7 +570,9 @@ impl State {
                 let Some(r) = self.runs.get_mut(run) else {
                     return Err(invalid());
                 };
-                let at_a_timer = self.defs[&r.start.definition].get(r.step).is_some_and(|s| s.kind == "timer");
+                let at_a_timer = self.defs[&r.start.definition]
+                    .get(r.step)
+                    .is_some_and(|s| s.kind == "timer");
                 if !r.queued || !r.token.is_empty() || !at_a_timer {
                     return Err(invalid());
                 }

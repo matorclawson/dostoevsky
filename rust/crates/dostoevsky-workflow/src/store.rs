@@ -128,7 +128,8 @@ impl Step {
     /// The label a switch goes on to for the run's value, as Go's `advanceRun` reads it: the last of equal keys of an
     /// object, and only a string that is a case matches; anything else, the default.
     fn choose(&self, value: &[u8]) -> String {
-        if let Ok(Value::Object(members)) = gojson::parse(value) {
+        let parsed = gojson::parse(value);
+        if let Ok(Value::Object(members)) = &parsed {
             if let Some((_, Value::String(key))) = members.iter().rev().find(|m| m.0 == self.field) {
                 if let Some(target) = self.cases.get(key) {
                     return target.clone();

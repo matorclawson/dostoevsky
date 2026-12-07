@@ -175,6 +175,8 @@ class Case:
         self.db = db
         self.saved = {}
         self.children = {}
+        # For each run whose history was read, the children it started at each step, kept across the pages of that history.
+        self.provenance = {}
         # What the case has registered and where it has started runs, for trying whether a store takes new work.
         self.definitions = set()
         self.queues = set()
@@ -185,9 +187,11 @@ class Case:
             return self.children.setdefault(run, f"child#{len(self.children) + 1}")
         return run
 
-    def stable(self, result):
+    def stable(self, result, run=None):
         """Replace what differs from run to run, only where the engine itself writes it: run IDs, and the due times
-        and child IDs inside event data it builds. Inputs, results, signals and failures stay as they are."""
+        and child IDs inside event data it builds. Inputs, results, signals and failures stay as they are. "run" is the
+        run whose history this is: what it started is remembered from page to page, so that a failure to join on a later
+        page still finds the children started on an earlier one."""
         if not isinstance(result, dict):
             return result
         out = dict(result)
@@ -198,7 +202,7 @@ class Case:
         if isinstance(out.get("runs"), list):
             out["runs"] = [self.alias(run) for run in out["runs"]]
         if isinstance(out.get("events"), list):
-            started = {}
+            started = self.provenance.setdefault(run, {}) if run is not None else {}
             out["events"] = [self.event(event, started) for event in out["events"]]
         return out
 
@@ -711,7 +715,8 @@ def run_case(steps, first, second, sqlite=(), migrator=None, golden=None, record
                     if before != after:
                         raise Failed(f"{where}: after the kill {after!r}, not {before!r}")
                 else:
-                    reply = engine.call(request_for(case, step))
+                    request = request_for(case, step)
+                    reply = engine.call(request)
                     if "error" in step:
                         if reply.get("ok") or reply.get("error") != step["error"]:
                             raise Failed(f"{where}: want error {step['error']}, got {reply}")
@@ -723,7 +728,7 @@ def run_case(steps, first, second, sqlite=(), migrator=None, golden=None, record
                     elif do in ("start", "start_once", "start_once_at"):
                         case.queues.add(case.substitute(step.get("queue")))
                     result = decode(reply.get("result"))
-                    stable = case.stable(result)
+                    stable = case.stable(result, request.get("run") if do == "history" else None)
                     if "expect" in step:
                         case.match(case.substitute(step["expect"], expected=True), stable, where)
                     for name, path in step.get("save", {}).items():

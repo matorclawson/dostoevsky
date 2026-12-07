@@ -52,3 +52,11 @@ make rust-install DESTDIR="$HOME/.local/bin"
 
 It builds `dostoevsky` in release mode and puts it in DESTDIR in one rename, so a running copy is not overwritten in place.
 
+To install a command built on another machine of the same system and architecture, without building:
+
+```sh
+make rust-install DESTDIR="$HOME/.local/bin" BINARY=./dostoevsky
+```
+
+Either way the command is run once before it replaces the old one. If it does not run, the old one stays and the new file is left beside it as `.dostoevsky.new`.
+

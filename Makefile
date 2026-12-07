@@ -153,12 +153,20 @@ RUST_DRIVER = .dev/rust-target/release/dost-conform
 
 .PHONY: rust-check rust-driver conformance-rust differential tools-compare
 .PHONY: rust-install
-rust-install: ## Build the Rust dostoevsky command for this machine and install it into DESTDIR (macOS, Linux)
+rust-install: ## Build the Rust dostoevsky command (or take BINARY=FILE) and install it into DESTDIR (macOS, Linux)
 	@test -n "$$DESTDIR" || { echo "set DESTDIR to the binary installation directory" >&2; exit 2; }
 	@test ! -d "$$DESTDIR/dostoevsky" || { echo "$$DESTDIR/dostoevsky is a directory" >&2; exit 2; }
-	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/cargo_built.py --cargo "$(CARGO)" --into .dev/bin dostoevsky
-	@mkdir -p "$$DESTDIR" && install -m 0755 .dev/bin/dostoevsky-rust "$$DESTDIR/.dostoevsky.new" && mv -f "$$DESTDIR/.dostoevsky.new" "$$DESTDIR/dostoevsky"
+	@if [ -n "$$BINARY" ]; then \
+		test -f "$$BINARY" -a -x "$$BINARY" || { echo "BINARY is not an executable file: $$BINARY" >&2; exit 2; }; \
+	else \
+		PYTHONDONTWRITEBYTECODE=1 python3 scripts/cargo_built.py --cargo "$(CARGO)" --into .dev/bin dostoevsky; \
+	fi
+	@mkdir -p "$$DESTDIR" && install -m 0755 "$${BINARY:-.dev/bin/dostoevsky-rust}" "$$DESTDIR/.dostoevsky.new"
+	@rc=0; "$$DESTDIR/.dostoevsky.new" mem >/dev/null 2>&1 || rc=$$?; test "$$rc" = 64 || { \
+		echo "not installed: the command does not run here (exit $$rc, expected the usage exit 64); it is left at $$DESTDIR/.dostoevsky.new" >&2; exit 2; }
+	@mv -f "$$DESTDIR/.dostoevsky.new" "$$DESTDIR/dostoevsky"
 	@echo "Installed $$DESTDIR/dostoevsky"
+
 rust-check: ## Check the Rust workspace: format, lints as errors, tests
 	@cd rust && "$(CARGO)" fmt --check && "$(CARGO)" clippy --all-targets -- -D warnings && "$(CARGO)" test
 

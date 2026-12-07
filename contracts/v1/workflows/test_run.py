@@ -468,5 +468,41 @@ print(json.dumps({{"ok": True, "result": {{"records": records}}}}))
 """
 
 
+
+# A driver with one run whose one event has the given kind: the reader that renames a kind of the other.
+KIND = """#!{python}
+import json, pathlib, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    result = None
+    if request["op"] == "open":
+        pathlib.Path(request["db"]).touch()
+    elif request["op"] == "list":
+        result = {{"runs": ["a"]}}
+    elif request["op"] == "describe":
+        result = {{"id": "a", "state": "ready", "due": "0"}}
+    elif request["op"] == "history":
+        result = {{"events": [{{"kind": "{kind}", "sequence": 1, "step": 0, "time": "5", "data": "eA=="}}]}}
+    print(json.dumps({{"ok": True, "result": result}}), flush=True)
+"""
+
+
+class CrossReadTest(unittest.TestCase):
+    def test_the_other_engine_must_read_the_golden_byte_for_byte(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = pathlib.Path(folder)
+            engines = {}
+            for name, kind in (("one", "WorkflowStarted"), ("same", "WorkflowStarted"), ("renamed", "RunStarted")):
+                path = folder / name
+                path.write_text(KIND.format(python=sys.executable, kind=kind))
+                path.chmod(0o700)
+                engines[name] = str(path)
+            golden = folder / "g.json"
+            run.run_case([{"do": "sleep", "ms": 1}], engines["one"], engines["one"], golden=golden, record=True)
+            run.run_case([{"do": "sleep", "ms": 1}], engines["one"], engines["same"], golden=golden, cross=True)
+            with self.assertRaises(run.Failed):  # fail-before: the reader that names the kind differently
+                run.run_case([{"do": "sleep", "ms": 1}], engines["one"], engines["renamed"], golden=golden, cross=True)
+            run.run_case([{"do": "sleep", "ms": 1}], engines["one"], engines["renamed"], golden=golden)  # without the mode the pair is not compared
+
 if __name__ == "__main__":
     unittest.main()

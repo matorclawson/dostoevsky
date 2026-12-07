@@ -180,3 +180,6 @@ An engine on another store must give the same bytes through the driver; the poin
 Power loss, a failing write or sync, a migration's duration, the `synchronous` setting,
 concurrent drivers on one store, a kill in the middle of a call, clock changes, and the command-line protocol of
 `cmd/ephemeral`.
+
+## Cross-reading (`--cross-read`)
+With `--pair FIRST:SECOND --cross-read` each case runs on FIRST as before (and its final state is compared with the golden file), then FIRST is closed and SECOND opens the same store; SECOND's full state must equal the same golden file byte for byte. Run it for both orders (go:rust and rust:go) over all the golden files. Not run against the Rust store yet. Unit test (test_run.py, CrossReadTest): a reader that names one event kind differently is refused with the mode and passes without it (the fail-before).

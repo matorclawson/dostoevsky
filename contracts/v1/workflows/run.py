@@ -554,7 +554,7 @@ def after_crash(where, stop, source, target, case):
         raise Failed(f"{where}: after the handover the target does not take all work alone")
 
 
-def run_case(steps, first, second, sqlite=(), migrator=None, golden=None, record=False):
+def run_case(steps, first, second, sqlite=(), migrator=None, golden=None, record=False, cross=False):
     """Runs one case. The engines whose paths are in "sqlite" keep the Go engine's SQLite file: only while one of
     them has the store open are "db" steps run and the schema compared. Returns the number of "db" steps left out."""
     check_shape(steps)
@@ -686,6 +686,14 @@ def run_case(steps, first, second, sqlite=(), migrator=None, golden=None, record
                         case.saved[name] = value
             if golden is not None:
                 compare_golden(full_state(engine), golden, record)
+            if cross and first != second:
+                # cross-reading: the engine that wrote the store is closed and the other opens it; what it reads must equal the golden
+                # file byte for byte (the same recorded states the writer was compared with)
+                engine.close()
+                paths.reverse()
+                engine = Engine(paths[0], case.db)
+                if golden is not None:
+                    compare_golden(full_state(engine), golden, False)
             engine.close()
         finally:
             if engine.process.poll() is None:
@@ -705,6 +713,8 @@ def main(arguments=None):
     parser.add_argument("--cases", type=pathlib.Path, default=CASES)
     parser.add_argument("--golden", type=pathlib.Path,
                         help="the recorded final states; by default those beside the built-in cases")
+    parser.add_argument("--cross-read", action="store_true",
+                        help="after each case the other engine of the pair opens the store the first wrote; its full state is compared with the golden file")
     parser.add_argument("--record", action="store_true", help="write the recorded final states instead of comparing")
     options = parser.parse_args(arguments)
     engines = {}
@@ -736,6 +746,8 @@ def main(arguments=None):
     sqlite = {engines[name] for name in options.sqlite}
     migrator = str(pathlib.Path(options.migrator).resolve()) if options.migrator else None
     golden = options.golden or (GOLDEN if options.cases == CASES else None)
+    if options.cross_read and (options.record or golden is None):
+        parser.error("--cross-read compares with the golden files: no --record, and --golden with other cases")
     if options.record and (golden is None or len(pairs) != 1):
         parser.error("--record writes one engine's states: give one --pair and, with other cases, --golden")
     passed = failed = uncovered = unread = 0
@@ -753,7 +765,7 @@ def main(arguments=None):
                     print(f"NOT COVERED {label}: {', '.join(missing)}")
                     continue
                 unread += run_case(steps, engines[first], engines[second], sqlite, migrator,
-                                   golden / path.name if golden else None, options.record)
+                                   golden / path.name if golden else None, options.record, options.cross_read)
                 passed += 1
                 print("PASS", label)
             except Exception as e:  # whatever an engine does wrong fails its case, and the rest still run

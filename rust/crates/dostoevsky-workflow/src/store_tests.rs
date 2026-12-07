@@ -892,7 +892,10 @@ fn the_edges_of_a_heartbeat_lease() {
     let task = s.poll("q", 60_000).unwrap().unwrap();
     // Go refuses under 1 ms, and a count of milliseconds that does not fit its nanoseconds.
     for lease in [i64::MIN, -1, 0, MAX_LEASE_MILLIS + 1, i64::MAX] {
-        assert!(s.heartbeat("a", &task.token, lease).unwrap_err().is(Kind::Invalid), "{lease}");
+        assert!(
+            s.heartbeat("a", &task.token, lease).unwrap_err().is(Kind::Invalid),
+            "{lease}"
+        );
     }
     // The largest count that fits is taken: added to the clock it is far in the future but does not overflow.
     s.heartbeat("a", &task.token, MAX_LEASE_MILLIS).unwrap();

@@ -17,7 +17,10 @@ struct Failure {
 }
 
 fn fail(code: &'static str, message: impl Into<String>) -> Failure {
-    Failure { code, message: message.into() }
+    Failure {
+        code,
+        message: message.into(),
+    }
 }
 
 fn not_implemented(op: &str) -> Failure {
@@ -72,7 +75,9 @@ fn number(o: &Members, key: &str) -> i64 {
 fn bytes_of(o: &Members, key: &str) -> Result<Option<Vec<u8>>, Failure> {
     match field(o, key) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) => base64::decode(s).map(Some).ok_or_else(|| fail("other", format!("{key} is not base64"))),
+        Some(Value::String(s)) => base64::decode(s)
+            .map(Some)
+            .ok_or_else(|| fail("other", format!("{key} is not base64"))),
         Some(_) => Err(fail("other", format!("{key} is not a string"))),
     }
 }
@@ -101,7 +106,10 @@ fn steps_of(o: &Members) -> Result<Vec<Step>, Failure> {
             return Err(fail("other", "a step is not an object"));
         };
         // Only the fields the store has: anything else (timers, branches, children, retry delays) is not implemented.
-        if let Some((k, _)) = m.iter().find(|(k, _)| !matches!(k.as_str(), "kind" | "name" | "attempts" | "backoff_ms")) {
+        if let Some((k, _)) = m
+            .iter()
+            .find(|(k, _)| !matches!(k.as_str(), "kind" | "name" | "attempts" | "backoff_ms"))
+        {
             return Err(not_implemented(&format!("step field {k}")));
         }
         steps.push(Step {
@@ -129,7 +137,10 @@ fn describe_value(d: Description) -> Value {
         ("attempt", Value::int(d.attempt)),
         ("due", Value::text(d.due_millis.to_string())),
         ("value", Value::bytes(Some(&d.value))),
-        ("attrs", Value::map(d.attributes.into_iter().map(|(k, v)| (k, Value::text(v))).collect())),
+        (
+            "attrs",
+            Value::map(d.attributes.into_iter().map(|(k, v)| (k, Value::text(v))).collect()),
+        ),
     ])
 }
 
@@ -167,7 +178,8 @@ impl Driver {
                 Ok(None)
             }
             "register" => {
-                self.store()?.register(text(q, "name"), number(q, "version"), &steps_of(q)?)?;
+                self.store()?
+                    .register(text(q, "name"), number(q, "version"), &steps_of(q)?)?;
                 Ok(None)
             }
             "start" | "start_once" => {
@@ -207,21 +219,26 @@ impl Driver {
             "finish" => {
                 let value = bytes_of(q, "value")?;
                 let failure = bytes_of(q, "failure")?.unwrap_or_default();
-                self.store()?.finish(text(q, "run"), text(q, "token"), value.as_deref(), &failure)?;
+                self.store()?
+                    .finish(text(q, "run"), text(q, "token"), value.as_deref(), &failure)?;
                 Ok(None)
             }
             "fail_permanent" => {
                 let failure = bytes_of(q, "failure")?.unwrap_or_default();
-                self.store()?.fail_permanent(text(q, "run"), text(q, "token"), &failure)?;
+                self.store()?
+                    .fail_permanent(text(q, "run"), text(q, "token"), &failure)?;
                 Ok(None)
             }
             "heartbeat" => {
-                self.store()?.heartbeat(text(q, "run"), text(q, "token"), number(q, "lease_ms"))?;
+                self.store()?
+                    .heartbeat(text(q, "run"), text(q, "token"), number(q, "lease_ms"))?;
                 Ok(None)
             }
             "describe" => Ok(Some(describe_value(self.store()?.describe(text(q, "run"))?))),
             "history" => {
-                let events = self.store()?.history(text(q, "run"), number(q, "after"), number(q, "limit"))?;
+                let events = self
+                    .store()?
+                    .history(text(q, "run"), number(q, "after"), number(q, "limit"))?;
                 let list = events
                     .into_iter()
                     .map(|e| {
@@ -237,8 +254,13 @@ impl Driver {
                 Ok(Some(object(vec![("events", Value::Array(list))])))
             }
             "list" => {
-                let runs = self.store()?.list(text(q, "state"), text(q, "after_id"), number(q, "limit"))?;
-                Ok(Some(object(vec![("runs", Value::Array(runs.into_iter().map(Value::text).collect()))])))
+                let runs = self
+                    .store()?
+                    .list(text(q, "state"), text(q, "after_id"), number(q, "limit"))?;
+                Ok(Some(object(vec![(
+                    "runs",
+                    Value::Array(runs.into_iter().map(Value::text).collect()),
+                )])))
             }
             "find" => {
                 let runs = self.store()?.find_in_state(
@@ -247,7 +269,10 @@ impl Driver {
                     text(q, "after_id"),
                     number(q, "limit"),
                 )?;
-                Ok(Some(object(vec![("runs", Value::Array(runs.into_iter().map(Value::text).collect()))])))
+                Ok(Some(object(vec![(
+                    "runs",
+                    Value::Array(runs.into_iter().map(Value::text).collect()),
+                )])))
             }
             "next_due" => {
                 let due = match self.store()?.next_due(text(q, "queue"))? {
@@ -263,7 +288,10 @@ impl Driver {
 
 fn reply(outcome: Result<Option<Value>, Failure>) -> Vec<u8> {
     let value = match outcome {
-        Ok(result) => object(vec![("ok", Value::Bool(true)), ("result", result.unwrap_or(Value::Null))]),
+        Ok(result) => object(vec![
+            ("ok", Value::Bool(true)),
+            ("result", result.unwrap_or(Value::Null)),
+        ]),
         Err(f) => object(vec![
             ("ok", Value::Bool(false)),
             ("error", Value::text(f.code)),
@@ -287,11 +315,14 @@ pub fn serve(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), St
             continue;
         }
         let parsed = gojson::parse(line.as_bytes()).map_err(|e| e.to_string())?;
-        let Value::Object(members) = parsed else {
+        let Value::Object(members) = &parsed else {
             return Err("a request is not an object".into());
         };
-        let out = reply(driver.run(&members));
-        output.write_all(&out).and_then(|_| output.flush()).map_err(|e| e.to_string())?;
+        let out = reply(driver.run(members));
+        output
+            .write_all(&out)
+            .and_then(|_| output.flush())
+            .map_err(|e| e.to_string())?;
     }
     if let Some(s) = driver.store.take() {
         s.close().map_err(|e| e.to_string())?;

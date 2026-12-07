@@ -1,0 +1,13 @@
+{
+ "about": "A switch that decides on a signal payload: an object whose field is a case, and a string, which takes the default. Kept apart from branch-edges because an engine without signals cannot run it.",
+ "steps": [
+ {"do": "register", "name": "after-sig", "version": 1, "steps": [{"kind": "signal", "name": "go"}, {"kind": "switch", "field": "mode", "cases": {"full": "full"}, "default": "quick"}, {"kind": "activity", "name": "quick", "label": "quick", "next": "$end"}, {"kind": "activity", "name": "full", "label": "full"}]},
+ {"do": "start", "run": "rb", "name": "after-sig", "version": 1, "queue": "q12", "input": "{\"mode\":\"quick\"}"},
+ {"do": "signal", "run": "rb", "key": "k", "name": "go", "value": "{\"mode\":\"full\"}"},
+ {"do": "poll", "queue": "q12", "lease_ms": 60000, "expect": {"task": {"activity": "full", "step": 3, "input": "{\"mode\":\"full\"}"}}},
+ {"do": "history", "run": "rb", "limit": 100, "expect": {"events": [{"kind": "WorkflowStarted"}, {"kind": "SignalWaitStarted"}, {"kind": "SignalReceived"}, {"kind": "SignalConsumed"}, {"kind": "BranchSelected", "step": 1, "data": "full"}, {"kind": "ActivityScheduled", "step": 3}, {"kind": "ActivityStarted"}]}},
+ {"do": "start", "run": "rb2", "name": "after-sig", "version": 1, "queue": "q13", "input": "{\"mode\":\"full\"}"},
+ {"do": "signal", "run": "rb2", "key": "k", "name": "go", "value": "\"full\""},
+ {"do": "poll", "queue": "q13", "lease_ms": 60000, "expect": {"task": {"activity": "quick", "step": 2}}}
+ ]
+}

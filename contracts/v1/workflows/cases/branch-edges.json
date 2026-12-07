@@ -1,0 +1,41 @@
+{
+ "about": "What a switch reads from the run's value: the last of two equal keys, an escaped spelling of the field name, and the default for a missing field, a nested value, a JSON null, a string, or another spelling of the name; a switch whose target is another switch; and a kill right after a switch leaves one BranchSelected and the same step.",
+ "steps": [
+  {"do": "register", "name": "edge1", "version": 1, "steps": [
+   {"kind": "switch", "field": "mode", "cases": {"full": "full"}, "default": "quick"},
+   {"kind": "activity", "name": "quick", "label": "quick", "next": "$end"},
+   {"kind": "activity", "name": "full", "label": "full"}]},
+  {"do": "register", "name": "edge2", "version": 1, "steps": [
+   {"kind": "switch", "field": "a", "cases": {"go": "second"}, "default": "$end"},
+   {"kind": "activity", "name": "never"},
+   {"kind": "switch", "label": "second", "field": "b", "cases": {"x": "hit"}, "default": "miss"},
+   {"kind": "activity", "name": "miss", "label": "miss", "next": "$end"},
+   {"kind": "activity", "name": "hit", "label": "hit"}]},
+  {"do": "start", "run": "r1", "name": "edge1", "version": 1, "queue": "q1", "input": "{\"mode\":\"quick\",\"mode\":\"full\"}"},
+  {"do": "poll", "queue": "q1", "lease_ms": 60000, "expect": {"task": {"activity": "full", "step": 2}}},
+  {"do": "start", "run": "r2", "name": "edge1", "version": 1, "queue": "q2", "input": "{}"},
+  {"do": "poll", "queue": "q2", "lease_ms": 60000, "expect": {"task": {"activity": "quick", "step": 1}}},
+  {"do": "start", "run": "r3", "name": "edge1", "version": 1, "queue": "q3", "input": "{\"mode\":{\"x\":1}}"},
+  {"do": "poll", "queue": "q3", "lease_ms": 60000, "expect": {"task": {"activity": "quick"}}},
+  {"do": "start", "run": "r4", "name": "edge1", "version": 1, "queue": "q4", "input": "null"},
+  {"do": "poll", "queue": "q4", "lease_ms": 60000, "expect": {"task": {"activity": "quick"}}},
+  {"do": "start", "run": "r5", "name": "edge1", "version": 1, "queue": "q5", "input": "\"full\""},
+  {"do": "poll", "queue": "q5", "lease_ms": 60000, "expect": {"task": {"activity": "quick"}}},
+  {"do": "start", "run": "r6", "name": "edge1", "version": 1, "queue": "q6", "input": "{\"m\\u006fde\":\"full\"}"},
+  {"do": "poll", "queue": "q6", "lease_ms": 60000, "expect": {"task": {"activity": "full"}}},
+  {"do": "start", "run": "r7", "name": "edge1", "version": 1, "queue": "q7", "input": "{\"MODE\":\"full\"}"},
+  {"do": "poll", "queue": "q7", "lease_ms": 60000, "expect": {"task": {"activity": "quick"}}},
+  {"do": "start", "run": "r8", "name": "edge2", "version": 1, "queue": "q8", "input": "{\"a\":\"go\",\"b\":\"x\"}"},
+  {"do": "poll", "queue": "q8", "lease_ms": 60000, "expect": {"task": {"activity": "hit", "step": 4}}},
+  {"do": "history", "run": "r8", "limit": 100, "expect": {"events": [
+   {"kind": "WorkflowStarted"}, {"kind": "BranchSelected", "step": 0, "data": "second"},
+   {"kind": "BranchSelected", "step": 2, "data": "hit"}, {"kind": "ActivityScheduled", "step": 4}, {"kind": "ActivityStarted"}]}},
+  {"do": "start", "run": "r9", "name": "edge2", "version": 1, "queue": "q9", "input": "{\"a\":\"stop\"}"},
+  {"do": "describe", "run": "r9", "expect": {"state": "completed", "step": 5}},
+  {"do": "start", "run": "r10", "name": "edge1", "version": 1, "queue": "q10", "input": "{\"mode\":\"full\"}"},
+  {"do": "kill"},
+  {"do": "poll", "queue": "q10", "lease_ms": 60000, "expect": {"task": {"activity": "full", "step": 2}}},
+  {"do": "history", "run": "r10", "limit": 100, "expect": {"events": [
+   {"kind": "WorkflowStarted"}, {"kind": "BranchSelected", "step": 0, "data": "full"}, {"kind": "ActivityScheduled", "step": 2}, {"kind": "ActivityStarted"}]}}
+ ]
+}

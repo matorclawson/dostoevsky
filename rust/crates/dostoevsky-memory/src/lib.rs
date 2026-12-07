@@ -4,6 +4,8 @@ use dostoevsky_core::node::{Config, Context, Message, Node, Partition, Record, M
 use dostoevsky_format::{gobind::Slice, sha256};
 use std::{collections::BTreeMap, fs::File, io::Read, path::Path, sync::Arc};
 
+pub mod reconcile;
+
 const TOPIC: &str = "memory";
 const MAX_FILE_BYTES: usize = 1_000_000;
 pub const MAX_ORDER: u64 = (1 << 53) - 1;
@@ -85,36 +87,73 @@ pub fn put(node: &Arc<Node>, id: &str, digest: &str, path: &Path, order: u64, re
 /// A validated revision whose file contents are ready to publish.
 pub struct PreparedPut(Message);
 
+enum PreparationError {
+    Invalid(Error),
+    Unreadable(String),
+    Oversize(u64),
+    DigestMismatch,
+}
+
+impl PreparationError {
+    fn into_error(self) -> Error {
+        match self {
+            Self::Invalid(error) => error,
+            Self::Unreadable(message) => invalid(&message),
+            Self::Oversize(_) => invalid("file exceeds 1000000 bytes"),
+            Self::DigestMismatch => invalid("file digest mismatch"),
+        }
+    }
+}
+
+fn validate_put<'a>(id: &'a str, digest: &str, order: u64, repo_path: &str) -> Result<&'a str> {
+    if !(1..=MAX_ORDER).contains(&order) {
+        return Err(invalid("order outside 1..=9007199254740991"));
+    }
+    let (key, suffix) = parts(id).ok_or_else(|| invalid("invalid memory id"))?;
+    if suffix != digest {
+        return Err(invalid("digest differs from the id suffix"));
+    }
+    if !valid_repo_path(repo_path) {
+        return Err(invalid("expected a normalized repository-relative path"));
+    }
+    if format!("{id}/{order}").len() > 256 {
+        return Err(invalid("producer id exceeds 256 bytes"));
+    }
+    Ok(key)
+}
+
 impl PreparedPut {
     pub fn new(id: &str, digest: &str, path: &Path, order: u64, repo_path: &str) -> Result<Self> {
-        if !(1..=MAX_ORDER).contains(&order) {
-            return Err(invalid("order outside 1..=9007199254740991"));
-        }
-        let (key, suffix) = parts(id).ok_or_else(|| invalid("invalid memory id"))?;
-        if suffix != digest {
-            return Err(invalid("digest differs from the id suffix"));
-        }
-        if !valid_repo_path(repo_path) {
-            return Err(invalid("expected a normalized repository-relative path"));
-        }
+        Self::prepare(id, digest, path, order, repo_path).map_err(PreparationError::into_error)
+    }
+
+    fn prepare(
+        id: &str,
+        digest: &str,
+        path: &Path,
+        order: u64,
+        repo_path: &str,
+    ) -> std::result::Result<Self, PreparationError> {
+        let key = validate_put(id, digest, order, repo_path).map_err(PreparationError::Invalid)?;
         let producer_id = format!("{id}/{order}");
-        if producer_id.len() > 256 {
-            return Err(invalid("producer id exceeds 256 bytes"));
-        }
-        let file_error = |error: std::io::Error| Error::new(Kind::Invalid, format!("{}: {error}", path.display()));
+        let file_error = |error: std::io::Error| PreparationError::Unreadable(format!("{}: {error}", path.display()));
         let file = File::open(path).map_err(file_error)?;
         let mut bytes = Vec::new();
-        file.take(MAX_FILE_BYTES as u64 + 1)
+        (&file)
+            .take(MAX_FILE_BYTES as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(file_error)?;
         if bytes.len() > MAX_FILE_BYTES {
-            return Err(invalid("file exceeds 1000000 bytes"));
+            let size = file.metadata().map_err(file_error)?.len().max(bytes.len() as u64);
+            return Err(PreparationError::Oversize(size));
         }
         if repo_path.len() >= MAX_VALUE - bytes.len() {
-            return Err(invalid("repository path exceeds the remaining node value capacity"));
+            return Err(PreparationError::Invalid(invalid(
+                "repository path exceeds the remaining node value capacity",
+            )));
         }
         if sha256::hex(&sha256::digest(&bytes)) != digest {
-            return Err(invalid("file digest mismatch"));
+            return Err(PreparationError::DigestMismatch);
         }
         let mut value = Vec::with_capacity(repo_path.len() + 1 + bytes.len());
         value.extend_from_slice(repo_path.as_bytes());
@@ -235,23 +274,47 @@ fn visit(node: &Node, prefix: &str, mut add: impl FnMut(&Record, Version, &str, 
     Ok(())
 }
 
-/// Hash the exact stored values in partition order, excluding event timestamps.
-pub fn snapshot(node: &Node) -> Result<String> {
-    let mut count = 0_u64;
-    let mut chain = [0_u8; 32];
-    visit(node, "", |record, _, _, _| {
+#[derive(Default)]
+struct Snapshot {
+    count: u64,
+    chain: [u8; 32],
+}
+
+impl Snapshot {
+    fn apply(&mut self, offset: u64, key: &str, producer: &str, value: &[u8]) {
         let mut hash = sha256::Hasher::new();
-        hash.write(&chain);
-        hash.write(&record.offset.to_be_bytes());
-        // visit has verified the value. Core message limits bound all fields below u32::MAX.
-        for field in [record.key.as_bytes(), record.id.as_bytes(), record.value.get().unwrap()] {
+        hash.write(&self.chain);
+        hash.write(&offset.to_be_bytes());
+        for field in [key.as_bytes(), producer.as_bytes(), value] {
             hash.write(&(field.len() as u32).to_be_bytes());
             hash.write(field);
         }
-        chain = hash.sum();
-        count += 1;
+        self.chain = hash.sum();
+        self.count += 1;
+    }
+
+    fn token(&self) -> String {
+        format!("{}:{}", self.count, sha256::hex(&self.chain))
+    }
+}
+
+fn scan_snapshot(node: &Node, mut add: impl FnMut(&str, &str)) -> Result<Snapshot> {
+    let mut snapshot = Snapshot::default();
+    visit(node, "", |record, _, path, _| {
+        // visit has already verified the stored value.
+        snapshot.apply(
+            record.offset as u64,
+            &record.key,
+            &record.id,
+            record.value.get().unwrap(),
+        );
+        add(&record.id, path);
     })?;
-    Ok(format!("{count}:{}", sha256::hex(&chain)))
+    Ok(snapshot)
+}
+
+pub fn snapshot(node: &Node) -> Result<String> {
+    Ok(scan_snapshot(node, |_, _| {})?.token())
 }
 
 pub fn ids(node: &Node, prefix: &str) -> Result<Vec<Version>> {

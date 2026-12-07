@@ -7,7 +7,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot (all accept --store DIR)";
+const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem reconcile --manifest FILE [--dry-run] (all accept --store DIR)";
 type Failure = (u8, String);
 
 fn usage() -> Failure {
@@ -32,6 +32,8 @@ struct Options<'a> {
     store: Option<&'a Path>,
     prefix: Option<&'a str>,
     show_path: bool,
+    manifest: Option<&'a Path>,
+    dry_run: bool,
     order: Option<u64>,
     repo_path: Option<&'a str>,
 }
@@ -44,8 +46,15 @@ fn options<'a>(args: &'a [OsString], command: &str) -> Result<Options<'a>, Failu
             opts.show_path = true;
             continue;
         }
+        if flag == "--dry-run" && command == "reconcile" && !opts.dry_run {
+            opts.dry_run = true;
+            continue;
+        }
         let value = iter.next().ok_or_else(usage)?;
         match flag.to_str() {
+            Some("--manifest") if command == "reconcile" && opts.manifest.is_none() => {
+                opts.manifest = Some(Path::new(value))
+            }
             Some("--store") if opts.store.is_none() => opts.store = Some(Path::new(value)),
             Some("--prefix") if matches!(command, "ids" | "keys") && opts.prefix.is_none() => {
                 opts.prefix = Some(value.to_str().ok_or_else(|| invalid("prefix must be UTF-8"))?)
@@ -77,7 +86,7 @@ fn run() -> Result<u8, Failure> {
     let first_option = match command {
         "put" if args.len() >= 5 => 5,
         "get" | "chain" | "current" if args.len() >= 3 => 3,
-        "ids" | "keys" | "snapshot" => 2,
+        "ids" | "keys" | "snapshot" | "reconcile" => 2,
         _ => return Err(usage()),
     };
     let opts = options(&args[first_option..], command)?;
@@ -122,13 +131,26 @@ fn run() -> Result<u8, Failure> {
             prefix
         }
         "ids" => opts.prefix.unwrap_or(""),
-        "snapshot" => "",
+        "snapshot" | "reconcile" => "",
         _ => unreachable!(),
     };
-    let node = memory::open_existing(&directory)
-        .map_err(report)?
-        .ok_or_else(|| (2, format!("store not found: {}", directory.display())))?;
+    let manifest = if command == "reconcile" {
+        Some(memory::reconcile::Manifest::read(opts.manifest.ok_or_else(usage)?).map_err(report)?)
+    } else {
+        None
+    };
+    let node = if manifest.is_some() && !opts.dry_run {
+        memory::open(&directory).map_err(report)?
+    } else {
+        memory::open_existing(&directory)
+            .map_err(report)?
+            .ok_or_else(|| (2, format!("store not found: {}", directory.display())))?
+    };
     let (output, status) = match command {
+        "reconcile" => {
+            let (value, status) = manifest.unwrap().reconcile(&node, opts.dry_run).map_err(report)?;
+            (encode_line(&value), status)
+        }
         "snapshot" => (
             format!("{}\n", memory::snapshot(&node).map_err(report)?).into_bytes(),
             0,

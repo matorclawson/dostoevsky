@@ -95,7 +95,11 @@ fn graph_ok(steps: &[Step]) -> bool {
     steps.iter().enumerate().all(|(i, x)| {
         let targets = std::iter::once(&x.next)
             .filter(|n| !n.is_empty())
-            .chain(if x.kind == "switch" { Some(&x.default_target) } else { None })
+            .chain(if x.kind == "switch" {
+                Some(&x.default_target)
+            } else {
+                None
+            })
             .chain(x.cases.values());
         targets
             .into_iter()
@@ -303,7 +307,12 @@ impl Transition {
                         if !s.cases.is_empty() {
                             step.push((
                                 "Cases",
-                                object(s.cases.iter().map(|(k, v)| (k.as_str(), Value::text(v.as_str()))).collect()),
+                                object(
+                                    s.cases
+                                        .iter()
+                                        .map(|(k, v)| (k.as_str(), Value::text(v.as_str())))
+                                        .collect(),
+                                ),
                             ));
                         }
                         object(step)
@@ -619,7 +628,11 @@ impl State {
             },
             "finish" | "signal" | "fire" => match leaving(&t.run) {
                 Some((steps, r)) if r.step < steps.len() => {
-                    let value = if t.kind == "fire" { bytes_of(&r.value) } else { bytes_of(&t.data) };
+                    let value = if t.kind == "fire" {
+                        bytes_of(&r.value)
+                    } else {
+                        bytes_of(&t.data)
+                    };
                     plan_branches(steps, destination(steps, r.step, &steps[r.step].next), &value)
                 }
                 _ => Vec::new(),
@@ -678,7 +691,9 @@ impl State {
             let at = r.step;
             // The record says where the switch goes; a record that does not is not read.
             let Some(target) = taken.next() else {
-                return Err(Error::other("workflow transition: a switch has no recorded branch".to_string()));
+                return Err(Error::other(
+                    "workflow transition: a switch has no recorded branch".to_string(),
+                ));
             };
             let to = destination(steps, at, target);
             self.event(run, t, "BranchSelected", target.clone().into_bytes(), at as i64);

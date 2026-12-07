@@ -1158,13 +1158,20 @@ fn a_switch_is_decided_when_written_and_replays_to_the_same_step_whatever_the_va
     let steps = [
         activity("make", 1),
         switch("mode", &[("full", "full")], "quick"),
-        labelled("quick", Step { next: "$end".into(), ..activity("quick", 1) }),
+        labelled(
+            "quick",
+            Step {
+                next: "$end".into(),
+                ..activity("quick", 1)
+            },
+        ),
         labelled("full", activity("full", 1)),
     ];
     s.register("b", 1, &steps).unwrap();
     s.start_once("a", "b", 1, "q", b"{}", &[]).unwrap();
     let t = s.poll("q", 60_000).unwrap().unwrap();
-    s.finish("a", &t.token, Some(b"{\"mode\":\"x\",\"mode\":\"full\"}"), b"").unwrap();
+    s.finish("a", &t.token, Some(b"{\"mode\":\"x\",\"mode\":\"full\"}"), b"")
+        .unwrap();
     let before = s.history("a", 0, 100).unwrap();
     assert_eq!(before.iter().filter(|e| e.kind == "BranchSelected").count(), 1);
     let chosen = before.iter().find(|e| e.kind == "BranchSelected").unwrap();
@@ -1196,19 +1203,34 @@ fn a_definition_with_a_switch_is_refused_unless_its_jumps_go_forward_to_labels()
     let _turn = turn();
     let dir = own_scratch("graph");
     let s = Store::open(&dir).unwrap();
-    let end = |step: Step| Step { next: "$end".into(), ..step };
+    let end = |step: Step| Step {
+        next: "$end".into(),
+        ..step
+    };
     let bad = |steps: &[Step]| s.register("g", 1, steps).unwrap_err().is(Kind::Invalid);
     // A target no later step has, a backward target, a duplicate label, `$end` as a label, a switch without its parts,
     // a jump on a switch, and branch fields on another kind.
     assert!(bad(&[switch("m", &[("x", "nowhere")], "$end"), activity("a", 1)]));
-    assert!(bad(&[labelled("l", activity("a", 1)), switch("m", &[("x", "l")], "$end")]));
+    assert!(bad(&[
+        labelled("l", activity("a", 1)),
+        switch("m", &[("x", "l")], "$end")
+    ]));
     assert!(bad(&[labelled("l", activity("a", 1)), labelled("l", activity("b", 1))]));
     assert!(bad(&[labelled("$end", activity("a", 1))]));
     assert!(bad(&[switch("", &[("x", "$end")], "$end"), activity("a", 1)]));
     assert!(bad(&[switch("m", &[], "$end"), activity("a", 1)]));
     assert!(bad(&[switch("m", &[("x", "$end")], ""), activity("a", 1)]));
-    assert!(bad(&[Step { next: "$end".into(), ..switch("m", &[("x", "$end")], "$end") }, activity("a", 1)]));
-    assert!(bad(&[Step { field: "m".into(), ..activity("a", 1) }]));
+    assert!(bad(&[
+        Step {
+            next: "$end".into(),
+            ..switch("m", &[("x", "$end")], "$end")
+        },
+        activity("a", 1)
+    ]));
+    assert!(bad(&[Step {
+        field: "m".into(),
+        ..activity("a", 1)
+    }]));
     s.register(
         "g",
         1,

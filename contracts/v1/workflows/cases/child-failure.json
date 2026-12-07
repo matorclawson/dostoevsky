@@ -12,6 +12,8 @@
   {"do": "poll", "queue": "qf", "lease_ms": 60000, "expect": {"task": null}},
   {"do": "history", "run": "f", "limit": 100, "expect": {"events": [
    {"kind": "WorkflowStarted"}, {"kind": "ChildrenStarted"}, {"kind": "WorkflowFailed", "data": "child child#1 failed"}]}},
+  {"do": "history", "run": "f", "limit": 2, "expect": {"events": [{"kind": "WorkflowStarted", "sequence": 1}, {"kind": "ChildrenStarted", "sequence": 4}]}},
+  {"do": "history", "run": "f", "after": 4, "limit": 2, "expect": {"events": [{"kind": "WorkflowFailed", "sequence": 13, "data": "child child#1 failed"}]}},
   {"do": "start", "run": "c", "name": "two", "version": 1, "queue": "qc", "input": "0"},
   {"do": "poll", "queue": "qa", "lease_ms": 60000, "save": {"d": "task.run", "dt": "task.token"}},
   {"do": "cancel", "run": "absent", "error": "missing"},

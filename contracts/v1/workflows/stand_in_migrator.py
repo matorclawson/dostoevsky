@@ -2,7 +2,8 @@
 """A stand-in migrator between two SQLite files of the Go engine.
 
 It lets the migration cases and the runner be checked against the reference before any migration into the Dostoevsky
-log exists. It is not that migration. Standard library only.
+log exists. It is not that migration. It moves leases; with STAND_IN_REFUSES_LEASED set it refuses with busy, touching
+nothing, while a run is leased. Standard library only.
 """
 import json
 import os
@@ -70,6 +71,9 @@ def migrate(request):
             leased = source.execute("SELECT count(*) FROM runs WHERE state='leased'").fetchone()[0]
         except sqlite3.OperationalError:
             leased = None
+        if leased and os.environ.get("STAND_IN_REFUSES_LEASED"):
+            # The behaviour of a migrator that refuses while a lease is recorded: nothing is touched.
+            return {"ok": False, "error": "busy", "message": f"{leased} runs are leased"}
         count = "SELECT count(*) FROM sqlite_master WHERE type='trigger' AND instr(name,?)=1"
         fenced = source.execute(count, (FENCE,)).fetchone()[0] > 0
         if os.path.exists(to):

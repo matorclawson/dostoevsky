@@ -4,6 +4,7 @@ use dostoevsky_core::node::{Config, Context, Message, Node, Partition, Record, M
 use dostoevsky_format::{gobind::Slice, sha256};
 use std::{collections::BTreeMap, fs::File, io::Read, path::Path, sync::Arc};
 
+pub mod catalog;
 pub mod reconcile;
 
 const TOPIC: &str = "memory";

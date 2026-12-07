@@ -5,8 +5,11 @@ pub struct TempDir(pub PathBuf);
 
 impl TempDir {
     pub fn new(label: &str) -> Self {
-        let root = match std::env::var_os("ZEO_ROOT").filter(|v| !v.is_empty()) {
-            Some(root) => PathBuf::from(root).join("tmp"),
+        let root = match std::env::var_os("ZEO_ROOT")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+        {
+            Some(root) => root.join("tmp"),
             None => std::env::current_exe()
                 .expect("test executable")
                 .parent()

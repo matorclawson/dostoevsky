@@ -33,14 +33,12 @@ fn domain_selects_a_store_under_the_product_root() {
     fs::write(&input, b"x").unwrap();
     let hash = sha256::hex(&sha256::digest(b"x"));
     let id = format!("a/b/c/d/{hash}");
-    let put = |flags: &[&str], domain: Option<&str>| {
+    let command = || {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_dostoevsky"));
         cmd.env_remove("DOSTOEVSKY_MEM_DIR")
             .env_remove("DOSTOEVSKY_MEM_DOMAIN")
             .env("ZEO_ROOT", &root);
-        if let Some(name) = domain {
-            cmd.env("DOSTOEVSKY_MEM_DOMAIN", name);
-        }
+        cmd.current_dir(&scratch.0);
         cmd.args([
             "mem",
             "put",
@@ -51,12 +49,29 @@ fn domain_selects_a_store_under_the_product_root() {
             "1",
             "--repo-path",
             "a.md",
-        ])
-        .args(flags)
-        .output()
-        .unwrap()
+        ]);
+        cmd
+    };
+    let put = |flags: &[&str], domain: Option<&str>| {
+        let mut cmd = command();
+        if let Some(name) = domain {
+            cmd.env("DOSTOEVSKY_MEM_DOMAIN", name);
+        }
+        cmd.args(flags).output().unwrap()
     };
     assert_eq!(put(&[], None).status.code(), Some(64));
+    assert_eq!(put(&[], Some("")).status.code(), Some(64));
+    assert_eq!(
+        command()
+            .env("ZEO_ROOT", "relative")
+            .args(["--domain", "mail"])
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(64)
+    );
+    assert!(!scratch.0.join("relative").exists());
     for bad in ["", ".", "..", "a/b", "/path", "two words"] {
         assert_eq!(put(&["--domain", bad], Some("valid")).status.code(), Some(2));
     }
@@ -67,10 +82,28 @@ fn domain_selects_a_store_under_the_product_root() {
     assert!(root.join("state/dostoevsky-memory/mail/journal.v1").is_file());
     assert!(!root.join("state/dostoevsky-memory/ignored").exists());
     let direct = scratch.0.join("explicit");
-    assert!(put(&["--domain", "..", "--store", direct.to_str().unwrap()], None)
-        .status
-        .success());
-    assert!(direct.join("journal.v1").is_file());
+    assert_eq!(
+        put(&["--domain", "..", "--store", direct.to_str().unwrap()], None)
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        command()
+            .env("DOSTOEVSKY_MEM_DIR", &direct)
+            .args(["--domain", "mail"])
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        put(&["--store", direct.to_str().unwrap()], Some("mail")).status.code(),
+        Some(2)
+    );
+    assert!(!direct.try_exists().unwrap());
+    assert!(put(&["--store", direct.to_str().unwrap()], Some("")).status.success());
 }
 
 #[test]

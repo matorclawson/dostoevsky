@@ -92,25 +92,31 @@ fn run() -> Result<u8, Failure> {
         _ => return Err(usage()),
     };
     let opts = options(&args[first_option..], command)?;
-    let explicit = opts
-        .store
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("DOSTOEVSKY_MEM_DIR").map(PathBuf::from));
+    let explicit = opts.store.map(PathBuf::from).or_else(|| {
+        env::var_os("DOSTOEVSKY_MEM_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    });
+    let domain = opts
+        .domain
+        .map(OsStr::to_owned)
+        .or_else(|| env::var_os("DOSTOEVSKY_MEM_DOMAIN").filter(|s| !s.is_empty()));
     let directory = match explicit {
+        Some(_) if domain.is_some() => return Err(invalid("cannot combine a store path with a memory domain")),
         Some(path) if path.as_os_str().is_empty() => return Err(usage()),
         Some(path) => path,
         None => {
-            let root = env::var_os("ZEO_ROOT").filter(|s| !s.is_empty()).ok_or_else(usage)?;
-            let domain = opts
-                .domain
-                .map(OsStr::to_owned)
-                .or_else(|| env::var_os("DOSTOEVSKY_MEM_DOMAIN"))
+            let root = env::var_os("ZEO_ROOT")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
                 .ok_or_else(usage)?;
             let domain = domain
+                .as_deref()
+                .ok_or_else(usage)?
                 .to_str()
                 .filter(|s| memory::valid_component(s))
                 .ok_or_else(|| invalid("expected a single domain component"))?;
-            PathBuf::from(root).join("state/dostoevsky-memory").join(domain)
+            root.join("state/dostoevsky-memory").join(domain)
         }
     };
     if command == "put" {

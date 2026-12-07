@@ -75,3 +75,61 @@ func TestTheSourceReleaseCopiesEveryDirectory(t *testing.T) {
 		}
 	}
 }
+
+// scripts/release.sh copies contracts/ whole, so in a checkout it refuses to build while that directory holds anything
+// git does not track, ignored files included.
+func TestTheSourceReleaseRefusesWhatContractsDoesNotTrack(t *testing.T) {
+	script, err := os.ReadFile("scripts/release.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := func(args ...string) {
+		t.Helper()
+		c := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.invalid",
+			"-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"}, args...)...)
+		c.Dir = dir
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	// With "true" for Go the script stops at its Go version check, which comes after the check under test.
+	release := func() string {
+		t.Helper()
+		c := exec.Command("sh", "scripts/release.sh", "v0")
+		c.Dir = dir
+		c.Env = append(os.Environ(), "GO=true")
+		out, err := c.CombinedOutput()
+		if err == nil {
+			t.Fatalf("the script did not stop:\n%s", out)
+		}
+		return string(out)
+	}
+	write("scripts/release.sh", string(script))
+	write("contracts/v1/case.json", "{}\n")
+	write(".gitignore", "__pycache__/\n")
+	git("init", "-q")
+	git("add", ".")
+	git("commit", "-q", "-m", "tree")
+	if out := release(); !strings.Contains(out, "release needs") {
+		t.Fatalf("a clean tree was not let through to the version check:\n%s", out)
+	}
+	for _, name := range []string{"contracts/v1/__pycache__/run.pyc", "contracts/v1/notes.txt", "contracts/v1/case.json"} {
+		write(name, "changed\n")
+		if out := release(); !strings.Contains(out, "differs from what git tracks") || !strings.Contains(out, "contracts/v1/") {
+			t.Fatalf("%s was not refused:\n%s", name, out)
+		}
+		git("checkout", "-q", "--", ".")
+		git("clean", "-q", "-f", "-d", "-x")
+	}
+}

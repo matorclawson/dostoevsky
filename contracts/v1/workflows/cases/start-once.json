@@ -1,0 +1,23 @@
+{
+ "about": "A repeated start request is recognized by either engine from the stored fingerprint.",
+ "steps": [
+  {"do": "register", "name": "job", "version": 1, "steps": [{"kind": "activity", "name": "send"}]},
+  {"do": "start_once", "run": "r", "name": "job", "version": 2, "queue": "q", "input": "0", "error": "unknown_definition"},
+  {"do": "start_once", "run": "r", "name": "job", "version": 1, "queue": "q", "input": "{", "error": "invalid"},
+  {"do": "start_once", "run": "r", "name": "job", "version": 1, "queue": "q", "input": "0", "attrs": {"b": "2", "a": "é"}, "expect": {"created": true}},
+  {"do": "start_once", "run": "e", "name": "job", "version": 1, "queue": "q", "input": "0", "expect": {"created": true}},
+  {"do": "db", "query": "SELECT run,digest FROM start_requests ORDER BY run", "rows": [["e", "c742199eaee3eb9a822c9c7359b18a0d6c844e74b154f45adcbc7fe67dac14ed"], ["r", "2cc2ed302d5412ee204520001a81f9ae5fd6753c449de600c4e1036a5b38d740"]]},
+  {"do": "switch"},
+  {"do": "start_once", "run": "r", "name": "job", "version": 1, "queue": "q", "input": "0", "attrs": {"a": "é", "b": "2"}, "expect": {"created": false}},
+  {"do": "start_once", "run": "e", "name": "job", "version": 1, "queue": "q", "input": "0", "attrs": {}, "expect": {"created": false}},
+  {"do": "attributes", "run": "r", "attrs": {"a": "changed"}},
+  {"do": "start_once", "run": "r", "name": "job", "version": 1, "queue": "q", "input": "0", "attrs": {"a": "é", "b": "2"}, "expect": {"created": false}},
+  {"do": "start_once", "run": "r", "name": "job", "version": 1, "queue": "q", "input": "0 ", "attrs": {"a": "é", "b": "2"}, "error": "start_conflict"},
+  {"do": "start_once", "run": "r", "name": "job", "version": 1, "queue": "other", "input": "0", "attrs": {"a": "é", "b": "2"}, "error": "start_conflict"},
+  {"do": "start_once", "run": "r", "name": "job", "version": 2, "queue": "q", "input": "0", "attrs": {"a": "é", "b": "2"}, "error": "start_conflict"},
+  {"do": "start_once", "run": "r", "name": "job", "version": 1, "queue": "q", "input": "0", "attrs": {"a": "changed", "b": "2"}, "error": "start_conflict"},
+  {"do": "start", "run": "plain", "name": "job", "version": 1, "queue": "q", "input": "0"},
+  {"do": "start_once", "run": "plain", "name": "job", "version": 1, "queue": "q", "input": "0", "error": "start_conflict"},
+  {"do": "list", "limit": 100, "expect": {"runs": ["e", "plain", "r"]}}
+ ]
+}

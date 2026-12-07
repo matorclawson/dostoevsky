@@ -1,0 +1,32 @@
+{
+ "about": "Each invalid definition is refused and nothing is stored.",
+ "steps": [
+  {"do": "register", "name": "", "version": 1, "steps": [{"kind": "activity", "name": "a"}], "error": "invalid"},
+  {"do": "register", "name": "x", "version": 0, "steps": [{"kind": "activity", "name": "a"}], "error": "invalid"},
+  {"do": "register", "name": "x", "version": 1, "steps": [], "error": "invalid"},
+  {"do": "register", "name": "x", "version": 1, "steps": [{"kind": "bogus", "name": "a"}], "error": "invalid"},
+  {"do": "register", "name": "x", "version": 1, "steps": [{"kind": "activity"}], "error": "invalid"},
+  {"do": "register", "name": "x", "version": 1, "steps": [{"kind": "signal"}], "error": "invalid"},
+  {"do": "register", "name": "x", "version": 1, "steps": [{"kind": "timer", "millis": -1}], "error": "invalid"},
+  {"do": "register", "name": "x", "version": 1, "steps": [{"kind": "timer", "millis": 315360000001}], "error": "invalid"},
+  {"do": "register", "name": "x", "version": 1, "steps": [{"kind": "activity", "name": "a", "attempts": -1}], "error": "invalid"},
+  {"do": "register", "name": "x", "version": 1, "steps": [{"kind": "activity", "name": "a", "backoff_ms": -1}], "error": "invalid"},
+  {"do": "register", "name": "x", "version": 1, "steps": [{"kind": "activity", "name": "a", "attempts": 3, "retry_delays_ms": [1]}], "error": "invalid"},
+  {"do": "register", "name": "x", "version": 1, "steps": [{"kind": "activity", "name": "a", "attempts": 2, "retry_delays_ms": [1], "backoff_ms": 1}], "error": "invalid"},
+  {"do": "register", "name": "x", "version": 1, "steps": [{"kind": "activity", "name": "a", "attempts": 2, "retry_delays_ms": [-1]}], "error": "invalid"},
+  {"do": "register", "name": "x", "version": 1, "steps": [{"kind": "timer", "attempts": 2, "retry_delays_ms": [1]}], "error": "invalid"},
+  {"do": "register", "name": "x", "version": 1, "steps": [{"kind": "activity", "name": "a", "label": "l"}, {"kind": "activity", "name": "b", "label": "l"}], "error": "invalid"},
+  {"do": "register", "name": "x", "version": 1, "steps": [{"kind": "activity", "name": "a", "label": "$end"}], "error": "invalid"},
+  {"do": "register", "name": "x", "version": 1, "steps": [{"kind": "activity", "name": "a", "label": "l", "next": "l"}], "error": "invalid"},
+  {"do": "register", "name": "x", "version": 1, "steps": [{"kind": "activity", "name": "a", "next": "nowhere"}], "error": "invalid"},
+  {"do": "register", "name": "x", "version": 1, "steps": [{"kind": "switch", "field": "f", "cases": {"a": "$end"}}], "error": "invalid"},
+  {"do": "register", "name": "x", "version": 1, "steps": [{"kind": "switch", "field": "f", "cases": {"a": "$end"}, "default": "$end", "next": "$end"}], "error": "invalid"},
+  {"do": "register", "name": "x", "version": 1, "steps": [{"kind": "activity", "name": "a", "default": "$end"}], "error": "invalid"},
+  {"do": "register", "name": "x", "version": 1, "steps": [{"kind": "child"}], "error": "invalid"},
+  {"do": "register", "name": "x", "version": 1, "steps": [{"kind": "parallel"}], "error": "invalid"},
+  {"do": "register", "name": "x", "version": 1, "steps": [{"kind": "activity", "name": "a", "children": [{"name": "c", "version": 1}]}], "error": "invalid"},
+  {"do": "register", "name": "x", "version": 1, "steps": [{"kind": "child", "children": [{"name": "c", "version": 0}]}], "error": "invalid"},
+  {"do": "register", "name": "x", "version": 1, "steps": [{"kind": "child", "children": [{"name": "c", "version": 1}]}], "error": "unknown_definition"},
+  {"do": "db", "query": "SELECT count(*) FROM definitions", "rows": [[0]]}
+ ]
+}

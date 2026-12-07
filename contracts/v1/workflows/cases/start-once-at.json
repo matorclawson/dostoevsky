@@ -1,0 +1,31 @@
+{
+ "about": "An idempotent start whose first activity is not leased before an absolute instant; the instant is part of the stored request. The steps passed on both SQLite backends of the Go source that has this operation, which is not published; receipt SHA-256 98e69c2a8e2749ed97da547a1846066770113812e8bd1d6fe0a633df0a928438.",
+ "needs": ["start_once_at"],
+ "steps": [
+  {"do": "register", "name": "job", "version": 1, "steps": [{"kind": "activity", "name": "send"}]},
+  {"do": "register", "name": "waits", "version": 1, "steps": [{"kind": "signal", "name": "go"}, {"kind": "activity", "name": "send"}]},
+  {"do": "register", "name": "routes", "version": 1, "steps": [{"kind": "switch", "field": "m", "cases": {"a": "l"}, "default": "l"}, {"kind": "activity", "name": "send", "label": "l"}]},
+  {"do": "start_once_at", "run": "e", "name": "job", "version": 1, "queue": "q", "input": "0", "error": "invalid"},
+  {"do": "start_once_at", "run": "", "name": "job", "version": 1, "queue": "q", "input": "0", "at_ms": 4102444800000, "error": "invalid"},
+  {"do": "start_once_at", "run": "e", "name": "job", "version": 1, "queue": "q", "input": "{", "at_ms": 4102444800000, "error": "invalid"},
+  {"do": "start_once_at", "run": "e", "name": "job", "version": 2, "queue": "q", "input": "0", "at_ms": 4102444800000, "error": "unknown_definition"},
+  {"do": "start_once_at", "run": "e", "name": "waits", "version": 1, "queue": "q", "input": "0", "at_ms": 4102444800000, "error": "invalid"},
+  {"do": "start_once_at", "run": "e", "name": "routes", "version": 1, "queue": "q", "input": "0", "at_ms": 4102444800000, "error": "invalid"},
+  {"do": "list", "limit": 10, "expect": {"runs": []}},
+  {"do": "db", "query": "SELECT (SELECT count(*) FROM events),(SELECT count(*) FROM start_requests)", "rows": [[0, 0]]},
+  {"do": "start_once_at", "run": "e", "name": "job", "version": 1, "queue": "q", "input": "0", "at_ms": 4102444800000, "expect": {"created": true}},
+  {"do": "db", "query": "SELECT digest FROM start_requests", "rows": [["at/4102444800000/c742199eaee3eb9a822c9c7359b18a0d6c844e74b154f45adcbc7fe67dac14ed"]]},
+  {"do": "poll", "queue": "q", "lease_ms": 60000, "expect": {"task": null}},
+  {"do": "next_due", "queue": "q", "expect": {"due": "4102444800000"}},
+  {"do": "switch"},
+  {"do": "start_once_at", "run": "e", "name": "job", "version": 1, "queue": "q", "input": "0", "at_ms": 4102444800000, "expect": {"created": false}},
+  {"do": "start_once_at", "run": "e", "name": "job", "version": 1, "queue": "q", "input": "0", "at_ms": 4102444800001, "error": "start_conflict"},
+  {"do": "start_once", "run": "e", "name": "job", "version": 1, "queue": "q", "input": "0", "error": "start_conflict"},
+  {"do": "describe", "run": "e", "expect": {"state": "ready", "step": 0, "due": "4102444800000"}},
+  {"do": "history", "run": "e", "limit": 10, "expect": {"events": [{"kind": "WorkflowStarted", "data": "0"}, {"kind": "ActivityScheduled", "data": "{\"due\":T,\"name\":\"send\"}"}, {"kind": "ActivityScheduledFor", "step": 0, "data": "4102444800000"}]}},
+  {"do": "start_once", "run": "n", "name": "job", "version": 1, "queue": "qn", "input": "0", "expect": {"created": true}},
+  {"do": "start_once_at", "run": "n", "name": "job", "version": 1, "queue": "qn", "input": "0", "at_ms": 4102444800000, "error": "start_conflict"},
+  {"do": "start_once_at", "run": "p", "name": "job", "version": 1, "queue": "qp", "input": "0", "at_ms": 1000, "expect": {"created": true}},
+  {"do": "poll", "queue": "qp", "lease_ms": 60000, "expect": {"task": {"run": "p", "attempt": 1}}}
+ ]
+}

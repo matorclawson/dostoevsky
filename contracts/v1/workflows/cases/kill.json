@@ -1,0 +1,16 @@
+{
+ "about": "What a call acknowledged is there after the process is killed. A process kill, not a power loss.",
+ "steps": [
+  {"do": "register", "name": "job", "version": 1, "steps": [{"kind": "activity", "name": "send"}]},
+  {"do": "start_once", "run": "r", "name": "job", "version": 1, "queue": "q", "input": "0", "expect": {"created": true}},
+  {"do": "kill"},
+  {"do": "start_once", "run": "r", "name": "job", "version": 1, "queue": "q", "input": "0", "expect": {"created": false}},
+  {"do": "poll", "queue": "q", "lease_ms": 60000, "save": {"t": "task.token"}},
+  {"do": "kill"},
+  {"do": "poll", "queue": "q", "lease_ms": 60000, "expect": {"task": null}},
+  {"do": "finish", "run": "r", "token": "$t", "value": "1"},
+  {"do": "switch"},
+  {"do": "kill"},
+  {"do": "describe", "run": "r", "expect": {"state": "completed", "value": "1"}}
+ ]
+}

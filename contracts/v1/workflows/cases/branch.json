@@ -1,0 +1,24 @@
+{
+ "about": "A switch selects a forward label by a top-level string field, else the default.",
+ "steps": [
+  {"do": "register", "name": "route", "version": 1, "steps": [
+   {"kind": "switch", "field": "mode", "cases": {"full": "full", "none": "$end"}, "default": "quick"},
+   {"kind": "activity", "name": "quick", "label": "quick", "next": "$end"},
+   {"kind": "activity", "name": "full", "label": "full"}]},
+  {"do": "start", "run": "a", "name": "route", "version": 1, "queue": "qa", "input": "{\"mode\":\"full\"}"},
+  {"do": "poll", "queue": "qa", "lease_ms": 60000, "expect": {"task": {"activity": "full", "step": 2}}},
+  {"do": "history", "run": "a", "limit": 100, "expect": {"events": [
+   {"kind": "WorkflowStarted"}, {"kind": "BranchSelected", "step": 0, "data": "full"}, {"kind": "ActivityScheduled", "step": 2}, {"kind": "ActivityStarted"}]}},
+  {"do": "start", "run": "b", "name": "route", "version": 1, "queue": "qb", "input": "{\"mode\":3}"},
+  {"do": "poll", "queue": "qb", "lease_ms": 60000, "expect": {"task": {"activity": "quick", "step": 1}}, "save": {"b": "task.token"}},
+  {"do": "switch"},
+  {"do": "finish", "run": "b", "token": "$b", "value": "1"},
+  {"do": "describe", "run": "b", "expect": {"state": "completed", "step": 3}},
+  {"do": "start", "run": "c", "name": "route", "version": 1, "queue": "qc", "input": "{\"mode\":null}"},
+  {"do": "poll", "queue": "qc", "lease_ms": 60000, "expect": {"task": {"activity": "quick"}}},
+  {"do": "start", "run": "d", "name": "route", "version": 1, "queue": "qd", "input": "[\"full\"]"},
+  {"do": "poll", "queue": "qd", "lease_ms": 60000, "expect": {"task": {"activity": "quick"}}},
+  {"do": "start", "run": "e", "name": "route", "version": 1, "queue": "qe", "input": "{\"mode\":\"none\"}"},
+  {"do": "describe", "run": "e", "expect": {"state": "completed", "step": 3, "value": "{\"mode\":\"none\"}"}}
+ ]
+}

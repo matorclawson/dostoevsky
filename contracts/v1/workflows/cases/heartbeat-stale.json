@@ -1,0 +1,14 @@
+{
+ "about": "A heartbeat is refused as stale for a run that is not leased, for a wrong token, and for a run that has ended.",
+ "steps": [
+  {"do": "register", "name": "job", "version": 1, "steps": [{"kind": "activity", "name": "send"}]},
+  {"do": "start", "run": "s", "name": "job", "version": 1, "queue": "qs", "input": "0"},
+  {"do": "heartbeat", "run": "s", "token": "nobody", "lease_ms": 60000, "error": "stale"},
+  {"do": "poll", "queue": "qs", "lease_ms": 60000, "save": {"s": "task.token"}},
+  {"do": "heartbeat", "run": "s", "token": "wrong", "lease_ms": 60000, "error": "stale"},
+  {"do": "heartbeat", "run": "s", "token": "$s", "lease_ms": 60000},
+  {"do": "finish", "run": "s", "token": "$s", "value": "1"},
+  {"do": "heartbeat", "run": "s", "token": "$s", "lease_ms": 60000, "error": "stale"},
+  {"do": "describe", "run": "s", "expect": {"state": "completed", "value": "1", "due": "0"}}
+ ]
+}

@@ -1,0 +1,30 @@
+{
+ "about": "A migration that dies at any point leaves at most one store taking work, and running it again completes it with every record.",
+ "needs": ["migrate"],
+ "steps": [
+  {"do": "register", "name": "job", "version": 1, "steps": [{"kind": "activity", "name": "send"}]},
+  {"do": "start_once", "run": "r", "name": "job", "version": 1, "queue": "q", "input": "0", "expect": {"created": true}},
+  {"do": "start_once", "run": "held", "name": "job", "version": 1, "queue": "qh", "input": "0", "expect": {"created": true}},
+  {"do": "poll", "queue": "qh", "lease_ms": 600000, "save": {"h": "task.token"}},
+  {"do": "migrate", "direction": "forward", "stop": "copying"},
+  {"do": "start_once", "run": "r", "name": "job", "version": 1, "queue": "q", "input": "0", "expect": {"created": false}},
+  {"do": "start_once", "run": "n0", "name": "job", "version": 1, "queue": "qn", "input": "0", "expect": {"created": true}},
+  {"do": "migrate", "direction": "back", "stop": "copying"},
+  {"do": "start_once", "run": "r", "name": "job", "version": 1, "queue": "q", "input": "0", "expect": {"created": false}},
+  {"do": "start_once", "run": "n1", "name": "job", "version": 1, "queue": "qn", "input": "0", "expect": {"created": true}},
+  {"do": "migrate", "direction": "forward", "stop": "before_handover"},
+  {"do": "start_once", "run": "r", "name": "job", "version": 1, "queue": "q", "input": "0", "expect": {"created": false}},
+  {"do": "start_once", "run": "n2", "name": "job", "version": 1, "queue": "qn", "input": "0", "expect": {"created": true}},
+  {"do": "migrate", "direction": "back", "stop": "before_handover"},
+  {"do": "start_once", "run": "r", "name": "job", "version": 1, "queue": "q", "input": "0", "expect": {"created": false}},
+  {"do": "start_once", "run": "n3", "name": "job", "version": 1, "queue": "qn", "input": "0", "expect": {"created": true}},
+  {"do": "migrate", "direction": "forward", "stop": "after_handover"},
+  {"do": "start_once", "run": "r", "name": "job", "version": 1, "queue": "q", "input": "0", "expect": {"created": false}},
+  {"do": "start_once", "run": "n4", "name": "job", "version": 1, "queue": "qn", "input": "0", "expect": {"created": true}},
+  {"do": "migrate", "direction": "back", "stop": "after_handover"},
+  {"do": "start_once", "run": "r", "name": "job", "version": 1, "queue": "q", "input": "0", "expect": {"created": false}},
+  {"do": "start_once", "run": "n5", "name": "job", "version": 1, "queue": "qn", "input": "0", "expect": {"created": true}},
+  {"do": "finish", "run": "held", "token": "$h", "value": "1"},
+  {"do": "list", "limit": 100, "expect": {"runs": ["held", "n0", "n1", "n2", "n3", "n4", "n5", "r"]}}
+ ]
+}

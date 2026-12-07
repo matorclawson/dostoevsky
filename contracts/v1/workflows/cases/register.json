@@ -1,0 +1,26 @@
+{
+ "about": "A definition is stored as exact bytes; the same one again is accepted by either engine and a different one is refused.",
+ "steps": [
+  {"do": "register", "name": "job", "version": 1, "steps": [{"kind": "activity", "name": "<&é\u2028", "attempts": 3, "retry_delays_ms": [80, 0]}]},
+  {"do": "register", "name": "route", "version": 1, "steps": [
+   {"kind": "switch", "field": "mode", "cases": {"z": "$end", "a": "last"}, "default": "last"},
+   {"kind": "child", "children": [{"name": "job", "version": 1}]},
+   {"kind": "parallel", "children": [{"name": "job", "version": 1, "queue": "other"}]},
+   {"kind": "timer", "millis": 5},
+   {"kind": "signal", "label": "last", "name": "go"}]},
+  {"do": "db", "query": "SELECT name,version,spec FROM definitions ORDER BY name", "rows": [
+   ["job", 1, "[{\"retry_delays_ms\":[80,0],\"kind\":\"activity\",\"name\":\"\\u003c\\u0026é\\u2028\",\"attempts\":3}]"],
+   ["route", 1, "[{\"field\":\"mode\",\"cases\":{\"a\":\"last\",\"z\":\"$end\"},\"default\":\"last\",\"kind\":\"switch\"},{\"children\":[{\"name\":\"job\",\"version\":1}],\"kind\":\"child\"},{\"children\":[{\"name\":\"job\",\"version\":1,\"queue\":\"other\"}],\"kind\":\"parallel\"},{\"kind\":\"timer\",\"millis\":5},{\"label\":\"last\",\"kind\":\"signal\",\"name\":\"go\"}]"]]},
+  {"do": "switch"},
+  {"do": "register", "name": "job", "version": 1, "steps": [{"kind": "activity", "name": "<&é\u2028", "attempts": 3, "retry_delays_ms": [80, 0]}]},
+  {"do": "register", "name": "route", "version": 1, "steps": [
+   {"kind": "switch", "field": "mode", "cases": {"a": "last", "z": "$end"}, "default": "last"},
+   {"kind": "child", "children": [{"name": "job", "version": 1}]},
+   {"kind": "parallel", "children": [{"name": "job", "version": 1, "queue": "other"}]},
+   {"kind": "timer", "millis": 5},
+   {"kind": "signal", "label": "last", "name": "go"}]},
+  {"do": "register", "name": "job", "version": 1, "steps": [{"kind": "activity", "name": "other"}], "error": "version_conflict"},
+  {"do": "register", "name": "job", "version": 2, "steps": [{"kind": "activity", "name": "other"}]},
+  {"do": "db", "query": "SELECT count(*) FROM definitions", "rows": [[3]]}
+ ]
+}

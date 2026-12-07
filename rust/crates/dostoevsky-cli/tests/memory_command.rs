@@ -26,6 +26,53 @@ fn ok(store: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+fn put_validates_inputs_before_opening_the_store() {
+    let scratch = TempDir::new("put-before-open");
+    let absent = scratch.0.join("absent");
+    let empty = scratch.0.join("empty");
+    let held = scratch.0.join("held");
+    fs::create_dir(&empty).unwrap();
+    let node = open(&held).unwrap();
+    let file = scratch.0.join("source");
+    let large = scratch.0.join("large");
+    let missing = scratch.0.join("missing");
+    fs::write(&file, b"A").unwrap();
+    fs::write(&large, vec![0; 1_000_001]).unwrap();
+    let hash = sha256::hex(&sha256::digest(b"A"));
+    let wrong = "0".repeat(64);
+    let id = format!("project/editor/SOW-1/a/{hash}");
+    let wrong_id = format!("project/editor/SOW-1/a/{wrong}");
+    for store in [&absent, &empty, &held] {
+        for (producer, digest, input, repo) in [
+            (&id, &wrong, &file, "note.md"),
+            (&wrong_id, &wrong, &file, "note.md"),
+            (&id, &hash, &file, "/note.md"),
+            (&id, &hash, &file, "../note.md"),
+            (&id, &hash, &missing, "note.md"),
+            (&id, &hash, &large, "note.md"),
+        ] {
+            let args = [
+                "put",
+                producer,
+                digest,
+                input.to_str().unwrap(),
+                "--order",
+                "1",
+                "--repo-path",
+                repo,
+            ];
+            let output = call(store, &args);
+            assert_eq!(output.status.code(), Some(2), "{args:?} on {store:?}");
+            assert!(output.stdout.is_empty());
+            assert!(!absent.try_exists().unwrap());
+            assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+        }
+    }
+    assert!(ids(&node, "").unwrap().is_empty());
+    node.close().unwrap();
+}
+
+#[test]
 fn read_commands_require_an_initialized_store() {
     let scratch = TempDir::new("read-existing");
     let absent = scratch.0.join("absent");

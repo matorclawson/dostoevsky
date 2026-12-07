@@ -91,15 +91,10 @@ fn run() -> Result<u8, Failure> {
         let id = args[2].to_str().ok_or_else(|| invalid("id must be UTF-8"))?;
         let digest = args[3].to_str().ok_or_else(|| invalid("expected SHA-256"))?;
         let order = opts.order.ok_or_else(usage)?;
-        if !(1..=memory::MAX_ORDER).contains(&order) {
-            return Err(invalid("order outside 1..=9007199254740991"));
-        }
         let repo_path = opts.repo_path.ok_or_else(usage)?;
-        if !memory::valid_producer_id(&format!("{id}/{order}")) {
-            return Err(invalid("invalid memory producer id"));
-        }
+        let revision = memory::PreparedPut::new(id, digest, Path::new(&args[4]), order, repo_path).map_err(report)?;
         let node = memory::open(&directory).map_err(report)?;
-        memory::put(&node, id, digest, Path::new(&args[4]), order, repo_path).map_err(report)?;
+        revision.publish(&node).map_err(report)?;
         node.close().map_err(report)?;
         return Ok(0);
     }

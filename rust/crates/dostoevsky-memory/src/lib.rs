@@ -79,53 +79,67 @@ pub fn stored_content(value: &[u8]) -> Option<(&str, &[u8])> {
 }
 
 pub fn put(node: &Arc<Node>, id: &str, digest: &str, path: &Path, order: u64, repo_path: &str) -> Result<()> {
-    if !(1..=MAX_ORDER).contains(&order) {
-        return Err(invalid("order outside 1..=9007199254740991"));
-    }
-    let (key, suffix) = parts(id).ok_or_else(|| invalid("invalid memory id"))?;
-    if suffix != digest {
-        return Err(invalid("digest differs from the id suffix"));
-    }
-    if !valid_repo_path(repo_path) {
-        return Err(invalid("expected a normalized repository-relative path"));
-    }
-    let producer_id = format!("{id}/{order}");
-    if producer_id.len() > 256 {
-        return Err(invalid("producer id exceeds 256 bytes"));
-    }
-    let file_error = |error: std::io::Error| Error::new(Kind::Invalid, format!("{}: {error}", path.display()));
-    let file = File::open(path).map_err(file_error)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(file_error)?;
-    if bytes.len() > MAX_FILE_BYTES {
-        return Err(invalid("file exceeds 1000000 bytes"));
-    }
-    if repo_path.len() >= MAX_VALUE - bytes.len() {
-        return Err(invalid("repository path exceeds the remaining node value capacity"));
-    }
-    if sha256::hex(&sha256::digest(&bytes)) != digest {
-        return Err(invalid("file digest mismatch"));
-    }
-    let mut value = Vec::with_capacity(repo_path.len() + 1 + bytes.len());
-    value.extend_from_slice(repo_path.as_bytes());
-    value.push(0);
-    value.extend_from_slice(&bytes);
-    let message = Message {
-        key: key.to_owned(),
-        id: producer_id,
-        value: Some(value),
-    };
-    node.publish(&Context::background(), TOPIC, message).map_err(|e| {
-        // The ID includes the content hash, so only a different repository path can conflict.
-        if e.is(Kind::Conflict) {
-            e.with_message(format!("{id}/{order} stored with another repository path"))
-        } else {
-            e
+    PreparedPut::new(id, digest, path, order, repo_path)?.publish(node)
+}
+
+/// A validated revision whose file contents are ready to publish.
+pub struct PreparedPut(Message);
+
+impl PreparedPut {
+    pub fn new(id: &str, digest: &str, path: &Path, order: u64, repo_path: &str) -> Result<Self> {
+        if !(1..=MAX_ORDER).contains(&order) {
+            return Err(invalid("order outside 1..=9007199254740991"));
         }
-    })?;
-    Ok(())
+        let (key, suffix) = parts(id).ok_or_else(|| invalid("invalid memory id"))?;
+        if suffix != digest {
+            return Err(invalid("digest differs from the id suffix"));
+        }
+        if !valid_repo_path(repo_path) {
+            return Err(invalid("expected a normalized repository-relative path"));
+        }
+        let producer_id = format!("{id}/{order}");
+        if producer_id.len() > 256 {
+            return Err(invalid("producer id exceeds 256 bytes"));
+        }
+        let file_error = |error: std::io::Error| Error::new(Kind::Invalid, format!("{}: {error}", path.display()));
+        let file = File::open(path).map_err(file_error)?;
+        let mut bytes = Vec::new();
+        file.take(MAX_FILE_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(file_error)?;
+        if bytes.len() > MAX_FILE_BYTES {
+            return Err(invalid("file exceeds 1000000 bytes"));
+        }
+        if repo_path.len() >= MAX_VALUE - bytes.len() {
+            return Err(invalid("repository path exceeds the remaining node value capacity"));
+        }
+        if sha256::hex(&sha256::digest(&bytes)) != digest {
+            return Err(invalid("file digest mismatch"));
+        }
+        let mut value = Vec::with_capacity(repo_path.len() + 1 + bytes.len());
+        value.extend_from_slice(repo_path.as_bytes());
+        value.push(0);
+        value.extend_from_slice(&bytes);
+        let message = Message {
+            key: key.to_owned(),
+            id: producer_id,
+            value: Some(value),
+        };
+        Ok(Self(message))
+    }
+
+    pub fn publish(self, node: &Arc<Node>) -> Result<()> {
+        let producer_id = self.0.id.clone();
+        node.publish(&Context::background(), TOPIC, self.0).map_err(|e| {
+            // The ID includes the content hash, so only a different repository path can conflict.
+            if e.is(Kind::Conflict) {
+                e.with_message(format!("{producer_id} stored with another repository path"))
+            } else {
+                e
+            }
+        })?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]

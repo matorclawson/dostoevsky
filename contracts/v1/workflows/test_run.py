@@ -82,6 +82,24 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(case.stable({"task": {"run": first, "input": payload}})["task"],
                          {"run": "child#2", "input": payload})
 
+    def test_an_engine_that_lacks_an_operation_is_excused_only_from_the_cases_that_use_it(self):
+        one = self.fake("one", "[]")
+        cases = self.folder / "cases"
+        cases.mkdir()
+        (cases / "uses.json").write_text(json.dumps({"steps": [{"do": "cancel", "run": "r"}]}))
+        (cases / "does-not.json").write_text(json.dumps({"steps": [{"do": "list", "expect": {"runs": []}}]}))
+        (cases / "rich.json").write_text(json.dumps({"steps": [
+            {"do": "register", "name": "n", "version": 1, "steps": [{"kind": "timer", "name": "t", "ms": 1}]}]}))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = run.main(["--engine", "one=" + one, "--cases", str(cases), "--golden", str(self.folder / "g"),
+                             "--lacks", "one=cancel", "--lacks", "one=rich_steps", "--case", "uses", "--case", "rich"])
+        self.assertIn("NOT COVERED uses one->one: one lacks cancel", out.getvalue())
+        self.assertIn("NOT COVERED rich one->one: one lacks rich_steps", out.getvalue())
+        self.assertEqual(code, 1)  # nothing passed: it is not a pass
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            run.main(["--engine", "one=" + one, "--lacks", "one=no_such_op"])
+
     def test_expected_error_and_result(self):
         one = self.fake("one", '["a"]')
         run.run_case([{"do": "list", "expect": {"runs": ["a"]}}], one, one)

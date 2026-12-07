@@ -1,0 +1,39 @@
+{
+ "about": "Cancelling a run without children closes it whether it is ready, leased or waiting for a signal; its lease turns stale, a finished run is left as it is, and all of it survives a switch and a kill.",
+ "steps": [
+  {"do": "register", "name": "work", "version": 1, "steps": [{"kind": "activity", "name": "a"}]},
+  {"do": "register", "name": "wait", "version": 1, "steps": [{"kind": "signal", "name": "go"}, {"kind": "activity", "name": "send"}]},
+  {"do": "cancel", "run": "absent", "error": "missing"},
+  {"do": "start", "run": "ready", "name": "work", "version": 1, "queue": "qr", "input": "0"},
+  {"do": "cancel", "run": "ready"},
+  {"do": "describe", "run": "ready", "expect": {"state": "cancelled", "step": 0, "attempt": 0, "due": "0"}},
+  {"do": "next_due", "queue": "qr", "expect": {"due": null}},
+  {"do": "poll", "queue": "qr", "lease_ms": 60000, "expect": {"task": null}},
+  {"do": "history", "run": "ready", "limit": 100, "expect": {"events": [
+   {"kind": "WorkflowStarted"}, {"kind": "ActivityScheduled"}, {"kind": "WorkflowCancelled", "step": 0, "data": ""}]}},
+  {"do": "start_once", "run": "leased", "name": "work", "version": 1, "queue": "ql", "input": "0", "expect": {"created": true}},
+  {"do": "poll", "queue": "ql", "lease_ms": 60000, "save": {"t": "task.token"}},
+  {"do": "cancel", "run": "leased"},
+  {"do": "switch"},
+  {"do": "heartbeat", "run": "leased", "token": "$t", "lease_ms": 60000, "error": "stale"},
+  {"do": "finish", "run": "leased", "token": "$t", "value": "1", "error": "stale"},
+  {"do": "fail_permanent", "run": "leased", "token": "$t", "failure": "late", "error": "stale"},
+  {"do": "cancel", "run": "leased"},
+  {"do": "start_once", "run": "leased", "name": "work", "version": 1, "queue": "ql", "input": "0", "expect": {"created": false}},
+  {"do": "history", "run": "leased", "limit": 100, "expect": {"events": [
+   {"kind": "WorkflowStarted"}, {"kind": "ActivityScheduled"}, {"kind": "ActivityStarted"}, {"kind": "WorkflowCancelled"}]}},
+  {"do": "start", "run": "waiting", "name": "wait", "version": 1, "queue": "qw", "input": "0"},
+  {"do": "signal", "run": "waiting", "key": "o", "name": "other", "value": "0"},
+  {"do": "cancel", "run": "waiting"},
+  {"do": "kill"},
+  {"do": "describe", "run": "waiting", "expect": {"state": "cancelled", "due": "0"}},
+  {"do": "signal", "run": "waiting", "key": "o", "name": "other", "value": "0"},
+  {"do": "signal", "run": "waiting", "key": "late", "name": "go", "value": "1", "error": "run_closed"},
+  {"do": "start", "run": "done", "name": "work", "version": 1, "queue": "qd", "input": "0"},
+  {"do": "poll", "queue": "qd", "lease_ms": 60000, "save": {"u": "task.token"}},
+  {"do": "finish", "run": "done", "token": "$u", "value": "1"},
+  {"do": "cancel", "run": "done"},
+  {"do": "describe", "run": "done", "expect": {"state": "completed"}},
+  {"do": "list", "state": "cancelled", "limit": 10, "expect": {"runs": ["leased", "ready", "waiting"]}}
+ ]
+}

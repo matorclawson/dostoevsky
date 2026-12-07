@@ -107,17 +107,6 @@ fn graph_ok(steps: &[Step]) -> bool {
     })
 }
 
-/// The targets the switches take, from step `index` on, for `value`: until a step that is not a switch, or the end.
-fn plan_branches(steps: &[Step], mut index: usize, value: &[u8]) -> Vec<String> {
-    let mut targets = Vec::new();
-    while index < steps.len() && steps[index].kind == "switch" {
-        let target = steps[index].choose(value);
-        index = destination(steps, index, &target);
-        targets.push(target);
-    }
-    targets
-}
-
 impl Step {
     /// Whether the step uses what only row F's definitions have: a switch, a label or a jump.
     fn branching(&self) -> bool {
@@ -220,6 +209,11 @@ struct Transition {
     /// The label each switch the transition passes goes on to, in the order it passes them: chosen when the transition
     /// is made and read from the record, never from the value again. Written only when not empty.
     branches: Vec<String>,
+    /// The key of a signal accepted by key; empty for the other kinds. Written only when set.
+    key: String,
+    /// The keys of the buffered signals the transition's waits consumed, in order: the record says, apply never chooses.
+    /// Written only when not empty.
+    consumed: Vec<String>,
 }
 
 fn object(members: Vec<(&str, Value)>) -> Value {
@@ -247,8 +241,9 @@ impl Transition {
     fn format_version(&self) -> i64 {
         if matches!(
             self.kind.as_str(),
-            "heartbeat" | "permanent" | "attributes" | "plain" | "fire"
-        ) || self
+            "heartbeat" | "permanent" | "attributes" | "plain" | "fire" | "signalkey"
+        ) || !self.consumed.is_empty()
+            || self
             .steps
             .get()
             .unwrap_or_default()
@@ -345,6 +340,15 @@ impl Transition {
                 Value::Array(self.branches.iter().map(|b| Value::text(b.as_str())).collect()),
             ));
         }
+        if !self.key.is_empty() {
+            fields.push(("Key", Value::text(self.key.as_str())));
+        }
+        if !self.consumed.is_empty() {
+            fields.push((
+                "Consumed",
+                Value::Array(self.consumed.iter().map(|k| Value::text(k.as_str())).collect()),
+            ));
+        }
         marshal(&object(fields))
     }
 
@@ -352,7 +356,7 @@ impl Transition {
     fn unmarshal(value: &[u8]) -> Decoded<Transition> {
         let v = gojson::unmarshal(value)?;
         let mut t = Transition::default();
-        const FIELDS: [&str; 14] = [
+        const FIELDS: [&str; 16] = [
             "SignalName",
             "SignalStep",
             "Format",
@@ -367,6 +371,8 @@ impl Transition {
             "Attrs",
             "Due",
             "Branches",
+            "Key",
+            "Consumed",
         ];
         for (key, v) in members_of_value(&v, "workflow.transition")?.unwrap_or_default() {
             let name = format!("transition.{key}");
@@ -465,6 +471,18 @@ impl Transition {
                     set_string(value, &format!("{name}.{key}"), v)
                 })?,
                 Some("Due") => set_int_of(&mut t.due, &name, "int64", v)?,
+                Some("Key") => set_string(&mut t.key, &name, v)?,
+                Some("Consumed") => match v {
+                    Value::Null => {}
+                    Value::Array(items) => {
+                        for (i, item) in items.iter().enumerate() {
+                            let mut k = String::new();
+                            set_string(&mut k, &format!("{name}[{i}]"), item)?;
+                            t.consumed.push(k);
+                        }
+                    }
+                    other => return dostoevsky_format::gobind::wrong(&name, other, "[]string"),
+                },
                 Some("Branches") => match v {
                     Value::Null => {}
                     Value::Array(items) => {
@@ -498,6 +516,8 @@ struct Run {
     due: i64,
     /// Whether the run is in its queue. Go's `index >= 0`.
     queued: bool,
+    /// The signals the run accepted by key, oldest first.
+    inbox: Vec<Signal>,
     history: Vec<Event>,
 }
 
@@ -508,6 +528,86 @@ fn bytes_of(data: &Slice<u8>) -> Vec<u8> {
 /// Go's `json.Valid`.
 fn valid_json(data: &[u8]) -> bool {
     gojson::parse(data).is_ok()
+}
+
+/// What Go's `json.Marshal` writes for a `json.RawMessage`: the text without white space outside strings, the escapes
+/// inside strings as given, but `<`, `>`, `&` and U+2028, U+2029 escaped. The input is valid JSON.
+fn compact_raw(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw.len());
+    let (mut in_string, mut escaped) = (false, false);
+    let mut i = 0;
+    while i < raw.len() {
+        let b = raw[i];
+        if !in_string {
+            match b {
+                b' ' | b'\t' | b'\n' | b'\r' => {}
+                b'"' => {
+                    in_string = true;
+                    out.push(b);
+                }
+                _ => out.push(b),
+            }
+            i += 1;
+            continue;
+        }
+        if escaped {
+            escaped = false;
+            out.push(b);
+        } else if b == b'\\' {
+            escaped = true;
+            out.push(b);
+        } else if b == b'"' {
+            in_string = false;
+            out.push(b);
+        } else if matches!(b, b'<' | b'>' | b'&') {
+            out.extend_from_slice(format!("\\u00{:02x}", b).as_bytes());
+        } else if b == 0xE2 && raw.get(i + 1) == Some(&0x80) && matches!(raw.get(i + 2), Some(0xA8) | Some(0xA9)) {
+            out.extend_from_slice(if raw[i + 2] == 0xA8 { b"\\u2028" } else { b"\\u2029" });
+            i += 2;
+        } else {
+            out.push(b);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// A signal a run accepted by key. Go's `signals` table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Signal {
+    key: String,
+    name: String,
+    value: Vec<u8>,
+    used: bool,
+}
+
+/// The switches and waits a run passes on the way from step `index` with `value`, for the signals in its inbox that are
+/// not used: the targets the switches take and the keys the waits consume, oldest first. The record that makes the
+/// move holds both, and apply reads them; it never chooses.
+fn plan_chain(steps: &[Step], mut index: usize, value: &[u8], inbox: &[Signal]) -> (Vec<String>, Vec<String>) {
+    let (mut targets, mut keys) = (Vec::new(), Vec::new());
+    let mut used: Vec<bool> = inbox.iter().map(|s| s.used).collect();
+    let mut value = value.to_vec();
+    while index < steps.len() {
+        match steps[index].kind.as_str() {
+            "switch" => {
+                let target = steps[index].choose(&value);
+                index = destination(steps, index, &target);
+                targets.push(target);
+            }
+            "signal" => {
+                let Some(found) = (0..inbox.len()).find(|&i| !used[i] && inbox[i].name == steps[index].name) else {
+                    break;
+                };
+                used[found] = true;
+                keys.push(inbox[found].key.clone());
+                value = inbox[found].value.clone();
+                index = destination(steps, index, &steps[index].next);
+            }
+            _ => break,
+        }
+    }
+    (targets, keys)
 }
 
 /// Go's `label`: a name of 1 to 256 bytes. A Rust string is always UTF-8, which Go checks.
@@ -599,7 +699,7 @@ impl State {
 
     /// Go's `emit`: applies the transition and stages it for the group's write.
     fn emit(&mut self, mut t: Transition) -> Result<()> {
-        t.branches = self.plan(&t);
+        (t.branches, t.consumed) = self.plan(&t);
         t.format = t.format_version();
         let b = t.marshal();
         if b.len() > TRANSITION_LIMIT {
@@ -617,28 +717,48 @@ impl State {
         Ok(())
     }
 
-    /// The switches a transition passes on the way to the step it ends at: those after the step a start, a finish, a
-    /// signal or a fired timer leaves, for the value it leaves with.
-    fn plan(&self, t: &Transition) -> Vec<String> {
-        let leaving = |run: &str| self.runs.get(run).map(|r| (&self.defs[&r.start.definition], r));
+    /// The switches a transition passes and the buffered signals its waits consume, on the way to the step it ends at:
+    /// those after the step a start, a finish, a signal or a fired timer leaves, for the value it leaves with.
+    fn plan(&self, t: &Transition) -> (Vec<String>, Vec<String>) {
+        let none = (Vec::new(), Vec::new());
         match t.kind.as_str() {
             "start" | "plain" => match self.defs.get(&t.definition) {
-                Some(steps) => plan_branches(steps, 0, t.data.get().unwrap_or_default()),
-                None => Vec::new(),
+                Some(steps) => plan_chain(steps, 0, t.data.get().unwrap_or_default(), &[]),
+                None => none,
             },
-            "finish" | "signal" | "fire" => match leaving(&t.run) {
-                Some((steps, r)) if r.step < steps.len() => {
-                    let value = if t.kind == "fire" {
-                        bytes_of(&r.value)
-                    } else {
-                        bytes_of(&t.data)
-                    };
-                    plan_branches(steps, destination(steps, r.step, &steps[r.step].next), &value)
+            "finish" | "signal" | "fire" => match self.runs.get(&t.run) {
+                Some(r) => {
+                    let steps = &self.defs[&r.start.definition];
+                    if r.step >= steps.len() {
+                        return none;
+                    }
+                    let value = if t.kind == "fire" { bytes_of(&r.value) } else { bytes_of(&t.data) };
+                    plan_chain(steps, destination(steps, r.step, &steps[r.step].next), &value, &r.inbox)
                 }
-                _ => Vec::new(),
+                None => none,
             },
-            _ => Vec::new(),
+            "signalkey" => match self.runs.get(&t.run) {
+                Some(r) if self.waits_for(r, &t.signal_name) => {
+                    let steps = &self.defs[&r.start.definition];
+                    let (targets, mut keys) = plan_chain(
+                        steps,
+                        destination(steps, r.step, &steps[r.step].next),
+                        t.data.get().unwrap_or_default(),
+                        &r.inbox,
+                    );
+                    keys.insert(0, t.key.clone());
+                    (targets, keys)
+                }
+                _ => none,
+            },
+            _ => none,
         }
+    }
+
+    /// Whether the run is at a signal step for `name`, waiting for it.
+    fn waits_for(&self, r: &Run, name: &str) -> bool {
+        let steps = &self.defs[&r.start.definition];
+        !r.queued && r.token.is_empty() && steps.get(r.step).is_some_and(|s| s.kind == "signal" && s.name == name)
     }
 
     fn event(&mut self, run: &str, t: &Transition, kind: &str, data: Vec<u8>, step: i64) {
@@ -677,7 +797,7 @@ impl State {
     }
 
     /// Go's `advance`: the run goes on to its step, which is its end, a signal to wait for, or an activity.
-    fn advance(&mut self, run: &str, t: &Transition) -> Result<()> {
+    fn advance(&mut self, run: &str, t: &Transition, consumed: &mut std::slice::Iter<String>) -> Result<()> {
         let r = self.runs.get_mut(run).expect("a run that exists");
         r.token.clear();
         r.attempt = 0;
@@ -685,19 +805,46 @@ impl State {
         loop {
             let r = &self.runs[run];
             let steps = &self.defs[&r.start.definition];
-            if r.step >= steps.len() || steps[r.step].kind != "switch" {
+            if r.step >= steps.len() {
                 break;
             }
             let at = r.step;
-            // The record says where the switch goes; a record that does not is not read.
-            let Some(target) = taken.next() else {
-                return Err(Error::other(
-                    "workflow transition: a switch has no recorded branch".to_string(),
-                ));
-            };
-            let to = destination(steps, at, target);
-            self.event(run, t, "BranchSelected", target.clone().into_bytes(), at as i64);
-            self.runs.get_mut(run).expect("a run that exists").step = to;
+            match steps[at].kind.as_str() {
+                "switch" => {
+                    // The record says where the switch goes; a record that does not is not read.
+                    let Some(target) = taken.next() else {
+                        return Err(Error::other("workflow transition: a switch has no recorded branch".to_string()));
+                    };
+                    let to = destination(steps, at, target);
+                    self.event(run, t, "BranchSelected", target.clone().into_bytes(), at as i64);
+                    self.runs.get_mut(run).expect("a run that exists").step = to;
+                }
+                "signal" => {
+                    let (name, next, plain, queued) = (
+                        steps[at].name.clone(),
+                        steps[at].next.clone(),
+                        r.unbound,
+                        r.queued,
+                    );
+                    if queued {
+                        self.remove(run);
+                    }
+                    if plain {
+                        let b = marshal(&object(vec![("due", Value::int(t.at)), ("name", Value::text(name.as_str()))]));
+                        self.event(run, t, "SignalWaitStarted", b, at as i64);
+                    } else {
+                        self.event(run, t, "SignalWaiting", name.clone().into_bytes(), at as i64);
+                    }
+                    let Some(key) = consumed.next() else {
+                        return Ok(());
+                    };
+                    self.consume(run, t, key, &name, at)?;
+                    let r = self.runs.get_mut(run).expect("a run that exists");
+                    let steps = &self.defs[&r.start.definition];
+                    r.step = destination(steps, at, &next);
+                }
+                _ => break,
+            }
         }
         let r = &self.runs[run];
         let (step, queued, value) = (r.step, r.queued, bytes_of(&r.value));
@@ -717,17 +864,25 @@ impl State {
             self.schedule(run, due);
             return Ok(());
         }
-        if kind == "signal" {
-            if queued {
-                self.remove(run);
-            }
-            self.event(run, t, "SignalWaiting", name.into_bytes(), step as i64);
-            return Ok(());
-        }
         // Go's `json.Marshal` of a map: the keys in order.
         let b = marshal(&object(vec![("due", Value::int(t.at)), ("name", Value::text(name))]));
         self.event(run, t, "ActivityScheduled", b, step as i64);
         self.schedule(run, t.at);
+        Ok(())
+    }
+
+    /// Marks the signal the record says a wait consumed: it must be in the run's inbox, unused and of the wait's name.
+    fn consume(&mut self, run: &str, t: &Transition, key: &str, name: &str, step: usize) -> Result<()> {
+        let r = self.runs.get_mut(run).expect("a run that exists");
+        let Some(found) = r.inbox.iter_mut().find(|s| s.key == key && s.name == name && !s.used) else {
+            return Err(Error::other(format!(
+                "workflow transition: {key} is not a buffered signal of {name}"
+            )));
+        };
+        found.used = true;
+        r.value = Slice::default();
+        r.value.set(found.value.clone());
+        self.event(run, t, "SignalConsumed", key.as_bytes().to_vec(), step as i64);
         Ok(())
     }
 
@@ -779,6 +934,7 @@ impl State {
                     token: String::new(),
                     due: 0,
                     queued: false,
+                    inbox: Vec::new(),
                     history: Vec::new(),
                 };
                 self.runs.insert(run.to_string(), r);
@@ -786,7 +942,10 @@ impl State {
                 if let Some(attrs) = t.attrs.as_deref().filter(|attrs| !attrs.is_empty()) {
                     self.event(run, t, "AttributesUpdated", marshal(&attrs_value(attrs)), -1);
                 }
-                self.advance(run, t)?;
+                {
+                    let mut consumed = t.consumed.iter();
+                    self.advance(run, t, &mut consumed)?;
+                }
             }
             "signal" => {
                 if !self.waiting(run, &t.signal_name, t.signal_step) || !valid_json(t.data.get().unwrap_or_default()) {
@@ -797,7 +956,51 @@ impl State {
                 let r = self.runs.get_mut(run).expect("a run that waits");
                 r.value = t.data.clone();
                 self.leave(run);
-                self.advance(run, t)?;
+                {
+                    let mut consumed = t.consumed.iter();
+                    self.advance(run, t, &mut consumed)?;
+                }
+            }
+            "signalkey" => {
+                let Some(r) = self.runs.get(run) else {
+                    return Err(invalid());
+                };
+                let value = bytes_of(&t.data);
+                if t.key.is_empty()
+                    || t.signal_name.is_empty()
+                    || !valid_json(&value)
+                    || r.inbox.iter().any(|s| s.key == t.key)
+                {
+                    return Err(invalid());
+                }
+                let waiting = self.waits_for(r, &t.signal_name);
+                let step = r.step;
+                let mut taken = t.consumed.iter();
+                let first = taken.next();
+                if waiting != (first.is_some()) || first.is_some_and(|k| *k != t.key) {
+                    return Err(Error::other("workflow transition: a signal's consumption is not recorded".to_string()));
+                }
+                let mut data = Vec::new();
+                data.extend_from_slice(b"{\"id\":");
+                dostoevsky_format::gojson::write_string(&mut data, t.key.as_bytes(), WriteOptions::default());
+                data.extend_from_slice(b",\"name\":");
+                dostoevsky_format::gojson::write_string(&mut data, t.signal_name.as_bytes(), WriteOptions::default());
+                data.extend_from_slice(b",\"value\":");
+                data.extend_from_slice(&compact_raw(&value));
+                data.push(b'}');
+                self.event(run, t, "SignalReceived", data, step as i64);
+                self.runs.get_mut(run).expect("a run that exists").inbox.push(Signal {
+                    key: t.key.clone(),
+                    name: t.signal_name.clone(),
+                    value,
+                    used: false,
+                });
+                if waiting {
+                    let name = t.signal_name.clone();
+                    self.consume(run, t, &t.key, &name, step)?;
+                    self.leave(run);
+                    self.advance(run, t, &mut taken)?;
+                }
             }
             "lease" => {
                 let Some(r) = self.runs.get_mut(run) else {
@@ -825,7 +1028,10 @@ impl State {
                 let step = r.step;
                 self.event(run, t, "TimerFired", Vec::new(), step as i64);
                 self.leave(run);
-                self.advance(run, t)?;
+                {
+                    let mut consumed = t.consumed.iter();
+                    self.advance(run, t, &mut consumed)?;
+                }
             }
             "attributes" => {
                 let Some(r) = self.runs.get_mut(run) else {
@@ -864,7 +1070,10 @@ impl State {
                     let r = self.runs.get_mut(run).expect("a run that exists");
                     r.value = t.data.clone();
                     self.leave(run);
-                    self.advance(run, t)?;
+                    {
+                    let mut consumed = t.consumed.iter();
+                    self.advance(run, t, &mut consumed)?;
+                }
                     return Ok(());
                 }
                 let mut reason = bytes_of(&t.data);
@@ -1614,6 +1823,46 @@ impl Store {
         let queue = queue.to_string();
         let due = self.call(move |s| Ok(s.queues.get(&queue).and_then(|q| q.first()).map(|(due, _)| *due)))?;
         Ok(due.flatten())
+    }
+
+    /// Accepts a signal by key, as Go's `Signal`: a key names one signal for good. The same key with the same name and
+    /// bytes again is accepted and writes nothing; with others it is a conflict; a run that has ended is closed. A signal
+    /// of the name a run is waiting for is consumed at once; else it is kept, and the run's waits consume it, oldest
+    /// first, as it reaches them.
+    pub fn signal_key(&self, id: &str, key: &str, name: &str, value: &[u8]) -> Result<()> {
+        if value.len() > TRANSITION_LIMIT {
+            return Err(limit());
+        }
+        if key.is_empty() || name.is_empty() || !valid_json(value) {
+            return Err(invalid());
+        }
+        let (id, key, name, value) = (id.to_string(), key.to_string(), name.to_string(), value.to_vec());
+        self.call(move |s| {
+            let Some(r) = s.runs.get(&id) else {
+                return Err(missing());
+            };
+            if let Some(old) = r.inbox.iter().find(|x| x.key == key) {
+                if old.name == name && old.value == value {
+                    return Ok(());
+                }
+                return Err(Error::new(Kind::Conflict, "signal ID conflict"));
+            }
+            if matches!(s.state_name(r), "completed" | "failed") {
+                return Err(Error::other("run closed".to_string()));
+            }
+            let mut data = Slice::default();
+            data.set(value);
+            s.emit(Transition {
+                kind: "signalkey".into(),
+                run: id,
+                key,
+                signal_name: name,
+                at: now_millis(),
+                data,
+                ..Transition::default()
+            })
+        })?;
+        Ok(())
     }
 
     /// Delivers a JSON value to the named wait at the expected zero-based step. Early, repeated and stale signals

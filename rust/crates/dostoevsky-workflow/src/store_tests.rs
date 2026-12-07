@@ -1240,3 +1240,113 @@ fn a_definition_with_a_switch_is_refused_unless_its_jumps_go_forward_to_labels()
     s.close().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+fn wait_for(name: &str) -> Step {
+    Step {
+        kind: "signal".into(),
+        name: name.into(),
+        ..Step::default()
+    }
+}
+
+fn consumed(s: &Store, run: &str) -> Vec<String> {
+    s.history(run, 0, 100)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == "SignalConsumed")
+        .map(|e| String::from_utf8(e.data).unwrap())
+        .collect()
+}
+
+#[test]
+fn signals_by_key_are_kept_in_arrival_order_consumed_once_each_and_replayed_from_the_record() {
+    let _turn = turn();
+    let dir = own_scratch("sigkey");
+    let s = Store::open(&dir).unwrap();
+    s.register("q", 1, &[activity("a", 1), wait_for("s"), wait_for("s"), activity("b", 1)])
+        .unwrap();
+    s.start("r", "q", 1, "qq", b"0", &[]).unwrap();
+    s.signal_key("r", "z", "s", b"1").unwrap();
+    s.signal_key("r", "a", "s", b" 2 ").unwrap();
+    s.signal_key("r", "x", "other", b"3").unwrap();
+    // A key names one signal for good: the same again is accepted and writes nothing, others are a conflict.
+    s.signal_key("r", "z", "s", b"1").unwrap();
+    assert!(s.signal_key("r", "z", "s", b"9").unwrap_err().is(Kind::Conflict));
+    assert!(s.signal_key("r", "z", "other", b"1").unwrap_err().is(Kind::Conflict));
+    assert!(s.signal_key("absent", "k", "s", b"1").unwrap_err().is(Kind::Missing));
+    for (key, name, value) in [("", "s", "1"), ("k", "", "1"), ("k", "s", "{")] {
+        assert!(s.signal_key("r", key, name, value.as_bytes()).unwrap_err().is(Kind::Invalid));
+    }
+    let received: Vec<String> = s
+        .history("r", 0, 100)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == "SignalReceived")
+        .map(|e| String::from_utf8(e.data).unwrap())
+        .collect();
+    assert_eq!(
+        received,
+        [
+            r#"{"id":"z","name":"s","value":1}"#,
+            r#"{"id":"a","name":"s","value":2}"#,
+            r#"{"id":"x","name":"other","value":3}"#
+        ]
+    );
+    // Reopened, the keys are still taken.
+    s.close().unwrap();
+    let s = Store::open(&dir).unwrap();
+    assert!(s.signal_key("r", "z", "s", b"9").unwrap_err().is(Kind::Conflict));
+    let t = s.poll("qq", 60_000).unwrap().unwrap();
+    s.finish("r", &t.token, Some(b"9"), b"").unwrap();
+    // Two waits in a row for one name: oldest first, the other name left unused.
+    assert_eq!(consumed(&s, "r"), ["z", "a"]);
+    let t = s.poll("qq", 60_000).unwrap().unwrap();
+    assert_eq!((t.activity.as_str(), t.step, t.input.as_slice()), ("b", 3, b" 2 ".as_slice()));
+    let before = s.history("r", 0, 100).unwrap();
+    s.close().unwrap();
+    let s = Store::open(&dir).unwrap();
+    assert_eq!(s.history("r", 0, 100).unwrap().len(), before.len());
+    assert_eq!(consumed(&s, "r"), ["z", "a"]);
+    // Each consumed key is in the record that consumed it.
+    let mut all = Vec::new();
+    files(&dir, &dir, &mut all);
+    let text: String = all.iter().map(|(_, b)| String::from_utf8_lossy(b).into_owned()).collect();
+    assert!(text.contains(r#""Consumed":["z","a"]"#), "the finish does not say which keys it consumed");
+    s.finish("r", &t.token, Some(b"1"), b"").unwrap();
+    assert!(s.signal_key("r", "late", "s", b"1").unwrap_err().to_string().contains("run closed"));
+    s.signal_key("r", "z", "s", b"1").unwrap();
+    s.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_buffered_signal_is_consumed_through_a_switch_and_the_record_says_so() {
+    let _turn = turn();
+    let dir = own_scratch("sigswitch");
+    let s = Store::open(&dir).unwrap();
+    let steps = [
+        activity("a", 1),
+        wait_for("go"),
+        switch("mode", &[("full", "full")], "quick"),
+        labelled("quick", Step { next: "$end".into(), ..activity("quick", 1) }),
+        labelled("full", activity("full", 1)),
+    ];
+    s.register("sw", 1, &steps).unwrap();
+    s.start("r", "sw", 1, "q", b"0", &[]).unwrap();
+    s.signal_key("r", "k", "go", br#"{"mode":"full"}"#).unwrap();
+    let t = s.poll("q", 60_000).unwrap().unwrap();
+    s.finish("r", &t.token, Some(br#"{"mode":"quick"}"#), b"").unwrap();
+    let t = s.poll("q", 60_000).unwrap().unwrap();
+    assert_eq!((t.activity.as_str(), t.step), ("full", 4));
+    assert_eq!(t.input, br#"{"mode":"full"}"#);
+    s.close().unwrap();
+    let mut all = Vec::new();
+    files(&dir, &dir, &mut all);
+    let text: String = all.iter().map(|(_, b)| String::from_utf8_lossy(b).into_owned()).collect();
+    assert!(text.contains(r#""Branches":["full"]"#) && text.contains(r#""Consumed":["k"]"#));
+    let s = Store::open(&dir).unwrap();
+    assert_eq!(s.describe("r").unwrap().step, 4);
+    assert_eq!(consumed(&s, "r"), ["k"]);
+    s.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -42,6 +42,8 @@ fn code_of(e: &Error) -> &'static str {
         "not_open"
     } else if e.is(Kind::Conflict) {
         "signal_conflict"
+    } else if e.to_string().contains("run closed") {
+        "run_closed"
     } else {
         "other"
     }
@@ -287,6 +289,12 @@ impl Driver {
             "heartbeat" => {
                 self.store()?
                     .heartbeat(text(q, "run"), text(q, "token"), number(q, "lease_ms"))?;
+                Ok(None)
+            }
+            "signal" => {
+                let value = bytes_of(q, "value")?.unwrap_or_default();
+                self.store()?
+                    .signal_key(text(q, "run"), text(q, "key"), text(q, "name"), &value)?;
                 Ok(None)
             }
             "attributes" => {

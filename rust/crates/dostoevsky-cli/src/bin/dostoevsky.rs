@@ -137,7 +137,7 @@ fn run() -> Result<u8, Failure> {
         "chain" | "current" => {
             let key = argument()?;
             if !memory::valid_key(key) {
-                return Err(invalid("expected project/stream/SOW-n"));
+                return Err(invalid("expected a key with three valid path components"));
             }
             let streams = memory::streams(&node).map_err(report)?;
             let chain = streams.get(key).ok_or_else(missing)?;

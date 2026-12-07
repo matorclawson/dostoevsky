@@ -15,6 +15,6 @@ The dedicated memory topic keeps every version indefinitely. The memory commands
 
 `dostoevsky mem get ID/ORDER` writes the exact file bytes to stdout. Add `--show-path` to print the repository path to stderr. Get currently scans the log once per call. It will use the producer-ID index when the core exposes its lookup. A missing record exits 5 with empty stdout.
 
-`mem chain project/stream/SOW-n` lists revisions by numeric order and then ID bytes. Each row includes the ID, order, SHA-256 and repository path. `mem current KEY` prints the highest-order row. When several records share that order it prints their rows in ID order and exits 6. Both commands exit 2 for malformed keys and 5 for unknown keys.
+A key has three components with the same character rules as a put ID, for example `project/stream/SOW-1` or `mail/seat/abc123`. `mem chain KEY` lists revisions by numeric order and then ID bytes. Each row includes the ID, order, SHA-256 and repository path. `mem current KEY` prints the highest-order row. When several records share that order it prints their rows in ID order and exits 6. Both commands exit 2 for malformed keys and 5 for unknown keys.
 
 `mem keys --prefix project/stream` lists keys in byte order with their highest order and version count. The prefix matches whole components. Chain, current and keys each open the store and make one full pass to build their in-memory lists. Step 4 adds persistent indexes.

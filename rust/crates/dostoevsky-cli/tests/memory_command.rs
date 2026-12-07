@@ -139,7 +139,8 @@ fn rejects_non_relative_repo_paths_without_publishing() {
     let bytes = b"version\0with binary data";
     fs::write(&file, bytes).unwrap();
     let hash = sha256::hex(&sha256::digest(bytes));
-    let id = format!("project/editor/SOW-2/a/{hash}");
+    let key = "mail/seat/abc123";
+    let id = format!("{key}/a/{hash}");
     let put = |path: &str| {
         call(
             &store,
@@ -183,10 +184,15 @@ fn rejects_non_relative_repo_paths_without_publishing() {
     let missing = call(&store, &["get", &format!("{id}/2")]);
     assert_eq!(missing.status.code(), Some(5));
     assert!(missing.stdout.is_empty());
-    for invalid_key in ["project/editor", "project//SOW-1", "project/editor/SOW-x"] {
-        let chain = call(&store, &["chain", invalid_key]);
-        assert_eq!(chain.status.code(), Some(2));
-        assert!(chain.stdout.is_empty());
+    let row = format!(r#"{{"id":"{id}","order":1,"sha256":"{hash}","repo_path":"docs/first version.md"}}"#);
+    assert_eq!(ok(&store, &["chain", key]), format!("[{row}]\n"));
+    assert_eq!(ok(&store, &["current", key]), format!("{row}\n"));
+    for invalid_key in ["a/b", "a/b/c/d", "a//c", "a/./c", "a/b/..", "a/b/ç"] {
+        for command in ["chain", "current"] {
+            let output = call(&store, &[command, invalid_key]);
+            assert_eq!(output.status.code(), Some(2), "{command} {invalid_key}");
+            assert!(output.stdout.is_empty());
+        }
     }
     let node = open(&store).unwrap();
     let held = call(&store, &["ids"]);

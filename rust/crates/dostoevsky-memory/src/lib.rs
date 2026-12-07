@@ -35,9 +35,9 @@ fn valid_part(part: &str) -> bool {
 // The final two components are revision and digest. The preceding key is opaque.
 fn parts(id: &str) -> Option<(&str, &str)> {
     let (revision, digest) = id.rsplit_once('/')?;
-    let (key, _) = revision.rsplit_once('/')?;
-    if key.split('/').count() != 3
-        || !revision.split('/').all(valid_part)
+    let (key, revision_name) = revision.rsplit_once('/')?;
+    if !valid_key(key)
+        || !valid_part(revision_name)
         || digest.len() != 64
         || !digest.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
     {
@@ -125,11 +125,7 @@ fn producer_parts(producer: &str) -> Option<(&str, &str, &str, u64)> {
 }
 
 pub fn valid_key(key: &str) -> bool {
-    let mut parts = key.split('/');
-    matches!((parts.next(), parts.next(), parts.next(), parts.next()),
-        (Some(project), Some(stream), Some(sow), None)
-        if valid_part(project) && valid_part(stream) && sow.strip_prefix("SOW-")
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
+    key.split('/').count() == 3 && key.split('/').all(valid_part)
 }
 
 pub fn matches_prefix(value: &str, prefix: &str) -> bool {

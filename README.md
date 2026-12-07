@@ -52,7 +52,7 @@ python3 -c "$PY; print(c.read('jobs', 0, 1).value)"                 # b'paid'
 
 The record survived, and the repeated publish did not create a second one. Stop the gateway with `kill '%?dev-gateway'` when you are done.
 
-JavaScript, TypeScript, Java and Rust: [client guide](docs/clients.md). In Go, [embed the library](#embed-it-in-go) instead.
+JavaScript, TypeScript, Java and Rust: [client guide](docs/clients.md). In Go, [embed the library](#embed-it-in-go) instead. Words used: [glossary](docs/glossary.md).
 
 ## What makes it different
 

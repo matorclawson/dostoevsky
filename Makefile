@@ -153,18 +153,25 @@ RUST_DRIVER = .dev/rust-target/release/dost-conform
 
 .PHONY: rust-check rust-driver conformance-rust differential tools-compare
 .PHONY: rust-install
+SHA256 = $$(command -v sha256sum >/dev/null && echo sha256sum || echo shasum -a 256)
 rust-install: ## Build the Rust dostoevsky command (or take BINARY=FILE) and install it into DESTDIR (macOS, Linux)
 	@test -n "$$DESTDIR" || { echo "set DESTDIR to the binary installation directory" >&2; exit 2; }
 	@test ! -d "$$DESTDIR/dostoevsky" || { echo "$$DESTDIR/dostoevsky is a directory" >&2; exit 2; }
 	@if [ -n "$$BINARY" ]; then \
-		test -f "$$BINARY" -a -x "$$BINARY" || { echo "BINARY is not an executable file: $$BINARY" >&2; exit 2; }; \
+		test -f "$$BINARY" || { echo "BINARY is not a file: $$BINARY" >&2; exit 2; }; \
+		test -f "$$BINARY.sha256" || { echo "no checksum file: $$BINARY.sha256" >&2; exit 2; }; \
 	else \
 		PYTHONDONTWRITEBYTECODE=1 python3 scripts/cargo_built.py --cargo "$(CARGO)" --into .dev/bin dostoevsky; \
 	fi
 	@mkdir -p "$$DESTDIR" && install -m 0755 "$${BINARY:-.dev/bin/dostoevsky-rust}" "$$DESTDIR/.dostoevsky.new"
+	@if [ -n "$$BINARY" ]; then \
+		got=$$($(SHA256) < "$$DESTDIR/.dostoevsky.new" | cut -c1-64); want=$$(cut -c1-64 < "$$BINARY.sha256"); \
+		test "$$got" = "$$want" || { echo "not installed: checksum of $$BINARY is $$got, $$BINARY.sha256 says $$want" >&2; exit 2; }; \
+	fi
 	@rc=0; "$$DESTDIR/.dostoevsky.new" mem >/dev/null 2>&1 || rc=$$?; test "$$rc" = 64 || { \
 		echo "not installed: the command does not run here (exit $$rc, expected the usage exit 64); it is left at $$DESTDIR/.dostoevsky.new" >&2; exit 2; }
 	@mv -f "$$DESTDIR/.dostoevsky.new" "$$DESTDIR/dostoevsky"
+	@cd "$$DESTDIR" && $(SHA256) dostoevsky > dostoevsky.sha256
 	@echo "Installed $$DESTDIR/dostoevsky"
 
 rust-check: ## Check the Rust workspace: format, lints as errors, tests

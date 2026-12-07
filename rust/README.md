@@ -52,11 +52,13 @@ make rust-install DESTDIR="$HOME/.local/bin"
 
 It builds `dostoevsky` in release mode and puts it in DESTDIR in one rename, so a running copy is not overwritten in place.
 
-To install a command built on another machine of the same system and architecture, without building:
+Every install writes `dostoevsky.sha256` beside the command. To install on a machine that does not build, copy both files from a machine of the same system and architecture into one folder, then, from the repository root:
 
 ```sh
 make rust-install DESTDIR="$HOME/.local/bin" BINARY=./dostoevsky
 ```
+
+This builds nothing and refuses a file whose SHA-256 differs from the one in `BINARY.sha256`. The checksum catches a damaged or incomplete copy; it does not show who built the file.
 
 Either way the command is run once before it replaces the old one. If it does not run, the old one stays and the new file is left beside it as `.dostoevsky.new`.
 

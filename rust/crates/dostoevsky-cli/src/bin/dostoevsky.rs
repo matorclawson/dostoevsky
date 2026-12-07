@@ -95,38 +95,61 @@ fn run() -> Result<u8, Failure> {
             return Err(invalid("order outside 1..=9007199254740991"));
         }
         let repo_path = opts.repo_path.ok_or_else(usage)?;
+        if !memory::valid_producer_id(&format!("{id}/{order}")) {
+            return Err(invalid("invalid memory producer id"));
+        }
         let node = memory::open(&directory).map_err(report)?;
         memory::put(&node, id, digest, Path::new(&args[4]), order, repo_path).map_err(report)?;
         node.close().map_err(report)?;
         return Ok(0);
     }
-    if !directory
-        .try_exists()
-        .map_err(|e| (3, format!("{}: {e}", directory.display())))?
-    {
-        return Err((2, format!("store not found: {}", directory.display())));
-    }
-    let node = memory::open(&directory).map_err(report)?;
     let argument = || args[2].to_str().ok_or_else(|| invalid("identifier must be UTF-8"));
+    let input = match command {
+        "get" => {
+            let producer = argument()?;
+            if !memory::valid_producer_id(producer) {
+                return Err(invalid("expected ID/ORDER"));
+            }
+            producer
+        }
+        "chain" | "current" => {
+            let key = argument()?;
+            if !memory::valid_key(key) {
+                return Err(invalid("expected a key with three valid path components"));
+            }
+            key
+        }
+        "keys" => {
+            let prefix = opts.prefix.ok_or_else(usage)?;
+            if !memory::valid_key_prefix(prefix) {
+                return Err(invalid("expected a prefix of whole key components"));
+            }
+            prefix
+        }
+        "ids" => opts.prefix.unwrap_or(""),
+        _ => unreachable!(),
+    };
+    let node = memory::open_existing(&directory)
+        .map_err(report)?
+        .ok_or_else(|| (2, format!("store not found: {}", directory.display())))?;
     let (output, status) = match command {
         "ids" => {
-            let rows = memory::ids(&node, opts.prefix.unwrap_or("")).map_err(report)?;
+            let rows = memory::ids(&node, input).map_err(report)?;
             let rows = rows.iter().map(|v| version_json(v, None)).collect();
             (encode_line(&Value::Array(rows)), 0)
         }
         "get" => {
-            let (path, bytes) = memory::get(&node, argument()?).map_err(report)?.ok_or_else(missing)?;
+            let (path, bytes) = memory::get(&node, input).map_err(report)?.ok_or_else(missing)?;
             if opts.show_path {
                 writeln!(io::stderr().lock(), "{path}").map_err(output_error)?;
             }
             (bytes, 0)
         }
         "keys" => {
-            let prefix = opts.prefix.ok_or_else(usage)?;
             let streams = memory::streams(&node).map_err(report)?;
             let rows = streams
                 .iter()
-                .filter(|(key, _)| memory::matches_prefix(key, prefix))
+                .filter(|(key, _)| memory::matches_prefix(key, input))
                 .map(|(key, rows)| {
                     Value::Object(vec![
                         ("key".into(), Value::text(key.as_str())),
@@ -141,12 +164,8 @@ fn run() -> Result<u8, Failure> {
             (encode_line(&Value::Array(rows)), 0)
         }
         "chain" | "current" => {
-            let key = argument()?;
-            if !memory::valid_key(key) {
-                return Err(invalid("expected a key with three valid path components"));
-            }
             let streams = memory::streams(&node).map_err(report)?;
-            let chain = streams.get(key).ok_or_else(missing)?;
+            let chain = streams.get(input).ok_or_else(missing)?;
             let revision = |r: &memory::Revision| version_json(&r.version, Some(&r.repo_path));
             let (value, status) = if command == "chain" {
                 (Value::Array(chain.iter().map(revision).collect()), 0)

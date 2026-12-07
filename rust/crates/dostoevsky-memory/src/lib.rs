@@ -21,6 +21,24 @@ pub fn open(directory: &Path) -> Result<Arc<Node>> {
     )
 }
 
+/// Open a store for a read command. A directory without the core journal is uninitialized.
+pub fn open_existing(directory: &Path) -> Result<Option<Arc<Node>>> {
+    let journal = dostoevsky_core::journal::join(directory, "journal.v1");
+    match std::fs::metadata(&journal) {
+        Ok(marker) if marker.is_file() => open(directory).map(Some),
+        Ok(_) => Ok(None),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(Error::other(format!("{}: {e}", journal.display()))),
+    }
+}
+
 fn invalid(message: &str) -> Error {
     Error::new(Kind::Invalid, message)
 }
@@ -126,6 +144,15 @@ fn producer_parts(producer: &str) -> Option<(&str, &str, &str, u64)> {
 
 pub fn valid_key(key: &str) -> bool {
     key.split('/').count() == 3 && key.split('/').all(valid_part)
+}
+
+pub fn valid_producer_id(producer: &str) -> bool {
+    producer.len() <= 256 && producer_parts(producer).is_some()
+}
+
+pub fn valid_key_prefix(prefix: &str) -> bool {
+    let mut parts = prefix.strip_suffix('/').unwrap_or(prefix).split('/');
+    prefix.is_empty() || (parts.clone().count() <= 3 && parts.all(valid_part))
 }
 
 pub fn matches_prefix(value: &str, prefix: &str) -> bool {

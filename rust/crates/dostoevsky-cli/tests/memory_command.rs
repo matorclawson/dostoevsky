@@ -26,26 +26,43 @@ fn ok(store: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+fn read_commands_require_an_initialized_store() {
+    let scratch = TempDir::new("read-existing");
+    let absent = scratch.0.join("absent");
+    let empty = scratch.0.join("empty");
+    let unrelated = scratch.0.join("unrelated");
+    fs::create_dir(&empty).unwrap();
+    fs::create_dir(&unrelated).unwrap();
+    fs::write(unrelated.join("notes"), b"original").unwrap();
+    let producer = format!("project/editor/SOW-1/a/{}/1", "0".repeat(64));
+    for store in [&absent, &empty, &unrelated] {
+        for args in [
+            &["ids"][..],
+            &["get", &producer],
+            &["chain", "project/editor/SOW-1"],
+            &["current", "project/editor/SOW-1"],
+            &["keys", "--prefix", "project"],
+        ] {
+            let output = call(store, args);
+            assert_eq!(output.status.code(), Some(2), "{args:?}");
+            assert!(output.stdout.is_empty());
+            assert_eq!(
+                output.stderr,
+                format!("store not found: {}\n", store.display()).as_bytes()
+            );
+            assert!(!absent.try_exists().unwrap());
+            assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+            assert_eq!(fs::read_dir(&unrelated).unwrap().count(), 1);
+            assert_eq!(fs::read(unrelated.join("notes")).unwrap(), b"original");
+        }
+    }
+}
+
+#[test]
 fn retry_restart_and_divergent_versions() {
     let scratch = TempDir::new("memory-command");
     let dir = &scratch.0;
     let store = dir.join("store");
-    for args in [
-        &["ids"][..],
-        &["get", "project/editor/SOW-1/a/hash/1"],
-        &["chain", "project/editor/SOW-1"],
-        &["current", "project/editor/SOW-1"],
-        &["keys", "--prefix", "project"],
-    ] {
-        let output = call(&store, args);
-        assert_eq!(output.status.code(), Some(2), "{args:?}");
-        assert!(output.stdout.is_empty());
-        assert_eq!(
-            output.stderr,
-            format!("store not found: {}\n", store.display()).as_bytes()
-        );
-        assert!(!store.try_exists().unwrap());
-    }
     let hashes = [b"A", b"B"].map(|bytes| sha256::hex(&sha256::digest(bytes)));
     let key = "project/editor/SOW-1";
     let ids_by_content = hashes.each_ref().map(|hash| format!("{key}/b/{hash}"));
@@ -210,6 +227,26 @@ fn rejects_non_relative_repo_paths_without_publishing() {
         }
     }
     let node = open(&store).unwrap();
+    for args in [
+        &["get", "bad"][..],
+        &["chain", "a/.."],
+        &["current", "a/b"],
+        &["keys", "--prefix", "a//b"],
+        &[
+            "put",
+            "bad",
+            &hash,
+            file.to_str().unwrap(),
+            "--order",
+            "1",
+            "--repo-path",
+            "doc.md",
+        ],
+    ] {
+        let output = call(&store, args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty());
+    }
     let held = call(&store, &["ids"]);
     assert_eq!(held.status.code(), Some(3));
     assert!(held.stdout.is_empty());

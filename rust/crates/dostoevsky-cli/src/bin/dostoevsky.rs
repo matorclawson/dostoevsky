@@ -100,6 +100,12 @@ fn run() -> Result<u8, Failure> {
         node.close().map_err(report)?;
         return Ok(0);
     }
+    if !directory
+        .try_exists()
+        .map_err(|e| (3, format!("{}: {e}", directory.display())))?
+    {
+        return Err((2, format!("store not found: {}", directory.display())));
+    }
     let node = memory::open(&directory).map_err(report)?;
     let argument = || args[2].to_str().ok_or_else(|| invalid("identifier must be UTF-8"));
     let (output, status) = match command {

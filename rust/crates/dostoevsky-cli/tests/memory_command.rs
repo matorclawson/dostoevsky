@@ -30,7 +30,22 @@ fn retry_restart_and_divergent_versions() {
     let scratch = TempDir::new("memory-command");
     let dir = &scratch.0;
     let store = dir.join("store");
-    assert_eq!(ok(&store, &["ids"]), "[]\n");
+    for args in [
+        &["ids"][..],
+        &["get", "project/editor/SOW-1/a/hash/1"],
+        &["chain", "project/editor/SOW-1"],
+        &["current", "project/editor/SOW-1"],
+        &["keys", "--prefix", "project"],
+    ] {
+        let output = call(&store, args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            output.stderr,
+            format!("store not found: {}\n", store.display()).as_bytes()
+        );
+        assert!(!store.try_exists().unwrap());
+    }
     let hashes = [b"A", b"B"].map(|bytes| sha256::hex(&sha256::digest(bytes)));
     let key = "project/editor/SOW-1";
     let ids_by_content = hashes.each_ref().map(|hash| format!("{key}/b/{hash}"));

@@ -32,6 +32,7 @@ fn activity(name: &str, attempts: i64) -> Step {
         name: name.into(),
         attempts,
         backoff_millis: 0,
+        millis: 0,
     }
 }
 
@@ -857,6 +858,8 @@ fn format_three_is_written_only_for_a_heartbeat_or_a_permanent_failure() {
         ..Transition::default()
     };
     assert_eq!((attributes.format_version(), plain.format_version()), (3, 3));
+    let fire = Transition { kind: "fire".into(), ..Transition::default() };
+    assert_eq!(fire.format_version(), 3);
 }
 
 #[test]
@@ -992,6 +995,60 @@ fn a_plain_start_is_not_bound_to_a_start_request() {
         .start_once("p", "work", 1, "q", b"0", &[])
         .unwrap_err()
         .is(Kind::StartConflict));
+    s.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn timer(millis: i64) -> Step {
+    Step {
+        kind: "timer".into(),
+        millis,
+        ..Step::default()
+    }
+}
+
+#[test]
+fn a_timer_step_waits_without_a_lease_and_fires_once_when_due() {
+    let _turn = turn();
+    let dir = own_scratch("timer");
+    let s = Store::open(&dir).unwrap();
+    s.register("later", 1, &[timer(300), timer(0), activity("send", 1)]).unwrap();
+    assert!(s.register("bad", 1, &[timer(-1)]).unwrap_err().is(Kind::Invalid));
+    assert!(s.register("bad", 1, &[timer(315_360_000_001)]).unwrap_err().is(Kind::Invalid));
+    s.start_once("u", "later", 1, "q", b"9", &[]).unwrap();
+    let d = s.describe("u").unwrap();
+    assert_eq!((d.state.as_str(), d.step, d.attempt), ("timer", 0, 0));
+    assert!(s.finish("u", "nope", Some(b"1"), b"").unwrap_err().is(Kind::Stale));
+    assert!(s.heartbeat("u", "nope", 1000).unwrap_err().is(Kind::Stale));
+    assert!(s.fail_permanent("u", "nope", b"x").unwrap_err().is(Kind::Stale));
+    assert!(s.poll("q", 60_000).unwrap().is_none());
+    assert!(s.next_due("q").unwrap().is_some());
+    // Reopened before the timer is due: it still waits, and the due time is the one in the log.
+    let due = s.describe("u").unwrap().due_millis;
+    s.close().unwrap();
+    let s = Store::open(&dir).unwrap();
+    assert_eq!(s.describe("u").unwrap().due_millis, due);
+    assert!(s.poll("q", 60_000).unwrap().is_none());
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    s.close().unwrap();
+    // Reopened after it is due: opening fires nothing; the poll fires it once, then the zero timer, and leases.
+    let s = Store::open(&dir).unwrap();
+    assert_eq!(s.describe("u").unwrap().state, "timer");
+    let task = s.poll("q", 60_000).unwrap().expect("a task");
+    assert_eq!((task.step, task.attempt), (2, 1));
+    let kinds: Vec<String> = s.history("u", 0, 100).unwrap().into_iter().map(|e| e.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            "WorkflowStarted",
+            "TimerStarted",
+            "TimerFired",
+            "TimerStarted",
+            "TimerFired",
+            "ActivityScheduled",
+            "ActivityStarted"
+        ]
+    );
     s.close().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }

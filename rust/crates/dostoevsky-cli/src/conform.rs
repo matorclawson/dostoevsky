@@ -507,6 +507,7 @@ impl Driver {
                         name: v.name.clone(),
                         attempts: v.attempts,
                         backoff_millis: v.backoff_ms,
+                        millis: 0,
                     })
                     .collect();
                 w.register(&q.name, q.version, &steps)?;

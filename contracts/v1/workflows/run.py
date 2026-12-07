@@ -410,11 +410,16 @@ def differ(want, got):
 
 
 def rich_step(step):
-    """Whether a register step has a step of a kind beyond activity and signal, or fields beyond the store's."""
+    """Whether a register step has a step of a kind beyond activity, signal and timer, or fields beyond the store's."""
     if step.get("do") not in ("register",):
         return False
-    return any(s.get("kind") not in ("activity", "signal") or set(s) - {"kind", "name", "attempts", "backoff_ms"}
+    return any(s.get("kind") not in ("activity", "signal", "timer")
+               or set(s) - {"kind", "name", "attempts", "backoff_ms", "millis"}
                for s in step.get("steps", []))
+
+
+def timer_step(step):
+    return step.get("do") == "register" and any(s.get("kind") == "timer" for s in step.get("steps", []))
 
 
 def load(path):
@@ -738,8 +743,8 @@ def main(arguments=None):
     lacks = set()
     for text in options.lacks:
         name, _, feature = text.partition("=")
-        if name not in engines or feature not in FEATURES + tuple(sorted(OPS)) + ("rich_steps",):
-            parser.error(f"--lacks {text!r}: not a given engine and a known feature, operation or rich_steps")
+        if name not in engines or feature not in FEATURES + tuple(sorted(OPS)) + ("rich_steps", "timer_steps"):
+            parser.error(f"--lacks {text!r}: not a given engine and a known feature, operation, rich_steps or timer_steps")
         lacks.add((name, feature))
     sqlite = {engines[name] for name in options.sqlite}
     migrator = str(pathlib.Path(options.migrator).resolve()) if options.migrator else None
@@ -755,7 +760,8 @@ def main(arguments=None):
                 # An engine that lacks an operation, or the steps beyond activity and signal, is excused only from the
                 # cases that use them, found in the steps; the case files declare nothing for these.
                 used = set(needs) | ({step.get("do") for step in steps} & OPS) | (
-                    {"rich_steps"} if any(rich_step(step) for step in steps) else set())
+                    {"rich_steps"} if any(rich_step(step) for step in steps) else set()) | (
+                    {"timer_steps"} if any(timer_step(step) for step in steps) else set())
                 missing = sorted({f"{engine} lacks {feature}" for engine in (first, second) for feature in used
                                   if (engine, feature) in lacks})
                 if "migrate" in needs and migrator is None:

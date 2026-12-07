@@ -56,6 +56,8 @@ pub struct Step {
     pub name: String,
     pub attempts: i64,
     pub backoff_millis: i64,
+    /// How long a timer step waits; 0 for the other kinds. Written to the log only when it is not 0.
+    pub millis: i64,
 }
 
 /// An activity leased to a worker. Go's `Task`.
@@ -147,7 +149,9 @@ impl Transition {
     /// Go's `formatVersion`: 2 for anything that has to do with a signal, which an older reader must refuse; 3 for a
     /// heartbeat, a permanent failure or a change of attributes, written only when one is used, so that a log without them is as it was.
     fn format_version(&self) -> i64 {
-        if matches!(self.kind.as_str(), "heartbeat" | "permanent" | "attributes" | "plain") {
+        if matches!(self.kind.as_str(), "heartbeat" | "permanent" | "attributes" | "plain" | "fire")
+            || self.steps.get().unwrap_or_default().iter().any(|s| s.kind == "timer")
+        {
             3
         } else if self.kind == "signal" || self.steps.get().unwrap_or_default().iter().any(|s| s.kind == "signal") {
             2
@@ -171,12 +175,16 @@ impl Transition {
                 steps
                     .iter()
                     .map(|s| {
-                        object(vec![
+                        let mut step = vec![
                             ("Kind", Value::text(s.kind.as_str())),
                             ("Name", Value::text(s.name.as_str())),
                             ("Attempts", Value::int(s.attempts)),
                             ("BackoffMillis", Value::int(s.backoff_millis)),
-                        ])
+                        ];
+                        if s.millis != 0 {
+                            step.push(("Millis", Value::int(s.millis)));
+                        }
+                        object(step)
                     })
                     .collect(),
             ),
@@ -261,11 +269,12 @@ impl Transition {
                     };
                     for (key, v) in members {
                         let name = format!("{name}.{key}");
-                        match field_of(key, &["Kind", "Name", "Attempts", "BackoffMillis"]) {
+                        match field_of(key, &["Kind", "Name", "Attempts", "BackoffMillis", "Millis"]) {
                             Some("Kind") => set_string(&mut step.kind, &name, v)?,
                             Some("Name") => set_string(&mut step.name, &name, v)?,
                             Some("Attempts") => set_int(&mut step.attempts, &name, v)?,
                             Some("BackoffMillis") => set_int_of(&mut step.backoff_millis, &name, "int64", v)?,
+                            Some("Millis") => set_int_of(&mut step.millis, &name, "int64", v)?,
                             _ => {}
                         }
                     }
@@ -377,11 +386,13 @@ impl State {
     }
 
     /// The contract's name for where a run is, from what the store holds. A run that ended says so in its last event.
-    fn state_name(r: &Run) -> &'static str {
+    fn state_name(&self, r: &Run) -> &'static str {
+        let at_a_timer = self.defs.get(&r.start.definition).and_then(|d| d.get(r.step)).is_some_and(|s| s.kind == "timer");
         match r.history.last().map(|e| e.kind.as_str()) {
             Some("WorkflowCompleted") => "completed",
             Some("WorkflowFailed") => "failed",
             _ if !r.token.is_empty() => "leased",
+            _ if r.queued && at_a_timer => "timer",
             _ if r.queued => "ready",
             _ => "waiting",
         }
@@ -456,6 +467,13 @@ impl State {
             return;
         }
         let (kind, name) = (steps[step].kind.clone(), steps[step].name.clone());
+        if kind == "timer" {
+            let due = t.at.saturating_add(steps[step].millis);
+            let b = marshal(&object(vec![("due", Value::int(due)), ("name", Value::text(""))]));
+            self.event(run, t, "TimerStarted", b, step as i64);
+            self.schedule(run, due);
+            return;
+        }
         if kind == "signal" {
             if queued {
                 self.remove(run);
@@ -541,6 +559,20 @@ impl State {
                 let (attempt, step) = (r.attempt, r.step);
                 self.schedule(run, t.due);
                 self.event(run, t, "ActivityStarted", attempt.to_string().into_bytes(), step as i64);
+            }
+            "fire" => {
+                let Some(r) = self.runs.get_mut(run) else {
+                    return Err(invalid());
+                };
+                let at_a_timer = self.defs[&r.start.definition].get(r.step).is_some_and(|s| s.kind == "timer");
+                if !r.queued || !r.token.is_empty() || !at_a_timer {
+                    return Err(invalid());
+                }
+                let step = r.step;
+                self.event(run, t, "TimerFired", Vec::new(), step as i64);
+                let r = self.runs.get_mut(run).expect("a run that exists");
+                r.step += 1;
+                self.advance(run, t);
             }
             "attributes" => {
                 let Some(r) = self.runs.get_mut(run) else {
@@ -835,12 +867,17 @@ impl Store {
             return Err(invalid());
         }
         for v in steps {
-            if (v.kind != "activity" && v.kind != "signal")
+            let timer = v.kind == "timer";
+            if (v.kind != "activity" && v.kind != "signal" && !timer)
                 || (v.kind == "signal" && (v.attempts != 0 || v.backoff_millis != 0))
-                || !label(&v.name)
+                || (!timer && !label(&v.name))
+                || (timer && !v.name.is_empty())
                 || v.attempts < 0
                 || v.backoff_millis < 0
                 || v.backoff_millis > 1 << 45
+                || v.millis < 0
+                || v.millis > 315_360_000_000
+                || (!timer && v.millis != 0)
             {
                 return Err(invalid());
             }
@@ -1030,6 +1067,16 @@ impl Store {
                     })?;
                     continue;
                 }
+                if step.kind == "timer" {
+                    // The timer is due: one record fires it and enters the next step, so a kill leaves all of it or none.
+                    s.emit(Transition {
+                        kind: "fire".into(),
+                        run,
+                        at: now,
+                        ..Transition::default()
+                    })?;
+                    continue;
+                }
                 s.emit(Transition {
                     kind: "lease".into(),
                     run: run.clone(),
@@ -1183,7 +1230,7 @@ impl Store {
             let Some(r) = s.runs.get(&id) else {
                 return Err(missing());
             };
-            let state = State::state_name(r);
+            let state = s.state_name(r);
             let ended = state == "completed" || state == "failed";
             Ok(Description {
                 id: id.clone(),
@@ -1279,7 +1326,7 @@ impl Store {
                 .iter()
                 .filter(|(id, r)| {
                     id.as_str() > after.as_str()
-                        && (state.is_empty() || State::state_name(r) == state)
+                        && (state.is_empty() || s.state_name(r) == state)
                         && attribute
                             .as_ref()
                             .is_none_or(|(k, v)| r.attrs.iter().any(|(ak, av)| ak == k && av == v))

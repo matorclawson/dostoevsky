@@ -70,6 +70,10 @@ pub fn put(node: &Arc<Node>, id: &str, digest: &str, path: &Path, order: u64, re
     if !valid_repo_path(repo_path) {
         return Err(invalid("expected a normalized repository-relative path"));
     }
+    let producer_id = format!("{id}/{order}");
+    if producer_id.len() > 256 {
+        return Err(invalid("producer id exceeds 256 bytes"));
+    }
     let file_error = |error: std::io::Error| Error::new(Kind::Invalid, format!("{}: {error}", path.display()));
     let file = File::open(path).map_err(file_error)?;
     let mut bytes = Vec::new();
@@ -91,7 +95,7 @@ pub fn put(node: &Arc<Node>, id: &str, digest: &str, path: &Path, order: u64, re
     value.extend_from_slice(&bytes);
     let message = Message {
         key: key.to_owned(),
-        id: format!("{id}/{order}"),
+        id: producer_id,
         value: Some(value),
     };
     node.publish(&Context::background(), TOPIC, message).map_err(|e| {

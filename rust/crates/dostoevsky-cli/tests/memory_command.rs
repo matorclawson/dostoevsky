@@ -237,6 +237,12 @@ fn bounds_dedupe_and_component_prefixes() {
         assert_eq!(submit(&format!("{stem}/{hash}"), &hash, "1").status.code(), Some(2));
     }
     assert_eq!(ok(&store, &["ids"]), "[]\n");
+    let boundary_id = format!("{}/b/c/d/{hash}", "p".repeat(183));
+    assert_eq!(format!("{boundary_id}/10").len(), 257);
+    assert_eq!(submit(&boundary_id, &hash, "10").status.code(), Some(2));
+    assert_eq!(ok(&store, &["ids"]), "[]\n");
+    assert_eq!(format!("{boundary_id}/9").len(), 256);
+    assert!(submit(&boundary_id, &hash, "9").status.success());
     for _ in 0..2 {
         assert!(submit(&id, &hash, "1").status.success());
     }

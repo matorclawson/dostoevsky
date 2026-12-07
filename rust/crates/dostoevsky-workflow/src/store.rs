@@ -244,11 +244,11 @@ impl Transition {
             "heartbeat" | "permanent" | "attributes" | "plain" | "fire" | "signalkey"
         ) || !self.consumed.is_empty()
             || self
-            .steps
-            .get()
-            .unwrap_or_default()
-            .iter()
-            .any(|s| s.kind == "timer" || !s.retry_delays.is_empty() || s.branching())
+                .steps
+                .get()
+                .unwrap_or_default()
+                .iter()
+                .any(|s| s.kind == "timer" || !s.retry_delays.is_empty() || s.branching())
             || !self.branches.is_empty()
         {
             3
@@ -732,7 +732,11 @@ impl State {
                     if r.step >= steps.len() {
                         return none;
                     }
-                    let value = if t.kind == "fire" { bytes_of(&r.value) } else { bytes_of(&t.data) };
+                    let value = if t.kind == "fire" {
+                        bytes_of(&r.value)
+                    } else {
+                        bytes_of(&t.data)
+                    };
                     plan_chain(steps, destination(steps, r.step, &steps[r.step].next), &value, &r.inbox)
                 }
                 None => none,
@@ -813,24 +817,25 @@ impl State {
                 "switch" => {
                     // The record says where the switch goes; a record that does not is not read.
                     let Some(target) = taken.next() else {
-                        return Err(Error::other("workflow transition: a switch has no recorded branch".to_string()));
+                        return Err(Error::other(
+                            "workflow transition: a switch has no recorded branch".to_string(),
+                        ));
                     };
                     let to = destination(steps, at, target);
                     self.event(run, t, "BranchSelected", target.clone().into_bytes(), at as i64);
                     self.runs.get_mut(run).expect("a run that exists").step = to;
                 }
                 "signal" => {
-                    let (name, next, plain, queued) = (
-                        steps[at].name.clone(),
-                        steps[at].next.clone(),
-                        r.unbound,
-                        r.queued,
-                    );
+                    let (name, next, plain, queued) =
+                        (steps[at].name.clone(), steps[at].next.clone(), r.unbound, r.queued);
                     if queued {
                         self.remove(run);
                     }
                     if plain {
-                        let b = marshal(&object(vec![("due", Value::int(t.at)), ("name", Value::text(name.as_str()))]));
+                        let b = marshal(&object(vec![
+                            ("due", Value::int(t.at)),
+                            ("name", Value::text(name.as_str())),
+                        ]));
                         self.event(run, t, "SignalWaitStarted", b, at as i64);
                     } else {
                         self.event(run, t, "SignalWaiting", name.clone().into_bytes(), at as i64);
@@ -978,7 +983,9 @@ impl State {
                 let mut taken = t.consumed.iter();
                 let first = taken.next();
                 if waiting != (first.is_some()) || first.is_some_and(|k| *k != t.key) {
-                    return Err(Error::other("workflow transition: a signal's consumption is not recorded".to_string()));
+                    return Err(Error::other(
+                        "workflow transition: a signal's consumption is not recorded".to_string(),
+                    ));
                 }
                 let mut data = Vec::new();
                 data.extend_from_slice(b"{\"id\":");
@@ -1071,9 +1078,9 @@ impl State {
                     r.value = t.data.clone();
                     self.leave(run);
                     {
-                    let mut consumed = t.consumed.iter();
-                    self.advance(run, t, &mut consumed)?;
-                }
+                        let mut consumed = t.consumed.iter();
+                        self.advance(run, t, &mut consumed)?;
+                    }
                     return Ok(());
                 }
                 let mut reason = bytes_of(&t.data);

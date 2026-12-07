@@ -1263,8 +1263,12 @@ fn signals_by_key_are_kept_in_arrival_order_consumed_once_each_and_replayed_from
     let _turn = turn();
     let dir = own_scratch("sigkey");
     let s = Store::open(&dir).unwrap();
-    s.register("q", 1, &[activity("a", 1), wait_for("s"), wait_for("s"), activity("b", 1)])
-        .unwrap();
+    s.register(
+        "q",
+        1,
+        &[activity("a", 1), wait_for("s"), wait_for("s"), activity("b", 1)],
+    )
+    .unwrap();
     s.start("r", "q", 1, "qq", b"0", &[]).unwrap();
     s.signal_key("r", "z", "s", b"1").unwrap();
     s.signal_key("r", "a", "s", b" 2 ").unwrap();
@@ -1275,7 +1279,10 @@ fn signals_by_key_are_kept_in_arrival_order_consumed_once_each_and_replayed_from
     assert!(s.signal_key("r", "z", "other", b"1").unwrap_err().is(Kind::Conflict));
     assert!(s.signal_key("absent", "k", "s", b"1").unwrap_err().is(Kind::Missing));
     for (key, name, value) in [("", "s", "1"), ("k", "", "1"), ("k", "s", "{")] {
-        assert!(s.signal_key("r", key, name, value.as_bytes()).unwrap_err().is(Kind::Invalid));
+        assert!(s
+            .signal_key("r", key, name, value.as_bytes())
+            .unwrap_err()
+            .is(Kind::Invalid));
     }
     let received: Vec<String> = s
         .history("r", 0, 100)
@@ -1301,7 +1308,10 @@ fn signals_by_key_are_kept_in_arrival_order_consumed_once_each_and_replayed_from
     // Two waits in a row for one name: oldest first, the other name left unused.
     assert_eq!(consumed(&s, "r"), ["z", "a"]);
     let t = s.poll("qq", 60_000).unwrap().unwrap();
-    assert_eq!((t.activity.as_str(), t.step, t.input.as_slice()), ("b", 3, b" 2 ".as_slice()));
+    assert_eq!(
+        (t.activity.as_str(), t.step, t.input.as_slice()),
+        ("b", 3, b" 2 ".as_slice())
+    );
     let before = s.history("r", 0, 100).unwrap();
     s.close().unwrap();
     let s = Store::open(&dir).unwrap();
@@ -1310,10 +1320,20 @@ fn signals_by_key_are_kept_in_arrival_order_consumed_once_each_and_replayed_from
     // Each consumed key is in the record that consumed it.
     let mut all = Vec::new();
     files(&dir, &dir, &mut all);
-    let text: String = all.iter().map(|(_, b)| String::from_utf8_lossy(b).into_owned()).collect();
-    assert!(text.contains(r#""Consumed":["z","a"]"#), "the finish does not say which keys it consumed");
+    let text: String = all
+        .iter()
+        .map(|(_, b)| String::from_utf8_lossy(b).into_owned())
+        .collect();
+    assert!(
+        text.contains(r#""Consumed":["z","a"]"#),
+        "the finish does not say which keys it consumed"
+    );
     s.finish("r", &t.token, Some(b"1"), b"").unwrap();
-    assert!(s.signal_key("r", "late", "s", b"1").unwrap_err().to_string().contains("run closed"));
+    assert!(s
+        .signal_key("r", "late", "s", b"1")
+        .unwrap_err()
+        .to_string()
+        .contains("run closed"));
     s.signal_key("r", "z", "s", b"1").unwrap();
     s.close().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
@@ -1328,7 +1348,13 @@ fn a_buffered_signal_is_consumed_through_a_switch_and_the_record_says_so() {
         activity("a", 1),
         wait_for("go"),
         switch("mode", &[("full", "full")], "quick"),
-        labelled("quick", Step { next: "$end".into(), ..activity("quick", 1) }),
+        labelled(
+            "quick",
+            Step {
+                next: "$end".into(),
+                ..activity("quick", 1)
+            },
+        ),
         labelled("full", activity("full", 1)),
     ];
     s.register("sw", 1, &steps).unwrap();
@@ -1342,7 +1368,10 @@ fn a_buffered_signal_is_consumed_through_a_switch_and_the_record_says_so() {
     s.close().unwrap();
     let mut all = Vec::new();
     files(&dir, &dir, &mut all);
-    let text: String = all.iter().map(|(_, b)| String::from_utf8_lossy(b).into_owned()).collect();
+    let text: String = all
+        .iter()
+        .map(|(_, b)| String::from_utf8_lossy(b).into_owned())
+        .collect();
     assert!(text.contains(r#""Branches":["full"]"#) && text.contains(r#""Consumed":["k"]"#));
     let s = Store::open(&dir).unwrap();
     assert_eq!(s.describe("r").unwrap().step, 4);

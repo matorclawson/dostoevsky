@@ -18,7 +18,7 @@ type box struct {
 func renderArchitecture() string {
 	const w, h = 760, 400
 	boxes := []box{
-		{24, 70, 140, 110, "Producers", []string{"Publish, PublishBatch", "optional message ID", "key picks the partition"}, 0},
+		{24, 70, 140, 110, "Producers", []string{"Publish, PublishBatch", "optional producer ID", "key picks the partition"}, 0},
 		{184, 70, 170, 110, "Group commit", []string{"idle: write inline", "busy: share one write", "up to 64 calls, 1 MiB"}, 0},
 		{374, 70, 200, 110, "Journal", []string{"checksummed frames", "ack only after sync", "Linux: fdatasync per group", "first write: full fsync"}, 1},
 		{594, 70, 142, 110, "Partition index", []string{"contiguous offsets", "in RAM: locations", "payloads stay on disk"}, 0},

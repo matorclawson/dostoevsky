@@ -1136,7 +1136,11 @@ impl Store {
                 state: state.to_string(),
                 version: r.start.definition.version,
                 step: r.step as i64,
-                attempt: if state == "completed" { State::completed_attempt(r) } else { r.attempt },
+                attempt: if state == "completed" {
+                    State::completed_attempt(r)
+                } else {
+                    r.attempt
+                },
                 due_millis: if ended { 0 } else { r.due },
                 value: bytes_of(&r.value),
                 attributes: r.start.attrs.clone().unwrap_or_default(),

@@ -200,6 +200,10 @@ impl Driver {
                         if e.is(Kind::Invalid) && !store.has_definition(text(q, "name"), number(q, "version"))? {
                             return Err(fail("unknown_definition", e.to_string()));
                         }
+                        // `start` of a run that exists, whatever it was started with, is "exists" in the cases.
+                        if op == "start" && e.is(Kind::StartConflict) {
+                            return Err(fail("exists", e.to_string()));
+                        }
                         return Err(e.into());
                     }
                 };

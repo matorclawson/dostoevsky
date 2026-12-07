@@ -247,7 +247,7 @@ fn rejects_non_relative_repo_paths_without_publishing() {
         assert_eq!(output.status.code(), Some(2), "path {path:?}");
         assert!(output.stdout.is_empty());
     }
-    assert_eq!(ok(&store, &["ids"]), "[]\n");
+    assert!(!store.try_exists().unwrap());
     assert!(put("docs/first version.md").status.success());
     let conflict = put("docs/second version.md");
     assert_eq!(conflict.status.code(), Some(4));
@@ -354,11 +354,11 @@ fn bounds_dedupe_and_component_prefixes() {
     ] {
         assert_eq!(submit(&format!("{stem}/{hash}"), &hash, "1").status.code(), Some(2));
     }
-    assert_eq!(ok(&store, &["ids"]), "[]\n");
+    assert!(!store.try_exists().unwrap());
     let boundary_id = format!("{}/b/c/d/{hash}", "p".repeat(183));
     assert_eq!(format!("{boundary_id}/10").len(), 257);
     assert_eq!(submit(&boundary_id, &hash, "10").status.code(), Some(2));
-    assert_eq!(ok(&store, &["ids"]), "[]\n");
+    assert!(!store.try_exists().unwrap());
     assert_eq!(format!("{boundary_id}/9").len(), 256);
     assert!(submit(&boundary_id, &hash, "9").status.success());
     for _ in 0..2 {

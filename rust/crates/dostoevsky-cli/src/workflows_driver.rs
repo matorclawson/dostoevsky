@@ -32,6 +32,8 @@ fn code_of(e: &Error) -> &'static str {
         "missing"
     } else if e.is(Kind::StartConflict) {
         "start_conflict"
+    } else if e.is(Kind::Exists) {
+        "exists"
     } else if e.is(Kind::Stale) {
         "stale"
     } else if e.is(Kind::Invalid) || e.is(Kind::Limit) {
@@ -185,34 +187,26 @@ impl Driver {
             "start" | "start_once" => {
                 let input = bytes_of(q, "input")?.unwrap_or_default();
                 let store = self.store()?;
-                let started = store.start_once(
-                    text(q, "run"),
-                    text(q, "name"),
-                    number(q, "version"),
-                    text(q, "queue"),
-                    &input,
-                    &attrs_of(q)?,
-                );
+                let (run, name, version, queue) =
+                    (text(q, "run"), text(q, "name"), number(q, "version"), text(q, "queue"));
+                let attrs = attrs_of(q)?;
+                let started = if op == "start" {
+                    store.start(run, name, version, queue, &input, &attrs).map(|()| true)
+                } else {
+                    store.start_once(run, name, version, queue, &input, &attrs)
+                };
                 // The store refuses an unregistered definition as invalid, like any bad argument; the cases tell them apart.
                 let created = match started {
                     Ok(created) => created,
                     Err(e) => {
-                        if e.is(Kind::Invalid) && !store.has_definition(text(q, "name"), number(q, "version"))? {
+                        if e.is(Kind::Invalid) && !store.has_definition(name, version)? {
                             return Err(fail("unknown_definition", e.to_string()));
-                        }
-                        // `start` of a run that exists, whatever it was started with, is "exists" in the cases.
-                        if op == "start" && e.is(Kind::StartConflict) {
-                            return Err(fail("exists", e.to_string()));
                         }
                         return Err(e.into());
                     }
                 };
                 if op == "start" {
-                    if created {
-                        Ok(None)
-                    } else {
-                        Err(fail("exists", "run exists"))
-                    }
+                    Ok(None)
                 } else {
                     Ok(Some(object(vec![("created", Value::Bool(created))])))
                 }

@@ -147,7 +147,7 @@ impl Transition {
     /// Go's `formatVersion`: 2 for anything that has to do with a signal, which an older reader must refuse; 3 for a
     /// heartbeat, a permanent failure or a change of attributes, written only when one is used, so that a log without them is as it was.
     fn format_version(&self) -> i64 {
-        if self.kind == "heartbeat" || self.kind == "permanent" || self.kind == "attributes" {
+        if matches!(self.kind.as_str(), "heartbeat" | "permanent" | "attributes" | "plain") {
             3
         } else if self.kind == "signal" || self.steps.get().unwrap_or_default().iter().any(|s| s.kind == "signal") {
             2
@@ -286,6 +286,8 @@ impl Transition {
 /// Go's `run`.
 struct Run {
     start: Transition,
+    /// A run begun by `start`, which no start request is bound to: `start_once` of its id is a conflict.
+    unbound: bool,
     /// The run's attributes now: those it started with, changed by later `attributes` records. Sorted by key.
     attrs: Vec<(String, String)>,
     /// The value the next activity receives. Go's `[]byte`, which may be nil.
@@ -493,12 +495,13 @@ impl State {
                 }
                 self.defs.insert(t.definition.clone(), steps.to_vec());
             }
-            "start" => {
+            "start" | "plain" => {
                 if self.runs.contains_key(run) || !self.defs.contains_key(&t.definition) {
                     return Err(invalid());
                 }
                 let r = Run {
                     start: t.clone(),
+                    unbound: t.kind == "plain",
                     attrs: t.attrs.clone().unwrap_or_default(),
                     value: t.data.clone(),
                     step: 0,
@@ -867,12 +870,29 @@ impl Store {
         Ok(())
     }
 
+    /// Starts the run `id`, which no start request is bound to: a run that exists is refused as `Exists`, and
+    /// `start_once` of the same id is then a start conflict. Go's `Start`.
+    pub fn start(
+        &self,
+        id: &str,
+        name: &str,
+        version: i64,
+        queue: &str,
+        input: &[u8],
+        attrs: &[(String, String)],
+    ) -> Result<()> {
+        self.begin(true, id, name, version, queue, input, attrs)?;
+        Ok(())
+    }
+
     /// Starts the run `id` unless it exists. Whether it was made now; the same request again is not an error,
     /// and another request under the same name is a start conflict. Go's `StartOnce`, whose attributes are a map:
     /// of pairs that repeat a key the last is the key's value, as it would be in the map, and it is that map
     /// which is checked, compared with an earlier start, and written.
-    pub fn start_once(
+    #[allow(clippy::too_many_arguments)]
+    fn begin(
         &self,
+        plain: bool,
         id: &str,
         name: &str,
         version: i64,
@@ -912,6 +932,12 @@ impl Store {
         let (id, queue, input) = (id.to_string(), queue.to_string(), input.to_vec());
         let created = self.call(move |s| {
             if let Some(r) = s.runs.get(&id) {
+                if plain {
+                    return Err(Error::new(Kind::Exists, "run exists"));
+                }
+                if r.unbound {
+                    return Err(start_conflict());
+                }
                 let a = &r.start;
                 let had = a.attrs.as_deref().unwrap_or_default();
                 if a.definition != def
@@ -932,7 +958,7 @@ impl Store {
             let mut data = Slice::default();
             data.set(input);
             s.emit(Transition {
-                kind: "start".into(),
+                kind: if plain { "plain" } else { "start" }.into(),
                 at: now_millis(),
                 run: id,
                 definition: def,
@@ -944,6 +970,19 @@ impl Store {
             Ok(true)
         })?;
         Ok(created.unwrap_or(false))
+    }
+
+    /// Starts the run `id` unless it exists, bound to the start request. Go's `StartOnce`.
+    pub fn start_once(
+        &self,
+        id: &str,
+        name: &str,
+        version: i64,
+        queue: &str,
+        input: &[u8],
+        attrs: &[(String, String)],
+    ) -> Result<bool> {
+        self.begin(false, id, name, version, queue, input, attrs)
     }
 
     /// Leases the activity that has been due longest in `queue`, for `lease_millis`, after expiring the leases

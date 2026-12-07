@@ -849,7 +849,8 @@ fn format_three_is_written_only_for_a_heartbeat_or_a_permanent_failure() {
     assert_eq!((finish.format_version(), signal.format_version()), (1, 2));
     assert_eq!((heartbeat.format_version(), permanent.format_version()), (3, 3));
     let attributes = Transition { kind: "attributes".into(), ..Transition::default() };
-    assert_eq!(attributes.format_version(), 3);
+    let plain = Transition { kind: "plain".into(), ..Transition::default() };
+    assert_eq!((attributes.format_version(), plain.format_version()), (3, 3));
 }
 
 #[test]
@@ -944,6 +945,24 @@ fn attributes_are_merged_and_kept_across_a_restart() {
     s.close().unwrap();
     let s = Store::open(&dir).unwrap();
     assert_eq!(s.describe("a").unwrap().attributes, want);
+    s.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_plain_start_is_not_bound_to_a_start_request() {
+    let _turn = turn();
+    let dir = own_scratch("plain");
+    let s = setup(&dir);
+    s.start("p", "work", 1, "q", b"0", &[]).unwrap();
+    assert!(s.start("p", "work", 1, "q", b"0", &[]).unwrap_err().is(Kind::Exists));
+    assert!(s.start_once("p", "work", 1, "q", b"0", &[]).unwrap_err().is(Kind::StartConflict));
+    s.start_once("b", "work", 1, "q", b"0", &[]).unwrap();
+    assert!(s.start("b", "work", 1, "q", b"0", &[]).unwrap_err().is(Kind::Exists));
+    assert!(!s.start_once("b", "work", 1, "q", b"0", &[]).unwrap());
+    s.close().unwrap();
+    let s = Store::open(&dir).unwrap();
+    assert!(s.start_once("p", "work", 1, "q", b"0", &[]).unwrap_err().is(Kind::StartConflict));
     s.close().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }

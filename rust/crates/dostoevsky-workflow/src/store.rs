@@ -1139,7 +1139,13 @@ impl Store {
     }
 
     /// The runs that have the attribute `key` equal to `value`, filtered like `list`. The contract's `find`.
-    pub fn find_in_state(&self, attribute: Option<(&str, &str)>, state: &str, after: &str, limit: i64) -> Result<Vec<String>> {
+    pub fn find_in_state(
+        &self,
+        attribute: Option<(&str, &str)>,
+        state: &str,
+        after: &str,
+        limit: i64,
+    ) -> Result<Vec<String>> {
         if !(1..=1000).contains(&limit) {
             return Err(invalid());
         }
@@ -1153,7 +1159,12 @@ impl Store {
                     id.as_str() > after.as_str()
                         && (state.is_empty() || State::state_name(r) == state)
                         && attribute.as_ref().is_none_or(|(k, v)| {
-                            r.start.attrs.as_deref().unwrap_or_default().iter().any(|(ak, av)| ak == k && av == v)
+                            r.start
+                                .attrs
+                                .as_deref()
+                                .unwrap_or_default()
+                                .iter()
+                                .any(|(ak, av)| ak == k && av == v)
                         })
                 })
                 .map(|(id, _)| id)

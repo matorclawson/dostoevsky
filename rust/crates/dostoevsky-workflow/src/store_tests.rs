@@ -729,15 +729,25 @@ fn the_reads_show_a_run_as_the_contract_does() {
     let dir = own_scratch("reads");
     let s = setup(&dir);
     assert!(s.describe("nobody").unwrap_err().is(Kind::Missing));
-    s.start_once("a", "work", 1, "q", b"1", &[("k".to_string(), "v".to_string())]).unwrap();
+    s.start_once("a", "work", 1, "q", b"1", &[("k".to_string(), "v".to_string())])
+        .unwrap();
     s.start_once("b", "work", 1, "q", b"2", &[]).unwrap();
     let d = s.describe("a").unwrap();
-    assert_eq!((d.state.as_str(), d.name.as_str(), d.version, d.step, d.attempt), ("ready", "work", 1, 0, 0));
+    assert_eq!(
+        (d.state.as_str(), d.name.as_str(), d.version, d.step, d.attempt),
+        ("ready", "work", 1, 0, 0)
+    );
     assert_eq!(d.attributes, vec![("k".to_string(), "v".to_string())]);
     assert_eq!(s.list("", "", 10).unwrap(), vec!["a".to_string(), "b".to_string()]);
     assert_eq!(s.list("", "a", 10).unwrap(), vec!["b".to_string()]);
-    assert_eq!(s.find_in_state(Some(("k", "v")), "", "", 10).unwrap(), vec!["a".to_string()]);
-    assert_eq!(s.find_in_state(Some(("k", "v")), "leased", "", 10).unwrap(), Vec::<String>::new());
+    assert_eq!(
+        s.find_in_state(Some(("k", "v")), "", "", 10).unwrap(),
+        vec!["a".to_string()]
+    );
+    assert_eq!(
+        s.find_in_state(Some(("k", "v")), "leased", "", 10).unwrap(),
+        Vec::<String>::new()
+    );
     assert!(s.next_due("q").unwrap().is_some());
     assert_eq!(s.next_due("other").unwrap(), None);
     let task = s.poll("q", 60_000).unwrap().unwrap();
@@ -745,7 +755,10 @@ fn the_reads_show_a_run_as_the_contract_does() {
     assert_eq!(s.list("leased", "", 10).unwrap(), vec![task.run.clone()]);
     s.finish(&task.run, &task.token, Some(b"7"), b"").unwrap();
     let done = s.describe(&task.run).unwrap();
-    assert_eq!((done.state.as_str(), done.due_millis, done.value.as_slice()), ("completed", 0, &b"7"[..]));
+    assert_eq!(
+        (done.state.as_str(), done.due_millis, done.value.as_slice()),
+        ("completed", 0, &b"7"[..])
+    );
     assert!(s.list("", "", 0).unwrap_err().is(Kind::Invalid));
     s.close().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
@@ -760,7 +773,10 @@ fn a_heartbeat_moves_the_lease_and_is_kept_across_a_restart() {
     let task = s.poll("q", 1_000).unwrap().unwrap();
     let before = s.describe("a").unwrap().due_millis;
     assert!(s.heartbeat("a", "wrong", 60_000).unwrap_err().is(Kind::Stale));
-    assert!(s.heartbeat("absent", &task.token, 60_000).unwrap_err().is(Kind::Missing));
+    assert!(s
+        .heartbeat("absent", &task.token, 60_000)
+        .unwrap_err()
+        .is(Kind::Missing));
     assert!(s.heartbeat("a", &task.token, 0).unwrap_err().is(Kind::Invalid));
     s.heartbeat("a", &task.token, 60_000).unwrap();
     let after = s.describe("a").unwrap().due_millis;
@@ -786,26 +802,50 @@ fn a_permanent_failure_ends_the_run_with_attempts_left() {
     let task = s.poll("q", 60_000).unwrap().unwrap();
     assert!(s.fail_permanent("p", &task.token, b"").unwrap_err().is(Kind::Invalid));
     assert!(s.fail_permanent("p", "wrong", b"no").unwrap_err().is(Kind::Stale));
-    assert!(s.fail_permanent("absent", &task.token, b"no").unwrap_err().is(Kind::Missing));
+    assert!(s
+        .fail_permanent("absent", &task.token, b"no")
+        .unwrap_err()
+        .is(Kind::Missing));
     s.fail_permanent("p", &task.token, b"rejected").unwrap();
     let kinds: Vec<String> = s.history("p", 0, 100).unwrap().into_iter().map(|e| e.kind).collect();
     assert_eq!(
         kinds,
-        ["WorkflowStarted", "ActivityScheduled", "ActivityStarted", "ActivityFailed", "WorkflowFailed"]
+        [
+            "WorkflowStarted",
+            "ActivityScheduled",
+            "ActivityStarted",
+            "ActivityFailed",
+            "WorkflowFailed"
+        ]
     );
     assert_eq!(s.describe("p").unwrap().state, "failed");
     assert!(s.poll("q", 60_000).unwrap().is_none());
-    assert!(s.fail_permanent("p", &task.token, b"again").unwrap_err().is(Kind::Stale));
+    assert!(s
+        .fail_permanent("p", &task.token, b"again")
+        .unwrap_err()
+        .is(Kind::Stale));
     s.close().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn format_three_is_written_only_for_a_heartbeat_or_a_permanent_failure() {
-    let finish = Transition { kind: "finish".into(), ..Transition::default() };
-    let signal = Transition { kind: "signal".into(), ..Transition::default() };
-    let heartbeat = Transition { kind: "heartbeat".into(), ..Transition::default() };
-    let permanent = Transition { kind: "permanent".into(), ..Transition::default() };
+    let finish = Transition {
+        kind: "finish".into(),
+        ..Transition::default()
+    };
+    let signal = Transition {
+        kind: "signal".into(),
+        ..Transition::default()
+    };
+    let heartbeat = Transition {
+        kind: "heartbeat".into(),
+        ..Transition::default()
+    };
+    let permanent = Transition {
+        kind: "permanent".into(),
+        ..Transition::default()
+    };
     assert_eq!((finish.format_version(), signal.format_version()), (1, 2));
     assert_eq!((heartbeat.format_version(), permanent.format_version()), (3, 3));
 }
@@ -813,7 +853,11 @@ fn format_three_is_written_only_for_a_heartbeat_or_a_permanent_failure() {
 #[test]
 fn a_format_this_reader_does_not_know_is_refused_naming_its_number() {
     let mut state = State::default();
-    let newer = Transition { kind: "finish".into(), format: 9, ..Transition::default() };
+    let newer = Transition {
+        kind: "finish".into(),
+        format: 9,
+        ..Transition::default()
+    };
     let refused = state.apply(&newer).unwrap_err();
     assert!(refused.to_string().contains("format 9"), "{refused}");
 }

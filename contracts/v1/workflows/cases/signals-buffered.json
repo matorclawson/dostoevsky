@@ -1,0 +1,22 @@
+{
+ "about": "Signals that arrive before the run waits are kept in arrival order and survive a kill and reopen: after it the same key with the same bytes is accepted again and writes nothing, the same key with other bytes or another name is a signal_conflict, and two waits in a row for one name consume them oldest first, each once; a signal of another name stays unused. The history shows each consumed key once.",
+ "steps": [
+  {"do": "register", "name": "queued", "version": 1, "steps": [{"kind": "activity", "name": "a"}, {"kind": "signal", "name": "s"}, {"kind": "signal", "name": "s"}, {"kind": "activity", "name": "b"}]},
+  {"do": "start", "run": "r", "name": "queued", "version": 1, "queue": "qb", "input": "0"},
+  {"do": "signal", "run": "r", "key": "z", "name": "s", "value": "1"},
+  {"do": "signal", "run": "r", "key": "a", "name": "s", "value": "2"},
+  {"do": "signal", "run": "r", "key": "x", "name": "other", "value": "3"},
+  {"do": "kill"},
+  {"do": "signal", "run": "r", "key": "z", "name": "s", "value": "1"},
+  {"do": "signal", "run": "r", "key": "z", "name": "s", "value": "9", "error": "signal_conflict"},
+  {"do": "signal", "run": "r", "key": "z", "name": "other", "value": "1", "error": "signal_conflict"},
+  {"do": "poll", "queue": "qb", "lease_ms": 60000, "expect": {"task": {"activity": "a"}}, "save": {"t": "task.token"}},
+  {"do": "finish", "run": "r", "token": "$t", "value": "9"},
+  {"do": "kill"},
+  {"do": "poll", "queue": "qb", "lease_ms": 60000, "expect": {"task": {"activity": "b", "step": 3, "input": "2"}}},
+  {"do": "signal", "run": "r", "key": "a", "name": "s", "value": "2"},
+  {"do": "signal", "run": "r", "key": "z", "name": "s", "value": "1"},
+  {"do": "signal", "run": "r", "key": "a", "name": "s", "value": "3", "error": "signal_conflict"},
+  {"do": "history", "run": "r", "limit": 100, "expect": {"events": [{"kind": "WorkflowStarted"}, {"kind": "ActivityScheduled"}, {"kind": "SignalReceived", "data": "{\"id\":\"z\",\"name\":\"s\",\"value\":1}"}, {"kind": "SignalReceived", "data": "{\"id\":\"a\",\"name\":\"s\",\"value\":2}"}, {"kind": "SignalReceived", "data": "{\"id\":\"x\",\"name\":\"other\",\"value\":3}"}, {"kind": "ActivityStarted"}, {"kind": "ActivityCompleted"}, {"kind": "SignalWaitStarted"}, {"kind": "SignalConsumed", "data": "z"}, {"kind": "SignalWaitStarted"}, {"kind": "SignalConsumed", "data": "a"}, {"kind": "ActivityScheduled", "step": 3}, {"kind": "ActivityStarted"}]}}
+ ]
+}

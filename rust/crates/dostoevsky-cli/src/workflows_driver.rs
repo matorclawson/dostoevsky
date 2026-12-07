@@ -286,6 +286,10 @@ impl Driver {
                     .fail_permanent(text(q, "run"), text(q, "token"), &failure)?;
                 Ok(None)
             }
+            "cancel" => {
+                self.store()?.cancel(text(q, "run"))?;
+                Ok(None)
+            }
             "heartbeat" => {
                 self.store()?
                     .heartbeat(text(q, "run"), text(q, "token"), number(q, "lease_ms"))?;

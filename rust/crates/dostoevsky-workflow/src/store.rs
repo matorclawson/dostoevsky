@@ -237,11 +237,12 @@ fn attrs_value(attrs: &[(String, String)]) -> Value {
 
 impl Transition {
     /// Go's `formatVersion`: 2 for anything that has to do with a signal, which an older reader must refuse; 3 for a
-    /// heartbeat, a permanent failure or a change of attributes, written only when one is used, so that a log without them is as it was.
+    /// heartbeat, a permanent failure, a cancellation or a change of attributes, written only when one is used, so that a
+    /// log without them is as it was.
     fn format_version(&self) -> i64 {
         if matches!(
             self.kind.as_str(),
-            "heartbeat" | "permanent" | "attributes" | "plain" | "fire" | "signalkey"
+            "heartbeat" | "permanent" | "cancel" | "attributes" | "plain" | "fire" | "signalkey"
         ) || !self.consumed.is_empty()
             || self
                 .steps
@@ -521,6 +522,25 @@ struct Run {
     history: Vec<Event>,
 }
 
+impl Run {
+    /// The history without the changes of attributes at its end, which a run takes also after it ended: its last
+    /// event says how it ended, if it did.
+    fn course(&self) -> &[Event] {
+        let end = self.history.iter().rposition(|e| e.kind != "AttributesUpdated");
+        &self.history[..end.map_or(0, |last| last + 1)]
+    }
+
+    /// The contract's name for how the run ended, or `None` while it goes on.
+    fn ending(&self) -> Option<&'static str> {
+        match self.course().last()?.kind.as_str() {
+            "WorkflowCompleted" => Some("completed"),
+            "WorkflowFailed" => Some("failed"),
+            "WorkflowCancelled" => Some("cancelled"),
+            _ => None,
+        }
+    }
+}
+
 fn bytes_of(data: &Slice<u8>) -> Vec<u8> {
     data.get().unwrap_or_default().to_vec()
 }
@@ -666,7 +686,7 @@ impl State {
     /// The attempt a run that completed ended with, which the Go engine keeps: the store counts it from zero again at
     /// every step, so it is read from the history. A run that ended on a signal has none.
     fn completed_attempt(r: &Run) -> i64 {
-        let history = &r.history;
+        let history = r.course();
         let mut last = history.len().saturating_sub(1);
         while last > 0 && history[last - 1].kind == "BranchSelected" {
             last -= 1;
@@ -680,16 +700,15 @@ impl State {
         0
     }
 
-    /// The contract's name for where a run is, from what the store holds. A run that ended says so in its last event.
+    /// The contract's name for where a run is, from what the store holds.
     fn state_name(&self, r: &Run) -> &'static str {
         let at_a_timer = self
             .defs
             .get(&r.start.definition)
             .and_then(|d| d.get(r.step))
             .is_some_and(|s| s.kind == "timer");
-        match r.history.last().map(|e| e.kind.as_str()) {
-            Some("WorkflowCompleted") => "completed",
-            Some("WorkflowFailed") => "failed",
+        match r.ending() {
+            Some(ending) => ending,
             _ if !r.token.is_empty() => "leased",
             _ if r.queued && at_a_timer => "timer",
             _ if r.queued => "ready",
@@ -762,7 +781,10 @@ impl State {
     /// Whether the run is at a signal step for `name`, waiting for it.
     fn waits_for(&self, r: &Run, name: &str) -> bool {
         let steps = &self.defs[&r.start.definition];
-        !r.queued && r.token.is_empty() && steps.get(r.step).is_some_and(|s| s.kind == "signal" && s.name == name)
+        r.ending().is_none()
+            && !r.queued
+            && r.token.is_empty()
+            && steps.get(r.step).is_some_and(|s| s.kind == "signal" && s.name == name)
     }
 
     fn event(&mut self, run: &str, t: &Transition, kind: &str, data: Vec<u8>, step: i64) {
@@ -904,7 +926,7 @@ impl State {
         let Some(r) = self.runs.get(run) else {
             return false;
         };
-        if step < 0 || r.step as i64 != step {
+        if r.ending().is_some() || step < 0 || r.step as i64 != step {
             return false;
         }
         let steps = &self.defs[&r.start.definition];
@@ -1063,6 +1085,20 @@ impl State {
                 }
                 // Moves when the lease ends and writes no event, as the Go reference does.
                 self.schedule(run, t.due);
+            }
+            "cancel" => {
+                let Some(r) = self.runs.get_mut(run) else {
+                    return Err(invalid());
+                };
+                if r.ending().is_some() {
+                    return Err(invalid());
+                }
+                r.token.clear();
+                let (step, queued) = (r.step, r.queued);
+                self.event(run, t, "WorkflowCancelled", Vec::new(), step as i64);
+                if queued {
+                    self.remove(run);
+                }
             }
             "finish" | "failure" | "timeout" | "permanent" => {
                 let Some(r) = self.runs.get_mut(run) else {
@@ -1686,6 +1722,28 @@ impl Store {
         Ok(())
     }
 
+    /// Cancels a run that has not ended, whether it is ready, leased or waiting: WorkflowCancelled, after which its
+    /// lease token is stale and its queue no longer holds it. A run that ended is left as it is; a run that does not
+    /// exist is missing. Go's `Cancel`, for a run without children, which this store does not have.
+    pub fn cancel(&self, id: &str) -> Result<()> {
+        let id = id.to_string();
+        self.call(move |s| {
+            let Some(r) = s.runs.get(&id) else {
+                return Err(missing());
+            };
+            if r.ending().is_some() {
+                return Ok(());
+            }
+            s.emit(Transition {
+                kind: "cancel".into(),
+                at: now_millis(),
+                run: id,
+                ..Transition::default()
+            })
+        })?;
+        Ok(())
+    }
+
     /// The run's events after the sequence number `after`, at most `limit` of them. A run that does not exist
     /// has none. Go's `History`.
     pub fn history(&self, id: &str, after: i64, limit: i64) -> Result<Vec<Event>> {
@@ -1713,7 +1771,7 @@ impl Store {
                 return Err(missing());
             };
             let state = s.state_name(r);
-            let ended = state == "completed" || state == "failed";
+            let ended = r.ending().is_some();
             Ok(Description {
                 id: id.clone(),
                 name: r.start.definition.name.clone(),
@@ -1854,7 +1912,7 @@ impl Store {
                 }
                 return Err(Error::new(Kind::Conflict, "signal ID conflict"));
             }
-            if matches!(s.state_name(r), "completed" | "failed") {
+            if r.ending().is_some() {
                 return Err(Error::other("run closed".to_string()));
             }
             let mut data = Slice::default();

@@ -796,6 +796,32 @@ fn a_heartbeat_moves_the_lease_and_is_kept_across_a_restart() {
 }
 
 #[test]
+fn a_cancelled_run_stays_cancelled_after_new_attributes_and_a_restart() {
+    let _turn = turn();
+    let dir = own_scratch("cancel");
+    let s = setup(&dir);
+    s.start_once("c", "work", 1, "q", b"0", &[]).unwrap();
+    let task = s.poll("q", 60_000).unwrap().unwrap();
+    assert!(s.cancel("absent").unwrap_err().is(Kind::Missing));
+    s.cancel("c").unwrap();
+    s.set_attributes("c", &[("x".to_string(), "1".to_string())]).unwrap();
+    s.close().unwrap();
+    let s = Store::open(&dir).unwrap();
+    let d = s.describe("c").unwrap();
+    assert_eq!((d.state.as_str(), d.due_millis, d.attempt), ("cancelled", 0, 1));
+    assert!(s.finish("c", &task.token, Some(b"1"), b"").unwrap_err().is(Kind::Stale));
+    assert!(s.poll("q", 60_000).unwrap().is_none());
+    assert!(s.next_due("q").unwrap().is_none());
+    // A second cancel changes nothing.
+    let events = s.history("c", 0, 100).unwrap().len();
+    s.cancel("c").unwrap();
+    assert_eq!(s.history("c", 0, 100).unwrap().len(), events);
+    assert!(s.signal_key("c", "late", "go", b"1").is_err());
+    s.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_permanent_failure_ends_the_run_with_attempts_left() {
     let _turn = turn();
     let dir = own_scratch("permanent");

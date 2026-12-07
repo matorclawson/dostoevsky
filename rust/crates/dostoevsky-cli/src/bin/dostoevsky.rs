@@ -7,7 +7,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX (all accept --store DIR)";
+const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot (all accept --store DIR)";
 type Failure = (u8, String);
 
 fn usage() -> Failure {
@@ -77,7 +77,7 @@ fn run() -> Result<u8, Failure> {
     let first_option = match command {
         "put" if args.len() >= 5 => 5,
         "get" | "chain" | "current" if args.len() >= 3 => 3,
-        "ids" | "keys" => 2,
+        "ids" | "keys" | "snapshot" => 2,
         _ => return Err(usage()),
     };
     let opts = options(&args[first_option..], command)?;
@@ -122,12 +122,17 @@ fn run() -> Result<u8, Failure> {
             prefix
         }
         "ids" => opts.prefix.unwrap_or(""),
+        "snapshot" => "",
         _ => unreachable!(),
     };
     let node = memory::open_existing(&directory)
         .map_err(report)?
         .ok_or_else(|| (2, format!("store not found: {}", directory.display())))?;
     let (output, status) = match command {
+        "snapshot" => (
+            format!("{}\n", memory::snapshot(&node).map_err(report)?).into_bytes(),
+            0,
+        ),
         "ids" => {
             let rows = memory::ids(&node, input).map_err(report)?;
             let rows = rows.iter().map(|v| version_json(v, None)).collect();

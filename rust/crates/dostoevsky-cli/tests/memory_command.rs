@@ -26,6 +26,38 @@ fn ok(store: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+fn snapshot_hashes_stored_bytes_and_ignores_redelivery() {
+    let dir = TempDir::new("snapshot-token");
+    let store = dir.0.join("store");
+    open(&store).unwrap().close().unwrap();
+    assert_eq!(ok(&store, &["snapshot"]), format!("0:{}\n", "0".repeat(64)));
+    let file = dir.0.join("input");
+    let bytes = b"binary\0data";
+    fs::write(&file, bytes).unwrap();
+    let hash = sha256::hex(&sha256::digest(bytes));
+    let id = format!("project/editor/SOW-1/a/{hash}");
+    for _ in 0..2 {
+        ok(
+            &store,
+            &[
+                "put",
+                &id,
+                &hash,
+                file.to_str().unwrap(),
+                "--order",
+                "1",
+                "--repo-path",
+                "notes/a",
+            ],
+        );
+        assert_eq!(
+            ok(&store, &["snapshot"]),
+            "1:cc395bb98ddd971785767d2f71922ca6f286f8d7349b6e7942ba4e4e96db0443\n"
+        );
+    }
+}
+
+#[test]
 fn put_validates_inputs_before_opening_the_store() {
     let scratch = TempDir::new("put-before-open");
     let absent = scratch.0.join("absent");

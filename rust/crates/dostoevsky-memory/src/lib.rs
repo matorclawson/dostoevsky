@@ -205,7 +205,7 @@ pub fn get(node: &Node, producer: &str) -> Result<Option<(String, Vec<u8>)>> {
     Ok(found)
 }
 
-fn visit(node: &Node, prefix: &str, mut add: impl FnMut(&str, Version, &str, &[u8])) -> Result<()> {
+fn visit(node: &Node, prefix: &str, mut add: impl FnMut(&Record, Version, &str, &[u8])) -> Result<()> {
     let partition = Partition::new(TOPIC, 0);
     let context = Context::background();
     for offset in 0.. {
@@ -221,7 +221,7 @@ fn visit(node: &Node, prefix: &str, mut add: impl FnMut(&str, Version, &str, &[u
         if matches_prefix(id, prefix) {
             let (path, bytes) = checked_content(&record, hash)?;
             add(
-                key,
+                &record,
                 Version {
                     id: id.into(),
                     order,
@@ -233,6 +233,25 @@ fn visit(node: &Node, prefix: &str, mut add: impl FnMut(&str, Version, &str, &[u
         }
     }
     Ok(())
+}
+
+/// Hash the exact stored values in partition order, excluding event timestamps.
+pub fn snapshot(node: &Node) -> Result<String> {
+    let mut count = 0_u64;
+    let mut chain = [0_u8; 32];
+    visit(node, "", |record, _, _, _| {
+        let mut hash = sha256::Hasher::new();
+        hash.write(&chain);
+        hash.write(&record.offset.to_be_bytes());
+        // visit has verified the value. Core message limits bound all fields below u32::MAX.
+        for field in [record.key.as_bytes(), record.id.as_bytes(), record.value.get().unwrap()] {
+            hash.write(&(field.len() as u32).to_be_bytes());
+            hash.write(field);
+        }
+        chain = hash.sum();
+        count += 1;
+    })?;
+    Ok(format!("{count}:{}", sha256::hex(&chain)))
 }
 
 pub fn ids(node: &Node, prefix: &str) -> Result<Vec<Version>> {
@@ -249,8 +268,8 @@ pub struct Revision {
 
 pub fn streams(node: &Node) -> Result<BTreeMap<String, Vec<Revision>>> {
     let mut streams = BTreeMap::<String, Vec<Revision>>::new();
-    visit(node, "", |key, version, path, _| {
-        streams.entry(key.into()).or_default().push(Revision {
+    visit(node, "", |record, version, path, _| {
+        streams.entry(record.key.clone()).or_default().push(Revision {
             version,
             repo_path: path.into(),
         });

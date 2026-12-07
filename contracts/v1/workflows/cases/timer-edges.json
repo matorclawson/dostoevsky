@@ -1,5 +1,5 @@
 {
- "about": "A run waiting at a timer has no lease: finishing, failing, heartbeating or failing it permanently is stale; it reads as state timer and stays so across a reopen before the timer is due; after it is due and the process is killed, the next poll fires it once and returns the activity; a due timer followed by a timer of 0 ms and then an activity is handled by one poll.",
+ "about": "A run waiting at a timer has no lease: finishing, failing, heartbeating or failing it permanently is stale; it reads as state timer and stays so across a reopen before the timer is due; after it is due and the process is killed, the next poll fires it once and returns the activity, and a kill after that poll leaves the run leased at the next step with TimerFired written once and no second fire; a due timer followed by a timer of 0 ms and then an activity is handled by one poll.",
  "steps": [
   {"do": "register", "name": "job1", "version": 1, "steps": [{"kind": "timer", "millis": 1500}, {"kind": "activity", "name": "send"}]},
   {"do": "register", "name": "job2", "version": 1, "steps": [{"kind": "timer", "millis": 200}, {"kind": "timer", "millis": 0}, {"kind": "activity", "name": "send"}]},
@@ -16,6 +16,9 @@
   {"do": "sleep", "ms": 1700},
   {"do": "kill"},
   {"do": "poll", "queue": "qt1", "lease_ms": 60000, "expect": {"task": {"run": "t1", "step": 1, "attempt": 1, "input": "7"}}},
+  {"do": "kill"},
+  {"do": "describe", "run": "t1", "expect": {"state": "leased", "step": 1, "attempt": 1}},
+  {"do": "poll", "queue": "qt1", "lease_ms": 60000, "expect": {"task": null}},
   {"do": "history", "run": "t1", "limit": 100, "expect": {"events": [
    {"kind": "WorkflowStarted"}, {"kind": "TimerStarted", "step": 0}, {"kind": "TimerFired", "step": 0},
    {"kind": "ActivityScheduled", "step": 1}, {"kind": "ActivityStarted", "step": 1}]}},

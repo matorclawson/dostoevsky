@@ -7,7 +7,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem reconcile --manifest FILE [--dry-run] (all accept --store DIR and --domain NAME)";
+const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem reconcile --manifest FILE [--dry-run] (all accept --store DIR and --domain NAME)";
 type Failure = (u8, String);
 
 fn usage() -> Failure {
@@ -34,6 +34,7 @@ struct Options<'a> {
     prefix: Option<&'a str>,
     show_path: bool,
     manifest: Option<&'a Path>,
+    pin: Option<memory::SnapshotPin<'a>>,
     dry_run: bool,
     order: Option<u64>,
     repo_path: Option<&'a str>,
@@ -53,6 +54,10 @@ fn options<'a>(args: &'a [OsString], command: &str) -> Result<Options<'a>, Failu
         }
         let value = iter.next().ok_or_else(usage)?;
         match flag.to_str() {
+            Some("--snapshot") if matches!(command, "lookup" | "findings") && opts.pin.is_none() => {
+                let token = value.to_str().ok_or_else(|| invalid("expected a snapshot token"))?;
+                opts.pin = Some(memory::SnapshotPin::parse(token).map_err(report)?);
+            }
             Some("--manifest") if command == "reconcile" && opts.manifest.is_none() => {
                 opts.manifest = Some(Path::new(value))
             }
@@ -87,8 +92,8 @@ fn run() -> Result<u8, Failure> {
     let command = args.get(1).and_then(|arg| arg.to_str()).ok_or_else(usage)?;
     let first_option = match command {
         "put" if args.len() >= 5 => 5,
-        "get" | "chain" | "current" if args.len() >= 3 => 3,
-        "ids" | "keys" | "snapshot" | "reconcile" => 2,
+        "get" | "chain" | "current" | "lookup" if args.len() >= 3 => 3,
+        "ids" | "keys" | "snapshot" | "reconcile" | "findings" => 2,
         _ => return Err(usage()),
     };
     let opts = options(&args[first_option..], command)?;
@@ -132,6 +137,13 @@ fn run() -> Result<u8, Failure> {
     }
     let argument = || args[2].to_str().ok_or_else(|| invalid("identifier must be UTF-8"));
     let input = match command {
+        "lookup" => {
+            let id = argument()?;
+            if !memory::catalog::valid_lookup_id(id) {
+                return Err(invalid("expected a canonical document or quarantine ID"));
+            }
+            id
+        }
         "get" => {
             let producer = argument()?;
             if !memory::valid_producer_id(producer) {
@@ -154,7 +166,7 @@ fn run() -> Result<u8, Failure> {
             prefix
         }
         "ids" => opts.prefix.unwrap_or(""),
-        "snapshot" | "reconcile" => "",
+        "snapshot" | "reconcile" | "findings" => "",
         _ => unreachable!(),
     };
     let manifest = if command == "reconcile" {
@@ -172,6 +184,15 @@ fn run() -> Result<u8, Failure> {
     let (output, status) = match command {
         "reconcile" => {
             let (value, status) = manifest.unwrap().reconcile(&node, opts.dry_run).map_err(report)?;
+            (encode_line(&value), status)
+        }
+        "findings" | "lookup" => {
+            let tree = memory::catalog::Tree::read(&node, opts.pin.as_ref()).map_err(report)?;
+            let (value, status) = if command == "lookup" {
+                tree.lookup(input, domain.as_deref().and_then(OsStr::to_str))
+            } else {
+                (tree.findings(), 0)
+            };
             (encode_line(&value), status)
         }
         "snapshot" => (

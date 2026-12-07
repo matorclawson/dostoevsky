@@ -1,3 +1,6 @@
+mod tree;
+pub use tree::{valid_lookup_id, Tree};
+
 use crate::{catalog_view, CatalogView, Node, Result, SnapshotPin};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -46,6 +49,37 @@ fn header(bytes: &[u8]) -> Option<&[u8]> {
     None
 }
 
+fn scalar(raw: &str) -> &str {
+    let raw = raw.trim();
+    let mut chars = raw.char_indices().peekable();
+    if let Some((_, quote @ ('"' | '\''))) = chars.next() {
+        while let Some((end, c)) = chars.next() {
+            if c == '\\' && quote == '"' {
+                chars.next();
+            } else if c == quote {
+                if quote == '\'' && chars.next_if(|(_, next)| *next == quote).is_some() {
+                    continue;
+                }
+                let tail = &raw[end + 1..];
+                if tail.is_empty() || (tail.starts_with(char::is_whitespace) && tail.trim_start().starts_with('#')) {
+                    return &raw[1..end];
+                }
+                break;
+            }
+        }
+        return raw;
+    }
+    if raw.starts_with('#') {
+        return "";
+    }
+    for (i, _) in raw.match_indices('#') {
+        if raw[..i].ends_with(char::is_whitespace) {
+            return raw[..i].trim_end();
+        }
+    }
+    raw
+}
+
 fn project(path: &str, bytes: &[u8]) -> Document {
     let fields = header(bytes);
     let mut doc_id = None;
@@ -57,11 +91,7 @@ fn project(path: &str, bytes: &[u8]) -> Document {
         let Some((key, raw)) = row.split_once(':') else {
             continue;
         };
-        let raw = raw.trim();
-        let value = ['"', '\'']
-            .into_iter()
-            .find_map(|q| raw.strip_prefix(q)?.strip_suffix(q))
-            .unwrap_or(raw);
+        let value = scalar(raw);
         match key {
             "doc_id" => doc_id = Some(value),
             "parent" => parent = Some(value.to_owned()),
@@ -95,6 +125,15 @@ pub fn documents(node: &Node, pin: Option<&SnapshotPin<'_>>) -> Result<CatalogVi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_trailing_comments_outside_quoted_values() {
+        let doc = project("docs/a", b"---\nparent: d-0aaaaaaaaaaaaaaaaaaaaaaaaa # note\nroot: true # declaration\nimported_from: 'old # one' # retained inside quotes\n---");
+        assert_eq!(doc.parent.as_deref(), Some("d-0aaaaaaaaaaaaaaaaaaaaaaaaa"));
+        assert_eq!(doc.imported_from.as_deref(), Some("old # one"));
+        assert!(doc.root);
+        assert_eq!(scalar("source#fragment # note"), "source#fragment");
+    }
 
     #[test]
     fn projects_header_without_decoding_or_retaining_the_body() {

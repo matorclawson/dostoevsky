@@ -1,0 +1,51 @@
+{
+ "about": "Retry delays are per step and per attempt: a later step with delays starts again at its first delay; the delay is kept across a reopen and a kill and the retry happens once; the last attempt's failure ends the run with no retry; a permanent failure ignores the delays; a lease that expires on a step with delays retries after the delay.",
+ "steps": [
+  {"do": "register", "name": "rd1", "version": 1, "steps": [
+   {"kind": "activity", "name": "one", "attempts": 2, "retry_delays_ms": [800]},
+   {"kind": "activity", "name": "two", "attempts": 3, "retry_delays_ms": [400, 0]}]},
+  {"do": "register", "name": "rd2", "version": 1, "steps": [{"kind": "activity", "name": "send", "attempts": 2, "retry_delays_ms": [60000]}]},
+  {"do": "register", "name": "rd3", "version": 1, "steps": [{"kind": "activity", "name": "send", "attempts": 2, "retry_delays_ms": [800]}]},
+  {"do": "start", "run": "d1", "name": "rd1", "version": 1, "queue": "q1", "input": "0"},
+  {"do": "poll", "queue": "q1", "lease_ms": 60000, "save": {"t1": "task.token"}, "expect": {"task": {"step": 0, "attempt": 1}}},
+  {"do": "finish", "run": "d1", "token": "$t1", "failure": "x"},
+  {"do": "describe", "run": "d1", "expect": {"state": "ready", "step": 0, "attempt": 1, "due": "<nonzero>"}},
+  {"do": "poll", "queue": "q1", "lease_ms": 60000, "expect": {"task": null}},
+  {"do": "kill"},
+  {"do": "describe", "run": "d1", "expect": {"state": "ready", "step": 0, "attempt": 1}},
+  {"do": "poll", "queue": "q1", "lease_ms": 60000, "expect": {"task": null}},
+  {"do": "sleep", "ms": 900},
+  {"do": "poll", "queue": "q1", "lease_ms": 60000, "save": {"t2": "task.token"}, "expect": {"task": {"step": 0, "attempt": 2}}},
+  {"do": "finish", "run": "d1", "token": "$t2", "value": "1"},
+  {"do": "poll", "queue": "q1", "lease_ms": 60000, "save": {"t3": "task.token"}, "expect": {"task": {"step": 1, "attempt": 1}}},
+  {"do": "finish", "run": "d1", "token": "$t3", "failure": "y"},
+  {"do": "poll", "queue": "q1", "lease_ms": 60000, "expect": {"task": null}},
+  {"do": "sleep", "ms": 500},
+  {"do": "poll", "queue": "q1", "lease_ms": 60000, "save": {"t4": "task.token"}, "expect": {"task": {"step": 1, "attempt": 2}}},
+  {"do": "finish", "run": "d1", "token": "$t4", "failure": "z"},
+  {"do": "sleep", "ms": 50},
+  {"do": "poll", "queue": "q1", "lease_ms": 60000, "save": {"t5": "task.token"}, "expect": {"task": {"step": 1, "attempt": 3}}},
+  {"do": "finish", "run": "d1", "token": "$t5", "failure": "last"},
+  {"do": "describe", "run": "d1", "expect": {"state": "failed", "step": 1, "attempt": 3, "due": "0"}},
+  {"do": "history", "run": "d1", "limit": 100, "expect": {"events": [
+   {"kind": "WorkflowStarted"}, {"kind": "ActivityScheduled"}, {"kind": "ActivityStarted"}, {"kind": "ActivityFailed"}, {"kind": "RetryScheduled"},
+   {"kind": "ActivityStarted"}, {"kind": "ActivityCompleted"},
+   {"kind": "ActivityScheduled"}, {"kind": "ActivityStarted"}, {"kind": "ActivityFailed"}, {"kind": "RetryScheduled"},
+   {"kind": "ActivityStarted"}, {"kind": "ActivityFailed"}, {"kind": "RetryScheduled"},
+   {"kind": "ActivityStarted"}, {"kind": "ActivityFailed"}, {"kind": "WorkflowFailed"}]}},
+  {"do": "start", "run": "d2", "name": "rd2", "version": 1, "queue": "q2", "input": "0"},
+  {"do": "poll", "queue": "q2", "lease_ms": 60000, "save": {"t6": "task.token"}},
+  {"do": "fail_permanent", "run": "d2", "token": "$t6", "failure": "no"},
+  {"do": "describe", "run": "d2", "expect": {"state": "failed", "attempt": 1, "due": "0"}},
+  {"do": "history", "run": "d2", "limit": 100, "expect": {"events": [
+   {"kind": "WorkflowStarted"}, {"kind": "ActivityScheduled"}, {"kind": "ActivityStarted"}, {"kind": "ActivityFailed"}, {"kind": "WorkflowFailed"}]}},
+  {"do": "start", "run": "d3", "name": "rd3", "version": 1, "queue": "q3", "input": "0"},
+  {"do": "poll", "queue": "q3", "lease_ms": 100, "expect": {"task": {"step": 0, "attempt": 1}}},
+  {"do": "sleep", "ms": 250},
+  {"do": "poll", "queue": "q3", "lease_ms": 60000, "expect": {"task": null}},
+  {"do": "history", "run": "d3", "limit": 100, "expect": {"events": [
+   {"kind": "WorkflowStarted"}, {"kind": "ActivityScheduled"}, {"kind": "ActivityStarted"}, {"kind": "ActivityTimedOut"}, {"kind": "RetryScheduled"}]}},
+  {"do": "sleep", "ms": 900},
+  {"do": "poll", "queue": "q3", "lease_ms": 60000, "expect": {"task": {"step": 0, "attempt": 2}}}
+ ]
+}

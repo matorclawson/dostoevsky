@@ -45,7 +45,7 @@ fn invalid(message: &str) -> Error {
     Error::new(Kind::Invalid, message)
 }
 
-fn valid_part(part: &str) -> bool {
+pub fn valid_component(part: &str) -> bool {
     !matches!(part, "" | "." | "..")
         && part
             .bytes()
@@ -57,7 +57,7 @@ fn parts(id: &str) -> Option<(&str, &str)> {
     let (revision, digest) = id.rsplit_once('/')?;
     let (key, revision_name) = revision.rsplit_once('/')?;
     if !valid_key(key)
-        || !valid_part(revision_name)
+        || !valid_component(revision_name)
         || digest.len() != 64
         || !digest.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
     {
@@ -196,7 +196,7 @@ fn producer_parts(producer: &str) -> Option<(&str, &str, &str, u64)> {
 }
 
 pub fn valid_key(key: &str) -> bool {
-    key.split('/').count() == 3 && key.split('/').all(valid_part)
+    key.split('/').count() == 3 && key.split('/').all(valid_component)
 }
 
 pub fn valid_producer_id(producer: &str) -> bool {
@@ -205,7 +205,7 @@ pub fn valid_producer_id(producer: &str) -> bool {
 
 pub fn valid_key_prefix(prefix: &str) -> bool {
     let mut parts = prefix.strip_suffix('/').unwrap_or(prefix).split('/');
-    prefix.is_empty() || (parts.clone().count() <= 3 && parts.all(valid_part))
+    prefix.is_empty() || (parts.clone().count() <= 3 && parts.all(valid_component))
 }
 
 pub fn matches_prefix(value: &str, prefix: &str) -> bool {

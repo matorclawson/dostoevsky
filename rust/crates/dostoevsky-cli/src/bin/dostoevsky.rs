@@ -7,7 +7,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem reconcile --manifest FILE [--dry-run] (all accept --store DIR)";
+const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem reconcile --manifest FILE [--dry-run] (all accept --store DIR and --domain NAME)";
 type Failure = (u8, String);
 
 fn usage() -> Failure {
@@ -30,6 +30,7 @@ fn report(e: Error) -> Failure {
 #[derive(Default)]
 struct Options<'a> {
     store: Option<&'a Path>,
+    domain: Option<&'a OsStr>,
     prefix: Option<&'a str>,
     show_path: bool,
     manifest: Option<&'a Path>,
@@ -55,6 +56,7 @@ fn options<'a>(args: &'a [OsString], command: &str) -> Result<Options<'a>, Failu
             Some("--manifest") if command == "reconcile" && opts.manifest.is_none() => {
                 opts.manifest = Some(Path::new(value))
             }
+            Some("--domain") if opts.domain.is_none() => opts.domain = Some(value.as_os_str()),
             Some("--store") if opts.store.is_none() => opts.store = Some(Path::new(value)),
             Some("--prefix") if matches!(command, "ids" | "keys") && opts.prefix.is_none() => {
                 opts.prefix = Some(value.to_str().ok_or_else(|| invalid("prefix must be UTF-8"))?)
@@ -90,12 +92,27 @@ fn run() -> Result<u8, Failure> {
         _ => return Err(usage()),
     };
     let opts = options(&args[first_option..], command)?;
-    let directory = opts
+    let explicit = opts
         .store
         .map(PathBuf::from)
-        .or_else(|| env::var_os("DOSTOEVSKY_MEM_DIR").map(PathBuf::from))
-        .filter(|path| !path.as_os_str().is_empty())
-        .ok_or_else(usage)?;
+        .or_else(|| env::var_os("DOSTOEVSKY_MEM_DIR").map(PathBuf::from));
+    let directory = match explicit {
+        Some(path) if path.as_os_str().is_empty() => return Err(usage()),
+        Some(path) => path,
+        None => {
+            let root = env::var_os("ZEO_ROOT").filter(|s| !s.is_empty()).ok_or_else(usage)?;
+            let domain = opts
+                .domain
+                .map(OsStr::to_owned)
+                .or_else(|| env::var_os("DOSTOEVSKY_MEM_DOMAIN"))
+                .ok_or_else(usage)?;
+            let domain = domain
+                .to_str()
+                .filter(|s| memory::valid_component(s))
+                .ok_or_else(|| invalid("expected a single domain component"))?;
+            PathBuf::from(root).join("state/dostoevsky-memory").join(domain)
+        }
+    };
     if command == "put" {
         let id = args[2].to_str().ok_or_else(|| invalid("id must be UTF-8"))?;
         let digest = args[3].to_str().ok_or_else(|| invalid("expected SHA-256"))?;

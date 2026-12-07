@@ -467,7 +467,7 @@ impl State {
     /// Go's `apply`: what a transition does to the state, whether it was just made or is read from the log.
     fn apply(&mut self, t: &Transition) -> Result<()> {
         if t.format != t.format_version() {
-            return Err(Error::other("unknown workflow format"));
+            return Err(Error::other(format!("unknown workflow format {}", t.format)));
         }
         let run = t.run.as_str();
         match t.kind.as_str() {

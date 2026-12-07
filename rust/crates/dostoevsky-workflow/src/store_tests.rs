@@ -809,3 +809,11 @@ fn format_three_is_written_only_for_a_heartbeat_or_a_permanent_failure() {
     assert_eq!((finish.format_version(), signal.format_version()), (1, 2));
     assert_eq!((heartbeat.format_version(), permanent.format_version()), (3, 3));
 }
+
+#[test]
+fn a_format_this_reader_does_not_know_is_refused_naming_its_number() {
+    let mut state = State::default();
+    let newer = Transition { kind: "finish".into(), format: 9, ..Transition::default() };
+    let refused = state.apply(&newer).unwrap_err();
+    assert!(refused.to_string().contains("format 9"), "{refused}");
+}

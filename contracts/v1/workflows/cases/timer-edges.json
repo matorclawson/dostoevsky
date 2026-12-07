@@ -1,0 +1,30 @@
+{
+ "about": "A run waiting at a timer has no lease: finishing, failing, heartbeating or failing it permanently is stale; it reads as state timer and stays so across a reopen before the timer is due; after it is due and the process is killed, the next poll fires it once and returns the activity; a due timer followed by a timer of 0 ms and then an activity is handled by one poll.",
+ "steps": [
+  {"do": "register", "name": "job1", "version": 1, "steps": [{"kind": "timer", "millis": 1500}, {"kind": "activity", "name": "send"}]},
+  {"do": "register", "name": "job2", "version": 1, "steps": [{"kind": "timer", "millis": 200}, {"kind": "timer", "millis": 0}, {"kind": "activity", "name": "send"}]},
+  {"do": "start", "run": "t1", "name": "job1", "version": 1, "queue": "qt1", "input": "7"},
+  {"do": "describe", "run": "t1", "expect": {"state": "timer", "step": 0, "attempt": 0, "due": "<nonzero>"}},
+  {"do": "finish", "run": "t1", "token": "nope", "value": "1", "error": "stale"},
+  {"do": "finish", "run": "t1", "token": "nope", "failure": "x", "error": "stale"},
+  {"do": "heartbeat", "run": "t1", "token": "nope", "lease_ms": 60000, "error": "stale"},
+  {"do": "fail_permanent", "run": "t1", "token": "nope", "failure": "x", "error": "stale"},
+  {"do": "poll", "queue": "qt1", "lease_ms": 60000, "expect": {"task": null}},
+  {"do": "switch"},
+  {"do": "describe", "run": "t1", "expect": {"state": "timer", "step": 0, "attempt": 0}},
+  {"do": "poll", "queue": "qt1", "lease_ms": 60000, "expect": {"task": null}},
+  {"do": "sleep", "ms": 1700},
+  {"do": "kill"},
+  {"do": "poll", "queue": "qt1", "lease_ms": 60000, "expect": {"task": {"run": "t1", "step": 1, "attempt": 1, "input": "7"}}},
+  {"do": "history", "run": "t1", "limit": 100, "expect": {"events": [
+   {"kind": "WorkflowStarted"}, {"kind": "TimerStarted", "step": 0}, {"kind": "TimerFired", "step": 0},
+   {"kind": "ActivityScheduled", "step": 1}, {"kind": "ActivityStarted", "step": 1}]}},
+  {"do": "start", "run": "u", "name": "job2", "version": 1, "queue": "qt2", "input": "9"},
+  {"do": "sleep", "ms": 300},
+  {"do": "poll", "queue": "qt2", "lease_ms": 60000, "expect": {"task": {"run": "u", "step": 2, "input": "9"}}},
+  {"do": "history", "run": "u", "limit": 100, "expect": {"events": [
+   {"kind": "WorkflowStarted"}, {"kind": "TimerStarted", "step": 0}, {"kind": "TimerFired", "step": 0},
+   {"kind": "TimerStarted", "step": 1}, {"kind": "TimerFired", "step": 1},
+   {"kind": "ActivityScheduled", "step": 2}, {"kind": "ActivityStarted", "step": 2}]}}
+ ]
+}

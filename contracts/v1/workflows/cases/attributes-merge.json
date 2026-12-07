@@ -1,0 +1,21 @@
+{
+ "about": "Setting attributes merges the given keys into the run's attributes: the others stay, a key given again is replaced, an empty map writes no event, and each change is one AttributesUpdated event with the map as given.",
+ "steps": [
+  {"do": "register", "name": "job", "version": 1, "steps": [{"kind": "activity", "name": "send"}]},
+  {"do": "start", "run": "m", "name": "job", "version": 1, "queue": "qm", "input": "0", "attrs": {"a": "1"}},
+  {"do": "attributes", "run": "m", "attrs": {"b": "2"}},
+  {"do": "describe", "run": "m", "expect": {"attrs": {"a": "1", "b": "2"}}},
+  {"do": "find", "key": "a", "equal": "1", "limit": 10, "expect": {"runs": ["m"]}},
+  {"do": "find", "key": "b", "equal": "2", "limit": 10, "expect": {"runs": ["m"]}},
+  {"do": "attributes", "run": "m", "attrs": {"a": "3", "c": "4"}},
+  {"do": "attributes", "run": "m", "attrs": {}},
+  {"do": "describe", "run": "m", "expect": {"attrs": {"a": "3", "b": "2", "c": "4"}}},
+  {"do": "find", "key": "a", "equal": "1", "limit": 10, "expect": {"runs": []}},
+  {"do": "find", "key": "a", "equal": "3", "limit": 10, "expect": {"runs": ["m"]}},
+  {"do": "history", "run": "m", "limit": 100, "expect": {"events": [
+   {"kind": "WorkflowStarted"}, {"kind": "AttributesUpdated", "data": "{\"a\":\"1\"}", "step": -1},
+   {"kind": "ActivityScheduled"},
+   {"kind": "AttributesUpdated", "data": "{\"b\":\"2\"}", "step": -1},
+   {"kind": "AttributesUpdated", "data": "{\"a\":\"3\",\"c\":\"4\"}", "step": -1}]}}
+ ]
+}

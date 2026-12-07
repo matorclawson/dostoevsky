@@ -125,13 +125,13 @@ impl Tree {
         }
         for (id, rows) in &self.claims {
             let id = id.as_str();
+            if rows.iter().all(|(_, d)| d.identity == Identity::Quarantined) {
+                continue;
+            }
             let [(v, d)] = rows.as_slice() else {
                 findings.insert(("ambiguous", Some(id), None));
                 continue;
             };
-            if d.identity == Identity::Quarantined {
-                continue;
-            }
             let rev = Some(v.id.as_str());
             if d.root {
                 roots.push((Some(id), rev));
@@ -144,10 +144,10 @@ impl Tree {
             parents.insert(id, (d, rev));
         }
         match roots.as_slice() {
-            [] => {
+            [] if !findings.is_empty() || !parents.is_empty() => {
                 findings.insert(("no-root", None, None));
             }
-            [_] => {}
+            [] | [_] => {}
             _ => {
                 for (id, rev) in roots {
                     findings.insert(("several-roots", id, rev));
@@ -186,8 +186,12 @@ impl Tree {
             };
             for id in path {
                 resolved.insert(id, reachable);
-                if !reachable {
-                    findings.insert(("unreachable", Some(id), parents[id].1));
+                let rev = parents[id].1;
+                if !reachable
+                    && !findings.contains(&("parent-not-resolved", Some(id), rev))
+                    && !findings.contains(&("cycle", Some(id), rev))
+                {
+                    findings.insert(("unreachable", Some(id), rev));
                 }
             }
         }
@@ -203,5 +207,78 @@ impl Tree {
                 })
                 .collect(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree() -> Tree {
+        Tree {
+            snapshot: String::new(),
+            claims: BTreeMap::new(),
+            unidentified: vec![],
+        }
+    }
+
+    fn row(id: &str, identity: Identity, parent: Option<&str>) -> Row {
+        (
+            Version {
+                id: id.into(),
+                order: 1,
+                sha256: String::new(),
+            },
+            Document {
+                path: String::new(),
+                identity,
+                parent: parent.map(str::to_owned),
+                root: false,
+                imported_from: None,
+            },
+        )
+    }
+
+    #[test]
+    fn empty_and_quarantined_only_stores_have_no_findings() {
+        let mut tree = tree();
+        let empty = Value::Array(vec![]);
+        assert_eq!(tree.findings(), empty);
+        let rows = tree.claims.entry("q-same".into()).or_default();
+        rows.push(row("one", Identity::Quarantined, None));
+        assert_eq!(tree.findings(), empty);
+        tree.claims
+            .get_mut("q-same")
+            .unwrap()
+            .push(row("two", Identity::Quarantined, None));
+        assert_eq!(tree.findings(), empty);
+    }
+
+    #[test]
+    fn unreachable_only_applies_to_descendants_of_a_broken_link_or_cycle() {
+        let mut tree = tree();
+        for (id, parent) in [("lost", "b"), ("b", "missing"), ("c", "d"), ("d", "c"), ("e", "c")] {
+            tree.claims
+                .insert(id.into(), vec![row(id, Identity::Document(id.into()), Some(parent))]);
+        }
+        let expected = [
+            ("cycle", Some("c")),
+            ("cycle", Some("d")),
+            ("no-root", None),
+            ("parent-not-resolved", Some("b")),
+            ("unreachable", Some("e")),
+            ("unreachable", Some("lost")),
+        ];
+        let findings = expected
+            .into_iter()
+            .map(|(kind, id)| {
+                Value::Object(vec![
+                    ("finding".into(), Value::text(kind)),
+                    ("doc_id".into(), optional(id)),
+                    ("revision_id".into(), optional(id)),
+                ])
+            })
+            .collect();
+        assert_eq!(tree.findings(), Value::Array(findings));
     }
 }

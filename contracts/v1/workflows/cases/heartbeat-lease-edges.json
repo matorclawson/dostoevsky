@@ -1,0 +1,15 @@
+{
+ "about": "The edges of a heartbeat's lease: under 1 ms, and a count of milliseconds too large for the engine's duration, are invalid; the largest count that fits is taken.",
+ "steps": [
+  {"do": "register", "name": "job", "version": 1, "steps": [{"kind": "activity", "name": "send"}]},
+  {"do": "start", "run": "e", "name": "job", "version": 1, "queue": "qe", "input": "0"},
+  {"do": "poll", "queue": "qe", "lease_ms": 60000, "save": {"e": "task.token"}},
+  {"do": "heartbeat", "run": "e", "token": "$e", "lease_ms": 0, "error": "invalid"},
+  {"do": "heartbeat", "run": "e", "token": "$e", "lease_ms": -1, "error": "invalid"},
+  {"do": "heartbeat", "run": "e", "token": "$e", "lease_ms": 9223372036855, "error": "invalid"},
+  {"do": "heartbeat", "run": "e", "token": "$e", "lease_ms": 9223372036854},
+  {"do": "describe", "run": "e", "expect": {"state": "leased", "attempt": 1}},
+  {"do": "finish", "run": "e", "token": "$e", "value": "1"},
+  {"do": "describe", "run": "e", "expect": {"state": "completed", "value": "1", "due": "0"}}
+ ]
+}

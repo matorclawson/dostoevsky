@@ -50,6 +50,17 @@ class RunnerTest(unittest.TestCase):
         path.chmod(0o700)
         return str(path)
 
+    def test_a_join_failure_on_a_later_page_still_finds_the_children_started_on_an_earlier_one(self):
+        case = run.Case(None)
+        child = "child-" + "0" * 31 + "1"
+        started = {"events": [{"kind": "ChildrenStarted", "step": 1, "data": json.dumps([child], separators=(",", ":"))}]}
+        failed = {"events": [{"kind": "WorkflowFailed", "step": 1, "data": f"child {child} failed"}]}
+        self.assertEqual(case.stable(started, "r")["events"][0]["data"], '["child#1"]')
+        self.assertEqual(case.stable(failed, "r")["events"][0]["data"], "child child#1 failed")
+        # Another run's page does not borrow what "r" started, and with no run given every response stands alone.
+        self.assertEqual(case.stable(failed, "s")["events"][0]["data"], f"child {child} failed")
+        self.assertEqual(case.stable(failed)["events"][0]["data"], f"child {child} failed")
+
     def test_refuses_what_it_would_skip(self):
         for step in [{"do": "nothing"}, {"do": "list", "limt": 1}, {"do": "sleep"},
                      {"do": "switch", "ms": 1}, {"do": "list", "error": "invalid", "expect": {}}]:

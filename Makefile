@@ -333,3 +333,16 @@ dev-bench-workflow-scale: ## Measure 3 and 30 activities and 100,000 durable sig
 	@test -n "$(DOST_WORKFLOW_BENCH_DIR)" || (echo "Set DOST_WORKFLOW_BENCH_DIR to a disposable disk directory"; exit 1)
 	DOST_WORKFLOW_BENCH_DIR="$(DOST_WORKFLOW_BENCH_DIR)" GOMAXPROCS=4 $(GO) test -count=1 -timeout 30m -v ./workflow -run '^TestWorkflow(Cost|LongCost)$$'
 	@for workers in 1 32; do DOST_WAIT_READERS=$$workers DOST_WORKFLOW_BENCH_DIR="$(DOST_WORKFLOW_BENCH_DIR)" GOMAXPROCS=4 $(GO) test -count=1 -timeout 30m -v ./workflow -run '^TestWorkflowWaitingScale$$' || exit 1; done
+
+# Workflow contract cases against the Go reference, with each SQLite backend opening the other's stores. The reference
+# lacks StartOnceAt in any published version (see the cases' README).
+REFERENCE := contracts/v1/workflows/reference-go
+contracts-workflows: ## Run the workflow contract cases against the Go reference
+	PYTHONDONTWRITEBYTECODE=1 python3 contracts/v1/workflows/test_run.py
+	@mkdir -p .dev/contracts
+	cd $(REFERENCE) && GOPROXY=$${REFERENCE_GOPROXY:-https://proxy.golang.org} CGO_ENABLED=1 "$(GO)" build -o $(CURDIR)/.dev/contracts/system .
+	cd $(REFERENCE) && GOPROXY=$${REFERENCE_GOPROXY:-https://proxy.golang.org} CGO_ENABLED=0 "$(GO)" build -o $(CURDIR)/.dev/contracts/portable .
+	PYTHONDONTWRITEBYTECODE=1 python3 contracts/v1/workflows/run.py --engine system=.dev/contracts/system --engine portable=.dev/contracts/portable \
+		--sqlite system --sqlite portable --migrator contracts/v1/workflows/stand_in_migrator.py \
+		--lacks system=start_once_at --lacks portable=start_once_at
+.PHONY: contracts-workflows

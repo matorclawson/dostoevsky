@@ -1,0 +1,19 @@
+{
+ "about": "A timer advances only once due, in the poll that finds it, and keeps the value.",
+ "steps": [
+  {"do": "register", "name": "job", "version": 1, "steps": [{"kind": "timer", "millis": 2000}, {"kind": "activity", "name": "send"}]},
+  {"do": "start", "run": "r", "name": "job", "version": 1, "queue": "q", "input": "7"},
+  {"do": "delay", "run": "r", "kind": "TimerStarted", "ms": 2000, "current": true},
+  {"do": "poll", "queue": "q", "lease_ms": 60000, "expect": {"task": null}},
+  {"do": "next_due", "queue": "q", "expect": {"due": "<nonzero>"}},
+  {"do": "switch"},
+  {"do": "describe", "run": "r", "expect": {"state": "timer", "step": 0}},
+  {"do": "sleep", "ms": 2200},
+  {"do": "poll", "queue": "q", "lease_ms": 60000, "expect": {"task": {"step": 1, "input": "7"}}},
+  {"do": "history", "run": "r", "limit": 100, "expect": {"events": [
+   {"kind": "WorkflowStarted"}, {"kind": "TimerStarted", "data": "{\"due\":T,\"name\":\"\"}"}, {"kind": "TimerFired", "step": 0, "data": ""},
+   {"kind": "ActivityScheduled", "step": 1}, {"kind": "ActivityStarted", "step": 1}]}},
+  {"do": "delay", "run": "r", "kind": "ActivityScheduled", "ms": 0},
+  {"do": "delay", "run": "r", "kind": "ActivityStarted", "ms": 60000}
+ ]
+}

@@ -8,10 +8,14 @@ implementation is changed to meet it.
 | [`engine`](engine) | a conformance driver ([protocol and steps](../../cmd/dost-conform/README.md)) | `engine/cases/*.json` |
 | [`wire`](wire) | a server, with the byte strings of the [wire protocol](../../docs/wire-v1.md) | `wire/vectors.json` |
 | [`server`](server) | the server command: protocol behaviour, start, stop and the store it holds | `server/cases/*.json` |
+| [`workflows`](workflows) | a workflow engine driver, and a migrator between its stores | `workflows/cases/*.json` |
 
 Each area has a `run.py` that needs only Python 3.10 or later and its standard library (the server cases that use TLS
 also call the `openssl` command). It takes the programs under test as arguments, exits non-zero on any failure and fails
-when nothing ran. `make contracts` runs all areas against the Go engine; `make verify` includes it.
+when nothing ran. `make contracts` runs the engine, wire and server areas against the Go engine; `make verify` includes it.
+
+The `workflows` area is run by `make contracts-workflows` and by neither of those: it downloads the reference engine's
+Go module and needs a C compiler and the system SQLite library besides Go and Python (3.9 or later).
 
 Contracts compare error codes and stored results, never message text. A case that is wrong is changed here with the
 reason in the commit; it is not skipped.

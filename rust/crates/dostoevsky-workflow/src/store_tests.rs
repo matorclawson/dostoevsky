@@ -861,3 +861,42 @@ fn a_format_this_reader_does_not_know_is_refused_naming_its_number() {
     let refused = state.apply(&newer).unwrap_err();
     assert!(refused.to_string().contains("format 9"), "{refused}");
 }
+
+#[test]
+fn a_heartbeat_whose_lease_ran_out_is_replayed_and_the_run_then_expires() {
+    let _turn = turn();
+    let dir = own_scratch("heartbeat-expired");
+    let s = setup(&dir);
+    s.start_once("a", "work", 1, "q", b"0", &[]).unwrap();
+    let task = s.poll("q", 60_000).unwrap().unwrap();
+    // The shortest lease the store takes: it is over before the store is reopened.
+    s.heartbeat("a", &task.token, 1).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    s.close().unwrap();
+    let s = Store::open(&dir).unwrap();
+    assert_eq!(s.describe("a").unwrap().state, "leased");
+    assert!(s.heartbeat("a", &task.token, 60_000).unwrap_err().is(Kind::Stale));
+    assert!(s.poll("q", 60_000).unwrap().is_none());
+    let kinds: Vec<String> = s.history("a", 0, 100).unwrap().into_iter().map(|e| e.kind).collect();
+    assert_eq!(kinds.last().map(String::as_str), Some("WorkflowFailed"));
+    s.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_edges_of_a_heartbeat_lease() {
+    let _turn = turn();
+    let dir = own_scratch("heartbeat-edges");
+    let s = setup(&dir);
+    s.start_once("a", "work", 1, "q", b"0", &[]).unwrap();
+    let task = s.poll("q", 60_000).unwrap().unwrap();
+    // Go refuses under 1 ms, and a count of milliseconds that does not fit its nanoseconds.
+    for lease in [i64::MIN, -1, 0, MAX_LEASE_MILLIS + 1, i64::MAX] {
+        assert!(s.heartbeat("a", &task.token, lease).unwrap_err().is(Kind::Invalid), "{lease}");
+    }
+    // The largest count that fits is taken: added to the clock it is far in the future but does not overflow.
+    s.heartbeat("a", &task.token, MAX_LEASE_MILLIS).unwrap();
+    s.heartbeat("a", &task.token, 1).unwrap();
+    s.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

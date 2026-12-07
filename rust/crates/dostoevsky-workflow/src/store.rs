@@ -144,9 +144,12 @@ fn attrs_value(attrs: &[(String, String)]) -> Value {
 }
 
 impl Transition {
-    /// Go's `formatVersion`: 2 for anything that has to do with a signal, which an older reader must refuse.
+    /// Go's `formatVersion`: 2 for anything that has to do with a signal, which an older reader must refuse; 3 for a
+    /// heartbeat or a permanent failure, written only when one is used, so that a log without them is as it was.
     fn format_version(&self) -> i64 {
-        if self.kind == "signal" || self.steps.get().unwrap_or_default().iter().any(|s| s.kind == "signal") {
+        if self.kind == "heartbeat" || self.kind == "permanent" {
+            3
+        } else if self.kind == "signal" || self.steps.get().unwrap_or_default().iter().any(|s| s.kind == "signal") {
             2
         } else {
             1
@@ -520,7 +523,17 @@ impl State {
                 self.schedule(run, t.due);
                 self.event(run, t, "ActivityStarted", attempt.to_string().into_bytes(), step as i64);
             }
-            "finish" | "failure" | "timeout" => {
+            "heartbeat" => {
+                let Some(r) = self.runs.get(run) else {
+                    return Err(invalid());
+                };
+                if !r.queued || r.token.is_empty() || t.token != r.token {
+                    return Err(invalid());
+                }
+                // Moves when the lease ends and writes no event, as the Go reference does.
+                self.schedule(run, t.due);
+            }
+            "finish" | "failure" | "timeout" | "permanent" => {
                 let Some(r) = self.runs.get_mut(run) else {
                     return Err(invalid());
                 };
@@ -546,7 +559,7 @@ impl State {
                 let r = self.runs.get_mut(run).expect("a run that exists");
                 r.token.clear();
                 let attempts = self.defs[&r.start.definition][step].attempts.max(1);
-                if r.attempt >= attempts {
+                if r.attempt >= attempts || t.kind == "permanent" {
                     self.event(run, t, "WorkflowFailed", reason, step as i64);
                     self.remove(run);
                 } else {
@@ -1008,6 +1021,68 @@ impl Store {
                     t.data.set(value);
                 }
             }
+            s.emit(t)
+        })?;
+        Ok(())
+    }
+
+    /// Extends the lease of the current attempt to `lease_millis` from now. A token that is not the run's, or
+    /// whose lease ran out, is stale. Written to the log, though it adds no history event. Go's `Heartbeat`.
+    pub fn heartbeat(&self, id: &str, token: &str, lease_millis: i64) -> Result<()> {
+        if !(1..=MAX_LEASE_MILLIS).contains(&lease_millis) {
+            return Err(invalid());
+        }
+        let (id, token) = (id.to_string(), token.to_string());
+        self.call(move |s| {
+            let Some(r) = s.runs.get(&id) else {
+                return Err(missing());
+            };
+            let now = now_millis();
+            if token.is_empty() || r.token != token || r.due <= now {
+                return Err(stale());
+            }
+            let Some(due) = now.checked_add(lease_millis) else {
+                return Err(invalid());
+            };
+            s.emit(Transition {
+                kind: "heartbeat".into(),
+                at: now,
+                run: id,
+                token,
+                due,
+                ..Transition::default()
+            })
+        })?;
+        Ok(())
+    }
+
+    /// Ends a leased activity with a failure that is not retried, whatever attempts are left: ActivityFailed, then
+    /// WorkflowFailed. An empty reason is invalid; a token that is not the run's, or whose lease ran out, is stale.
+    /// Go's `FailPermanent`.
+    pub fn fail_permanent(&self, id: &str, token: &str, reason: &[u8]) -> Result<()> {
+        if reason.is_empty() {
+            return Err(invalid());
+        }
+        if reason.len() > TRANSITION_LIMIT {
+            return Err(limit());
+        }
+        let (id, token, reason) = (id.to_string(), token.to_string(), reason.to_vec());
+        self.call(move |s| {
+            let Some(r) = s.runs.get(&id) else {
+                return Err(missing());
+            };
+            let now = now_millis();
+            if token.is_empty() || r.token != token || r.due <= now {
+                return Err(stale());
+            }
+            let mut t = Transition {
+                kind: "permanent".into(),
+                at: now,
+                run: id,
+                token,
+                ..Transition::default()
+            };
+            t.data.set(reason);
             s.emit(t)
         })?;
         Ok(())

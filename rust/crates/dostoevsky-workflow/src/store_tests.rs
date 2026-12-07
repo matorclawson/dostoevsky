@@ -750,3 +750,62 @@ fn the_reads_show_a_run_as_the_contract_does() {
     s.close().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_heartbeat_moves_the_lease_and_is_kept_across_a_restart() {
+    let _turn = turn();
+    let dir = own_scratch("heartbeat");
+    let s = setup(&dir);
+    s.start_once("a", "work", 1, "q", b"0", &[]).unwrap();
+    let task = s.poll("q", 1_000).unwrap().unwrap();
+    let before = s.describe("a").unwrap().due_millis;
+    assert!(s.heartbeat("a", "wrong", 60_000).unwrap_err().is(Kind::Stale));
+    assert!(s.heartbeat("absent", &task.token, 60_000).unwrap_err().is(Kind::Missing));
+    assert!(s.heartbeat("a", &task.token, 0).unwrap_err().is(Kind::Invalid));
+    s.heartbeat("a", &task.token, 60_000).unwrap();
+    let after = s.describe("a").unwrap().due_millis;
+    assert!(after > before + 50_000, "{before} {after}");
+    // The heartbeat adds no history event.
+    assert_eq!(s.history("a", 0, 100).unwrap().len(), 3);
+    s.close().unwrap();
+    let s = Store::open(&dir).unwrap();
+    assert_eq!(s.describe("a").unwrap().due_millis, after);
+    s.finish("a", &task.token, Some(b"1"), b"").unwrap();
+    assert!(s.heartbeat("a", &task.token, 60_000).unwrap_err().is(Kind::Stale));
+    s.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_permanent_failure_ends_the_run_with_attempts_left() {
+    let _turn = turn();
+    let dir = own_scratch("permanent");
+    let s = Store::open(&dir).unwrap();
+    s.register("spare", 1, &[activity("send", 3)]).unwrap();
+    s.start_once("p", "spare", 1, "q", b"0", &[]).unwrap();
+    let task = s.poll("q", 60_000).unwrap().unwrap();
+    assert!(s.fail_permanent("p", &task.token, b"").unwrap_err().is(Kind::Invalid));
+    assert!(s.fail_permanent("p", "wrong", b"no").unwrap_err().is(Kind::Stale));
+    assert!(s.fail_permanent("absent", &task.token, b"no").unwrap_err().is(Kind::Missing));
+    s.fail_permanent("p", &task.token, b"rejected").unwrap();
+    let kinds: Vec<String> = s.history("p", 0, 100).unwrap().into_iter().map(|e| e.kind).collect();
+    assert_eq!(
+        kinds,
+        ["WorkflowStarted", "ActivityScheduled", "ActivityStarted", "ActivityFailed", "WorkflowFailed"]
+    );
+    assert_eq!(s.describe("p").unwrap().state, "failed");
+    assert!(s.poll("q", 60_000).unwrap().is_none());
+    assert!(s.fail_permanent("p", &task.token, b"again").unwrap_err().is(Kind::Stale));
+    s.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn format_three_is_written_only_for_a_heartbeat_or_a_permanent_failure() {
+    let finish = Transition { kind: "finish".into(), ..Transition::default() };
+    let signal = Transition { kind: "signal".into(), ..Transition::default() };
+    let heartbeat = Transition { kind: "heartbeat".into(), ..Transition::default() };
+    let permanent = Transition { kind: "permanent".into(), ..Transition::default() };
+    assert_eq!((finish.format_version(), signal.format_version()), (1, 2));
+    assert_eq!((heartbeat.format_version(), permanent.format_version()), (3, 3));
+}

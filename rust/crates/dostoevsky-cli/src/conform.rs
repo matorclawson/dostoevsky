@@ -542,6 +542,16 @@ impl Driver {
                 w.finish(&q.run, &q.token, q.value.get(), q.failure.get().unwrap_or_default())?;
                 Ok(None)
             }
+            // Row B of dostoevsky-workflows: operations the Go driver of this repository does not have. They exist so that
+            // a log with a heartbeat or a permanent failure can be written and then opened by another build.
+            "wf_heartbeat" => {
+                w.heartbeat(&q.run, &q.token, q.lease_ms)?;
+                Ok(None)
+            }
+            "wf_fail_permanent" => {
+                w.fail_permanent(&q.run, &q.token, q.failure.get().unwrap_or_default())?;
+                Ok(None)
+            }
             "wf_signal" => {
                 w.signal(&q.run, q.step, &q.name, q.value.get().unwrap_or_default())?;
                 Ok(None)

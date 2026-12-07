@@ -26,6 +26,55 @@ fn ok(store: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+fn reconcile_reports_the_committed_snapshot_and_recognizes_a_record_without_its_file() {
+    use dostoevsky_format::gojson::{encode_line, parse, Value};
+    let dir = TempDir::new("reconcile-recorded");
+    let store = dir.0.join("store");
+    let file = dir.0.join("input");
+    let manifest = dir.0.join("manifest.jsonl");
+    fs::write(&file, b"one").unwrap();
+    let hash = sha256::hex(&sha256::digest(b"one"));
+    let id = format!("project/editor/SOW-1/a/{hash}");
+    let row = Value::Object(vec![
+        ("id".into(), Value::text(&id)),
+        ("order".into(), Value::int(1)),
+        ("sha256".into(), Value::text(&hash)),
+        ("repo_path".into(), Value::text("a.md")),
+        ("file".into(), Value::text(file.to_str().unwrap())),
+    ]);
+    fs::write(&manifest, encode_line(&row)).unwrap();
+    let check = |expected_recorded| {
+        let raw = ok(&store, &["reconcile", "--manifest", manifest.to_str().unwrap()]);
+        let report = parse(raw.as_bytes()).unwrap();
+        let Value::Object(fields) = &report else {
+            panic!("expected report object")
+        };
+        let field = |name| &fields.iter().find(|(k, _)| k == name).unwrap().1;
+        assert_eq!(field("snapshot"), &Value::text(ok(&store, &["snapshot"]).trim()));
+        assert_eq!(field("recorded"), &Value::int(expected_recorded));
+        assert_eq!(field("refused"), &Value::Array(vec![]));
+    };
+    check(0);
+    let snapshot = ok(&store, &["snapshot"]);
+    ok(
+        &store,
+        &[
+            "put",
+            &id,
+            &hash,
+            file.to_str().unwrap(),
+            "--order",
+            "1",
+            "--repo-path",
+            "a.md",
+        ],
+    );
+    fs::remove_file(file).unwrap();
+    check(1);
+    assert_eq!(ok(&store, &["snapshot"]), snapshot);
+}
+
+#[test]
 fn snapshot_hashes_stored_bytes_and_ignores_redelivery() {
     let dir = TempDir::new("snapshot-token");
     let store = dir.0.join("store");

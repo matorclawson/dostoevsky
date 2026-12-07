@@ -81,15 +81,16 @@ impl Manifest {
             } = entry;
             let producer = format!("{id}/{order}");
             unknown.remove(&producer);
-            let prepared = PreparedPut::prepare(&id, &digest, &file, order, &repo_path);
             if let Some(previous) = stored.get(&producer) {
                 if previous != &repo_path {
                     conflicts.push((id, order, previous.clone(), repo_path));
                     lag += 1;
-                    continue;
+                } else if !added.contains(&producer) {
+                    recorded += 1;
                 }
+                continue;
             }
-            let revision = match prepared {
+            let revision = match PreparedPut::prepare(&id, &digest, &file, order, &repo_path) {
                 Ok(revision) => revision,
                 Err(PreparationError::Oversize(size)) => {
                     oversize.push((repo_path, size));
@@ -106,24 +107,16 @@ impl Manifest {
                     continue;
                 }
             };
-            if stored.contains_key(&producer) {
-                if !added.contains(&producer) {
-                    recorded += 1;
-                }
-            } else if dry_run {
+            if dry_run {
                 lag += 1;
             } else {
-                let message = &revision.0;
-                snapshot.apply(
-                    snapshot.count,
-                    &message.key,
-                    &message.id,
-                    message.value.as_deref().unwrap(),
-                );
                 revision.publish(node)?;
                 stored.insert(producer.clone(), repo_path);
                 added.insert(producer);
             }
+        }
+        if !added.is_empty() {
+            snapshot = scan_snapshot(node, |_, _| {})?;
         }
         oversize.sort();
         refused.sort();

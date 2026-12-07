@@ -11,12 +11,15 @@ export GO WORDS APP_DIR APP_PACKAGE APP_NAME DESTDIR ARCH
 export GOWORK := off
 VERSION := $(shell cat VERSION)
 
-.PHONY: help verify build test dev dev-fmt dev-fmt-check dev-vet dev-test dev-race dev-build dev-wordcount dev-mesh-a dev-mesh-b release release-check deploy-build deploy
+.PHONY: help verify terms build test dev dev-fmt dev-fmt-check dev-vet dev-test dev-race dev-build dev-wordcount dev-mesh-a dev-mesh-b release release-check deploy-build deploy
 
 help: ## List development, release and deployment commands
 	@awk 'BEGIN {FS=":.*## "} /^[a-z][a-z-]*:.*## / {printf "  %-18s %s\n", $$1, $$2}' Makefile
 
-verify: dev contracts ## Run every check (format, vet, tests, race, build, contracts)
+verify: dev terms contracts ## Run every check (format, vet, tests, race, build, retired terms, contracts)
+
+terms: ## Fail on retired names in user documentation (Python 3)
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/retired_terms.py
 
 build: dev-build ## Build the examples under .dev/bin
 

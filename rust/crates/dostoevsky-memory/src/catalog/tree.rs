@@ -38,8 +38,12 @@ impl Tree {
             };
             claims.entry(id).or_default().push((version, doc));
         }
-        for rows in claims.values_mut() {
+        for (id, rows) in &mut claims {
             rows.sort_by(|a, b| a.0.id.cmp(&b.0.id));
+            // Quarantine IDs are content hashes. Use the lowest revision ID as the representative.
+            if id.starts_with("q-") {
+                rows.truncate(1);
+            }
         }
         Ok(Self {
             snapshot: view.snapshot,

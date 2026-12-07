@@ -547,3 +547,35 @@ fn bounds_dedupe_and_component_prefixes() {
     assert_eq!(missing.status.code(), Some(64));
     assert!(!scratch.0.join(".dostoevsky-memory").exists());
 }
+
+#[test]
+fn identical_quarantined_imports_share_a_lookup_result() {
+    let dir = TempDir::new("quarantine-duplicates");
+    let store = dir.0.join("store");
+    let file = dir.0.join("input");
+    let bytes = b"imported text";
+    fs::write(&file, bytes).unwrap();
+    let hash = sha256::hex(&sha256::digest(bytes));
+    let lookup = || ok(&store, &["lookup", &format!("q-{hash}")]);
+    for key in ["z", "a"] {
+        let id = format!("project/editor/{key}/r/{hash}");
+        let path = format!("quarantine/{key}.md");
+        ok(
+            &store,
+            &[
+                "put",
+                &id,
+                &hash,
+                file.to_str().unwrap(),
+                "--order",
+                "1",
+                "--repo-path",
+                &path,
+            ],
+        );
+    }
+    let result = lookup();
+    assert!(result.contains("\"status\":\"quarantined\""));
+    assert!(result.contains("\"path\":\"quarantine/a.md\""));
+    assert_eq!(ok(&store, &["findings"]).trim(), "[]");
+}

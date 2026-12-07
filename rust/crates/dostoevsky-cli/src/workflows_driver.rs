@@ -121,10 +121,12 @@ fn steps_of(o: &Members) -> Result<Vec<Step>, Failure> {
             return Err(fail("other", "a step is not an object"));
         };
         // Only the fields the store has: anything else (timers, branches, children, retry delays) is not implemented.
-        if let Some((k, _)) = m
-            .iter()
-            .find(|(k, _)| !matches!(k.as_str(), "kind" | "name" | "attempts" | "backoff_ms" | "millis" | "retry_delays_ms"))
-        {
+        if let Some((k, _)) = m.iter().find(|(k, _)| {
+            !matches!(
+                k.as_str(),
+                "kind" | "name" | "attempts" | "backoff_ms" | "millis" | "retry_delays_ms"
+            )
+        }) {
             return Err(not_implemented(&format!("step field {k}")));
         }
         steps.push(Step {

@@ -868,7 +868,10 @@ fn format_three_is_written_only_for_a_heartbeat_or_a_permanent_failure() {
         kind: "register".into(),
         steps: {
             let mut steps = Slice::default();
-            steps.set(vec![Step { retry_delays: vec![1], ..Step::default() }]);
+            steps.set(vec![Step {
+                retry_delays: vec![1],
+                ..Step::default()
+            }]);
             steps
         },
         ..Transition::default()
@@ -1083,8 +1086,28 @@ fn retry_delays_are_per_step_and_attempt_and_kept_across_a_restart() {
     // One delay per retry, activity steps only, no fixed backoff, each in range.
     assert!(s.register("bad", 1, &[with(3, &[1])]).unwrap_err().is(Kind::Invalid));
     assert!(s.register("bad", 1, &[with(2, &[-1])]).unwrap_err().is(Kind::Invalid));
-    assert!(s.register("bad", 1, &[Step { backoff_millis: 1, ..with(2, &[1]) }]).unwrap_err().is(Kind::Invalid));
-    assert!(s.register("bad", 1, &[Step { retry_delays: vec![1], ..timer(1) }]).unwrap_err().is(Kind::Invalid));
+    assert!(s
+        .register(
+            "bad",
+            1,
+            &[Step {
+                backoff_millis: 1,
+                ..with(2, &[1])
+            }]
+        )
+        .unwrap_err()
+        .is(Kind::Invalid));
+    assert!(s
+        .register(
+            "bad",
+            1,
+            &[Step {
+                retry_delays: vec![1],
+                ..timer(1)
+            }]
+        )
+        .unwrap_err()
+        .is(Kind::Invalid));
     s.register("d", 1, &[with(2, &[200]), with(3, &[400, 0])]).unwrap();
     s.start_once("a", "d", 1, "q", b"0", &[]).unwrap();
     let t1 = s.poll("q", 60_000).unwrap().unwrap();

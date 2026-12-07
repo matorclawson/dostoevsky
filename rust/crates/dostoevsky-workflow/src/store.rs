@@ -166,7 +166,12 @@ impl Transition {
         if matches!(
             self.kind.as_str(),
             "heartbeat" | "permanent" | "attributes" | "plain" | "fire"
-        ) || self.steps.get().unwrap_or_default().iter().any(|s| s.kind == "timer" || !s.retry_delays.is_empty())
+        ) || self
+            .steps
+            .get()
+            .unwrap_or_default()
+            .iter()
+            .any(|s| s.kind == "timer" || !s.retry_delays.is_empty())
         {
             3
         } else if self.kind == "signal" || self.steps.get().unwrap_or_default().iter().any(|s| s.kind == "signal") {
@@ -201,7 +206,10 @@ impl Transition {
                             step.push(("Millis", Value::int(s.millis)));
                         }
                         if !s.retry_delays.is_empty() {
-                            step.push(("RetryDelays", Value::Array(s.retry_delays.iter().map(|d| Value::int(*d)).collect())));
+                            step.push((
+                                "RetryDelays",
+                                Value::Array(s.retry_delays.iter().map(|d| Value::int(*d)).collect()),
+                            ));
                         }
                         object(step)
                     })
@@ -288,7 +296,10 @@ impl Transition {
                     };
                     for (key, v) in members {
                         let name = format!("{name}.{key}");
-                        match field_of(key, &["Kind", "Name", "Attempts", "BackoffMillis", "Millis", "RetryDelays"]) {
+                        match field_of(
+                            key,
+                            &["Kind", "Name", "Attempts", "BackoffMillis", "Millis", "RetryDelays"],
+                        ) {
                             Some("Kind") => set_string(&mut step.kind, &name, v)?,
                             Some("Name") => set_string(&mut step.name, &name, v)?,
                             Some("Attempts") => set_int(&mut step.attempts, &name, v)?,

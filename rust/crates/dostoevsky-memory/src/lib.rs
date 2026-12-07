@@ -236,7 +236,7 @@ fn checked_content<'a>(record: &'a Record, hash: &str) -> Result<(&'a str, &'a [
 pub fn get(node: &Node, producer: &str) -> Result<Option<(String, Vec<u8>)>> {
     let (id, _, _, order) = producer_parts(producer).ok_or_else(|| invalid("expected ID/ORDER"))?;
     let mut found = None;
-    visit(node, id, |_, version, path, bytes| {
+    visit(node, id, None, |_, version, path, bytes| {
         if version.id == id && version.order == order {
             found = Some((path.into(), bytes.into()));
         }
@@ -244,10 +244,18 @@ pub fn get(node: &Node, producer: &str) -> Result<Option<(String, Vec<u8>)>> {
     Ok(found)
 }
 
-fn visit(node: &Node, prefix: &str, mut add: impl FnMut(&Record, Version, &str, &[u8])) -> Result<()> {
+fn visit(
+    node: &Node,
+    prefix: &str,
+    limit: Option<u64>,
+    mut add: impl FnMut(&Record, Version, &str, &[u8]),
+) -> Result<()> {
     let partition = Partition::new(TOPIC, 0);
     let context = Context::background();
     for offset in 0.. {
+        if Some(offset as u64) == limit {
+            break;
+        }
         let record = match node.read(&context, &partition, offset, false) {
             Ok(record) => record,
             Err(e) if e.is(Kind::Empty) => break,
@@ -298,28 +306,65 @@ impl Snapshot {
     }
 }
 
-fn scan_snapshot(node: &Node, mut add: impl FnMut(&str, &str)) -> Result<Snapshot> {
+/// A requested catalog version. Parse before opening the store.
+pub struct SnapshotPin<'a> {
+    count: u64,
+    hash: &'a str,
+}
+
+impl<'a> SnapshotPin<'a> {
+    pub fn parse(token: &'a str) -> Result<Self> {
+        let bad = || invalid("expected a canonical snapshot token N:H");
+        let (n, hash) = token.split_once(':').ok_or_else(bad)?;
+        let count: u64 = n.parse().map_err(|_| bad())?;
+        if count.to_string() != n
+            || hash.len() != 64
+            || !hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(bad());
+        }
+        Ok(Self { count, hash })
+    }
+}
+
+/// Build a catalog view from verified records in a single pass. Use the view only on success.
+pub fn visit_snapshot(
+    node: &Node,
+    pin: Option<&SnapshotPin<'_>>,
+    mut add: impl FnMut(&Record, Version, &str, &[u8]),
+) -> Result<String> {
     let mut snapshot = Snapshot::default();
-    visit(node, "", |record, _, path, _| {
-        // visit has already verified the stored value.
+    visit(node, "", pin.map(|p| p.count), |record, version, path, bytes| {
         snapshot.apply(
             record.offset as u64,
             &record.key,
             &record.id,
             record.value.get().unwrap(),
         );
-        add(&record.id, path);
+        add(record, version, path, bytes);
     })?;
-    Ok(snapshot)
+    if let Some(pin) = pin {
+        if pin.count != snapshot.count {
+            return Err(Error::other("snapshot not reached"));
+        }
+        if pin.hash != sha256::hex(&snapshot.chain) {
+            return Err(invalid("snapshot hash differs from this store"));
+        }
+    }
+    Ok(snapshot.token())
+}
+
+fn scan_snapshot(node: &Node, mut add: impl FnMut(&str, &str)) -> Result<String> {
+    visit_snapshot(node, None, |record, _, path, _| add(&record.id, path))
 }
 
 pub fn snapshot(node: &Node) -> Result<String> {
-    Ok(scan_snapshot(node, |_, _| {})?.token())
+    scan_snapshot(node, |_, _| {})
 }
 
 pub fn ids(node: &Node, prefix: &str) -> Result<Vec<Version>> {
     let mut versions = Vec::new();
-    visit(node, prefix, |_, version, _, _| versions.push(version))?;
+    visit(node, prefix, None, |_, version, _, _| versions.push(version))?;
     versions.sort_unstable();
     Ok(versions)
 }
@@ -331,7 +376,7 @@ pub struct Revision {
 
 pub fn streams(node: &Node) -> Result<BTreeMap<String, Vec<Revision>>> {
     let mut streams = BTreeMap::<String, Vec<Revision>>::new();
-    visit(node, "", |record, version, path, _| {
+    visit(node, "", None, |record, version, path, _| {
         streams.entry(record.key.clone()).or_default().push(Revision {
             version,
             repo_path: path.into(),

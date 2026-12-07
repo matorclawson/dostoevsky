@@ -130,7 +130,7 @@ impl Manifest {
         };
         let strings = |s: BTreeSet<String>| Value::Array(s.into_iter().map(Value::text).collect());
         let report = Value::Object(vec![
-            ("snapshot".into(), Value::text(snapshot.token())),
+            ("snapshot".into(), Value::text(snapshot)),
             ("manifest".into(), Value::Number(total.to_string())),
             ("recorded".into(), Value::int(recorded)),
             ("put".into(), strings(added)),

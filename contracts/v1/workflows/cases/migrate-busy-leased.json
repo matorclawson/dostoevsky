@@ -1,0 +1,24 @@
+{
+ "about": "A store whose log records a lease is not migrated, whatever the clock says: the migration is refused with busy, the source files are as they were and still take work, and nothing at the target takes work. An expired lease counts until a poll has recorded its timeout and handed the work out again. Once the lease is drained by a finish the same migration succeeds, each way. A migrator that moves leases (the stand-in) fails this case, so it declares that it lacks refuses_leased.",
+ "needs": ["migrate", "refuses_leased"],
+ "steps": [
+  {"do": "register", "name": "job", "version": 1, "steps": [{"kind": "activity", "name": "send", "attempts": 2}]},
+  {"do": "start", "run": "r", "name": "job", "version": 1, "queue": "q", "input": "0"},
+  {"do": "poll", "queue": "q", "lease_ms": 300, "expect": {"task": {"activity": "send", "attempt": 1}}, "save": {"t": "task.token"}},
+  {"do": "migrate", "direction": "forward", "leased": true, "error": "busy"},
+  {"do": "sleep", "ms": 500},
+  {"do": "migrate", "direction": "forward", "leased": true, "error": "busy"},
+  {"do": "poll", "queue": "q", "lease_ms": 600000, "expect": {"task": {"activity": "send", "attempt": 2}}, "save": {"u": "task.token"}},
+  {"do": "migrate", "direction": "forward", "leased": true, "error": "busy"},
+  {"do": "finish", "run": "r", "token": "$u", "value": "1"},
+  {"do": "migrate", "direction": "forward"},
+  {"do": "start", "run": "s", "name": "job", "version": 1, "queue": "q2", "input": "0"},
+  {"do": "poll", "queue": "q2", "lease_ms": 600000, "expect": {"task": {"activity": "send", "attempt": 1}}, "save": {"v": "task.token"}},
+  {"do": "migrate", "direction": "back", "leased": true, "error": "busy"},
+  {"do": "finish", "run": "s", "token": "$v", "value": "2"},
+  {"do": "migrate", "direction": "back"},
+  {"do": "list", "limit": 100, "expect": {"runs": ["r", "s"]}},
+  {"do": "describe", "run": "r", "expect": {"state": "completed", "value": "1", "due": "0"}},
+  {"do": "describe", "run": "s", "expect": {"state": "completed", "value": "2", "due": "0"}}
+ ]
+}

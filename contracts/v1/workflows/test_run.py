@@ -270,6 +270,14 @@ for line in sys.stdin:
             self.migration("sound", {"do": "migrate", "direction": "back", "stop": stop})
         self.migration("busy", {"do": "migrate", "direction": "forward", "open": True, "error": "busy"})
 
+    def test_a_migration_refused_while_a_run_is_leased_must_leave_the_source_as_it_was(self):
+        refused = {"do": "migrate", "direction": "forward", "leased": True, "error": "busy"}
+        self.migration("busy", refused)
+        for mode, message in [("sound", "while a run is leased, got"), ("busy-fences", "changed the source files"),
+                              ("refuses", "want error busy"), ("busy-leaves-target", "left a writable store")]:
+            with self.subTest(mode=mode), self.assertRaisesRegex(run.Failed, message):
+                self.migration(mode, refused)
+
     def test_a_flawed_migration_fails(self):
         plain = {"do": "migrate", "direction": "forward"}
         stop = dict(plain, stop="copying")
@@ -389,10 +397,39 @@ for line in sys.stdin:
                      {"do": "migrate", "direction": "back", "open": True, "error": "busy", "stop": "copying"}]:
             with self.subTest(step=step), self.assertRaises(run.Failed):
                 run.check_shape([step])
+        for step in [{"do": "migrate", "direction": "back", "leased": True, "open": True, "error": "busy"},
+                     {"do": "migrate", "direction": "back", "leased": 1},
+                     {"do": "migrate", "direction": "back", "leased": True, "error": "busy", "stop": "copying"}]:
+            with self.subTest(step=step), self.assertRaises(run.Failed):
+                run.check_shape([step])
+        for step in [{"do": "migrate", "direction": "back", "leased": True},
+                     {"do": "migrate", "direction": "back", "leased": True, "error": "busy"}]:
+            run.check_shape([step])
         moving = {"needs": ["migrate"], "steps": [{"do": "migrate", "direction": "forward"}]}
         status, output = self.outcome(self.fake("two", "[]"), {"m": moving})
         self.assertEqual(status, 1)
         self.assertIn("NOT COVERED m one->one: no migrator", output)
+
+    def test_what_a_migrator_lacks_is_declared_and_found_in_the_steps(self):
+        moves = {"do": "migrate", "direction": "forward", "leased": True}
+        refuses = {"do": "migrate", "direction": "forward", "leased": True, "error": "busy"}
+        folder = self.folder / "needs"
+        folder.mkdir()
+        for case, needs, message in [([moves], ["migrate"], r"the steps need \['leased_migrate', 'migrate'\]"),
+                                     ([refuses], ["migrate"], r"the steps need \['migrate', 'refuses_leased'\]"),
+                                     ([moves, refuses], ["leased_migrate", "migrate"], "refuses_leased")]:
+            (folder / "c.json").write_text(json.dumps({"needs": needs, "steps": case}))
+            with self.subTest(needs=needs), self.assertRaisesRegex(run.Failed, message):
+                run.load(folder / "c.json")
+        one = self.fake("one", "[]")
+        keeps = {"needs": ["leased_migrate", "migrate"], "steps": [moves]}
+        stops = {"needs": ["migrate", "refuses_leased"], "steps": [refuses]}
+        status, output = self.outcome(one, {"keeps": keeps, "stops": stops}, "--migrator", "/bin/true",
+                                      "--migrator-lacks", "leased_migrate")
+        self.assertIn("NOT COVERED keeps one->one: migrator lacks leased_migrate", output)
+        self.assertNotIn("migrator lacks refuses_leased", output)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            run.main(["--engine", "one=" + one, "--migrator-lacks", "unknown"])
 
     def test_records_see_every_column_and_storage_class(self):
         seen = []

@@ -1,6 +1,6 @@
 {
  "about": "A store moves into the other engine and back: accepted requests, signals, history and leases survive each way, including what was accepted in between, and nothing is repeated.",
- "needs": ["migrate"],
+ "needs": ["leased_migrate", "migrate"],
  "steps": [
   {"do": "register", "name": "job", "version": 1, "steps": [{"kind": "activity", "name": "send"}]},
   {"do": "register", "name": "again", "version": 1, "steps": [{"kind": "activity", "name": "send", "attempts": 2}]},
@@ -10,7 +10,7 @@
   {"do": "poll", "queue": "qh", "lease_ms": 600000, "expect": {"task": {"run": "held", "attempt": 1}}, "save": {"h": "task.token"}},
   {"do": "start_once", "run": "sig", "name": "waits", "version": 1, "queue": "qs", "input": "0", "expect": {"created": true}},
   {"do": "signal", "run": "sig", "key": "k", "name": "go", "value": "{ \"a\" : 1 }"},
-  {"do": "migrate", "direction": "forward"},
+  {"do": "migrate", "direction": "forward", "leased": true},
   {"do": "start_once", "run": "old", "name": "job", "version": 1, "queue": "q", "input": "0", "attrs": {"k": "<1>"}, "expect": {"created": false}},
   {"do": "start_once", "run": "old", "name": "job", "version": 1, "queue": "q", "input": "1", "attrs": {"k": "<1>"}, "error": "start_conflict"},
   {"do": "signal", "run": "sig", "key": "k", "name": "go", "value": "{ \"a\" : 1 }"},
@@ -22,7 +22,7 @@
   {"do": "signal", "run": "wait", "key": "w", "name": "go", "value": "3"},
   {"do": "start_once", "run": "short", "name": "again", "version": 1, "queue": "qx", "input": "0", "expect": {"created": true}},
   {"do": "poll", "queue": "qx", "lease_ms": 50, "save": {"x": "task.token"}},
-  {"do": "migrate", "direction": "back"},
+  {"do": "migrate", "direction": "back", "leased": true},
   {"do": "start_once", "run": "old", "name": "job", "version": 1, "queue": "q", "input": "0", "attrs": {"k": "<1>"}, "expect": {"created": false}},
   {"do": "start_once", "run": "new", "name": "job", "version": 1, "queue": "qn", "input": "{ \"n\" : 2 }", "expect": {"created": false}},
   {"do": "start_once", "run": "new", "name": "job", "version": 1, "queue": "qn", "input": "{\"n\":2}", "error": "start_conflict"},

@@ -21,6 +21,14 @@ every case for each ordered pair of the two. Another implementation joins with o
   while such an engine has the store open; the summary counts the `db` steps left out. A `switch` between an engine that
   keeps the file and one that does not fails: moving a store between them is a migration.
 - `--migrator PATH` runs migrations. Without it a case that needs one prints `NOT COVERED`.
+- `--migrator-lacks FEATURE` declares what the migrator cannot do: `leased_migrate` (it moves a store while a run is
+  leased and carries the lease over) or `refuses_leased` (it refuses with `busy` while a run is leased). A migrate step
+  marked `"leased": true` shows the first when it succeeds and the second when it carries `"error": "busy"`; the case's
+  `needs` lists it. The stand-in moves leases, so `make contracts-workflows` declares that it lacks `refuses_leased`
+  (`migrate-busy-leased` prints `NOT COVERED` by name and fails if that flag is left out: the stand-in is its
+  fail-before). A migrator that refuses while a run is leased lacks `leased_migrate`: `migrate` and `migrate-publish`
+  carry a lease over, which it must not, and print `NOT COVERED` for it. The stand-in reports `leased_runs`, and the
+  runner checks every `"leased"` mark against it.
 - `--lacks NAME=FEATURE` declares that an engine lacks `start_once_at` or `migrate`. The cases that need it print
   `NOT COVERED` and are counted apart, never as passes.
 

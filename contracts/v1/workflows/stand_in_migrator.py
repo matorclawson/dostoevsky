@@ -65,6 +65,11 @@ def migrate(request):
             source.execute("BEGIN EXCLUSIVE")
         except sqlite3.OperationalError as e:
             return {"ok": False, "error": "busy", "message": str(e)}
+        # How many runs hold a lease in the store as it is moved: the runner checks the steps it marks "leased" by it.
+        try:
+            leased = source.execute("SELECT count(*) FROM runs WHERE state='leased'").fetchone()[0]
+        except sqlite3.OperationalError:
+            leased = None
         count = "SELECT count(*) FROM sqlite_master WHERE type='trigger' AND instr(name,?)=1"
         fenced = source.execute(count, (FENCE,)).fetchone()[0] > 0
         if os.path.exists(to):
@@ -83,7 +88,10 @@ def migrate(request):
             die(request, "before_handover")
             os.rename(partial, to)
             die(request, "after_handover")
-        return {"ok": True, "result": {"records": run.records(to)}}
+        result = {"records": run.records(to)}
+        if leased is not None:
+            result["leased_runs"] = leased
+        return {"ok": True, "result": result}
     finally:
         source.close()
 

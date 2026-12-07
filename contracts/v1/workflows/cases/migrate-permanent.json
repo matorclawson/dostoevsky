@@ -1,0 +1,19 @@
+{
+ "about": "A run that failed permanently with attempts left moves each way as failed, with the same attempt and the same events, and is not retried in either store. A store of the new engine knows the failure was permanent; the SQLite store has no column for it. The failed state is final, so nothing in the run shows the difference; the difference is named in the README.",
+ "needs": ["migrate"],
+ "steps": [
+  {"do": "register", "name": "spare", "version": 1, "steps": [{"kind": "activity", "name": "send", "attempts": 3, "backoff_ms": 10}]},
+  {"do": "start", "run": "p", "name": "spare", "version": 1, "queue": "qp", "input": "0"},
+  {"do": "poll", "queue": "qp", "lease_ms": 60000, "save": {"p": "task.token"}},
+  {"do": "fail_permanent", "run": "p", "token": "$p", "failure": "rejected"},
+  {"do": "migrate", "direction": "forward"},
+  {"do": "poll", "queue": "qp", "lease_ms": 60000, "expect": {"task": null}},
+  {"do": "describe", "run": "p", "expect": {"state": "failed", "attempt": 1, "due": "0"}},
+  {"do": "history", "run": "p", "limit": 100, "expect": {"events": [{"kind": "WorkflowStarted"}, {"kind": "ActivityScheduled"}, {"kind": "ActivityStarted", "data": "1"}, {"kind": "ActivityFailed", "data": "rejected"}, {"kind": "WorkflowFailed", "data": "rejected"}]}},
+  {"do": "migrate", "direction": "back"},
+  {"do": "sleep", "ms": 100},
+  {"do": "poll", "queue": "qp", "lease_ms": 60000, "expect": {"task": null}},
+  {"do": "describe", "run": "p", "expect": {"state": "failed", "attempt": 1, "due": "0"}},
+  {"do": "history", "run": "p", "limit": 100, "expect": {"events": [{"kind": "WorkflowStarted"}, {"kind": "ActivityScheduled"}, {"kind": "ActivityStarted", "data": "1"}, {"kind": "ActivityFailed", "data": "rejected"}, {"kind": "WorkflowFailed", "data": "rejected"}]}}
+ ]
+}

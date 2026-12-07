@@ -1,0 +1,18 @@
+{
+ "about": "A run that was renewed by heartbeats and then finished moves each way with its state, attempt and history as they were: a heartbeat writes no event and leaves no attempt behind, so none appears, doubles or is lost. A migration with a lease open is the business of migrate-busy-leased; this case migrates after the lease is drained. What a migration that drops a heartbeat would change is the lease's due time, which cannot be seen once the run is finished: this case shows no fail-before for that and proves only that heartbeat records, which a log of the new engine holds, read back as the same state.",
+ "needs": ["migrate"],
+ "steps": [
+  {"do": "register", "name": "job", "version": 1, "steps": [{"kind": "activity", "name": "send"}]},
+  {"do": "start", "run": "h", "name": "job", "version": 1, "queue": "qh", "input": "0"},
+  {"do": "poll", "queue": "qh", "lease_ms": 600000, "save": {"t": "task.token"}},
+  {"do": "heartbeat", "run": "h", "token": "$t", "lease_ms": 600000},
+  {"do": "heartbeat", "run": "h", "token": "$t", "lease_ms": 900000},
+  {"do": "finish", "run": "h", "token": "$t", "value": "1"},
+  {"do": "migrate", "direction": "forward"},
+  {"do": "describe", "run": "h", "expect": {"state": "completed", "attempt": 1, "value": "1", "due": "0"}},
+  {"do": "history", "run": "h", "limit": 100, "expect": {"events": [{"kind": "WorkflowStarted"}, {"kind": "ActivityScheduled"}, {"kind": "ActivityStarted", "data": "1"}, {"kind": "ActivityCompleted", "data": "1"}, {"kind": "WorkflowCompleted", "data": "1"}]}},
+  {"do": "migrate", "direction": "back"},
+  {"do": "describe", "run": "h", "expect": {"state": "completed", "attempt": 1, "value": "1", "due": "0"}},
+  {"do": "history", "run": "h", "limit": 100, "expect": {"events": [{"kind": "WorkflowStarted"}, {"kind": "ActivityScheduled"}, {"kind": "ActivityStarted", "data": "1"}, {"kind": "ActivityCompleted", "data": "1"}, {"kind": "WorkflowCompleted", "data": "1"}]}}
+ ]
+}

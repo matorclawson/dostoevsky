@@ -44,9 +44,13 @@ RUNNER = {
     "delay": {"run", "kind", "ms"},
     "migrate": {"direction"},
 }
-OPTIONAL = {"delay": {"late", "current"}, "migrate": {"stop", "open", "error"}}
+OPTIONAL = {"delay": {"late", "current"}, "migrate": {"stop", "open", "error", "leased"}}
 # What a case may need that a build under test can lack, and the step that shows a case needs it.
 FEATURES = ("migrate", "start_once_at")
+# What a migrator can do beyond moving a store, found in the steps that show it: "leased_migrate" moves a store while a
+# run is leased and carries the lease over; "refuses_leased" refuses with "busy" while a run is leased. A migrator
+# declares what it lacks with --migrator-lacks.
+MIGRATOR_FEATURES = ("leased_migrate", "refuses_leased")
 # Where a migration can be told to die: while copying, and just before and just after the new store takes over.
 STOPS = {"copying", "before_handover", "after_handover"}
 # How far a stored delay may be from the one asked for, in milliseconds.
@@ -389,8 +393,11 @@ def check_shape(steps):
                 raise Failed(f"step {number}: {do} needs {sorted(RUNNER[do])}")
             if do == "migrate" and (step["direction"] not in ("forward", "back")
                                     or ("stop" in step and step["stop"] not in STOPS)
-                                    or ("open" in step) != ("error" in step)
-                                    or ("open" in step and (step["open"] is not True or "stop" in step))):
+                                    or ("open" in step and "error" not in step)
+                                    or ("error" in step and "open" not in step and "leased" not in step)
+                                    or ("open" in step and (step["open"] is not True or "stop" in step))
+                                    or ("leased" in step and (step["leased"] is not True or "open" in step))
+                                    or ("leased" in step and "error" in step and "stop" in step)):
                 raise Failed(f"step {number}: bad migrate step")
         else:
             raise Failed(f"step {number}: unknown action {do!r}")
@@ -409,6 +416,16 @@ def differ(want, got):
             f"{len(set(got) - set(want))} unexpected")
 
 
+def migrator_needs(steps):
+    """The migrator features the steps show: a migration marked "leased" that succeeds moves a lease; one that is
+    refused shows the refusal."""
+    found = set()
+    for step in steps:
+        if step.get("do") == "migrate" and step.get("leased"):
+            found.add("refuses_leased" if "error" in step else "leased_migrate")
+    return found
+
+
 def load(path):
     """A case file's steps and needs. What a case needs is declared, so that no build is excused from a case by
     accident or fails one unannounced."""
@@ -416,7 +433,7 @@ def load(path):
     if set(case) - {"about", "needs", "steps"}:
         raise Failed(f"unknown keys {sorted(set(case) - {'about', 'needs', 'steps'})}")
     steps, needs = case["steps"], case.get("needs", [])
-    used = sorted({step.get("do") for step in steps} & set(FEATURES))
+    used = sorted(({step.get("do") for step in steps} & set(FEATURES)) | migrator_needs(steps))
     if needs != used:
         raise Failed(f'"needs" is {needs}, the steps need {used}')
     return steps, needs
@@ -532,6 +549,13 @@ def admits(engine, db, case):
             probe.kill()
 
 
+def tree(db):
+    """Every file beside the store, by name and content: what a refused migration must leave as it found it."""
+    folder = pathlib.Path(db).parent
+    return {str(f.relative_to(folder)): hashlib.sha256(f.read_bytes()).hexdigest()
+            for f in sorted(folder.rglob("*")) if f.is_file()}
+
+
 def takes_all(engine, db, case):
     took, refused = admits(engine, db, case)
     return bool(took) and not refused
@@ -603,6 +627,27 @@ def run_case(steps, first, second, sqlite=(), migrator=None, golden=None, record
                     before = snapshot(engine)
                     source = case.db
                     request = {"op": "migrate", "direction": step["direction"], "from": source}
+                    if "leased" in step and "error" in step:
+                        # The log records a lease: the migrator must refuse, leave the source as it was, still
+                        # writable, and leave nothing at the target that takes work.
+                        engine.close()
+                        shut = tree(case.db)
+                        migrations += 1
+                        target = place(migrations)
+                        reply = migrate(migrator, dict(request, to=target))
+                        if reply.get("ok") is not False or reply.get("error") != step["error"]:
+                            raise Failed(f"{where}: want error {step['error']} while a run is leased, got {reply}")
+                        if tree(case.db) != shut:
+                            raise Failed(f"{where}: the refused migration changed the source files")
+                        if tree(target) and admits(paths[1], target, case)[0]:
+                            raise Failed(f"{where}: the refused migration left a writable store")
+                        engine = Engine(paths[0], case.db)
+                        after = snapshot(engine)
+                        if before != after:
+                            raise Failed(f"{where}: after the refused migration {after!r}, not {before!r}")
+                        if not takes_all(paths[0], source, case):
+                            raise Failed(f"{where}: after the refused migration the source no longer takes all work")
+                        continue
                     if "open" in step:
                         target = place(migrations + 1)
                         migrations += 1
@@ -632,6 +677,10 @@ def run_case(steps, first, second, sqlite=(), migrator=None, golden=None, record
                     if not reply.get("ok"):
                         raise Failed(f"{where}: the migration was refused or died: {reply}")
                     reported = (reply.get("result") or {}).get("records")
+                    held = (reply.get("result") or {}).get("leased_runs")
+                    if held is not None and bool(held) != bool(step.get("leased")):
+                        raise Failed(f"{where}: the step is {'' if step.get('leased') else 'not '}marked leased, but "
+                                     f"the migrator moved {held} leased runs")
                     if kept is not None and reported != kept:
                         raise Failed(f"{where}: {differ(kept, reported)}")
                     took = admits(paths[0], source, case)[0]
@@ -702,6 +751,9 @@ def main(arguments=None):
     parser.add_argument("--lacks", action="append", default=[], metavar="NAME=FEATURE",
                         help="an engine that does not have a feature: its cases that need it print NOT COVERED")
     parser.add_argument("--migrator", metavar="PATH", help="runs migrations; without it their cases print NOT COVERED")
+    parser.add_argument("--migrator-lacks", action="append", default=[], choices=MIGRATOR_FEATURES, metavar="FEATURE",
+                        help="declares what the migrator cannot do (" + " or ".join(MIGRATOR_FEATURES) + "); the cases "
+                        "that need it print NOT COVERED")
     parser.add_argument("--cases", type=pathlib.Path, default=CASES)
     parser.add_argument("--golden", type=pathlib.Path,
                         help="the recorded final states; by default those beside the built-in cases")
@@ -733,6 +785,7 @@ def main(arguments=None):
         if name not in engines or feature not in FEATURES:
             parser.error(f"--lacks {text!r}: not a given engine and a known feature")
         lacks.add((name, feature))
+    migrator_lacks = set(options.migrator_lacks)
     sqlite = {engines[name] for name in options.sqlite}
     migrator = str(pathlib.Path(options.migrator).resolve()) if options.migrator else None
     golden = options.golden or (GOLDEN if options.cases == CASES else None)
@@ -748,6 +801,7 @@ def main(arguments=None):
                                   if (engine, feature) in lacks})
                 if "migrate" in needs and migrator is None:
                     missing.append("no migrator")
+                missing += [f"migrator lacks {feature}" for feature in sorted(set(needs) & migrator_lacks)]
                 if missing:
                     uncovered += 1
                     print(f"NOT COVERED {label}: {', '.join(missing)}")

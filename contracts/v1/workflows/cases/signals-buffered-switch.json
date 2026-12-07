@@ -1,0 +1,18 @@
+{
+ "about": "A signal that arrived before the wait is consumed when the run reaches it, and the switch after the wait decides on its payload, not on the value the activity before it returned; a kill after the finish changes nothing. A payload that is not an object with a matching field takes the default.",
+ "steps": [
+  {"do": "register", "name": "sw", "version": 1, "steps": [{"kind": "activity", "name": "a"}, {"kind": "signal", "name": "go"}, {"kind": "switch", "field": "mode", "cases": {"full": "full"}, "default": "quick"}, {"kind": "activity", "name": "quick", "label": "quick", "next": "$end"}, {"kind": "activity", "name": "full", "label": "full"}]},
+  {"do": "start", "run": "r", "name": "sw", "version": 1, "queue": "q1", "input": "0"},
+  {"do": "signal", "run": "r", "key": "k", "name": "go", "value": "{\"mode\":\"full\"}"},
+  {"do": "poll", "queue": "q1", "lease_ms": 60000, "expect": {"task": {"activity": "a"}}, "save": {"t": "task.token"}},
+  {"do": "finish", "run": "r", "token": "$t", "value": "{\"mode\":\"quick\"}"},
+  {"do": "kill"},
+  {"do": "poll", "queue": "q1", "lease_ms": 60000, "expect": {"task": {"activity": "full", "step": 4, "input": "{\"mode\":\"full\"}"}}},
+  {"do": "history", "run": "r", "limit": 100, "expect": {"events": [{"kind": "WorkflowStarted"}, {"kind": "ActivityScheduled"}, {"kind": "SignalReceived"}, {"kind": "ActivityStarted"}, {"kind": "ActivityCompleted"}, {"kind": "SignalWaitStarted"}, {"kind": "SignalConsumed", "data": "k"}, {"kind": "BranchSelected", "step": 2, "data": "full"}, {"kind": "ActivityScheduled", "step": 4}, {"kind": "ActivityStarted"}]}},
+  {"do": "start", "run": "r2", "name": "sw", "version": 1, "queue": "q2", "input": "0"},
+  {"do": "signal", "run": "r2", "key": "k", "name": "go", "value": "\"full\""},
+  {"do": "poll", "queue": "q2", "lease_ms": 60000, "expect": {"task": {"activity": "a"}}, "save": {"u": "task.token"}},
+  {"do": "finish", "run": "r2", "token": "$u", "value": "{\"mode\":\"full\"}"},
+  {"do": "poll", "queue": "q2", "lease_ms": 60000, "expect": {"task": {"activity": "quick", "step": 3, "input": "\"full\""}}}
+ ]
+}

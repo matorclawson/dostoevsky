@@ -19,7 +19,8 @@ Go behavior the port keeps on purpose, each it changes, and what is not yet know
 | 8 | Backup, verification, migration, inspection, repair, upgrade, and the two command-line tools `dost-repair` and `dost-storage` | Done |
 | 9 | The workflow log | Done |
 | 10 | The workflow store | Done |
-| 11 to 14 | The server and everything after it | Not started |
+| 11 | The wire server and the server command, without TLS | Done (notes 112 to 118) |
+| 12 to 14 | The gateway and everything after it | Not started |
 
 Every request of the driver works, the `wf_` requests among them. All 176 conformance pairings pass
 (`rust/receipts/row-10/conformance.txt`). The differential agrees with Go at every comparison, 42 of them, and every
@@ -76,10 +77,10 @@ says so in its first line and names its row.
 | 8 | `upgrade.go` | `dostoevsky-core` | `upgrade` | ported |
 | 9 | `workflow_log.go` | `dostoevsky-core` | `workflow_log` | ported |
 | 10 | `workflow/store.go` | `dostoevsky-workflow` | `store` | ported |
-| 11 | `wireserver/conn.go` | `dostoevsky-server` | `conn` | stub |
-| 11 | `wireserver/pool.go` | `dostoevsky-server` | `pool` | stub |
-| 11 | `wireserver/sequencer.go` | `dostoevsky-server` | `sequencer` | stub |
-| 11 | `wireserver/server.go` | `dostoevsky-server` | `server` | stub |
+| 11 | `wireserver/conn.go` | `dostoevsky-server` | `conn` | ported |
+| 11 | `wireserver/pool.go` | `dostoevsky-server` | `pool` | ported |
+| 11 | `wireserver/sequencer.go` | `dostoevsky-server` | `sequencer` | ported |
+| 11 | `wireserver/server.go` | `dostoevsky-server` | `server` | ported |
 | 12 | `clienthttp/handler.go` | `dostoevsky-server` | `clienthttp` | stub |
 | 12 | `peers.go` | `dostoevsky-core` | `peers` | stub |
 | 13 | `sketch/hll.go` | `dostoevsky-core` | `sketch::hll` | stub |
@@ -87,7 +88,8 @@ says so in its first line and names its row.
 | 13 | `sketch/latency.go` | `dostoevsky-core` | `sketch::latency` | stub |
 | 4 | `checkpoint3.go` (the replayer) | `dostoevsky-core` | `replay` | ported |
 | 8 | `cmd/dost-repair`, `cmd/dost-storage` | `dostoevsky-cli` | binaries of the same names (`repair_tool`, `storage_tool`, `goflag`) | ported |
-| 11 | `cmd/dostoevsky-server` | `dostoevsky-server` | binary of the same name | not started |
+| 11 | Go's `net.Listener`, `net.Conn`, `context` and closed channels as the server uses them | `dostoevsky-server` | `sock`, `done` | ported (notes 113, 114) |
+| 11 | `cmd/dostoevsky-server` | `dostoevsky-cli` | binary of the same name (`server_tool`) | ported, without TLS (notes 116, 117) |
 | 12 | `cmd/dostoevsky-gateway` | `dostoevsky-server` | binary of the same name | not started |
 | 14 | (none) | `dostoevsky-py`, `dostoevsky-node` | | empty |
 
@@ -761,6 +763,96 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     `tests/directories.rs` reads the sources of every crate and fails if anything but `goos` and the tests calls
     the standard library's `read_dir`, `remove_dir_all`, `create_dir_all` or a recursive `DirBuilder`.
 
+## The wire server
+
+112. **Where Go has a goroutine, the server has a thread, and no crate was added.** One thread applies the
+    writes (`sequencer`); each connection has a reader and a writer (`conn`); each READ and POSITION request has
+    a thread of its own until it is answered, as Go has a goroutine for each. `DEPS.md` had expected `tokio`
+    here. The core is blocking calls already, the modules stay Go's files one for one, and nothing outside the
+    workspace is needed. The cost is threads: at the default limits a server may have 1024 connections with
+    two threads each and 4608 read tasks, about 6,700 threads. A thread the system refuses is answered as over
+    the limit: a connection is closed at once, a read request gets `limit`. Go cannot run out of goroutines
+    that way. How many threads and how much memory the server holds under load, beside Go's, has not been
+    measured.
+113. **Go's deadlines are made from the system's time-outs** (`sock`). Go sets an instant on a connection and
+    may move it from another goroutine while a read waits. The system has a time-out for each call, which a
+    read that already waits does not see changed. So a read or a write is given its deadline and asks for what
+    is left; and the reader, between frames, keeps the instant it must end by in the connection's state, where
+    the writer moves it when the last reply has been written. While a request is unanswered there is no such
+    instant, and the reader looks again every 200 ms. An idle connection is therefore closed up to 200 ms
+    later than Go closes it, when its last reply was written while it waited. **A read waits in `poll` first,**
+    on Linux and macOS, for no longer than it may, and reads only when there are bytes, the end or an error to
+    find; the socket's time-out stays set as a second limit. The reason is a measurement on macOS: a read
+    with a time-out of two seconds, of a socket that another holder shut down meanwhile, had not ended after
+    thirty, twice in three runs of the crate's tests beside each other and never when run alone or on Linux.
+    The server ends its own connections with that call, so a read whose limit does not hold would keep a
+    connection's thread. `poll` keeps its time by itself. Why the time-out did not end the read is not known.
+    A write still has only the socket's time-out; no write has been seen to outlast it, and none was asked.
+114. **A listener is not closed to end `accept`** (`sock`). Go closes the listener from another goroutine and
+    `Accept` returns. A thread that waits in the system's `accept` is not woken by a close on every system. The
+    listener is set not to block, and `serve` waits with `poll` for a connection or for the end of a pair of
+    sockets whose other end the server drops when it closes. `poll` and the option that discards unsent output
+    (`SO_LINGER`, Go's `SetLinger(0)`) are called directly, with their numbers written down for Linux and
+    macOS. On any other system the listener is asked every 5 ms and unsent output is left to the system; that
+    was not compiled.
+115. **A context that ends is two things here** (`done`). The store is given the core's `Context`, which now
+    can have a deadline beside its cancellation (`Context::until`). What waits inside the server, for bytes of
+    a pool or for the window, waits on a `Done`, which wakes its waiters when it is closed. A waiter in the
+    core sleeps on the node's condition, and a context that can be cancelled keeps the conditions its
+    sleepers sleep on and wakes them when it is cancelled: a waiter is woken by a change, by its deadline or
+    by the cancellation, and by nothing else, as Go's waits on the stream's signal and on the context. No
+    waiter looks at its context on a timer: at the limit of 4096 waiting reads a look every 2 ms would be two
+    million wakes a second with nothing to do. Each sleeper has a condition of its own, all of them
+    with the one lock of the node's count of changes. A cancellation wakes the sleepers of its own context
+    and no other, as Go's does: a connection that ends with reads waiting wakes those reads, and not every
+    sleeper of the node, 4096 at the limit, each to look and sleep again. A test has
+    32 sleepers and one cancellation and requires that the others do not wake, and `server_load.py` measures
+    closes on both engines with the others waiting. The price is paid by a change: it announces itself to
+    each sleeper's condition in turn, with the count locked, where it used to wake one shared condition. With
+    no sleeper that is nothing; with 4096 it is 4096 announcements for each publish, **and what that costs a
+    publish has not been measured.** Each of those sleepers wakes and takes the node's lock either way. A
+    sleeper is kept under a number of its own in both lists, the node's and its context's, and one that
+    leaves by its deadline or a cancellation takes itself out by that number without a search. (Go
+    wakes only the waiters of the partition that changed, where a change here wakes the node's.) A store error is told from a context's end by its text,
+    `context deadline exceeded` or `context canceled`, which is how the core makes them.
+116. **No TLS.** Go's server takes a certificate and a key and then serves any address. The Rust server serves
+    listeners whose address stays on this machine, loopback and unix sockets, and refuses any other, which is
+    what Go's does without TLS. The command refuses `-tls-cert` and `-tls-key` with an error of its own. TLS
+    is a row of its own, and it needs crates from outside the workspace: `rustls` 0.23 with `ring` is the
+    choice (`DEPS.md`), each version at least 14 days old when it is vendored, and none is added yet. The
+    contracts are told so: `make contracts` gives the server cases `--lacks rust=tls` (`CONTRACT_LACKS`), and
+    a case that needs TLS prints NOT COVERED for the Rust server and is not counted as passed. The TLS row
+    takes the declaration out.
+117. **The command is in the tools crate.** `cmd/dostoevsky-server` is the binary `dostoevsky-server` of
+    `dostoevsky-cli`, where Go's flag parser is, and not of `dostoevsky-server` as the map first said. The flag
+    parser has Go's integer flags now. An error is written as Go's `log.Fatal` writes it, after the time of
+    day, read with the system's `localtime_r`. A panic in any thread ends the process with status 2, as a
+    panic in any goroutine ends Go's. `-listen` takes what the standard library takes as an address, and a
+    port with no host or at `0.0.0.0`: either is every address of this machine, in both families where it has
+    both and then named `[::]`, as Go listens and names it. A host that is a name with several addresses is
+    bound at the first that binds, where Go chooses by its own rules. The texts of errors from listening
+    differ from Go's.
+118. **A time-out that the system refuses is not an error** (`sock`). macOS refuses to set a time-out on a
+    connection whose other side has gone (`EINVAL`). The server sets one before every read, so a client that
+    sent its requests and left at once was never read: the connection ended on the refusal. Go's poller has no
+    such call and reads what was sent. The refusal is now passed over, and the read that follows returns at
+    once with what is left and then the end. Linux does not refuse. A test sends twenty publishes, closes, and
+    reads the last from the node.
+
+**The tests that can wait have a limit of time** (`dostoevsky-core/src/testing.rs`, compiled into the tests of
+the server and command crates by its path). Rust's test harness has none, where `go test` ends a run after ten
+minutes. Every test of the server crate and of the command crate, and the node's tests of the core crate, call
+`testing::limit()` first: a test that has not ended 300 s later is named on standard error (`NOT ENDED within
+300 s: ...`) and the run of tests ends with status 124. It names the test and ends the run; it does not say
+where the test waits. A new test in those crates takes the same first line. A test that takes a turn it
+shares with others takes the turn first and the limit after it, so that its wait for the turn is not counted.
+The line is written to the descriptor itself, since the harness keeps what a test prints, a thread the test
+started included, and loses it when the process exits. The run ends without any destructor, so a test that
+starts a process and guards it has it supervised (`testing::supervise`), and the processes supervised are
+killed and waited for before the run ends. `tests/limit.rs` of the core crate tries all three on a process
+of its own with a limit of 300 ms. Only the tool of `tests/signal_cleanup.rs` is supervised; the other tests
+that start a process wait for it with no guard.
+
 ## Not yet known
 
 - **One row of `journal-entries-go.txt` was set by hand to Go 1.27.0's stated answer:** the time written with an
@@ -815,7 +907,31 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
   shows a difference.
 - **The lint gate on releases newer than the pinned one.** `sha256.rs` and `crc32c.rs` avoid `chunks_exact`, which
   newer lints object to; that could not be confirmed with a newer release.
-- **Wire bytes of a server.** The differential driver compares stores and driver replies. Comparing wire bytes needs
-  the server (row 11).
+- **Wire bytes of a server.** `scripts/server_compare.py` (`make server-compare`) sends both servers the same
+  bytes and compares the replies, where a connection is closed, the exit status, and what the other engine's
+  server reads back from the directory. It needs to bind unix sockets.
+- **The server under load.** Threads, memory, and records a second beside Go's: not measured (note 112).
+  `scripts/server_load.py` (`make server-load`) gives both servers 1024 connections and 4096 reads that wait at
+  once, at the default limits, and reports the largest count of threads and the largest resident memory of each.
+  It also reports the processor time each server uses while its reads wait and nothing happens, over a window
+  at whose two ends every wait of the server is shown to be held: the load offers exactly as many waiting reads
+  as the server has waits, and one more is refused with `limit` immediately before the window and immediately
+  after it, with no answer to an offered read at either end. Then connections are closed with their reads
+  waiting and nothing else is sent for a second, and the processor time of that is the cancellations'; the
+  connections and reads that take their places are a part of their own with its own time, nothing in it is
+  tried again, and one more read is refused after it. It needs to bind unix sockets, and has not been run.
+- **The server's tests through a listener.** A sandbox that refuses every listener leaves three tests of the
+  server crate, and those of the command that bind a socket, with nothing to say: they pass without testing.
+  Each writes a line that begins `NOT RUN, no listener here:` and names the test, past the harness's capture.
+  With `DOSTOEVSKY_LISTENERS_REQUIRED` set in the environment such a test fails instead.
+- **Where the tests and the scripts make their directories.** The command's tests that bind a unix socket make
+  a short directory in `/tmp`, or in the directory `DOSTOEVSKY_TEST_SHORT_DIR` names; `scripts/server_load.py`
+  takes the same variable, and `rust/testdata/regenerate.sh` makes its directory under `TMPDIR`. A run whose
+  sandbox denies `/tmp` names a short directory it may write to; the ancestry tests judge that directory's
+  ancestors, so one below a directory others may write to, and that is not sticky, fails them for its own
+  reason. The signal test of `dost-storage` sets the interrupt to its default itself: a run started in the
+  background comes with it ignored.
+- **Go's two fuzz targets of the server** are a test over their seeds and 200 inputs made from them, not fuzzing.
+- **The server on a system other than Linux and macOS:** not compiled (note 114).
 - **Other platforms.** The first part of this row was run on one x86-64 Linux machine only. What changed after
   it was run on macOS, ARM64, under go1.27.0, and each set of receipts names its own machine and its Go.

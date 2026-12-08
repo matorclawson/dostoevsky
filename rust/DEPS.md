@@ -29,11 +29,13 @@ release date, when it is first needed.
 | Crate | Needed for | First row |
 | --- | --- | ---: |
 | `sha2` | SHA-256 in the wire handshake, the test seam and the workflow log's witness; replaces `dostoevsky-format::sha256` | now |
-| `tokio` | the server's network I/O | 11 |
-| `rustls` | TLS in the server and the gateway | 11 |
+| `rustls` 0.23 with `ring`, default features off (`std`, `tls12`, `ring`) | TLS in the server and the gateway | its own row, before cutover; decided, not added |
 | `pyo3` | the Python binding | 14 |
 | `napi`, `napi-derive` | the Node addon | 14 |
 | `wasm-bindgen` | WebAssembly builds of the two crates without I/O | 14 |
+
+`tokio` was expected for the server's network I/O (row 11) and was not added: the server runs on threads and
+blocking sockets of the standard library (`PORT-NOTES.md`, note 112).
 
 ## Own code where a crate would be usual
 

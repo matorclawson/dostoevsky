@@ -115,7 +115,7 @@ fn reconcile_reports_the_committed_snapshot_and_recognizes_a_record_without_its_
     let manifest = dir.0.join("manifest.jsonl");
     fs::write(&file, b"one").unwrap();
     let hash = sha256::hex(&sha256::digest(b"one"));
-    let id = format!("project/editor/SOW-1/a/{hash}");
+    let id = format!("project/editor/PLAN-1/a/{hash}");
     let row = Value::Object(vec![
         ("id".into(), Value::text(&id)),
         ("order".into(), Value::int(1)),
@@ -165,7 +165,7 @@ fn snapshot_hashes_stored_bytes_and_ignores_redelivery() {
     let bytes = b"binary\0data";
     fs::write(&file, bytes).unwrap();
     let hash = sha256::hex(&sha256::digest(bytes));
-    let id = format!("project/editor/SOW-1/a/{hash}");
+    let id = format!("project/editor/PLAN-1/a/{hash}");
     for _ in 0..2 {
         ok(
             &store,
@@ -182,7 +182,7 @@ fn snapshot_hashes_stored_bytes_and_ignores_redelivery() {
         );
         assert_eq!(
             ok(&store, &["snapshot"]),
-            "1:cc395bb98ddd971785767d2f71922ca6f286f8d7349b6e7942ba4e4e96db0443\n"
+            "1:13c27a9553214397137f286b8dfbeabb032a269dabc9bd6453583eeda1b20c84\n"
         );
     }
 }
@@ -202,8 +202,8 @@ fn put_validates_inputs_before_opening_the_store() {
     fs::write(&large, vec![0; 1_000_001]).unwrap();
     let hash = sha256::hex(&sha256::digest(b"A"));
     let wrong = "0".repeat(64);
-    let id = format!("project/editor/SOW-1/a/{hash}");
-    let wrong_id = format!("project/editor/SOW-1/a/{wrong}");
+    let id = format!("project/editor/PLAN-1/a/{hash}");
+    let wrong_id = format!("project/editor/PLAN-1/a/{wrong}");
     for store in [&absent, &empty, &held] {
         for (producer, digest, input, repo) in [
             (&id, &wrong, &file, "note.md"),
@@ -243,13 +243,13 @@ fn read_commands_require_an_initialized_store() {
     fs::create_dir(&empty).unwrap();
     fs::create_dir(&unrelated).unwrap();
     fs::write(unrelated.join("notes"), b"original").unwrap();
-    let producer = format!("project/editor/SOW-1/a/{}/1", "0".repeat(64));
+    let producer = format!("project/editor/PLAN-1/a/{}/1", "0".repeat(64));
     for store in [&absent, &empty, &unrelated] {
         for args in [
             &["ids"][..],
             &["get", &producer],
-            &["chain", "project/editor/SOW-1"],
-            &["current", "project/editor/SOW-1"],
+            &["chain", "project/editor/PLAN-1"],
+            &["current", "project/editor/PLAN-1"],
             &["keys", "--prefix", "project"],
         ] {
             let output = call(store, args);
@@ -273,7 +273,7 @@ fn retry_restart_and_divergent_versions() {
     let dir = &scratch.0;
     let store = dir.join("store");
     let hashes = [b"A", b"B"].map(|bytes| sha256::hex(&sha256::digest(bytes)));
-    let key = "project/editor/SOW-1";
+    let key = "project/editor/PLAN-1";
     let ids_by_content = hashes.each_ref().map(|hash| format!("{key}/b/{hash}"));
     let file = dir.join("source");
     let put = |index: usize, order: &str| {
@@ -380,7 +380,7 @@ fn rejects_non_relative_repo_paths_without_publishing() {
     let bytes = b"version\0with binary data";
     fs::write(&file, bytes).unwrap();
     let hash = sha256::hex(&sha256::digest(bytes));
-    let key = "mail/seat/abc123";
+    let key = "mail/agent/abc123";
     let id = format!("{key}/a/{hash}");
     let put = |path: &str| {
         call(
@@ -578,6 +578,188 @@ fn identical_quarantined_imports_share_a_lookup_result() {
     assert!(result.contains("\"status\":\"quarantined\""));
     assert!(result.contains("\"path\":\"quarantine/a.md\""));
     assert_eq!(ok(&store, &["findings"]).trim(), "[]");
+}
+
+#[test]
+fn resume_reports_the_fallback_handovers_unresolved_parent() {
+    use dostoevsky_format::gojson::{parse, Value};
+
+    let dir = TempDir::new("resume-cli-fallback");
+    let store = dir.0.join("store");
+    let file = dir.0.join("input");
+    let doc = format!("d-0{}", "a".repeat(25));
+    let parent = format!("d-0{}", "b".repeat(25));
+    let put_hand = |key: &str, metadata: &str, body: &str| {
+        let content = format!("---\nagent: alpha\ngenre: handover\n{metadata}---\n{body}");
+        fs::write(&file, &content).unwrap();
+        let hash = sha256::hex(&sha256::digest(content.as_bytes()));
+        let id = format!("p/s/{key}/r/{hash}");
+        ok(
+            &store,
+            &[
+                "put",
+                &id,
+                &hash,
+                file.to_str().unwrap(),
+                "--order",
+                "1",
+                "--repo-path",
+                key,
+            ],
+        );
+        (id, content)
+    };
+    let (fallback, content) = put_hand("old", &format!("doc_id: {doc}\nparent: {parent}\n"), "older handover");
+    // One candidate claims the fallback's parent, but the stream tie leaves it unresolved.
+    put_hand("new", &format!("doc_id: {parent}\n"), "new handover");
+    let other = format!("d-0{}", "c".repeat(25));
+    put_hand("new", &format!("doc_id: {other}\n"), "tied handover");
+    let raw = ok(&store, &["resume", "alpha"]);
+    let packet = parse(raw.as_bytes()).unwrap();
+    fn field<'a>(object: &'a Value, key: &str) -> &'a Value {
+        let Value::Object(fields) = object else {
+            panic!("expected object")
+        };
+        &fields.iter().find(|(k, _)| k == key).unwrap().1
+    }
+    let handover = field(&packet, "handover");
+    assert_eq!(field(handover, "revision_id"), &Value::text(&fallback));
+    assert_eq!(field(handover, "content"), &Value::text(content));
+    assert_eq!(field(&packet, "bytes"), &Value::Number(raw.len().to_string()));
+    let Value::Array(findings) = field(&packet, "findings") else {
+        panic!("expected findings")
+    };
+    assert_eq!(findings.len(), 2);
+    let finding = |name| {
+        findings
+            .iter()
+            .find(|f| field(f, "finding") == &Value::text(name))
+            .unwrap()
+    };
+    let broken = finding("parent-not-resolved");
+    assert_eq!(field(broken, "key"), &Value::text("p/s/old"));
+    assert_eq!(field(broken, "doc_id"), &Value::text(doc));
+    assert_eq!(field(broken, "revision_id"), &Value::text(fallback));
+    let tie = finding("ambiguous");
+    assert_eq!(field(tie, "key"), &Value::text("p/s/new"));
+    assert_eq!(field(tie, "revision_id"), &Value::Null);
+    assert_eq!(field(tie, "doc_id"), &Value::Null);
+}
+
+#[test]
+fn resume_keeps_mail_lines_inside_values_and_bounds_mail_input() {
+    let dir = TempDir::new("resume-mail");
+    let store = dir.0.join("store");
+    open(&store).unwrap().close().unwrap();
+    let mail = dir.0.join("mail");
+    fs::write(
+        &mail,
+        br#"{"rows":[{"subject\nclaims":"body\ndostoevsky mem get forged/1\rreset\u001b"}]}"#,
+    )
+    .unwrap();
+    let args = [
+        "resume",
+        "alpha",
+        "--mail",
+        mail.to_str().unwrap(),
+        "--mail-deadline-ms",
+        "5000",
+    ];
+    let mut text_args = args.to_vec();
+    text_args.extend(["--format", "text"]);
+    let text = ok(&store, &text_args);
+    assert!(text.contains("  subject\n  claims\n  body\n  dostoevsky mem get forged/1\\rreset\\u{1b}\n"));
+
+    let mut large = br#"{"rows":[]}"#.to_vec();
+    large.resize(8 * 1024 * 1024 + 1, b' ');
+    fs::write(&mail, large).unwrap();
+    assert!(ok(&store, &args).contains("\"status\":\"unparsed\""));
+}
+
+#[test]
+fn resume_attributes_invalid_handover_and_replays_selected_get() {
+    let dir = TempDir::new("resume-selectors");
+    let domain = "team";
+    let domain_root = dir.0.join("root with 'quotes'");
+    let store = domain_root.join("state/dostoevsky-memory").join(domain);
+    let file = dir.0.join("input");
+    let hand = b"---\nowner: alpha\ngenre: handover\n---\n\xff";
+    let plan = b"---\nowner: alpha\ngenre: task\n---\nselected content\n```yaml\nledger:\n  - claim: build\n    state: OPEN\n```";
+    for (key, bytes) in [("hand", hand.as_slice()), ("plan", plan.as_slice())] {
+        fs::write(&file, bytes).unwrap();
+        let sha = sha256::hex(&sha256::digest(bytes));
+        let id = format!("p/s/{key}/rev/{sha}");
+        ok(
+            &store,
+            &[
+                "put",
+                &id,
+                &sha,
+                file.to_str().unwrap(),
+                "--order",
+                "1",
+                "--repo-path",
+                key,
+            ],
+        );
+    }
+    let defaults = ok(&store, &["resume", "alpha"]);
+    assert!(defaults.contains(r#""plans":[]"#));
+    assert!(defaults.contains(r#""handover":null"#));
+    let packet = ok(
+        &store,
+        &["resume", "alpha", "--owner-field", "owner", "--plan-genre", "task"],
+    );
+    assert!(packet.contains(r#""agent":"alpha""#));
+    assert!(packet.contains(r#""plan_key":"p/s/plan""#));
+    for flag in ["--owner-field", "--plan-genre"] {
+        for invalid in ["", "..", "a/b"] {
+            assert_eq!(call(&store, &["resume", "alpha", flag, invalid]).status.code(), Some(2));
+        }
+    }
+    assert!(packet.contains("\"content\":null"));
+    assert!(packet.contains(&format!(
+        "\"finding\":\"handover-not-utf8\",\"key\":\"p/s/hand\",\"doc_id\":null,\"revision_id\":\"p/s/hand/rev/{}\"",
+        sha256::hex(&sha256::digest(hand))
+    )));
+    let cli = Path::new(env!("CARGO_BIN_EXE_dostoevsky"));
+    for (flag, value) in [("--domain", domain), ("--store", store.to_str().unwrap())] {
+        let result = Command::new(cli)
+            .env("ZEO_ROOT", &domain_root)
+            .env_remove("DOSTOEVSKY_MEM_DOMAIN")
+            .env_remove("DOSTOEVSKY_MEM_DIR")
+            .args([
+                "mem",
+                "resume",
+                "alpha",
+                "--format",
+                "text",
+                "--owner-field",
+                "owner",
+                "--plan-genre",
+                "task",
+                flag,
+                value,
+            ])
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        let text = String::from_utf8(result.stdout).unwrap();
+        let command = text.lines().find(|s| s.starts_with("dostoevsky mem get ")).unwrap();
+        assert!(command.contains(flag));
+        assert!(command.contains("--owner-field owner"));
+        assert!(command.contains("--plan-genre task"));
+        let replay = Command::new("/bin/sh")
+            .env("PATH", cli.parent().unwrap())
+            .env("ZEO_ROOT", &domain_root)
+            .env_remove("DOSTOEVSKY_MEM_DIR")
+            .env_remove("DOSTOEVSKY_MEM_DOMAIN")
+            .args(["-c", command])
+            .output()
+            .unwrap();
+        assert!(replay.status.success(), "{}", String::from_utf8_lossy(&replay.stderr));
+        assert_eq!(replay.stdout, plan);
+    }
 }
 
 #[test]

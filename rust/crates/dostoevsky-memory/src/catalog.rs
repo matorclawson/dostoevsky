@@ -94,7 +94,7 @@ fn project(path: &str, bytes: &[u8]) -> Document {
         let value = scalar(raw);
         match key {
             "doc_id" => doc_id = Some(value),
-            "parent" => parent = Some(value.to_owned()),
+            "parent" => parent = (!value.is_empty()).then(|| value.to_owned()),
             "root" => root = value == "true",
             "imported_from" => imported_from = Some(value.to_owned()),
             _ => {}
@@ -125,6 +125,14 @@ pub fn documents(node: &Node, pin: Option<&SnapshotPin<'_>>) -> Result<CatalogVi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_parent_is_absent() {
+        for value in ["", r#""""#] {
+            let bytes = format!("---\nroot: true\nparent: {value}\n---");
+            assert_eq!(project("root.md", bytes.as_bytes()).parent, None);
+        }
+    }
 
     #[test]
     fn reads_trailing_comments_outside_quoted_values() {

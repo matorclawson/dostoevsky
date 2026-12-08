@@ -24,6 +24,7 @@ impl Manifest {
     pub fn read(path: &Path) -> Result<Self> {
         let file = File::open(path).map_err(|e| invalid(&format!("{}: {e}", path.display())))?;
         let mut entries = Vec::new();
+        let mut producers = BTreeSet::new();
         for (i, line) in BufReader::new(file).lines().enumerate() {
             let bad = || invalid(&format!("invalid manifest line {}", i + 1));
             let line = line.map_err(|_| bad())?;
@@ -52,6 +53,12 @@ impl Manifest {
                 file: PathBuf::from(string("file")?),
             };
             validate_put(&entry.id, &entry.digest, entry.order, &entry.repo_path)?;
+            if !producers.insert((entry.id.clone(), entry.order)) {
+                return Err(invalid(&format!(
+                    "duplicate producer ID/order on manifest line {}",
+                    i + 1
+                )));
+            }
             entries.push(entry);
         }
         Ok(Self(entries))

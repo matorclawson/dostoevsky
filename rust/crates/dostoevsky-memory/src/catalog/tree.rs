@@ -15,6 +15,7 @@ type Row = (Version, Document);
 pub struct Tree {
     snapshot: String,
     claims: BTreeMap<String, Vec<Row>>,
+    tied_ids: BTreeSet<String>,
     unidentified: Vec<String>,
 }
 
@@ -27,16 +28,25 @@ impl Tree {
         let view = documents(node, pin)?;
         let mut claims = BTreeMap::<String, Vec<Row>>::new();
         let mut unidentified = Vec::new();
-        for (version, doc) in view.streams.into_values().flatten() {
-            let id = match &doc.identity {
-                Identity::Document(id) => id.clone(),
-                Identity::Quarantined => format!("q-{}", version.sha256),
-                Identity::Missing => {
-                    unidentified.push(version.id);
-                    continue;
-                }
-            };
-            claims.entry(id).or_default().push((version, doc));
+        let mut tied_ids = BTreeSet::new();
+        for stream in view.streams.into_values() {
+            let tied = stream.len() > 1;
+            for (version, doc) in stream {
+                let id = match &doc.identity {
+                    Identity::Document(id) => {
+                        if tied {
+                            tied_ids.insert(id.clone());
+                        }
+                        id.clone()
+                    }
+                    Identity::Quarantined => format!("q-{}", version.sha256),
+                    Identity::Missing => {
+                        unidentified.push(version.id);
+                        continue;
+                    }
+                };
+                claims.entry(id).or_default().push((version, doc));
+            }
         }
         for (id, rows) in &mut claims {
             rows.sort_by(|a, b| a.0.id.cmp(&b.0.id));
@@ -48,6 +58,7 @@ impl Tree {
         Ok(Self {
             snapshot: view.snapshot,
             claims,
+            tied_ids,
             unidentified,
         })
     }
@@ -60,7 +71,7 @@ impl Tree {
         match self.rows(id) {
             [] => "missing",
             [(_, doc)] if doc.identity == Identity::Quarantined => "quarantined",
-            [_] => "current",
+            [_] if !self.tied_ids.contains(id) => "current",
             _ => "ambiguous",
         }
     }
@@ -73,7 +84,7 @@ impl Tree {
         let mut candidates = None;
         let exit = match self.rows(id) {
             [] => 5,
-            [(v, d)] => {
+            [(v, d)] if status != "ambiguous" => {
                 current = Value::Object(vec![
                     ("revision_id".into(), Value::text(&v.id)),
                     ("order".into(), Value::Number(v.order.to_string())),
@@ -132,10 +143,11 @@ impl Tree {
             if rows.iter().all(|(_, d)| d.identity == Identity::Quarantined) {
                 continue;
             }
-            let [(v, d)] = rows.as_slice() else {
+            if self.status(id) == "ambiguous" {
                 findings.insert(("ambiguous", Some(id), None));
                 continue;
-            };
+            }
+            let (v, d) = &rows[0];
             let rev = Some(v.id.as_str());
             if d.root {
                 roots.push((Some(id), rev));
@@ -222,6 +234,7 @@ mod tests {
         Tree {
             snapshot: String::new(),
             claims: BTreeMap::new(),
+            tied_ids: BTreeSet::new(),
             unidentified: vec![],
         }
     }

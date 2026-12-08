@@ -189,7 +189,7 @@ fn run() -> Result<u8, Failure> {
         "findings" | "lookup" => {
             let tree = memory::catalog::Tree::read(&node, opts.pin.as_ref()).map_err(report)?;
             let (value, status) = if command == "lookup" {
-                tree.lookup(input, domain.as_deref().and_then(OsStr::to_str))
+                tree.lookup(input, opts.domain.and_then(OsStr::to_str))
             } else {
                 (tree.findings(), 0)
             };

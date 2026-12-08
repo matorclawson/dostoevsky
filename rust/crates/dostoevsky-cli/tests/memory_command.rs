@@ -579,3 +579,92 @@ fn identical_quarantined_imports_share_a_lookup_result() {
     assert!(result.contains("\"path\":\"quarantine/a.md\""));
     assert_eq!(ok(&store, &["findings"]).trim(), "[]");
 }
+
+#[test]
+fn duplicate_manifest_producers_fail_before_opening_the_store() {
+    use dostoevsky_format::gojson::{encode_line, Value};
+    let dir = TempDir::new("duplicate-producer");
+    let store = dir.0.join("store");
+    let file = dir.0.join("input");
+    let manifest = dir.0.join("manifest.jsonl");
+    fs::write(&file, b"x").unwrap();
+    let hash = sha256::hex(&sha256::digest(b"x"));
+    let row = |path: &str| {
+        encode_line(&Value::Object(vec![
+            ("id".into(), Value::text(format!("a/b/c/d/{hash}"))),
+            ("order".into(), Value::int(1)),
+            ("sha256".into(), Value::text(&hash)),
+            ("file".into(), Value::text(file.to_str().unwrap())),
+            ("repo_path".into(), Value::text(path)),
+        ]))
+    };
+    for second in ["one.md", "two.md"] {
+        fs::write(&manifest, [row("one.md"), row(second)].concat()).unwrap();
+        for dry_run in [false, true] {
+            let mut args = vec!["reconcile", "--manifest", manifest.to_str().unwrap()];
+            if dry_run {
+                args.push("--dry-run");
+            }
+            let output = call(&store, &args);
+            assert_eq!(output.status.code(), Some(2));
+            assert!(String::from_utf8_lossy(&output.stderr).contains("duplicate producer"));
+            assert!(output.stdout.is_empty());
+            assert!(!store.exists());
+        }
+    }
+}
+
+#[test]
+fn lookup_scope_requires_an_explicit_domain_flag() {
+    let dir = TempDir::new("lookup-scope");
+    let store = dir.0.join("state/dostoevsky-memory/mail");
+    open(&store).unwrap().close().unwrap();
+    for (flags, expected) in [
+        (vec![], r#""scope":null"#),
+        (vec!["--domain", "mail"], r#""scope":"mail""#),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_dostoevsky"))
+            .env_remove("DOSTOEVSKY_MEM_DIR")
+            .env("ZEO_ROOT", &dir.0)
+            .env("DOSTOEVSKY_MEM_DOMAIN", "mail")
+            .args(["mem", "lookup", "d-0aaaaaaaaaaaaaaaaaaaaaaaaa"])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(5));
+        assert!(String::from_utf8_lossy(&output.stdout).contains(expected));
+    }
+}
+
+#[test]
+fn tied_stream_with_distinct_document_ids_has_no_current_document() {
+    let dir = TempDir::new("tied-stream-docs");
+    let store = dir.0.join("store");
+    let file = dir.0.join("source");
+    let ids = ["d-0aaaaaaaaaaaaaaaaaaaaaaaaa", "d-0bbbbbbbbbbbbbbbbbbbbbbbbb"];
+    for id in ids {
+        let bytes = format!("---\ndoc_id: {id}\n---\n");
+        fs::write(&file, &bytes).unwrap();
+        let hash = sha256::hex(&sha256::digest(bytes.as_bytes()));
+        ok(
+            &store,
+            &[
+                "put",
+                &format!("p/s/key/r/{hash}"),
+                &hash,
+                file.to_str().unwrap(),
+                "--order",
+                "1",
+                "--repo-path",
+                "doc.md",
+            ],
+        );
+    }
+    for id in ids {
+        let out = call(&store, &["lookup", id]);
+        assert_eq!(out.status.code(), Some(6));
+        let json = String::from_utf8(out.stdout).unwrap();
+        assert!(json.contains(r#""status":"ambiguous""#));
+        assert!(json.contains(r#""current":null"#));
+    }
+}

@@ -787,6 +787,9 @@ impl State {
             && steps.get(r.step).is_some_and(|s| s.kind == "signal" && s.name == name)
     }
 
+    /// Appends one event to a run's history. How a run ended is read from the history's tail (`Run::course`), which
+    /// skips `AttributesUpdated` and nothing else: no other kind may be appended after an ending without being
+    /// skipped there too, or an ended run reads as live.
     fn event(&mut self, run: &str, t: &Transition, kind: &str, data: Vec<u8>, step: i64) {
         self.seq += 1;
         let event = Event {

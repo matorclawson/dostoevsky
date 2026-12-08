@@ -907,6 +907,56 @@ fn format_three_is_written_only_for_a_heartbeat_or_a_permanent_failure() {
 }
 
 #[test]
+fn a_cancel_record_is_format_three_with_only_its_time_and_run() {
+    // An older reader refuses a log holding this record by its format: the bytes hold that boundary.
+    let cancel = Transition {
+        format: 3,
+        kind: "cancel".into(),
+        at: 5,
+        run: "r".into(),
+        ..Transition::default()
+    };
+    let text = concat!(
+        r#"{"Format":3,"Kind":"cancel","At":5,"Run":"r","Queue":"","Token":"","Definition":{"Name":"","Version":0},"#,
+        r#""Steps":null,"Data":null,"Attrs":null,"Due":0}"#
+    );
+    assert_eq!(cancel.format_version(), 3);
+    assert_eq!(String::from_utf8(cancel.marshal()).unwrap(), text);
+    assert_eq!(Transition::unmarshal(text.as_bytes()).unwrap(), cancel);
+}
+
+#[test]
+fn a_run_at_a_timer_or_waiting_for_a_retry_can_be_cancelled() {
+    let _turn = turn();
+    let dir = own_scratch("cancel-queued");
+    let s = Store::open(&dir).unwrap();
+    s.register("later", 1, &[timer(60_000), activity("send", 1)]).unwrap();
+    let retried = Step {
+        backoff_millis: 60_000,
+        ..activity("send", 2)
+    };
+    s.register("again", 1, &[retried]).unwrap();
+    s.start_once("t", "later", 1, "qt", b"0", &[]).unwrap();
+    s.start_once("a", "again", 1, "qa", b"0", &[]).unwrap();
+    let task = s.poll("qa", 60_000).unwrap().unwrap();
+    s.finish("a", &task.token, None, b"broke").unwrap();
+    assert_eq!(s.describe("t").unwrap().state, "timer");
+    assert_eq!(s.describe("a").unwrap().state, "ready");
+    s.cancel("t").unwrap();
+    s.cancel("a").unwrap();
+    s.close().unwrap();
+    let s = Store::open(&dir).unwrap();
+    for (run, queue) in [("t", "qt"), ("a", "qa")] {
+        let d = s.describe(run).unwrap();
+        assert_eq!((d.state.as_str(), d.due_millis), ("cancelled", 0));
+        assert!(s.next_due(queue).unwrap().is_none());
+        assert!(s.poll(queue, 60_000).unwrap().is_none());
+    }
+    s.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_format_this_reader_does_not_know_is_refused_naming_its_number() {
     let mut state = State::default();
     let newer = Transition {

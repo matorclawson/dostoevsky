@@ -1003,3 +1003,94 @@ fn mail_sync_writes_nothing_from_an_invalid_page() {
     assert_eq!(sync(&store).status.code(), Some(3));
     assert_eq!(ok(&store, &["ids"]), before);
 }
+
+fn mail_item(position: u32, post: &str, state: &str) -> String {
+    format!(
+        "{{\"post_id\":\"{post}\",\"from\":\"beta\",\"created_at\":\"t\",\"position\":\"{position}\",\"subject\":null,\"conversation_id\":null,\"in_reply_to\":null,\"body\":\"b\",\"body_bytes\":1,\"attachment_digest\":null,\"recipients\":[{{\"recipient\":\"alpha\",\"state\":\"{state}\"}}]}}"
+    )
+}
+
+/// Runs mail-sync with /bin/sh as the client: it runs the script `export` in `dir`.
+fn mail_sync(dir: &Path, store: &Path, extra: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_dostoevsky"))
+        .current_dir(dir)
+        .env("OPENAGENTINBOX_PROFILE", "profile")
+        .env_remove("DOSTOEVSKY_MEM_DOMAIN")
+        .args(["mem", "mail-sync", "--agent", "alpha", "--client", "/bin/sh", "--store"])
+        .arg(store)
+        .args(extra)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn mail_sync_stops_a_client_that_is_slow_or_prints_too_much() {
+    let dir = TempDir::new("mail-sync-bounds");
+    for (name, script, message) in [
+        ("slow", "exec sleep 30\n", "timed out"),
+        // The grandchild keeps the pipe open after the client has been stopped.
+        ("held", "sleep 30\n", "timed out"),
+        ("large", "exec head -c 34000000 /dev/zero\n", "too large"),
+    ] {
+        fs::write(dir.0.join("export"), script).unwrap();
+        let store = dir.0.join(name);
+        let limit = if name == "large" { "20000" } else { "200" };
+        let began = std::time::Instant::now();
+        let result = mail_sync(&dir.0, &store, &["--client-timeout-ms", limit]);
+        assert!(began.elapsed() < std::time::Duration::from_secs(25), "{name}");
+        assert_eq!(result.status.code(), Some(3), "{name}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains(message), "{name}");
+        // The lock is free again and nothing was stored.
+        assert_eq!(ok(&store, &["ids"]).trim(), "[]", "{name}");
+    }
+}
+
+#[test]
+fn mail_sync_reports_a_refused_record_again_only_from_the_start() {
+    let dir = TempDir::new("mail-sync-refused");
+    let store = dir.0.join("store");
+    fs::write(
+        dir.0.join("export"),
+        "if [ \"$1\" = --limit ]; then cat first; else cat after; fi\n",
+    )
+    .unwrap();
+    let long = "x".repeat(51);
+    let page = |name: &str, items: &[String]| {
+        let text = format!("{{\"items\":[{}],\"next\":null}}", items.join(","));
+        fs::write(dir.0.join(name), text).unwrap();
+    };
+    page("first", &[mail_item(1, &long, "fyi"), mail_item(2, "two", "fyi")]);
+    assert_eq!(mail_sync(&dir.0, &store, &[]).status.code(), Some(2));
+    page("after", &[mail_item(2, "two", "fyi")]);
+    assert_eq!(mail_sync(&dir.0, &store, &[]).status.code(), Some(0));
+    assert_eq!(mail_sync(&dir.0, &store, &["--from-start"]).status.code(), Some(2));
+}
+
+#[test]
+fn mail_sync_follows_a_message_that_comes_back_at_another_position() {
+    let dir = TempDir::new("mail-sync-moved");
+    let store = dir.0.join("store");
+    fs::write(
+        dir.0.join("export"),
+        "echo \"$*\" >> calls\nif [ \"$1\" = --limit ]; then cat first; else cat \"after-$1\"; fi\n",
+    )
+    .unwrap();
+    let page = |name: &str, items: &[String]| {
+        let text = format!("{{\"items\":[{}],\"next\":null}}", items.join(","));
+        fs::write(dir.0.join(name), text).unwrap();
+    };
+    page("first", &[mail_item(5, "open", "pending")]);
+    assert!(mail_sync(&dir.0, &store, &[]).status.success());
+    // After a restore the same message sits at position 3.
+    page("after-4", &[]);
+    page("first", &[mail_item(3, "open", "pending")]);
+    page("after-2", &[mail_item(3, "open", "pending")]);
+    let moved = mail_sync(&dir.0, &store, &[]);
+    assert!(moved.status.success(), "{}", String::from_utf8_lossy(&moved.stderr));
+    assert!(String::from_utf8_lossy(&moved.stdout).starts_with("{\"written\":1,"));
+    fs::remove_file(dir.0.join("calls")).unwrap();
+    // The next run resumes from the new position and no longer reads from the beginning.
+    assert!(mail_sync(&dir.0, &store, &[]).status.success());
+    let calls = fs::read_to_string(dir.0.join("calls")).unwrap();
+    assert_eq!(calls, "2 --limit 200\n2 --limit 1\n");
+}

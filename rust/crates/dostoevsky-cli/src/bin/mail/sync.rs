@@ -6,13 +6,26 @@ use dostoevsky_format::gojson::{encode_line, parse, Value};
 use dostoevsky_format::sha256;
 use dostoevsky_memory as memory;
 use std::collections::BTreeMap;
+use std::io::{self, Read};
 use std::path::Path;
-use std::process::Command;
-use std::sync::Arc;
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::{mpsc, Arc};
+use std::thread;
+use std::time::{Duration, Instant};
 
 const MAX_RECORD: usize = 1_000_000;
 const MAX_POST_ID: usize = 50;
 const PAGE: &str = "200";
+/// The store stays locked while the client runs, so one call is bounded in time and in what it may print.
+pub(super) const CLIENT_TIMEOUT_MS: u64 = 60_000;
+const MAX_PAGE: u64 = 32 * 1024 * 1024;
+const MAX_STDERR: u64 = 64 * 1024;
+
+#[derive(Clone, Copy)]
+pub(super) struct Client<'a> {
+    pub(super) program: &'a Path,
+    pub(super) timeout: Duration,
+}
 
 fn failed(message: impl Into<String>) -> Failure {
     (3, message.into())
@@ -129,18 +142,72 @@ fn invalid_cursor(stderr: &[u8]) -> bool {
         .is_some_and(|v| string(&v, "code") == Some("invalid_cursor"))
 }
 
-fn fetch(client: &Path, agent: &str, cursor: Option<u64>, limit: &str) -> Result<Fetch, Failure> {
-    let mut command = Command::new(client);
+/// Reads at most `cap` bytes plus one, which shows that there was more. With `drain` the rest is read and
+/// dropped, so that the writer is not blocked.
+fn collect(mut pipe: impl Read + Send + 'static, cap: u64, drain: bool) -> mpsc::Receiver<io::Result<Vec<u8>>> {
+    let (send, receive) = mpsc::channel();
+    // Not joined: a process the client started may hold the pipe open after the client has been stopped.
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let result = (&mut pipe).take(cap + 1).read_to_end(&mut bytes).and_then(|_| {
+            if drain {
+                io::copy(&mut pipe, &mut io::sink())?;
+            }
+            Ok(bytes)
+        });
+        let _ = send.send(result);
+    });
+    receive
+}
+
+/// One client call, stopped when it takes too long or prints too much.
+fn call(mut command: Command, timeout: Duration) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), Failure> {
+    let broken = |e: io::Error| failed(format!("mail client: {e}"));
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(broken)?;
+    let start = Instant::now();
+    let stdout = collect(child.stdout.take().expect("piped"), MAX_PAGE, false);
+    let stderr = collect(child.stderr.take().expect("piped"), MAX_STDERR, true);
+    let result = (|| {
+        let late = |_| failed("mail client: timed out");
+        let left = || timeout.saturating_sub(start.elapsed());
+        let out = stdout.recv_timeout(left()).map_err(late)?.map_err(broken)?;
+        if out.len() as u64 > MAX_PAGE {
+            return Err(failed("mail client: the page is too large"));
+        }
+        let err = stderr.recv_timeout(left()).map_err(late)?.map_err(broken)?;
+        loop {
+            if let Some(status) = child.try_wait().map_err(broken)? {
+                return Ok((status, out, err));
+            }
+            if left().is_zero() {
+                return Err(failed("mail client: timed out"));
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    })();
+    if result.is_err() {
+        // Both fail only when the client has already gone.
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+
+fn fetch(client: Client<'_>, agent: &str, cursor: Option<u64>, limit: &str) -> Result<Fetch, Failure> {
+    let mut command = Command::new(client.program);
     command.arg("export");
     if let Some(cursor) = cursor {
         command.arg(cursor.to_string());
     }
-    let output = command
-        .args(["--limit", limit])
-        .output()
-        .map_err(|e| failed(format!("mail client: {e}")))?;
-    if output.status.success() {
-        let page = page(&output.stdout, agent)
+    command.args(["--limit", limit]);
+    let (status, stdout, stderr) = call(command, client.timeout)?;
+    if status.success() {
+        let page = page(&stdout, agent)
             .ok_or_else(|| failed("mail client: unreadable page, or a message of another mailbox"))?;
         // Checked here, before any caller stores a row: forward reads and re-reads alike.
         if page.next.zip(cursor).is_some_and(|(next, c)| next <= c) {
@@ -148,11 +215,11 @@ fn fetch(client: &Path, agent: &str, cursor: Option<u64>, limit: &str) -> Result
         }
         return Ok(Fetch::Page(page));
     }
-    if cursor.is_some() && invalid_cursor(&output.stderr) {
+    if cursor.is_some() && invalid_cursor(&stderr) {
         return Ok(Fetch::InvalidCursor);
     }
     // The client's own words may carry mail content, so only its status is repeated.
-    Err(failed(format!("mail client failed: {}", output.status)))
+    Err(failed(format!("mail client failed: {status}")))
 }
 
 /// What the store holds as the current version of one message.
@@ -256,7 +323,8 @@ impl Pass<'_> {
             .insert(sha256::hex(&sha256::digest(post_id.as_bytes())), reason);
     }
 
-    /// Stores a first version, or a new one when the agent's own state differs.
+    /// Stores a first version, or a new one when the agent's own state differs or the message has another
+    /// position (a restored mail store issues positions again).
     fn store(&mut self, item: &Item) -> Result<(), Failure> {
         if item.post_id.len() > MAX_POST_ID {
             self.refuse(&item.post_id, "post-id-too-long");
@@ -265,7 +333,7 @@ impl Pass<'_> {
         let hex: String = item.post_id.bytes().map(|b| format!("{b:02x}")).collect();
         let key = format!("mail/{}/{hex}", self.agent);
         let order = match self.known.get(&key) {
-            Some(known) if known.state == item.state => {
+            Some(known) if known.state == item.state && known.position == item.position => {
                 self.unchanged += 1;
                 return Ok(());
             }
@@ -296,7 +364,7 @@ impl Pass<'_> {
 
     /// Reads new mail. Resuming at the highest stored position P, the first call is after P - 1 so that it can
     /// show that P still holds a stored message: a restored mail store issues positions again.
-    fn forward(&mut self, client: &Path, from_start: bool) -> Result<(), Failure> {
+    fn forward(&mut self, client: Client<'_>, from_start: bool) -> Result<(), Failure> {
         let highest = self.known.values().map(|k| k.position).max().filter(|_| !from_start);
         let mut anchor = highest.filter(|p| *p > 1);
         let mut cursor = anchor.map(|p| p - 1);
@@ -335,7 +403,7 @@ impl Pass<'_> {
     }
 
     /// Reads one open message again. True when the position no longer answers with that message.
-    fn reread(&mut self, client: &Path, post_id: &str, at: u64) -> Result<bool, Failure> {
+    fn reread(&mut self, client: Client<'_>, post_id: &str, at: u64) -> Result<bool, Failure> {
         let before = Some(at - 1).filter(|p| *p > 0);
         let Fetch::Page(page) = fetch(client, self.agent, before, "1")? else {
             return Ok(true);
@@ -351,13 +419,18 @@ impl Pass<'_> {
 }
 
 /// Returns the report line and the exit status.
-pub(super) fn run(node: &Arc<Node>, agent: &str, client: &Path, from_start: bool) -> Result<(Vec<u8>, u8), Failure> {
+pub(super) fn run(
+    node: &Arc<Node>,
+    agent: &str,
+    client: Client<'_>,
+    from_start: bool,
+) -> Result<(Vec<u8>, u8), Failure> {
     let known = stored(node, agent)?;
     // The open set comes from the store as it was before this run read anything.
     let open: Vec<_> = known
-        .values()
-        .filter(|k| open_state(k.state.as_deref()))
-        .map(|k| (k.post_id.clone(), k.position))
+        .iter()
+        .filter(|(_, k)| open_state(k.state.as_deref()))
+        .map(|(key, _)| key.clone())
         .collect();
     let mut sync = Pass {
         node,
@@ -369,7 +442,9 @@ pub(super) fn run(node: &Arc<Node>, agent: &str, client: &Path, from_start: bool
     };
     sync.forward(client, from_start)?;
     let mut mismatch = false;
-    for (post_id, at) in open {
+    for key in open {
+        // The position as it is now: the read above may have found the message at another one.
+        let (post_id, at) = (sync.known[&key].post_id.clone(), sync.known[&key].position);
         if sync.reread(client, &post_id, at)? {
             sync.refuse(&post_id, "reread-mismatch");
             mismatch = true;

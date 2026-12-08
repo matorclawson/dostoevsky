@@ -51,7 +51,7 @@ On the machine that will run it, with the toolchain of `rust-toolchain.toml`, fr
 make rust-install DESTDIR="$HOME/.local/bin"
 ```
 
-It builds `dostoevsky` in release mode and puts it in DESTDIR in one rename, so a running copy is not overwritten in place.
+It builds `dostoevsky` in release mode. The new files are prepared in a private directory inside DESTDIR and renamed into place, so a running copy is not overwritten in place.
 
 Every install writes `dostoevsky.sha256` beside the command. To install on a machine that does not build, copy both files from a machine of the same system and architecture into one folder, then, from the repository root:
 
@@ -61,5 +61,6 @@ make rust-install DESTDIR="$HOME/.local/bin" BINARY=./dostoevsky
 
 This builds nothing and refuses a file whose SHA-256 differs from the one in `BINARY.sha256`. The checksum catches a damaged or incomplete copy; it does not show who built the file.
 
-Either way the command is run once before it replaces the old one. If it does not run, the old one stays and the new file is left beside it as `.dostoevsky.new`.
+Either way the command is run once before it replaces the old one. A refused or failed install leaves the old command and its checksum as they were. The install is refused when others can write to DESTDIR, or when `dostoevsky` or `dostoevsky.sha256` there is a link or anything but a regular file.
 
+One install at a time holds `DESTDIR/.dostoevsky.lock`. An install that was killed outright leaves that directory behind; remove it once no install is running. The command and its checksum are two renames: if the install stops between them, they do not match and a `BINARY=` install of that pair is refused; run the install again.

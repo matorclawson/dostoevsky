@@ -1046,7 +1046,7 @@ fn mail_sync_stops_a_client_that_is_slow_or_prints_too_much() {
 }
 
 #[test]
-fn mail_sync_reports_a_refused_record_again_only_from_the_start() {
+fn mail_sync_reports_a_refused_record_until_a_later_one_is_stored() {
     let dir = TempDir::new("mail-sync-refused");
     let store = dir.0.join("store");
     fs::write(
@@ -1059,6 +1059,10 @@ fn mail_sync_reports_a_refused_record_again_only_from_the_start() {
         let text = format!("{{\"items\":[{}],\"next\":null}}", items.join(","));
         fs::write(dir.0.join(name), text).unwrap();
     };
+    // Nothing after the refused record is stored yet, so each ordinary run reads it again.
+    page("first", &[mail_item(1, &long, "fyi")]);
+    assert_eq!(mail_sync(&dir.0, &store, &[]).status.code(), Some(2));
+    assert_eq!(mail_sync(&dir.0, &store, &[]).status.code(), Some(2));
     page("first", &[mail_item(1, &long, "fyi"), mail_item(2, "two", "fyi")]);
     assert_eq!(mail_sync(&dir.0, &store, &[]).status.code(), Some(2));
     page("after", &[mail_item(2, "two", "fyi")]);

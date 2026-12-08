@@ -13,6 +13,8 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 enum Kind {
     Bool,
     Text,
+    /// Go's `flag.Int` and `flag.Int64`, which are the same on the systems the tools run on.
+    Int,
 }
 
 struct Flag {
@@ -68,6 +70,21 @@ impl FlagSet {
         });
     }
 
+    pub fn int(&mut self, name: &'static str, default: i64, usage: &'static str) {
+        self.flags.push(Flag {
+            name,
+            usage,
+            kind: Kind::Int,
+            default: default.to_string(),
+            value: default.to_string().into(),
+        });
+    }
+
+    /// The value of a flag made with [`FlagSet::int`].
+    pub fn get_int(&self, name: &str) -> i64 {
+        go_parse_int(self.get(name).as_bytes()).expect("a number: it was checked when it was given")
+    }
+
     /// The flag's value, as the bytes it was given.
     pub fn get(&self, name: &str) -> &OsStr {
         &self
@@ -96,8 +113,10 @@ impl FlagSet {
         flags.sort_by_key(|f| f.name);
         for f in flags {
             let mut line = format!("  -{}", f.name);
-            if matches!(f.kind, Kind::Text) {
-                line.push_str(" string");
+            match f.kind {
+                Kind::Text => line.push_str(" string"),
+                Kind::Int => line.push_str(" int"),
+                Kind::Bool => {}
             }
             // Go keeps a one-letter boolean flag and its usage on one line.
             if line.len() <= 4 {
@@ -108,6 +127,10 @@ impl FlagSet {
             line.push_str(&f.usage.replace('\n', "\n    \t"));
             if matches!(f.kind, Kind::Text) && !f.default.is_empty() {
                 line.push_str(&format!(" (default {:?})", f.default));
+            }
+            // Go leaves out a default that is the type's zero.
+            if matches!(f.kind, Kind::Int) && f.default != "0" {
+                line.push_str(&format!(" (default {})", f.default));
             }
             text.extend_from_slice(line.as_bytes());
             text.push(b'\n');
@@ -170,18 +193,81 @@ impl FlagSet {
                         return Err(self.fail(err, "", &[&message[..], b": parse error"].concat()));
                     }
                 },
-                (Kind::Text, Some(v)) => OsString::from_vec(v.to_vec()),
-                (Kind::Text, None) if at < args.len() => {
+                (Kind::Text | Kind::Int, Some(v)) => OsString::from_vec(v.to_vec()),
+                (Kind::Text | Kind::Int, None) if at < args.len() => {
                     at += 1;
                     args[at - 1].clone()
                 }
-                (Kind::Text, None) => return Err(self.fail(err, "flag needs an argument: -", name)),
+                (Kind::Text | Kind::Int, None) => return Err(self.fail(err, "flag needs an argument: -", name)),
             };
+            if matches!(self.flags[index].kind, Kind::Int) {
+                if let Err(why) = go_parse_int(value.as_bytes()) {
+                    // Go's `invalid value %q for flag -%s: %v`.
+                    let mut message = format!("invalid value {} for flag -", go_quote(value.as_bytes())).into_bytes();
+                    message.extend_from_slice(name);
+                    return Err(self.fail(err, "", &[&message[..], b": ", why.as_bytes()].concat()));
+                }
+            }
             self.flags[index].value = value;
         }
         self.rest = args[at..].to_vec();
         Ok(())
     }
+}
+
+/// Go's `strconv.ParseInt(s, 0, 64)` as the flag package calls it: a sign, a base given by a prefix (`0x`, `0o`,
+/// `0b`, or a leading `0` for octal), and underscores between digits. The error is the word Go's flag package
+/// prints for it.
+fn go_parse_int(s: &[u8]) -> Result<i64, &'static str> {
+    const SYNTAX: &str = "parse error";
+    const RANGE: &str = "value out of range";
+    let (negative, digits) = match s.first() {
+        Some(b'-') => (true, &s[1..]),
+        Some(b'+') => (false, &s[1..]),
+        _ => (false, s),
+    };
+    let lower = |i: usize| digits.get(i).map(u8::to_ascii_lowercase);
+    let (base, digits, prefixed) = match (digits.first(), lower(1)) {
+        (Some(b'0'), Some(b'x')) => (16, &digits[2..], true),
+        (Some(b'0'), Some(b'o')) => (8, &digits[2..], true),
+        (Some(b'0'), Some(b'b')) => (2, &digits[2..], true),
+        (Some(b'0'), Some(_)) => (8, &digits[1..], true),
+        _ => (10, digits, false),
+    };
+    // An underscore may follow a digit or the prefix, and a digit must follow it.
+    let (mut value, mut any, mut after_digit, mut over) = (0u64, false, prefixed, false);
+    for &c in digits {
+        if c == b'_' {
+            if !after_digit {
+                return Err(SYNTAX);
+            }
+            after_digit = false;
+            continue;
+        }
+        let Some(digit) = (c as char).to_digit(base) else {
+            return Err(SYNTAX);
+        };
+        (any, after_digit) = (true, true);
+        match value
+            .checked_mul(u64::from(base))
+            .and_then(|v| v.checked_add(u64::from(digit)))
+        {
+            Some(v) => value = v,
+            None => over = true,
+        }
+    }
+    if !any || !after_digit {
+        return Err(SYNTAX);
+    }
+    let limit = if negative { 1u64 << 63 } else { (1u64 << 63) - 1 };
+    if over || value > limit {
+        return Err(RANGE);
+    }
+    Ok(if negative {
+        (value as i64).wrapping_neg()
+    } else {
+        value as i64
+    })
 }
 
 /// Go's `%q` of a string that may not be UTF-8.
@@ -192,6 +278,67 @@ fn go_quote(s: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_are_read_as_go_reads_them() {
+        crate::testing::limit();
+        for (text, want) in [
+            ("0", Ok(0)),
+            ("7", Ok(7)),
+            ("-7", Ok(-7)),
+            ("+7", Ok(7)),
+            ("0x1F", Ok(31)),
+            ("0b101", Ok(5)),
+            ("0o17", Ok(15)),
+            ("017", Ok(15)),
+            ("1_000", Ok(1000)),
+            ("0x_1f", Ok(31)),
+            ("9223372036854775807", Ok(i64::MAX)),
+            ("-9223372036854775808", Ok(i64::MIN)),
+            ("9223372036854775808", Err("value out of range")),
+            ("99999999999999999999999", Err("value out of range")),
+            ("", Err("parse error")),
+            ("-", Err("parse error")),
+            ("0x", Err("parse error")),
+            ("1__0", Err("parse error")),
+            ("_1", Err("parse error")),
+            ("1_", Err("parse error")),
+            ("08", Err("parse error")),
+            ("1.5", Err("parse error")),
+            ("ten", Err("parse error")),
+        ] {
+            assert_eq!(go_parse_int(text.as_bytes()), want, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_number_flag_is_checked_when_it_is_given() {
+        crate::testing::limit();
+        let made = || {
+            let mut f = FlagSet::new(OsStr::new("tool"));
+            f.int("parts", 1, "how many");
+            f.int("cap", 0, "how much");
+            f
+        };
+        let mut f = made();
+        let mut err = Vec::new();
+        assert_eq!(
+            f.parse(&["-parts=0x10".into(), "-cap".into(), "-3".into()], &mut err),
+            Ok(())
+        );
+        assert_eq!((f.get_int("parts"), f.get_int("cap")), (16, -3));
+        let mut f = made();
+        assert_eq!(
+            f.parse(&["-parts".into(), "many".into()], &mut err),
+            Err(Stopped::Failed)
+        );
+        let said = String::from_utf8(err).unwrap();
+        let want =
+            "invalid value \"many\" for flag -parts: parse error\nUsage of tool:\n  -cap int\n    \thow much\n  \
+                    -parts int\n    \thow many (default 1)\n";
+        assert_eq!(said, want);
+        assert_eq!(made().get_int("parts"), 1);
+    }
 
     fn set() -> FlagSet {
         let mut f = FlagSet::new(OsStr::new("tool"));
@@ -220,6 +367,7 @@ mod tests {
 
     #[test]
     fn flags_are_read_as_go_reads_them() {
+        crate::testing::limit();
         let (f, outcome, err) = parsed(&["-data", "d", "--repair", "-mode=x=y", "-v=F", "rest", "-data", "late"]);
         assert_eq!((outcome, err.as_str()), (Ok(()), ""));
         assert_eq!(
@@ -256,6 +404,7 @@ mod tests {
     /// defined, with a value or without; it is not cut inside the character.
     #[test]
     fn a_name_that_begins_with_several_bytes_is_not_defined() {
+        crate::testing::limit();
         for (args, first) in [
             (&["-é"][..], "flag provided but not defined: -é\n"),
             (&["-é=1"][..], "flag provided but not defined: -é\n"),
@@ -278,6 +427,7 @@ mod tests {
     /// Bytes that are not UTF-8 stay as they were given: in a value, and in what is said about a name.
     #[test]
     fn an_argument_is_bytes() {
+        crate::testing::limit();
         let (f, outcome, err) = parsed_bytes(&[b"-data", b"x\xff", b"-mode=\xfe=\xff"]);
         assert_eq!((outcome, &err[..]), (Ok(()), &b""[..]));
         assert_eq!(f.get("data").as_bytes(), b"x\xff");

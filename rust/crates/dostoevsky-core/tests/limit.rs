@@ -1,0 +1,75 @@
+//! The limit of time of a test, tried on this file's own tests in a process of their own: a test that does not
+//! end is named although the harness keeps what tests print, the run ends with 124, and a child the test
+//! supervises does not outlive it.
+
+#[path = "../src/testing.rs"]
+mod testing;
+
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+/// Set for the process whose test is to run out of its time: the file its child's number is written to.
+const LATE: &str = "DOSTOEVSKY_TEST_LATE";
+
+extern "C" {
+    fn kill(pid: i32, signal: i32) -> i32;
+}
+
+/// Set for the child of that process, which only lasts.
+const LASTS: &str = "DOSTOEVSKY_TEST_LASTS";
+
+/// Does nothing in an ordinary run. As the child of the test below it lasts a minute.
+#[test]
+fn a_child_that_lasts() {
+    if std::env::var_os(LASTS).is_some() {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+}
+
+/// Does nothing in an ordinary run. In the process started below it starts a child that would last a minute,
+/// has it supervised, and waits longer than the limit that process was given.
+#[test]
+fn a_test_that_does_not_end() {
+    let Some(file) = std::env::var_os(LATE) else {
+        return;
+    };
+    testing::limit();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_child_that_lasts"])
+        .env(LASTS, "1")
+        .env_remove(LATE)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    testing::supervise(child.id());
+    std::fs::write(file, child.id().to_string()).unwrap();
+    std::thread::sleep(Duration::from_secs(60));
+    // Not come to when the limit works: the process has ended by then, and the supervisor has waited for the child.
+    let _ = child.wait();
+}
+
+#[test]
+fn a_test_past_its_limit_is_named_its_child_is_ended_and_the_run_ends_with_124() {
+    testing::limit();
+    let file = std::env::temp_dir().join(format!("dostoevsky-limit-{}", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    // Without `--nocapture`: the harness keeps what the test prints, as in an ordinary run.
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_test_that_does_not_end"])
+        .env(LATE, &file)
+        .env("DOSTOEVSKY_TEST_LIMIT_MS", "300")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(124), "{said}");
+    assert!(said.contains("NOT ENDED within"), "{said}");
+    assert!(said.contains("a_test_that_does_not_end"), "{said}");
+    let pid: i32 = std::fs::read_to_string(&file).unwrap().parse().unwrap();
+    let _ = std::fs::remove_file(&file);
+    // The child was killed and waited for before the process ended, so nothing has that number now.
+    // SAFETY: signal 0 sends nothing; it asks whether there is such a process.
+    assert_eq!(unsafe { kill(pid, 0) }, -1, "process {pid} is still there");
+}

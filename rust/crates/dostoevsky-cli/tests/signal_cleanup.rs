@@ -3,6 +3,9 @@
 //! neither the directory nor the hidden one it is staged in. The tool is the built binary, in a process of its own,
 //! which the test stops and continues so that the signal reaches it while it is held in the middle of the work.
 
+#[path = "../../dostoevsky-core/src/testing.rs"]
+mod testing;
+
 use dostoevsky_core::node::{Config, Context, Message, Node};
 use dostoevsky_format::gobind::Slice;
 use std::io::Read;
@@ -15,7 +18,6 @@ const SIGTERM: i32 = 15;
 /// The longest any one wait for the tool lasts.
 const LIMIT: Duration = Duration::from_secs(60);
 
-const SIGKILL: i32 = 9;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const SIGSTOP: i32 = 19;
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -76,12 +78,8 @@ struct Tool {
 impl Drop for Tool {
     fn drop(&mut self) {
         if !self.ended {
-            // SAFETY: the process is this test's child and has not been waited for, so the number is still its
-            // own. A stopped process is killed like a running one.
-            unsafe {
-                kill(self.child.id() as i32, SIGKILL);
-                waitpid(self.child.id() as i32, &mut 0, 0);
-            }
+            // Killed and waited for, a stopped process like a running one.
+            testing::end(self.child.id());
         }
     }
 }
@@ -96,6 +94,8 @@ impl Tool {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
+        // A test that runs out of its time ends the run without this guard's drop.
+        testing::supervise(child.id());
         Tool { child, ended: false }
     }
 
@@ -119,6 +119,7 @@ impl Tool {
             return Seen::Stopped;
         }
         self.ended = true;
+        testing::release(self.child.id());
         // The process is gone, so its end of the pipe is closed and the read ends.
         let mut said = String::new();
         self.child.stderr.take().unwrap().read_to_string(&mut said).unwrap();
@@ -235,6 +236,7 @@ fn stopped(top: &Path, mode: &str, dest: &str, signal: i32, source: u64) -> (Opt
 
 #[test]
 fn a_signal_ends_the_work_and_nothing_of_the_destination_is_left() {
+    testing::limit();
     let top = own_scratch();
     // A legacy store large enough that the work is still under way when the signal arrives: 32 records of a
     // megabyte each. A migration looks at its context before each record, a backup before each 128 KiB.

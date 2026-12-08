@@ -14,3 +14,4 @@ workspace = true
 dostoevsky-core = { path = "../dostoevsky-core" }
 dostoevsky-format = { path = "../dostoevsky-format" }
 dostoevsky-memory = { path = "../dostoevsky-memory" }
+dostoevsky-workflow = { path = "../dostoevsky-workflow" }

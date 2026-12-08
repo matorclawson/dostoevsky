@@ -47,3 +47,9 @@ Mail is live even when the store snapshot is pinned. Supply a file containing a 
 | `unparsed` | The read failed, the input exceeded 8 MiB, or the expected JSON structure was missing. |
 
 Only `ok` can return mail rows. Exit 0 means resume emitted a packet, including when it reports findings or a mail gap. Exit 2 indicates invalid input, including a malformed snapshot token or a hash mismatch. Exit 3 covers a missing or busy store, an unreached snapshot or an I/O failure. Exit 4 indicates a conflict or corrupt log. Exit 64 indicates missing store-selection configuration, such as a missing domain or an absent or relative `ZEO_ROOT` when using domain selection.
+
+## Sync a mailbox
+
+`mem mail-sync --agent AGENT --client PROGRAM [--from-start]` copies one mailbox into the store, which it creates if needed. It runs `PROGRAM export [CURSOR] --limit N`. PROGRAM does all network access and reads the profile named by `OPENAGENTINBOX_PROFILE`; if that variable is unset or empty the exit is 64 and PROGRAM is not run. Give each mailbox its own domain. A record is stored as `mail/AGENT/HEX_POST_ID/rev/SHA256`. A new version is written only when the state of AGENT's own copy differs. Records whose own copy is pending, accepted or deferred are read again on each run. A run resumes from the highest stored position and first checks that the message there is still the stored one; if not, it reads from the beginning. The output is `{written, unchanged, refused}`. Exit 0 means synced, 2 that a record was refused and the others stored, 3 a client failure, an unreadable page, a held store or a re-read that no longer matches. The store stays locked while PROGRAM runs. A page naming another mailbox's message is not stored.
+
+After the mail server is restored from an older copy, runs read from the beginning for as long as a lost message holds the highest stored position, and a lost message that was still open is reported as `reread-mismatch` with exit 3 on every run.

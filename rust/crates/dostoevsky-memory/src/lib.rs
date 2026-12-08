@@ -128,6 +128,15 @@ impl PreparedPut {
         Self::prepare(id, digest, path, order, repo_path).map_err(PreparationError::into_error)
     }
 
+    /// A revision whose contents are already in memory.
+    pub fn from_bytes(id: &str, digest: &str, bytes: &[u8], order: u64, repo_path: &str) -> Result<Self> {
+        let key = validate_put(id, digest, order, repo_path)?;
+        if bytes.len() > MAX_FILE_BYTES {
+            return Err(invalid("file exceeds 1000000 bytes"));
+        }
+        Self::message(key, id, digest, bytes, order, repo_path).map_err(PreparationError::into_error)
+    }
+
     fn prepare(
         id: &str,
         digest: &str,
@@ -136,7 +145,6 @@ impl PreparedPut {
         repo_path: &str,
     ) -> std::result::Result<Self, PreparationError> {
         let key = validate_put(id, digest, order, repo_path).map_err(PreparationError::Invalid)?;
-        let producer_id = format!("{id}/{order}");
         let file_error = |error: std::io::Error| PreparationError::Unreadable(format!("{}: {error}", path.display()));
         let file = File::open(path).map_err(file_error)?;
         let mut bytes = Vec::new();
@@ -148,21 +156,32 @@ impl PreparedPut {
             let size = file.metadata().map_err(file_error)?.len().max(bytes.len() as u64);
             return Err(PreparationError::Oversize(size));
         }
+        Self::message(key, id, digest, &bytes, order, repo_path)
+    }
+
+    fn message(
+        key: &str,
+        id: &str,
+        digest: &str,
+        bytes: &[u8],
+        order: u64,
+        repo_path: &str,
+    ) -> std::result::Result<Self, PreparationError> {
         if repo_path.len() >= MAX_VALUE - bytes.len() {
             return Err(PreparationError::Invalid(invalid(
                 "repository path exceeds the remaining node value capacity",
             )));
         }
-        if sha256::hex(&sha256::digest(&bytes)) != digest {
+        if sha256::hex(&sha256::digest(bytes)) != digest {
             return Err(PreparationError::DigestMismatch);
         }
         let mut value = Vec::with_capacity(repo_path.len() + 1 + bytes.len());
         value.extend_from_slice(repo_path.as_bytes());
         value.push(0);
-        value.extend_from_slice(&bytes);
+        value.extend_from_slice(bytes);
         let message = Message {
             key: key.to_owned(),
-            id: producer_id,
+            id: format!("{id}/{order}"),
             value: Some(value),
         };
         Ok(Self(message))

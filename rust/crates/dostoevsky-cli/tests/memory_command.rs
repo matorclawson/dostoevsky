@@ -869,3 +869,137 @@ fn tied_stream_with_distinct_document_ids_has_no_current_document() {
         assert!(json.contains(r#""current":null"#));
     }
 }
+
+#[test]
+fn mail_sync_stores_versions_and_notices_a_restored_mailbox() {
+    let dir = TempDir::new("mail-sync");
+    let store = dir.0.join("store");
+    // The client is /bin/sh run in this directory, so its first argument names the script `export`. No file is
+    // written and then executed.
+    fs::write(
+        dir.0.join("export"),
+        "echo \"$*\" >> calls\nif [ \"$1\" = --limit ]; then cat first; else cat \"after-$1\"; fi\n",
+    )
+    .unwrap();
+    let item = |position: u32, post: &str, state: &str| {
+        format!(
+            "{{\"post_id\":\"{post}\",\"from\":\"beta\",\"created_at\":\"t\",\"position\":\"{position}\",\"subject\":\"s\",\"conversation_id\":null,\"in_reply_to\":null,\"body\":\"b\",\"body_bytes\":1,\"attachment_digest\":null,\"recipients\":[{{\"recipient\":\"alpha\",\"state\":\"{state}\"}}]}}"
+        )
+    };
+    let page = |name: &str, items: &[String]| {
+        let text = format!("{{\"items\":[{}],\"next\":null}}", items.join(","));
+        fs::write(dir.0.join(name), text).unwrap();
+    };
+    let sync = |profile: &str| {
+        Command::new(env!("CARGO_BIN_EXE_dostoevsky"))
+            .current_dir(&dir.0)
+            .env("OPENAGENTINBOX_PROFILE", profile)
+            .env_remove("DOSTOEVSKY_MEM_DOMAIN")
+            .args(["mem", "mail-sync", "--agent", "alpha", "--client", "/bin/sh", "--store"])
+            .arg(&store)
+            .output()
+            .unwrap()
+    };
+    let report = |written: u32| {
+        let result = sync("profile");
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let text = String::from_utf8(result.stdout).unwrap();
+        assert!(text.starts_with(&format!("{{\"written\":{written},")), "{text}");
+    };
+    let calls = || {
+        let text = fs::read_to_string(dir.0.join("calls")).unwrap();
+        fs::remove_file(dir.0.join("calls")).unwrap();
+        text
+    };
+
+    assert_eq!(sync("").status.code(), Some(64));
+    assert!(!dir.0.join("calls").exists());
+
+    page("first", &[item(1, "one", "pending"), item(2, "two", "fyi")]);
+    report(2);
+    assert_eq!(calls(), "--limit 200\n");
+
+    page("after-1", &[item(2, "two", "fyi")]);
+    report(0);
+    assert_eq!(calls(), "1 --limit 200\n--limit 1\n");
+
+    // Position 2 now holds another message, and the first one has been answered.
+    page("after-1", &[item(2, "other", "fyi")]);
+    page("first", &[item(1, "one", "resolved"), item(2, "other", "fyi")]);
+    report(2);
+    assert_eq!(calls(), "1 --limit 200\n--limit 200\n--limit 1\n");
+}
+
+#[test]
+fn mail_sync_writes_nothing_from_an_invalid_page() {
+    let dir = TempDir::new("mail-sync-invalid");
+    fs::write(
+        dir.0.join("export"),
+        "if [ \"$1\" = --limit ]; then cat first; else cat second; fi\n",
+    )
+    .unwrap();
+    let item = |position: u32| {
+        format!(
+            "{{\"post_id\":\"p{position}\",\"from\":\"beta\",\"created_at\":\"t\",\"position\":\"{position}\",\"subject\":null,\"conversation_id\":null,\"in_reply_to\":null,\"body\":\"b\",\"body_bytes\":1,\"attachment_digest\":null,\"recipients\":[{{\"recipient\":\"alpha\",\"state\":\"fyi\"}}]}}"
+        )
+    };
+    let page = |name: &str, items: &[String], next: &str| {
+        let text = format!("{{\"items\":[{}],\"next\":{next}}}", items.join(","));
+        fs::write(dir.0.join(name), text).unwrap();
+    };
+    let sync = |store: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_dostoevsky"))
+            .current_dir(&dir.0)
+            .env("OPENAGENTINBOX_PROFILE", "profile")
+            .env_remove("DOSTOEVSKY_MEM_DOMAIN")
+            .args(["mem", "mail-sync", "--agent", "alpha", "--client", "/bin/sh", "--store"])
+            .arg(store)
+            .output()
+            .unwrap()
+    };
+
+    for (i, (good, bad)) in [
+        ("\"subject\":null", "\"subject\":{}"),
+        ("\"created_at\":\"t\"", "\"created_at\":null"),
+        ("\"conversation_id\":null", "\"conversation_id\":1"),
+        ("\"in_reply_to\":null", "\"in_reply_to\":[]"),
+        ("\"attachment_digest\":null", "\"attachment_digest\":false"),
+        ("\"body_bytes\":1", "\"body_bytes\":-1"),
+        ("\"body_bytes\":1", "\"body_bytes\":1.5"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let store = dir.0.join(format!("field-{i}"));
+        page("first", &[item(1), item(2).replace(good, bad)], "null");
+        assert_eq!(sync(&store).status.code(), Some(3), "{bad}");
+        assert_eq!(ok(&store, &["ids"]).trim(), "[]", "{bad}");
+    }
+
+    // The second page repeats the first one's cursor, so only the first is kept.
+    let store = dir.0.join("cursor");
+    page("first", &[item(1)], "\"1\"");
+    page("second", &[item(2)], "\"1\"");
+    assert_eq!(sync(&store).status.code(), Some(3));
+    let ids = ok(&store, &["ids"]);
+    assert!(
+        ids.contains("mail/alpha/7031/") && !ids.contains("mail/alpha/7032/"),
+        "{ids}"
+    );
+
+    // A re-read of an open message gets the same check: the resolved row is not stored.
+    let store = dir.0.join("reread");
+    fs::write(
+        dir.0.join("export"),
+        "if [ \"$1\" = --limit ]; then cat first; else cat \"after-$1\"; fi\n",
+    )
+    .unwrap();
+    let pending = item(2).replace("\"fyi\"", "\"pending\"");
+    page("first", &[item(1), pending, item(3)], "null");
+    assert!(sync(&store).status.success());
+    let before = ok(&store, &["ids"]);
+    page("after-2", &[item(3)], "null");
+    page("after-1", &[item(2).replace("\"fyi\"", "\"resolved\"")], "\"1\"");
+    assert_eq!(sync(&store).status.code(), Some(3));
+    assert_eq!(ok(&store, &["ids"]), before);
+}

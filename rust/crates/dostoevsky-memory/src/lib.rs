@@ -4,6 +4,9 @@ use dostoevsky_core::node::{Config, Context, Message, Node, Partition, Record, M
 use dostoevsky_format::{gobind::Slice, sha256};
 use std::{collections::BTreeMap, fs::File, io::Read, path::Path, sync::Arc};
 
+pub mod catalog;
+pub mod reconcile;
+
 const TOPIC: &str = "memory";
 const MAX_FILE_BYTES: usize = 1_000_000;
 pub const MAX_ORDER: u64 = (1 << 53) - 1;
@@ -43,7 +46,7 @@ fn invalid(message: &str) -> Error {
     Error::new(Kind::Invalid, message)
 }
 
-fn valid_part(part: &str) -> bool {
+pub fn valid_component(part: &str) -> bool {
     !matches!(part, "" | "." | "..")
         && part
             .bytes()
@@ -55,7 +58,7 @@ fn parts(id: &str) -> Option<(&str, &str)> {
     let (revision, digest) = id.rsplit_once('/')?;
     let (key, revision_name) = revision.rsplit_once('/')?;
     if !valid_key(key)
-        || !valid_part(revision_name)
+        || !valid_component(revision_name)
         || digest.len() != 64
         || !digest.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
     {
@@ -85,36 +88,73 @@ pub fn put(node: &Arc<Node>, id: &str, digest: &str, path: &Path, order: u64, re
 /// A validated revision whose file contents are ready to publish.
 pub struct PreparedPut(Message);
 
+enum PreparationError {
+    Invalid(Error),
+    Unreadable(String),
+    Oversize(u64),
+    DigestMismatch,
+}
+
+impl PreparationError {
+    fn into_error(self) -> Error {
+        match self {
+            Self::Invalid(error) => error,
+            Self::Unreadable(message) => invalid(&message),
+            Self::Oversize(_) => invalid("file exceeds 1000000 bytes"),
+            Self::DigestMismatch => invalid("file digest mismatch"),
+        }
+    }
+}
+
+fn validate_put<'a>(id: &'a str, digest: &str, order: u64, repo_path: &str) -> Result<&'a str> {
+    if !(1..=MAX_ORDER).contains(&order) {
+        return Err(invalid("order outside 1..=9007199254740991"));
+    }
+    let (key, suffix) = parts(id).ok_or_else(|| invalid("invalid memory id"))?;
+    if suffix != digest {
+        return Err(invalid("digest differs from the id suffix"));
+    }
+    if !valid_repo_path(repo_path) {
+        return Err(invalid("expected a normalized repository-relative path"));
+    }
+    if format!("{id}/{order}").len() > 256 {
+        return Err(invalid("producer id exceeds 256 bytes"));
+    }
+    Ok(key)
+}
+
 impl PreparedPut {
     pub fn new(id: &str, digest: &str, path: &Path, order: u64, repo_path: &str) -> Result<Self> {
-        if !(1..=MAX_ORDER).contains(&order) {
-            return Err(invalid("order outside 1..=9007199254740991"));
-        }
-        let (key, suffix) = parts(id).ok_or_else(|| invalid("invalid memory id"))?;
-        if suffix != digest {
-            return Err(invalid("digest differs from the id suffix"));
-        }
-        if !valid_repo_path(repo_path) {
-            return Err(invalid("expected a normalized repository-relative path"));
-        }
+        Self::prepare(id, digest, path, order, repo_path).map_err(PreparationError::into_error)
+    }
+
+    fn prepare(
+        id: &str,
+        digest: &str,
+        path: &Path,
+        order: u64,
+        repo_path: &str,
+    ) -> std::result::Result<Self, PreparationError> {
+        let key = validate_put(id, digest, order, repo_path).map_err(PreparationError::Invalid)?;
         let producer_id = format!("{id}/{order}");
-        if producer_id.len() > 256 {
-            return Err(invalid("producer id exceeds 256 bytes"));
-        }
-        let file_error = |error: std::io::Error| Error::new(Kind::Invalid, format!("{}: {error}", path.display()));
+        let file_error = |error: std::io::Error| PreparationError::Unreadable(format!("{}: {error}", path.display()));
         let file = File::open(path).map_err(file_error)?;
         let mut bytes = Vec::new();
-        file.take(MAX_FILE_BYTES as u64 + 1)
+        (&file)
+            .take(MAX_FILE_BYTES as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(file_error)?;
         if bytes.len() > MAX_FILE_BYTES {
-            return Err(invalid("file exceeds 1000000 bytes"));
+            let size = file.metadata().map_err(file_error)?.len().max(bytes.len() as u64);
+            return Err(PreparationError::Oversize(size));
         }
         if repo_path.len() >= MAX_VALUE - bytes.len() {
-            return Err(invalid("repository path exceeds the remaining node value capacity"));
+            return Err(PreparationError::Invalid(invalid(
+                "repository path exceeds the remaining node value capacity",
+            )));
         }
         if sha256::hex(&sha256::digest(&bytes)) != digest {
-            return Err(invalid("file digest mismatch"));
+            return Err(PreparationError::DigestMismatch);
         }
         let mut value = Vec::with_capacity(repo_path.len() + 1 + bytes.len());
         value.extend_from_slice(repo_path.as_bytes());
@@ -157,7 +197,7 @@ fn producer_parts(producer: &str) -> Option<(&str, &str, &str, u64)> {
 }
 
 pub fn valid_key(key: &str) -> bool {
-    key.split('/').count() == 3 && key.split('/').all(valid_part)
+    key.split('/').count() == 3 && key.split('/').all(valid_component)
 }
 
 pub fn valid_producer_id(producer: &str) -> bool {
@@ -166,7 +206,7 @@ pub fn valid_producer_id(producer: &str) -> bool {
 
 pub fn valid_key_prefix(prefix: &str) -> bool {
     let mut parts = prefix.strip_suffix('/').unwrap_or(prefix).split('/');
-    prefix.is_empty() || (parts.clone().count() <= 3 && parts.all(valid_part))
+    prefix.is_empty() || (parts.clone().count() <= 3 && parts.all(valid_component))
 }
 
 pub fn matches_prefix(value: &str, prefix: &str) -> bool {
@@ -197,7 +237,7 @@ fn checked_content<'a>(record: &'a Record, hash: &str) -> Result<(&'a str, &'a [
 pub fn get(node: &Node, producer: &str) -> Result<Option<(String, Vec<u8>)>> {
     let (id, _, _, order) = producer_parts(producer).ok_or_else(|| invalid("expected ID/ORDER"))?;
     let mut found = None;
-    visit(node, id, |_, version, path, bytes| {
+    visit(node, id, None, |_, version, path, bytes| {
         if version.id == id && version.order == order {
             found = Some((path.into(), bytes.into()));
         }
@@ -205,10 +245,18 @@ pub fn get(node: &Node, producer: &str) -> Result<Option<(String, Vec<u8>)>> {
     Ok(found)
 }
 
-fn visit(node: &Node, prefix: &str, mut add: impl FnMut(&str, Version, &str, &[u8])) -> Result<()> {
+fn visit(
+    node: &Node,
+    prefix: &str,
+    limit: Option<u64>,
+    mut add: impl FnMut(&Record, Version, &str, &[u8]),
+) -> Result<()> {
     let partition = Partition::new(TOPIC, 0);
     let context = Context::background();
     for offset in 0.. {
+        if Some(offset as u64) == limit {
+            break;
+        }
         let record = match node.read(&context, &partition, offset, false) {
             Ok(record) => record,
             Err(e) if e.is(Kind::Empty) => break,
@@ -221,7 +269,7 @@ fn visit(node: &Node, prefix: &str, mut add: impl FnMut(&str, Version, &str, &[u
         if matches_prefix(id, prefix) {
             let (path, bytes) = checked_content(&record, hash)?;
             add(
-                key,
+                &record,
                 Version {
                     id: id.into(),
                     order,
@@ -235,9 +283,123 @@ fn visit(node: &Node, prefix: &str, mut add: impl FnMut(&str, Version, &str, &[u
     Ok(())
 }
 
+#[derive(Default)]
+struct Snapshot {
+    count: u64,
+    chain: [u8; 32],
+}
+
+impl Snapshot {
+    fn apply(&mut self, offset: u64, key: &str, producer: &str, value: &[u8]) {
+        let mut hash = sha256::Hasher::new();
+        hash.write(&self.chain);
+        hash.write(&offset.to_be_bytes());
+        for field in [key.as_bytes(), producer.as_bytes(), value] {
+            hash.write(&(field.len() as u32).to_be_bytes());
+            hash.write(field);
+        }
+        self.chain = hash.sum();
+        self.count += 1;
+    }
+
+    fn token(&self) -> String {
+        format!("{}:{}", self.count, sha256::hex(&self.chain))
+    }
+}
+
+/// A requested catalog version. Parse before opening the store.
+pub struct SnapshotPin<'a> {
+    count: u64,
+    hash: &'a str,
+}
+
+impl<'a> SnapshotPin<'a> {
+    pub fn parse(token: &'a str) -> Result<Self> {
+        let bad = || invalid("expected a canonical snapshot token N:H");
+        let (n, hash) = token.split_once(':').ok_or_else(bad)?;
+        let count: u64 = n.parse().map_err(|_| bad())?;
+        if count.to_string() != n
+            || hash.len() != 64
+            || !hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(bad());
+        }
+        Ok(Self { count, hash })
+    }
+}
+
+/// Build a catalog view from verified records in a single pass. Use the view only on success.
+pub fn visit_snapshot(
+    node: &Node,
+    pin: Option<&SnapshotPin<'_>>,
+    mut add: impl FnMut(&Record, Version, &str, &[u8]),
+) -> Result<String> {
+    let mut snapshot = Snapshot::default();
+    visit(node, "", pin.map(|p| p.count), |record, version, path, bytes| {
+        snapshot.apply(
+            record.offset as u64,
+            &record.key,
+            &record.id,
+            record.value.get().unwrap(),
+        );
+        add(record, version, path, bytes);
+    })?;
+    if let Some(pin) = pin {
+        if pin.count != snapshot.count {
+            return Err(Error::other("snapshot not reached"));
+        }
+        if pin.hash != sha256::hex(&snapshot.chain) {
+            return Err(invalid("snapshot hash differs from this store"));
+        }
+    }
+    Ok(snapshot.token())
+}
+
+/// Current revisions at a verified snapshot, grouped by stream key.
+/// Equal source orders have no winner. Candidates are sorted by revision ID.
+#[derive(Debug)]
+pub struct CatalogView<T> {
+    pub snapshot: String,
+    pub streams: BTreeMap<String, Vec<(Version, T)>>,
+}
+
+/// Scan the requested prefix once. The projection selects the metadata to retain
+/// from each candidate's path and bytes. The completed view is returned only
+/// after the entire prefix and its token have been verified.
+pub fn catalog_view<T>(
+    node: &Node,
+    pin: Option<&SnapshotPin<'_>>,
+    project: impl Fn(&str, &[u8]) -> T,
+) -> Result<CatalogView<T>> {
+    let mut streams = BTreeMap::<String, Vec<(Version, T)>>::new();
+    let snapshot = visit_snapshot(node, pin, |record, version, path, bytes| {
+        let candidates = streams.entry(record.key.clone()).or_default();
+        if let Some((current, _)) = candidates.first() {
+            match version.order.cmp(&current.order) {
+                std::cmp::Ordering::Less => return,
+                std::cmp::Ordering::Greater => candidates.clear(),
+                std::cmp::Ordering::Equal => {}
+            }
+        }
+        candidates.push((version, project(path, bytes)));
+    })?;
+    for candidates in streams.values_mut() {
+        candidates.sort_unstable_by(|a, b| a.0.id.cmp(&b.0.id));
+    }
+    Ok(CatalogView { snapshot, streams })
+}
+
+fn scan_snapshot(node: &Node, mut add: impl FnMut(&str, &str)) -> Result<String> {
+    visit_snapshot(node, None, |record, _, path, _| add(&record.id, path))
+}
+
+pub fn snapshot(node: &Node) -> Result<String> {
+    scan_snapshot(node, |_, _| {})
+}
+
 pub fn ids(node: &Node, prefix: &str) -> Result<Vec<Version>> {
     let mut versions = Vec::new();
-    visit(node, prefix, |_, version, _, _| versions.push(version))?;
+    visit(node, prefix, None, |_, version, _, _| versions.push(version))?;
     versions.sort_unstable();
     Ok(versions)
 }
@@ -249,8 +411,8 @@ pub struct Revision {
 
 pub fn streams(node: &Node) -> Result<BTreeMap<String, Vec<Revision>>> {
     let mut streams = BTreeMap::<String, Vec<Revision>>::new();
-    visit(node, "", |key, version, path, _| {
-        streams.entry(key.into()).or_default().push(Revision {
+    visit(node, "", None, |record, version, path, _| {
+        streams.entry(record.key.clone()).or_default().push(Revision {
             version,
             repo_path: path.into(),
         });

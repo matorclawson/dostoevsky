@@ -703,6 +703,25 @@ fn resume_attributes_invalid_handover_and_replays_selected_get() {
             ],
         );
     }
+    let missing = store.join("missing");
+    let reserved = call(&missing, &["resume", "alpha", "--plan-genre", "handover"]);
+    assert_eq!(reserved.status.code(), Some(2));
+    assert!(reserved.stdout.is_empty());
+    for field in [
+        "genre",
+        "rev",
+        "status",
+        "your_next",
+        "doc_id",
+        "parent",
+        "root",
+        "imported_from",
+    ] {
+        let result = call(&missing, &["resume", "alpha", "--owner-field", field]);
+        assert_eq!(result.status.code(), Some(2), "{field}");
+        assert!(result.stdout.is_empty());
+    }
+    assert!(!missing.exists());
     let defaults = ok(&store, &["resume", "alpha"]);
     assert!(defaults.contains(r#""plans":[]"#));
     assert!(defaults.contains(r#""handover":null"#));

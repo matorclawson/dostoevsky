@@ -17,29 +17,42 @@ fn finish(mut fields: BTreeMap<String, String>, claims: &mut Vec<Claim>) -> Opti
     Some(())
 }
 
-fn closes_fence(line: &[u8], opening_len: usize) -> bool {
-    let indent = line.iter().take_while(|&&byte| byte == b' ').count();
+fn leading_spaces(line: &[u8]) -> usize {
+    line.iter().take_while(|&&byte| byte == b' ').count()
+}
+
+fn strip_indent(line: &[u8], indent: usize) -> &[u8] {
+    &line[leading_spaces(line).min(indent)..]
+}
+
+fn closes_fence(line: &[u8], marker: u8, opening_len: usize) -> bool {
+    let indent = leading_spaces(line);
     if indent > 3 {
         return false;
     }
     let run = line[indent..].trim_ascii_end();
-    run.len() >= opening_len && run.iter().all(|&byte| byte == b'`')
+    run.len() >= opening_len && run.iter().all(|&byte| byte == marker)
 }
 
 // Decode the contract's flat list of scalar maps. Reject the whole block on a
 // malformed row, including when earlier entries were valid.
-fn block<'a>(lines: impl Iterator<Item = &'a [u8]>, opening_len: usize) -> Option<Vec<Claim>> {
+fn block<'a>(
+    lines: impl Iterator<Item = &'a [u8]>,
+    marker: u8,
+    opening_len: usize,
+    opening_indent: usize,
+) -> Option<Vec<Claim>> {
     let mut claims = Vec::new();
     let mut entry = None;
     let mut item_indent = None;
     for line in lines {
-        if closes_fence(line, opening_len) {
+        if closes_fence(line, marker, opening_len) {
             if let Some(fields) = entry {
                 finish(fields, &mut claims)?;
             }
             return Some(claims);
         }
-        let line = std::str::from_utf8(line).ok()?;
+        let line = std::str::from_utf8(strip_indent(line, opening_indent)).ok()?;
         let content = line.trim_start_matches(' ');
         if content.is_empty() || content.starts_with('#') {
             continue;
@@ -86,15 +99,28 @@ pub(super) fn read(bytes: &[u8]) -> Option<Vec<Claim>> {
         .map(|row| row.strip_suffix(b"\r").unwrap_or(row))
         .peekable();
     while let Some(row) = rows.next() {
-        let ticks = row.iter().take_while(|&&b| b == b'`').count();
-        if ticks < 3 || row[ticks..].contains(&b'`') {
+        let indent = leading_spaces(row);
+        let Some(&marker @ (b'`' | b'~')) = row.get(indent) else {
+            continue;
+        };
+        if indent > 3 {
             continue;
         }
-        if row[ticks..].trim_ascii() == b"yaml" && rows.next_if(|row| row.trim_ascii_end() == b"ledger:").is_some() {
-            return block(rows, ticks);
+        let fence = &row[indent..];
+        let len = fence.iter().take_while(|&&byte| byte == marker).count();
+        let info = &fence[len..];
+        if len < 3 || (marker == b'`' && info.contains(&marker)) {
+            continue;
+        }
+        if info.trim_ascii() == b"yaml"
+            && rows
+                .next_if(|row| strip_indent(row, indent).trim_ascii_end() == b"ledger:")
+                .is_some()
+        {
+            return block(rows, marker, len, indent);
         }
         for line in rows.by_ref() {
-            if closes_fence(line, ticks) {
+            if closes_fence(line, marker, len) {
                 break;
             }
         }
@@ -119,8 +145,8 @@ mod tests {
     fn longer_fences_close_skipped_blocks_and_ledgers() {
         let data = b"```text\nignored\n````\n````yaml\nledger:\n  - claim: live\n    state: OPEN\n`````  \n";
         assert_eq!(read(data).unwrap()[0].claim, "live");
-        assert!(!closes_fence(b"```", 4));
-        assert!(!closes_fence(b"````yaml", 3));
+        assert!(!closes_fence(b"```", b'`', 4));
+        assert!(!closes_fence(b"````yaml", b'`', 3));
     }
 
     #[test]
@@ -136,7 +162,30 @@ mod tests {
                 format!("```text\nexample\n{indent}```\n```yaml\nledger:\n  - claim: visible\n    state: OPEN\n```");
             assert_eq!(read(input.as_bytes()).unwrap()[0].claim, "visible");
         }
-        assert!(!closes_fence(b"    ```", 3));
+        assert!(!closes_fence(b"    ```", b'`', 3));
+    }
+
+    #[test]
+    fn indented_ledgers_remove_up_to_the_opening_indent() {
+        for marker in ["```", "~~~"] {
+            for indent in [" ", "  ", "   "] {
+                let data =
+                    format!("{indent}{marker}yaml\n{indent}ledger:\n- claim: live\n{indent}  state: OPEN\n{marker}");
+                assert_eq!(read(data.as_bytes()).unwrap()[0].claim, "live");
+            }
+        }
+    }
+
+    #[test]
+    fn indented_examples_hide_their_contents_but_leave_the_next_ledger_visible() {
+        for (outer, inner) in [("```", "~~~"), ("~~~", "```")] {
+            for indent in [" ", "  ", "   "] {
+                let data = format!("{indent}{outer}text\n{inner}yaml\nledger:\n- claim: hidden\n  state: OPEN\n{inner}\n{outer}\n{inner}yaml\nledger:\n- claim: live\n  state: OPEN\n{inner}");
+                assert_eq!(read(data.as_bytes()).unwrap()[0].claim, "live");
+            }
+            let data = format!("    {outer}text\n{inner}yaml\nledger:\n- claim: live\n  state: OPEN\n{inner}");
+            assert_eq!(read(data.as_bytes()).unwrap()[0].claim, "live");
+        }
     }
 
     #[test]

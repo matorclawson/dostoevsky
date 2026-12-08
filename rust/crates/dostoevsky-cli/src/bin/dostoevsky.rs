@@ -62,6 +62,17 @@ fn options<'a>(args: &'a [OsString], command: &str) -> Result<Options<'a>, Failu
         let value = iter.next().ok_or_else(usage)?;
         match flag.to_str() {
             Some(flag @ ("--owner-field" | "--plan-genre")) if matches!(command, "resume" | "get") => {
+                if flag == "--owner-field"
+                    && matches!(
+                        value.to_str(),
+                        Some("genre" | "rev" | "status" | "your_next" | "doc_id" | "parent" | "root" | "imported_from")
+                    )
+                {
+                    return Err(invalid("owner field conflicts with a reserved metadata field"));
+                }
+                if flag == "--plan-genre" && value == "handover" {
+                    return Err(invalid("handover is reserved for handovers"));
+                }
                 let slot = if flag == "--owner-field" {
                     &mut opts.owner_field
                 } else {

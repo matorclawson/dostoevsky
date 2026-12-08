@@ -1,7 +1,9 @@
 #!/bin/sh
 # Compare separate processes. Emit every trial before computing medians.
 set -eu
-out=$(mktemp -d)
+# under $ZEO_ROOT/tmp where a host sets ZEO_ROOT, else $TMPDIR (a bare `mktemp -d` on macOS ignores TMPDIR)
+parent=${ZEO_ROOT:+$ZEO_ROOT/tmp}
+out=$(mktemp -d "${parent:-${TMPDIR:-/tmp}}/dost-embedded-gate.XXXXXX")
 trap 'rm -rf "$out"' EXIT
 count=${BENCH_COUNT:-16000}
 for rep in 1 2 3 4 5; do

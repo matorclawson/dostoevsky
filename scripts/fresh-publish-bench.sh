@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
-tmp=$(mktemp -d)
+# under $ZEO_ROOT/tmp where a host sets ZEO_ROOT, else $TMPDIR (a bare `mktemp -d` on macOS ignores TMPDIR)
+parent=${ZEO_ROOT:+$ZEO_ROOT/tmp}
+tmp=$(mktemp -d "${parent:-${TMPDIR:-/tmp}}/dost-fresh-publish.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/old" "$tmp/base"
 if [ -n "${BASELINE_DIR:-}" ]; then cp -R "$BASELINE_DIR/." "$tmp/old/"

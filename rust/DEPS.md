@@ -17,6 +17,8 @@ days old when it is pinned.
 | --- | --- | --- | --- | --- | --- |
 | `subtle` | =2.6.1 | 2024-06-24 | BSD-3-Clause | <https://crates.io/crates/subtle/2.6.1> | the handshake's digest comparison in constant time, where Go uses `subtle.ConstantTimeCompare`. 2.6.0 is yanked and is not used |
 
+Memory uses the workspace's storage node, SHA-256 implementation, and JSON encoder. Its put and ids commands add no registry packages.
+
 Everything else builds from the standard library and the workspace's own crates.
 
 ## Expected, not yet added

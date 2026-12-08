@@ -52,7 +52,7 @@ python3 -c "$PY; print(c.read('jobs', 0, 1).value)"                 # b'paid'
 
 The record survived, and the repeated publish did not create a second one. Stop the gateway with `kill '%?dev-gateway'` when you are done.
 
-JavaScript, TypeScript, Java and Rust: [client guide](docs/clients.md). In Go, [embed the library](#embed-it-in-go) instead.
+JavaScript, TypeScript, Java and Rust: [client guide](docs/clients.md). In Go, [embed the library](#embed-it-in-go) instead. Words used: [glossary](docs/glossary.md).
 
 ## What makes it different
 
@@ -200,7 +200,7 @@ fmt.Println("paid events:", paid)
 ```
 <!-- quickstart:end -->
 
-The message ID makes a retried publish idempotent, and the fold's committed state and offset survive a restart. The test `Example_quickstart` compiles and runs exactly this code, and `TestQuickstartMatchesREADME` fails if the README copy drifts.
+The producer ID makes a retried publish idempotent, and the fold's committed state and offset survive a restart. The test `Example_quickstart` compiles and runs exactly this code, and `TestQuickstartMatchesREADME` fails if the README copy drifts.
 
 Next: the [getting started guide](docs/getting-started.md) and [using the library](docs/library.md): concepts, examples, task queues, batching and backups.
 

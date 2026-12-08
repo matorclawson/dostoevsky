@@ -1,0 +1,240 @@
+//! Local memory commands.
+use dostoevsky_core::errors::{Error, Kind};
+use dostoevsky_format::gojson::{encode_line, Value};
+use dostoevsky_memory as memory;
+use std::env;
+use std::ffi::{OsStr, OsString};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX (all accept --store DIR)";
+type Failure = (u8, String);
+
+fn usage() -> Failure {
+    (64, USAGE.into())
+}
+fn invalid(message: &str) -> Failure {
+    (2, format!("invalid: {message}"))
+}
+fn report(e: Error) -> Failure {
+    let code = if e.is(Kind::Invalid) {
+        2
+    } else if e.is(Kind::Conflict) || e.is(Kind::CorruptLog) {
+        4
+    } else {
+        3
+    };
+    (code, format!("{}: {e}", e.code()))
+}
+
+#[derive(Default)]
+struct Options<'a> {
+    store: Option<&'a Path>,
+    prefix: Option<&'a str>,
+    show_path: bool,
+    order: Option<u64>,
+    repo_path: Option<&'a str>,
+}
+
+fn options<'a>(args: &'a [OsString], command: &str) -> Result<Options<'a>, Failure> {
+    let mut opts = Options::default();
+    let mut iter = args.iter();
+    while let Some(flag) = iter.next() {
+        if flag == "--show-path" && command == "get" && !opts.show_path {
+            opts.show_path = true;
+            continue;
+        }
+        let value = iter.next().ok_or_else(usage)?;
+        match flag.to_str() {
+            Some("--store") if opts.store.is_none() => opts.store = Some(Path::new(value)),
+            Some("--prefix") if matches!(command, "ids" | "keys") && opts.prefix.is_none() => {
+                opts.prefix = Some(value.to_str().ok_or_else(|| invalid("prefix must be UTF-8"))?)
+            }
+            Some("--repo-path") if command == "put" && opts.repo_path.is_none() => {
+                opts.repo_path = Some(value.to_str().ok_or_else(|| invalid("repo path must be UTF-8"))?)
+            }
+            Some("--order") if command == "put" && opts.order.is_none() => {
+                opts.order = Some(
+                    value
+                        .to_str()
+                        .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
+                        .and_then(|n| n.parse().ok())
+                        .ok_or_else(|| invalid("expected a nonnegative integer order"))?,
+                );
+            }
+            _ => return Err(usage()),
+        }
+    }
+    Ok(opts)
+}
+
+fn run() -> Result<u8, Failure> {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.first().map(OsString::as_os_str) != Some(OsStr::new("mem")) {
+        return Err(usage());
+    }
+    let command = args.get(1).and_then(|arg| arg.to_str()).ok_or_else(usage)?;
+    let first_option = match command {
+        "put" if args.len() >= 5 => 5,
+        "get" | "chain" | "current" if args.len() >= 3 => 3,
+        "ids" | "keys" => 2,
+        _ => return Err(usage()),
+    };
+    let opts = options(&args[first_option..], command)?;
+    let directory = opts
+        .store
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("DOSTOEVSKY_MEM_DIR").map(PathBuf::from))
+        .filter(|path| !path.as_os_str().is_empty())
+        .ok_or_else(usage)?;
+    if command == "put" {
+        let id = args[2].to_str().ok_or_else(|| invalid("id must be UTF-8"))?;
+        let digest = args[3].to_str().ok_or_else(|| invalid("expected SHA-256"))?;
+        let order = opts.order.ok_or_else(usage)?;
+        let repo_path = opts.repo_path.ok_or_else(usage)?;
+        let revision = memory::PreparedPut::new(id, digest, Path::new(&args[4]), order, repo_path).map_err(report)?;
+        let node = memory::open(&directory).map_err(report)?;
+        revision.publish(&node).map_err(report)?;
+        node.close().map_err(report)?;
+        return Ok(0);
+    }
+    let argument = || args[2].to_str().ok_or_else(|| invalid("identifier must be UTF-8"));
+    let input = match command {
+        "get" => {
+            let producer = argument()?;
+            if !memory::valid_producer_id(producer) {
+                return Err(invalid("expected ID/ORDER"));
+            }
+            producer
+        }
+        "chain" | "current" => {
+            let key = argument()?;
+            if !memory::valid_key(key) {
+                return Err(invalid("expected a key with three valid path components"));
+            }
+            key
+        }
+        "keys" => {
+            let prefix = opts.prefix.ok_or_else(usage)?;
+            if !memory::valid_key_prefix(prefix) {
+                return Err(invalid("expected a prefix of whole key components"));
+            }
+            prefix
+        }
+        "ids" => opts.prefix.unwrap_or(""),
+        _ => unreachable!(),
+    };
+    let node = memory::open_existing(&directory)
+        .map_err(report)?
+        .ok_or_else(|| (2, format!("store not found: {}", directory.display())))?;
+    let (output, status) = match command {
+        "ids" => {
+            let rows = memory::ids(&node, input).map_err(report)?;
+            let rows = rows.iter().map(|v| version_json(v, None)).collect();
+            (encode_line(&Value::Array(rows)), 0)
+        }
+        "get" => {
+            let (path, bytes) = memory::get(&node, input).map_err(report)?.ok_or_else(missing)?;
+            if opts.show_path {
+                writeln!(io::stderr().lock(), "{path}").map_err(output_error)?;
+            }
+            (bytes, 0)
+        }
+        "keys" => {
+            let streams = memory::streams(&node).map_err(report)?;
+            let rows = streams
+                .iter()
+                .filter(|(key, _)| memory::matches_prefix(key, input))
+                .map(|(key, rows)| {
+                    Value::Object(vec![
+                        ("key".into(), Value::text(key.as_str())),
+                        (
+                            "current_order".into(),
+                            Value::Number(rows.last().unwrap().version.order.to_string()),
+                        ),
+                        ("versions".into(), Value::Number(rows.len().to_string())),
+                    ])
+                })
+                .collect();
+            (encode_line(&Value::Array(rows)), 0)
+        }
+        "chain" | "current" => {
+            let streams = memory::streams(&node).map_err(report)?;
+            let chain = streams.get(input).ok_or_else(missing)?;
+            let revision = |r: &memory::Revision| version_json(&r.version, Some(&r.repo_path));
+            let (value, status) = if command == "chain" {
+                (Value::Array(chain.iter().map(revision).collect()), 0)
+            } else {
+                let order = chain.last().unwrap().version.order;
+                let tied = &chain[chain.partition_point(|r| r.version.order < order)..];
+                match tied {
+                    [one] => (revision(one), 0),
+                    many => (Value::Array(many.iter().map(revision).collect()), 6),
+                }
+            };
+            (encode_line(&value), status)
+        }
+        _ => unreachable!(),
+    };
+    node.close().map_err(report)?;
+    let mut out = io::stdout().lock();
+    out.write_all(&output)
+        .and_then(|()| out.flush())
+        .map_err(output_error)?;
+    Ok(status)
+}
+
+fn missing() -> Failure {
+    (5, "not found".into())
+}
+
+fn output_error(error: io::Error) -> Failure {
+    (3, error.to_string())
+}
+
+fn version_json(v: &memory::Version, repo_path: Option<&str>) -> Value {
+    let mut fields = vec![
+        ("id".into(), Value::text(&v.id)),
+        ("order".into(), Value::Number(v.order.to_string())),
+        ("sha256".into(), Value::text(&v.sha256)),
+    ];
+    if let Some(path) = repo_path {
+        fields.push(("repo_path".into(), Value::text(path)));
+    }
+    Value::Object(fields)
+}
+
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(code) => code.into(),
+        Err((code, message)) => {
+            eprintln!("{message}");
+            code.into()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dostoevsky_format::sha256;
+
+    #[test]
+    fn full_journal_reports_storage_failure() {
+        let scratch = temp_dir::TempDir::new("memory-cli-cap");
+        let node = memory::open(&scratch.0.join("store")).unwrap();
+        node.set_journal_cap(1).unwrap();
+        let file = scratch.0.join("source");
+        std::fs::write(&file, b"A").unwrap();
+        let hash = sha256::hex(&sha256::digest(b"A"));
+        let id = format!("project/editor/SOW-1/a/{hash}");
+        let error = memory::put(&node, &id, &hash, &file, 1, "note.md").unwrap_err();
+        assert!(error.is(Kind::JournalFull));
+        assert_eq!(report(error).0, 3);
+        node.close().unwrap();
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../../tests/support/temp_dir.rs"]
+mod temp_dir;

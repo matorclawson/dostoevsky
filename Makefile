@@ -11,12 +11,15 @@ export GO WORDS APP_DIR APP_PACKAGE APP_NAME DESTDIR ARCH
 export GOWORK := off
 VERSION := $(shell cat VERSION)
 
-.PHONY: help verify build test dev dev-fmt dev-fmt-check dev-vet dev-test dev-race dev-build dev-wordcount dev-mesh-a dev-mesh-b release release-check deploy-build deploy
+.PHONY: help verify terms build test dev dev-fmt dev-fmt-check dev-vet dev-test dev-race dev-build dev-wordcount dev-mesh-a dev-mesh-b release release-check deploy-build deploy
 
 help: ## List development, release and deployment commands
 	@awk 'BEGIN {FS=":.*## "} /^[a-z][a-z-]*:.*## / {printf "  %-18s %s\n", $$1, $$2}' Makefile
 
-verify: dev contracts ## Run every check (format, vet, tests, race, build, contracts)
+verify: dev terms contracts ## Run every check (format, vet, tests, race, build, retired terms, contracts)
+
+terms: ## Fail on retired names in user documentation (Python 3)
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/retired_terms.py
 
 build: dev-build ## Build the examples under .dev/bin
 
@@ -336,11 +339,12 @@ dev-bench-workflow-scale: ## Measure 3 and 30 activities and 100,000 durable sig
 
 # Workflow contract cases against the Go reference, with each SQLite backend opening the other's stores. The reference
 # lacks StartOnceAt in any published version (see the cases' README).
+# On Linux the system-SQLite build links a library by file name, which cgo refuses unless it is allowed.
 REFERENCE := contracts/v1/workflows/reference-go
 contracts-workflows: ## Run the workflow contract cases against the Go reference
 	PYTHONDONTWRITEBYTECODE=1 python3 contracts/v1/workflows/test_run.py
 	@mkdir -p .dev/contracts
-	cd $(REFERENCE) && GOPROXY=$${REFERENCE_GOPROXY:-https://proxy.golang.org} CGO_ENABLED=1 "$(GO)" build -o $(CURDIR)/.dev/contracts/system .
+	cd $(REFERENCE) && GOPROXY=$${REFERENCE_GOPROXY:-https://proxy.golang.org} CGO_ENABLED=1 CGO_LDFLAGS_ALLOW="$${CGO_LDFLAGS_ALLOW:--l:libsqlite3\.so\.0}" "$(GO)" build -o $(CURDIR)/.dev/contracts/system .
 	cd $(REFERENCE) && GOPROXY=$${REFERENCE_GOPROXY:-https://proxy.golang.org} CGO_ENABLED=0 "$(GO)" build -o $(CURDIR)/.dev/contracts/portable .
 	PYTHONDONTWRITEBYTECODE=1 python3 contracts/v1/workflows/run.py --engine system=.dev/contracts/system --engine portable=.dev/contracts/portable \
 		--sqlite system --sqlite portable --migrator contracts/v1/workflows/stand_in_migrator.py \

@@ -5,9 +5,10 @@ Install name `dostoevsky-client`, import name `dostoevsky_client`. (The bare nam
 A standard-library-only client for Dostoevsky's HTTP API. Python 3.10 or newer.
 
 ```sh
-DOSTOEVSKY_TOKEN=a-token-of-at-least-16-bytes go run ./cmd/dostoevsky-gateway &   # from the repository root
+export DOSTOEVSKY_TOKEN=$(go run ./cmd/dostoevsky-gateway -gen-token)   # a new random token; keep it secret
+go run ./cmd/dostoevsky-gateway &   # from the repository root
 pip install ./clients/python                                                      # or: PYTHONPATH=clients/python
-DOSTOEVSKY_TOKEN=a-token-of-at-least-16-bytes python3 examples/clients/python/worker.py
+python3 examples/clients/python/worker.py
 ```
 
 ```python

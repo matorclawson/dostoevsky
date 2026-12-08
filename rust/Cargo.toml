@@ -5,6 +5,7 @@
 resolver = "2"
 members = [
     "crates/dostoevsky-wire",
+    "crates/dostoevsky-memory",
     "crates/dostoevsky-format",
     "crates/dostoevsky-core",
     "crates/dostoevsky-workflow",

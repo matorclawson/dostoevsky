@@ -1,7 +1,9 @@
 #!/bin/sh
 set -eu
 : "${DOST_WORKFLOW_BENCH_DIR:?supply a disposable directory on the test volume}"
-tmp=$(mktemp -d)
+# under $ZEO_ROOT/tmp where a host sets ZEO_ROOT, else $TMPDIR (a bare `mktemp -d` on macOS ignores TMPDIR)
+parent=${ZEO_ROOT:+$ZEO_ROOT/tmp}
+tmp=$(mktemp -d "${parent:-${TMPDIR:-/tmp}}/dost-workflow-boundary.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/base"
 git archive bcc0238 | tar -x -C "$tmp/base"

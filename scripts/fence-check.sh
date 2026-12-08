@@ -5,7 +5,9 @@
 set -eu
 old=${1:-d9d4cbc5}
 root=$(pwd -P)
-tmp=$(mktemp -d)
+# under $ZEO_ROOT/tmp where a host sets ZEO_ROOT, else $TMPDIR (a bare `mktemp -d` on macOS ignores TMPDIR)
+parent=${ZEO_ROOT:+$ZEO_ROOT/tmp}
+tmp=$(mktemp -d "${parent:-${TMPDIR:-/tmp}}/dost-fence.XXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 mkdir "$tmp/src" "$tmp/fixture"
 git archive "$old" | tar -x -C "$tmp/src"

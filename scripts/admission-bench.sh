@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
-tmp=$(mktemp -d)
+# under $ZEO_ROOT/tmp where a host sets ZEO_ROOT, else $TMPDIR (a bare `mktemp -d` on macOS ignores TMPDIR)
+parent=${ZEO_ROOT:+$ZEO_ROOT/tmp}
+tmp=$(mktemp -d "${parent:-${TMPDIR:-/tmp}}/dost-admission.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 go test -c -o "$tmp/workload" .
 mkdir "$tmp/base" "$tmp/original"

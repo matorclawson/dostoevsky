@@ -1,10 +1,13 @@
 $ build
    Compiling dostoevsky-format v0.0.0 (rust/crates/dostoevsky-format)
+   Compiling subtle v2.6.1
    Compiling dostoevsky-core v0.0.0 (rust/crates/dostoevsky-core)
+   Compiling dostoevsky-wire v0.0.0 (rust/crates/dostoevsky-wire)
    Compiling dostoevsky-workflow v0.0.0 (rust/crates/dostoevsky-workflow)
    Compiling dostoevsky-memory v0.0.0 (rust/crates/dostoevsky-memory)
+   Compiling dostoevsky-server v0.0.0 (rust/crates/dostoevsky-server)
    Compiling dostoevsky-cli v0.0.0 (rust/crates/dostoevsky-cli)
-    Finished `release` profile [optimized] target(s) in 27.80s
+    Finished `release` profile [optimized] target(s) in 33.77s
 cargo built rust/../.dev/rust-target/release/dost-conform
 cargo built rust/../.dev/rust-target/release/dost-repair
 cargo built rust/../.dev/rust-target/release/dost-storage

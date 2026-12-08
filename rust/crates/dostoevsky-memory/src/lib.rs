@@ -182,7 +182,7 @@ impl PreparedPut {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version {
     pub id: String,
     pub order: u64,
@@ -371,6 +371,14 @@ pub fn catalog_view<T>(
     pin: Option<&SnapshotPin<'_>>,
     project: impl Fn(&str, &[u8]) -> T,
 ) -> Result<CatalogView<T>> {
+    catalog_view_at_offset(node, pin, |_, path, bytes| project(path, bytes))
+}
+
+fn catalog_view_at_offset<T>(
+    node: &Node,
+    pin: Option<&SnapshotPin<'_>>,
+    project: impl Fn(i64, &str, &[u8]) -> T,
+) -> Result<CatalogView<T>> {
     let mut streams = BTreeMap::<String, Vec<(Version, T)>>::new();
     let snapshot = visit_snapshot(node, pin, |record, version, path, bytes| {
         let candidates = streams.entry(record.key.clone()).or_default();
@@ -381,7 +389,7 @@ pub fn catalog_view<T>(
                 std::cmp::Ordering::Equal => {}
             }
         }
-        candidates.push((version, project(path, bytes)));
+        candidates.push((version, project(record.offset, path, bytes)));
     })?;
     for candidates in streams.values_mut() {
         candidates.sort_unstable_by(|a, b| a.0.id.cmp(&b.0.id));

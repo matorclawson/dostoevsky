@@ -1,5 +1,5 @@
 {
- "covers": "a client that lost its connection after sending publishes with ids, and sends them again on a new connection, ends with exactly one record per id at the offsets of the first order, whether or not the server took the first copies; the same with the first connection closed at once",
+ "covers": "a client that lost its connection after the server received its publishes with ids, before it read their replies, and sends them again on a new connection, ends with exactly one record per id at the offsets of the first order",
  "formats": [
   "legacy",
   "segmented"
@@ -36,6 +36,34 @@
      "topic": "jobs",
      "mid": "c",
      "value": "three"
+    },
+    {
+     "type": "ping",
+     "id": 4
+    }
+   ]
+  },
+  {
+   "do": "expect",
+   "conn": "first",
+   "replies": [
+    {
+     "type": "ping_ok",
+     "id": 4
+    }
+   ],
+   "ignore": [
+    {
+     "type": "publish_ok",
+     "id": 1
+    },
+    {
+     "type": "publish_ok",
+     "id": 2
+    },
+    {
+     "type": "publish_ok",
+     "id": 3
     }
    ]
   },

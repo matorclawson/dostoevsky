@@ -1,8 +1,8 @@
 //! Immutable versions stored in a single segmented topic. The node owns fsync, locking, and producer-ID deduplication.
 use dostoevsky_core::errors::{Error, Kind, Result};
-use dostoevsky_core::node::{Config, Context, Message, Node, Partition, MAX_VALUE};
+use dostoevsky_core::node::{Config, Context, Message, Node, Partition, Record, MAX_VALUE};
 use dostoevsky_format::{gobind::Slice, sha256};
-use std::{fs::File, io::Read, path::Path, sync::Arc};
+use std::{collections::BTreeMap, fs::File, io::Read, path::Path, sync::Arc};
 
 const TOPIC: &str = "memory";
 const MAX_FILE_BYTES: usize = 1_000_000;
@@ -21,22 +21,41 @@ pub fn open(directory: &Path) -> Result<Arc<Node>> {
     )
 }
 
+/// Open a store for a read command. A directory without the core journal is uninitialized.
+pub fn open_existing(directory: &Path) -> Result<Option<Arc<Node>>> {
+    let journal = dostoevsky_core::journal::join(directory, "journal.v1");
+    match std::fs::metadata(&journal) {
+        Ok(marker) if marker.is_file() => open(directory).map(Some),
+        Ok(_) => Ok(None),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(Error::other(format!("{}: {e}", journal.display()))),
+    }
+}
+
 fn invalid(message: &str) -> Error {
     Error::new(Kind::Invalid, message)
+}
+
+fn valid_part(part: &str) -> bool {
+    !matches!(part, "" | "." | "..")
+        && part
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 // The final two components are revision and digest. The preceding key is opaque.
 fn parts(id: &str) -> Option<(&str, &str)> {
     let (revision, digest) = id.rsplit_once('/')?;
-    let (key, _) = revision.rsplit_once('/')?;
-    let valid_part = |part: &str| {
-        !matches!(part, "" | "." | "..")
-            && part
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    };
-    if key.split('/').count() != 3
-        || !revision.split('/').all(valid_part)
+    let (key, revision_name) = revision.rsplit_once('/')?;
+    if !valid_key(key)
+        || !valid_part(revision_name)
         || digest.len() != 64
         || !digest.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
     {
@@ -60,52 +79,67 @@ pub fn stored_content(value: &[u8]) -> Option<(&str, &[u8])> {
 }
 
 pub fn put(node: &Arc<Node>, id: &str, digest: &str, path: &Path, order: u64, repo_path: &str) -> Result<()> {
-    if !(1..=MAX_ORDER).contains(&order) {
-        return Err(invalid("order outside 1..=9007199254740991"));
-    }
-    let (key, suffix) = parts(id).ok_or_else(|| invalid("invalid memory id"))?;
-    if suffix != digest {
-        return Err(invalid("digest differs from the id suffix"));
-    }
-    if !valid_repo_path(repo_path) {
-        return Err(invalid("expected a normalized repository-relative path"));
-    }
-    let producer_id = format!("{id}/{order}");
-    if producer_id.len() > 256 {
-        return Err(invalid("producer id exceeds 256 bytes"));
-    }
-    let file_error = |error: std::io::Error| Error::new(Kind::Invalid, format!("{}: {error}", path.display()));
-    let file = File::open(path).map_err(file_error)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(file_error)?;
-    if bytes.len() > MAX_FILE_BYTES {
-        return Err(invalid("file exceeds 1000000 bytes"));
-    }
-    if repo_path.len() >= MAX_VALUE - bytes.len() {
-        return Err(invalid("repository path exceeds the remaining node value capacity"));
-    }
-    if sha256::hex(&sha256::digest(&bytes)) != digest {
-        return Err(invalid("file digest mismatch"));
-    }
-    let mut value = Vec::with_capacity(repo_path.len() + 1 + bytes.len());
-    value.extend_from_slice(repo_path.as_bytes());
-    value.push(0);
-    value.extend_from_slice(&bytes);
-    let message = Message {
-        key: key.to_owned(),
-        id: producer_id,
-        value: Some(value),
-    };
-    node.publish(&Context::background(), TOPIC, message).map_err(|e| {
-        if e.is(Kind::Conflict) {
-            e.with_message(format!("{id}/{order} stored with another repository path"))
-        } else {
-            e
+    PreparedPut::new(id, digest, path, order, repo_path)?.publish(node)
+}
+
+/// A validated revision whose file contents are ready to publish.
+pub struct PreparedPut(Message);
+
+impl PreparedPut {
+    pub fn new(id: &str, digest: &str, path: &Path, order: u64, repo_path: &str) -> Result<Self> {
+        if !(1..=MAX_ORDER).contains(&order) {
+            return Err(invalid("order outside 1..=9007199254740991"));
         }
-    })?;
-    Ok(())
+        let (key, suffix) = parts(id).ok_or_else(|| invalid("invalid memory id"))?;
+        if suffix != digest {
+            return Err(invalid("digest differs from the id suffix"));
+        }
+        if !valid_repo_path(repo_path) {
+            return Err(invalid("expected a normalized repository-relative path"));
+        }
+        let producer_id = format!("{id}/{order}");
+        if producer_id.len() > 256 {
+            return Err(invalid("producer id exceeds 256 bytes"));
+        }
+        let file_error = |error: std::io::Error| Error::new(Kind::Invalid, format!("{}: {error}", path.display()));
+        let file = File::open(path).map_err(file_error)?;
+        let mut bytes = Vec::new();
+        file.take(MAX_FILE_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(file_error)?;
+        if bytes.len() > MAX_FILE_BYTES {
+            return Err(invalid("file exceeds 1000000 bytes"));
+        }
+        if repo_path.len() >= MAX_VALUE - bytes.len() {
+            return Err(invalid("repository path exceeds the remaining node value capacity"));
+        }
+        if sha256::hex(&sha256::digest(&bytes)) != digest {
+            return Err(invalid("file digest mismatch"));
+        }
+        let mut value = Vec::with_capacity(repo_path.len() + 1 + bytes.len());
+        value.extend_from_slice(repo_path.as_bytes());
+        value.push(0);
+        value.extend_from_slice(&bytes);
+        let message = Message {
+            key: key.to_owned(),
+            id: producer_id,
+            value: Some(value),
+        };
+        Ok(Self(message))
+    }
+
+    pub fn publish(self, node: &Arc<Node>) -> Result<()> {
+        let producer_id = self.0.id.clone();
+        node.publish(&Context::background(), TOPIC, self.0).map_err(|e| {
+            // The ID includes the content hash, so only a different repository path can conflict.
+            if e.is(Kind::Conflict) {
+                e.with_message(format!("{producer_id} stored with another repository path"))
+            } else {
+                e
+            }
+        })?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -115,8 +149,63 @@ pub struct Version {
     pub sha256: String,
 }
 
-pub fn ids(node: &Node, prefix: &str) -> Result<Vec<Version>> {
-    let mut versions = Vec::new();
+fn producer_parts(producer: &str) -> Option<(&str, &str, &str, u64)> {
+    let (id, suffix) = producer.rsplit_once('/')?;
+    let (key, hash) = parts(id)?;
+    let order: u64 = suffix.parse().ok()?;
+    ((1..=MAX_ORDER).contains(&order) && order.to_string() == suffix).then_some((id, key, hash, order))
+}
+
+pub fn valid_key(key: &str) -> bool {
+    key.split('/').count() == 3 && key.split('/').all(valid_part)
+}
+
+pub fn valid_producer_id(producer: &str) -> bool {
+    producer.len() <= 256 && producer_parts(producer).is_some()
+}
+
+pub fn valid_key_prefix(prefix: &str) -> bool {
+    let mut parts = prefix.strip_suffix('/').unwrap_or(prefix).split('/');
+    prefix.is_empty() || (parts.clone().count() <= 3 && parts.all(valid_part))
+}
+
+pub fn matches_prefix(value: &str, prefix: &str) -> bool {
+    prefix.is_empty()
+        || value == prefix
+        || value
+            .strip_prefix(prefix.trim_end_matches('/'))
+            .is_some_and(|s| s.starts_with('/'))
+}
+
+fn corrupt(record: &Record) -> Error {
+    Error::new(Kind::CorruptLog, format!("invalid memory record at {}", record.offset))
+}
+
+fn checked_content<'a>(record: &'a Record, hash: &str) -> Result<(&'a str, &'a [u8])> {
+    let content = record
+        .value
+        .get()
+        .and_then(stored_content)
+        .ok_or_else(|| corrupt(record))?;
+    if sha256::hex(&sha256::digest(content.1)) != hash {
+        return Err(corrupt(record));
+    }
+    Ok(content)
+}
+
+/// Temporary lookup until the core exposes its producer-ID index for reads.
+pub fn get(node: &Node, producer: &str) -> Result<Option<(String, Vec<u8>)>> {
+    let (id, _, _, order) = producer_parts(producer).ok_or_else(|| invalid("expected ID/ORDER"))?;
+    let mut found = None;
+    visit(node, id, |_, version, path, bytes| {
+        if version.id == id && version.order == order {
+            found = Some((path.into(), bytes.into()));
+        }
+    })?;
+    Ok(found)
+}
+
+fn visit(node: &Node, prefix: &str, mut add: impl FnMut(&str, Version, &str, &[u8])) -> Result<()> {
     let partition = Partition::new(TOPIC, 0);
     let context = Context::background();
     for offset in 0.. {
@@ -125,32 +214,51 @@ pub fn ids(node: &Node, prefix: &str) -> Result<Vec<Version>> {
             Err(e) if e.is(Kind::Empty) => break,
             Err(e) => return Err(e),
         };
-        let corrupt = || Error::new(Kind::CorruptLog, format!("invalid memory record at {offset}"));
-        let (id, order) = record.id.rsplit_once('/').ok_or_else(corrupt)?;
-        let (key, hash) = parts(id).ok_or_else(corrupt)?;
-        let number: u64 = order.parse().map_err(|_| corrupt())?;
-        if key != record.key || !(1..=MAX_ORDER).contains(&number) || number.to_string() != order {
-            return Err(corrupt());
+        let (id, key, hash, order) = producer_parts(&record.id).ok_or_else(|| corrupt(&record))?;
+        if record.key != key {
+            return Err(corrupt(&record));
         }
-        if prefix.is_empty()
-            || id == prefix
-            || id
-                .strip_prefix(prefix.trim_end_matches('/'))
-                .is_some_and(|tail| tail.starts_with('/'))
-        {
-            let (_, bytes) = record.value.get().and_then(stored_content).ok_or_else(corrupt)?;
-            if sha256::hex(&sha256::digest(bytes)) != hash {
-                return Err(corrupt());
-            }
-            versions.push(Version {
-                id: id.to_owned(),
-                order: number,
-                sha256: hash.to_owned(),
-            });
+        if matches_prefix(id, prefix) {
+            let (path, bytes) = checked_content(&record, hash)?;
+            add(
+                key,
+                Version {
+                    id: id.into(),
+                    order,
+                    sha256: hash.into(),
+                },
+                path,
+                bytes,
+            );
         }
     }
+    Ok(())
+}
+
+pub fn ids(node: &Node, prefix: &str) -> Result<Vec<Version>> {
+    let mut versions = Vec::new();
+    visit(node, prefix, |_, version, _, _| versions.push(version))?;
     versions.sort_unstable();
     Ok(versions)
+}
+
+pub struct Revision {
+    pub version: Version,
+    pub repo_path: String,
+}
+
+pub fn streams(node: &Node) -> Result<BTreeMap<String, Vec<Revision>>> {
+    let mut streams = BTreeMap::<String, Vec<Revision>>::new();
+    visit(node, "", |key, version, path, _| {
+        streams.entry(key.into()).or_default().push(Revision {
+            version,
+            repo_path: path.into(),
+        });
+    })?;
+    for rows in streams.values_mut() {
+        rows.sort_unstable_by(|a, b| (a.version.order, &a.version.id).cmp(&(b.version.order, &b.version.id)));
+    }
+    Ok(streams)
 }
 
 /// A source-order tie leaves every candidate visible until a later put resolves it.

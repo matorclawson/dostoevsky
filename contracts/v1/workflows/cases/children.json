@@ -1,0 +1,31 @@
+{
+ "about": "A child's value returns to its parent; parallel results are ordered by declaration.",
+ "steps": [
+  {"do": "register", "name": "leaf", "version": 1, "steps": [{"kind": "activity", "name": "work"}]},
+  {"do": "register", "name": "one", "version": 1, "steps": [{"kind": "child", "children": [{"name": "leaf", "version": 1}]}, {"kind": "activity", "name": "after"}]},
+  {"do": "register", "name": "two", "version": 1, "steps": [{"kind": "parallel", "children": [{"name": "leaf", "version": 1, "queue": "qa"}, {"name": "leaf", "version": 1, "queue": "qb"}]}]},
+  {"do": "start", "run": "p", "name": "one", "version": 1, "queue": "q", "input": "{\"n\":1}"},
+  {"do": "poll", "queue": "q", "lease_ms": 60000, "expect": {"task": {"run": "child#1", "activity": "work", "input": "{\"n\":1}"}}, "save": {"c": "task.run", "t": "task.token"}},
+  {"do": "switch"},
+  {"do": "finish", "run": "$c", "token": "$t", "value": "{ \"v\" : \"<\" }"},
+  {"do": "poll", "queue": "q", "lease_ms": 60000, "expect": {"task": {"run": "p", "activity": "after", "input": "{ \"v\" : \"<\" }"}}},
+  {"do": "history", "run": "p", "limit": 100, "expect": {"events": [
+   {"kind": "WorkflowStarted"}, {"kind": "ChildrenStarted", "step": 0, "data": "[\"child#1\"]"},
+   {"kind": "ChildrenJoined", "step": 0, "data": "{ \"v\" : \"<\" }"}, {"kind": "ActivityScheduled", "step": 1}, {"kind": "ActivityStarted", "step": 1}]}},
+  {"do": "history", "run": "$c", "limit": 100, "expect": {"events": [
+   {"kind": "WorkflowStarted", "data": "{\"n\":1}"}, {"kind": "ActivityScheduled"}, {"kind": "ActivityStarted"}, {"kind": "ActivityCompleted"}, {"kind": "WorkflowCompleted", "data": "{ \"v\" : \"<\" }"}]}},
+  {"do": "start", "run": "w", "name": "two", "version": 1, "queue": "qw", "input": "0"},
+  {"do": "poll", "queue": "qa", "lease_ms": 60000, "expect": {"task": {"run": "child#2"}}, "save": {"a": "task.run", "at": "task.token"}},
+  {"do": "poll", "queue": "qb", "lease_ms": 60000, "expect": {"task": {"run": "child#3"}}, "save": {"b": "task.run", "bt": "task.token"}},
+  {"do": "finish", "run": "$b", "token": "$bt", "value": "2"},
+  {"do": "poll", "queue": "qw", "lease_ms": 60000, "expect": {"task": null}},
+  {"do": "describe", "run": "w", "expect": {"state": "joining"}},
+  {"do": "switch"},
+  {"do": "finish", "run": "$a", "token": "$at", "value": "{ \"v\" : \"<\" }"},
+  {"do": "describe", "run": "w", "expect": {"state": "join_ready"}},
+  {"do": "poll", "queue": "qw", "lease_ms": 60000, "expect": {"task": null}},
+  {"do": "describe", "run": "w", "expect": {"state": "completed", "value": "[{\"v\":\"\\u003c\"},2]"}},
+  {"do": "history", "run": "w", "limit": 100, "expect": {"events": [
+   {"kind": "WorkflowStarted"}, {"kind": "ChildrenStarted", "data": "[\"child#2\",\"child#3\"]"}, {"kind": "ChildrenJoined", "data": "[{\"v\":\"\\u003c\"},2]"}, {"kind": "WorkflowCompleted", "data": "[{\"v\":\"\\u003c\"},2]"}]}}
+ ]
+}

@@ -1,11 +1,17 @@
 #!/bin/sh
 set -eu
 version=$1
+root=$(pwd -P)
+# The contract cases are run from the tree, so contracts/ can come to hold caches and other files nobody committed. In a
+# checkout, a release is built only while it holds exactly what git tracks.
+if [ "${2:-build}" = build ] && top=$(git rev-parse --show-toplevel 2>/dev/null) && [ "$(cd "$top" && pwd -P)" = "$root" ]; then
+ left=$(git status --porcelain --ignored --untracked-files=all -- contracts)
+ [ -z "$left" ] || { printf 'release: contracts/ differs from what git tracks:\n%s\n' "$left" >&2; exit 1; }
+fi
 # Release builds are made with one Go release: the one whose output defines the stored and sent bytes.
 want=go1.27.0
 got=$("${GO:-go}" env GOVERSION)
 [ "$got" = "$want" ] || { echo "release needs $want, found $got" >&2; exit 1; }
-root=$(pwd -P)
 name=dostoevsky-$version
 mkdir -p dist
 stage=$(mktemp -d "$root/dist/.release.XXXXXX")

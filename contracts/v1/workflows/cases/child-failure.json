@@ -1,0 +1,34 @@
+{
+ "about": "A failed or cancelled child fails its parent at the join; cancelling a parent cancels its children.",
+ "steps": [
+  {"do": "register", "name": "leaf", "version": 1, "steps": [{"kind": "activity", "name": "work"}]},
+  {"do": "register", "name": "two", "version": 1, "steps": [{"kind": "parallel", "children": [{"name": "leaf", "version": 1, "queue": "qa"}, {"name": "leaf", "version": 1, "queue": "qb"}]}]},
+  {"do": "start", "run": "f", "name": "two", "version": 1, "queue": "qf", "input": "0"},
+  {"do": "poll", "queue": "qa", "lease_ms": 60000, "expect": {"task": {"run": "child#1"}}, "save": {"a": "task.run", "at": "task.token"}},
+  {"do": "poll", "queue": "qb", "lease_ms": 60000, "expect": {"task": {"run": "child#2"}}, "save": {"b": "task.run", "bt": "task.token"}},
+  {"do": "finish", "run": "$a", "token": "$at", "failure": "broke"},
+  {"do": "describe", "run": "f", "expect": {"state": "joining"}},
+  {"do": "finish", "run": "$b", "token": "$bt", "value": "2"},
+  {"do": "poll", "queue": "qf", "lease_ms": 60000, "expect": {"task": null}},
+  {"do": "history", "run": "f", "limit": 100, "expect": {"events": [
+   {"kind": "WorkflowStarted"}, {"kind": "ChildrenStarted"}, {"kind": "WorkflowFailed", "data": "child child#1 failed"}]}},
+  {"do": "start", "run": "c", "name": "two", "version": 1, "queue": "qc", "input": "0"},
+  {"do": "poll", "queue": "qa", "lease_ms": 60000, "save": {"d": "task.run", "dt": "task.token"}},
+  {"do": "cancel", "run": "absent", "error": "missing"},
+  {"do": "cancel", "run": "c"},
+  {"do": "switch"},
+  {"do": "cancel", "run": "c"},
+  {"do": "finish", "run": "$d", "token": "$dt", "value": "1", "error": "stale"},
+  {"do": "db", "query": "SELECT count(*) FROM runs WHERE state='cancelled'", "rows": [[3]]},
+  {"do": "db", "query": "SELECT count(*) FROM events WHERE kind='WorkflowCancelled'", "rows": [[3]]},
+  {"do": "poll", "queue": "qb", "lease_ms": 60000, "expect": {"task": null}},
+  {"do": "start", "run": "x", "name": "two", "version": 1, "queue": "qx", "input": "0"},
+  {"do": "poll", "queue": "qa", "lease_ms": 60000, "save": {"e": "task.run", "et": "task.token"}},
+  {"do": "poll", "queue": "qb", "lease_ms": 60000, "save": {"g": "task.run", "gt": "task.token"}},
+  {"do": "cancel", "run": "$g"},
+  {"do": "finish", "run": "$e", "token": "$et", "value": "1"},
+  {"do": "poll", "queue": "qx", "lease_ms": 60000, "expect": {"task": null}},
+  {"do": "describe", "run": "x", "expect": {"state": "failed"}},
+  {"do": "db", "query": "SELECT data LIKE 'child child-% cancelled' FROM events WHERE run='x' AND kind='WorkflowFailed'", "rows": [[1]]}
+ ]
+}

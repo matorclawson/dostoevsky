@@ -1,0 +1,34 @@
+{
+ "about": "A heartbeat keeps a lease alive; an expired lease is stale and its expiry is recorded by the next poll.",
+ "steps": [
+  {"do": "register", "name": "job", "version": 1, "steps": [{"kind": "activity", "name": "send"}]},
+  {"do": "register", "name": "again", "version": 1, "steps": [{"kind": "activity", "name": "send", "attempts": 2}]},
+  {"do": "start", "run": "h", "name": "job", "version": 1, "queue": "qh", "input": "0"},
+  {"do": "poll", "queue": "qh", "lease_ms": 3000, "save": {"h": "task.token"}},
+  {"do": "delay", "run": "h", "kind": "ActivityStarted", "ms": 3000},
+  {"do": "heartbeat", "run": "h", "token": "$h", "lease_ms": 0, "error": "invalid"},
+  {"do": "heartbeat", "run": "h", "token": "nope", "lease_ms": 60000, "error": "stale"},
+  {"do": "heartbeat", "run": "absent", "token": "$h", "lease_ms": 60000, "error": "missing"},
+  {"do": "heartbeat", "run": "h", "token": "$h", "lease_ms": 60000},
+  {"do": "delay", "run": "h", "kind": "ActivityStarted", "ms": 60000, "late": 2000},
+  {"do": "switch"},
+  {"do": "sleep", "ms": 3200},
+  {"do": "poll", "queue": "qh", "lease_ms": 60000, "expect": {"task": null}},
+  {"do": "finish", "run": "h", "token": "$h", "value": "1"},
+  {"do": "start", "run": "r", "name": "job", "version": 1, "queue": "q", "input": "0"},
+  {"do": "poll", "queue": "q", "lease_ms": 30, "save": {"t": "task.token"}},
+  {"do": "sleep", "ms": 100},
+  {"do": "finish", "run": "r", "token": "$t", "value": "1", "error": "stale"},
+  {"do": "heartbeat", "run": "r", "token": "$t", "lease_ms": 60000, "error": "stale"},
+  {"do": "describe", "run": "r", "expect": {"state": "leased"}},
+  {"do": "poll", "queue": "q", "lease_ms": 60000, "expect": {"task": null}},
+  {"do": "history", "run": "r", "limit": 100, "expect": {"events": [
+   {"kind": "WorkflowStarted"}, {"kind": "ActivityScheduled"}, {"kind": "ActivityStarted"},
+   {"kind": "ActivityTimedOut", "data": ""}, {"kind": "WorkflowFailed", "data": "lease expired"}]}},
+  {"do": "start", "run": "s", "name": "again", "version": 1, "queue": "qs", "input": "0"},
+  {"do": "poll", "queue": "qs", "lease_ms": 30, "save": {"s": "task.token"}},
+  {"do": "sleep", "ms": 100},
+  {"do": "poll", "queue": "qs", "lease_ms": 60000, "expect": {"task": {"run": "s", "attempt": 2}}},
+  {"do": "finish", "run": "s", "token": "$s", "value": "1", "error": "stale"}
+ ]
+}

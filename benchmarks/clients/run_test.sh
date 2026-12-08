@@ -5,7 +5,7 @@ set -u
 here=$(cd "$(dirname "$0")" && pwd)
 # under $ZEO_ROOT/tmp where a host sets ZEO_ROOT, else $TMPDIR (a bare `mktemp -d` on macOS ignores TMPDIR)
 parent=${ZEO_ROOT:+$ZEO_ROOT/tmp}
-t=$(mktemp -d "${parent:-${TMPDIR:-/tmp}}/dost-run-test.XXXXXX")
+t=$(mktemp -d "${parent:-${TMPDIR:-/tmp}}/dost-run-test.XXXXXX") || exit 1
 trap 'rm -rf "$t"' EXIT
 mkdir -p "$t/tmp"
 SECRET=TESTSECRET0123456789abcdef

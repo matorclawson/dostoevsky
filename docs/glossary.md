@@ -1,6 +1,6 @@
 # Glossary
 
-One name for each thing. Docs, help texts and error messages use these words.
+One name for each thing. The documentation uses these words. Some identifiers and error texts in the code still use older names.
 
 | Word | Meaning |
 |---|---|

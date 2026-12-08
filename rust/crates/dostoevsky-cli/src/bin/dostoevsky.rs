@@ -7,7 +7,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | dostoevsky mem ids [--prefix PREFIX] [--store DIR]";
+const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem reconcile --manifest FILE [--dry-run] (all accept --store DIR and --domain NAME)";
 type Failure = (u8, String);
 
 fn usage() -> Failure {
@@ -30,25 +30,46 @@ fn report(e: Error) -> Failure {
 #[derive(Default)]
 struct Options<'a> {
     store: Option<&'a Path>,
+    domain: Option<&'a OsStr>,
     prefix: Option<&'a str>,
+    show_path: bool,
+    manifest: Option<&'a Path>,
+    pin: Option<memory::SnapshotPin<'a>>,
+    dry_run: bool,
     order: Option<u64>,
     repo_path: Option<&'a str>,
 }
 
-fn options(args: &[OsString], put: bool) -> Result<Options<'_>, Failure> {
+fn options<'a>(args: &'a [OsString], command: &str) -> Result<Options<'a>, Failure> {
     let mut opts = Options::default();
     let mut iter = args.iter();
     while let Some(flag) = iter.next() {
+        if flag == "--show-path" && command == "get" && !opts.show_path {
+            opts.show_path = true;
+            continue;
+        }
+        if flag == "--dry-run" && command == "reconcile" && !opts.dry_run {
+            opts.dry_run = true;
+            continue;
+        }
         let value = iter.next().ok_or_else(usage)?;
         match flag.to_str() {
+            Some("--snapshot") if matches!(command, "lookup" | "findings") && opts.pin.is_none() => {
+                let token = value.to_str().ok_or_else(|| invalid("expected a snapshot token"))?;
+                opts.pin = Some(memory::SnapshotPin::parse(token).map_err(report)?);
+            }
+            Some("--manifest") if command == "reconcile" && opts.manifest.is_none() => {
+                opts.manifest = Some(Path::new(value))
+            }
+            Some("--domain") if opts.domain.is_none() => opts.domain = Some(value.as_os_str()),
             Some("--store") if opts.store.is_none() => opts.store = Some(Path::new(value)),
-            Some("--prefix") if !put && opts.prefix.is_none() => {
+            Some("--prefix") if matches!(command, "ids" | "keys") && opts.prefix.is_none() => {
                 opts.prefix = Some(value.to_str().ok_or_else(|| invalid("prefix must be UTF-8"))?)
             }
-            Some("--repo-path") if put && opts.repo_path.is_none() => {
+            Some("--repo-path") if command == "put" && opts.repo_path.is_none() => {
                 opts.repo_path = Some(value.to_str().ok_or_else(|| invalid("repo path must be UTF-8"))?)
             }
-            Some("--order") if put && opts.order.is_none() => {
+            Some("--order") if command == "put" && opts.order.is_none() => {
                 opts.order = Some(
                     value
                         .to_str()
@@ -63,58 +84,200 @@ fn options(args: &[OsString], put: bool) -> Result<Options<'_>, Failure> {
     Ok(opts)
 }
 
-fn run() -> Result<(), Failure> {
+fn run() -> Result<u8, Failure> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     if args.first().map(OsString::as_os_str) != Some(OsStr::new("mem")) {
         return Err(usage());
     }
-    let put = match args.get(1).and_then(|a| a.to_str()) {
-        Some("put") if args.len() >= 5 => true,
-        Some("ids") => false,
+    let command = args.get(1).and_then(|arg| arg.to_str()).ok_or_else(usage)?;
+    let first_option = match command {
+        "put" if args.len() >= 5 => 5,
+        "get" | "chain" | "current" | "lookup" if args.len() >= 3 => 3,
+        "ids" | "keys" | "snapshot" | "reconcile" | "findings" => 2,
         _ => return Err(usage()),
     };
-    let opts = options(&args[if put { 5 } else { 2 }..], put)?;
-    let directory = opts
-        .store
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("DOSTOEVSKY_MEM_DIR").map(PathBuf::from))
-        .filter(|path| !path.as_os_str().is_empty())
-        .ok_or_else(usage)?;
-    if put {
+    let opts = options(&args[first_option..], command)?;
+    let explicit = opts.store.map(PathBuf::from).or_else(|| {
+        env::var_os("DOSTOEVSKY_MEM_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    });
+    let domain = opts
+        .domain
+        .map(OsStr::to_owned)
+        .or_else(|| env::var_os("DOSTOEVSKY_MEM_DOMAIN").filter(|s| !s.is_empty()));
+    let directory = match explicit {
+        Some(_) if domain.is_some() => return Err(invalid("cannot combine a store path with a memory domain")),
+        Some(path) if path.as_os_str().is_empty() => return Err(usage()),
+        Some(path) => path,
+        None => {
+            let root = env::var_os("ZEO_ROOT")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .ok_or_else(usage)?;
+            let domain = domain
+                .as_deref()
+                .ok_or_else(usage)?
+                .to_str()
+                .filter(|s| memory::valid_component(s))
+                .ok_or_else(|| invalid("expected a single domain component"))?;
+            root.join("state/dostoevsky-memory").join(domain)
+        }
+    };
+    if command == "put" {
         let id = args[2].to_str().ok_or_else(|| invalid("id must be UTF-8"))?;
         let digest = args[3].to_str().ok_or_else(|| invalid("expected SHA-256"))?;
         let order = opts.order.ok_or_else(usage)?;
-        if !(1..=memory::MAX_ORDER).contains(&order) {
-            return Err(invalid("order outside 1..=9007199254740991"));
-        }
         let repo_path = opts.repo_path.ok_or_else(usage)?;
+        let revision = memory::PreparedPut::new(id, digest, Path::new(&args[4]), order, repo_path).map_err(report)?;
         let node = memory::open(&directory).map_err(report)?;
-        memory::put(&node, id, digest, Path::new(&args[4]), order, repo_path).map_err(report)?;
-        return node.close().map_err(report);
+        revision.publish(&node).map_err(report)?;
+        node.close().map_err(report)?;
+        return Ok(0);
     }
-    let node = memory::open(&directory).map_err(report)?;
-    let rows = memory::ids(&node, opts.prefix.unwrap_or("")).map_err(report)?;
+    let argument = || args[2].to_str().ok_or_else(|| invalid("identifier must be UTF-8"));
+    let input = match command {
+        "lookup" => {
+            let id = argument()?;
+            if !memory::catalog::valid_lookup_id(id) {
+                return Err(invalid("expected a canonical document or quarantine ID"));
+            }
+            id
+        }
+        "get" => {
+            let producer = argument()?;
+            if !memory::valid_producer_id(producer) {
+                return Err(invalid("expected ID/ORDER"));
+            }
+            producer
+        }
+        "chain" | "current" => {
+            let key = argument()?;
+            if !memory::valid_key(key) {
+                return Err(invalid("expected a key with three valid path components"));
+            }
+            key
+        }
+        "keys" => {
+            let prefix = opts.prefix.ok_or_else(usage)?;
+            if !memory::valid_key_prefix(prefix) {
+                return Err(invalid("expected a prefix of whole key components"));
+            }
+            prefix
+        }
+        "ids" => opts.prefix.unwrap_or(""),
+        "snapshot" | "reconcile" | "findings" => "",
+        _ => unreachable!(),
+    };
+    let manifest = if command == "reconcile" {
+        Some(memory::reconcile::Manifest::read(opts.manifest.ok_or_else(usage)?).map_err(report)?)
+    } else {
+        None
+    };
+    let node = if manifest.is_some() && !opts.dry_run {
+        memory::open(&directory).map_err(report)?
+    } else {
+        memory::open_existing(&directory)
+            .map_err(report)?
+            .ok_or_else(|| (2, format!("store not found: {}", directory.display())))?
+    };
+    let (output, status) = match command {
+        "reconcile" => {
+            let (value, status) = manifest.unwrap().reconcile(&node, opts.dry_run).map_err(report)?;
+            (encode_line(&value), status)
+        }
+        "findings" | "lookup" => {
+            let tree = memory::catalog::Tree::read(&node, opts.pin.as_ref()).map_err(report)?;
+            let (value, status) = if command == "lookup" {
+                tree.lookup(input, opts.domain.and_then(OsStr::to_str))
+            } else {
+                (tree.findings(), 0)
+            };
+            (encode_line(&value), status)
+        }
+        "snapshot" => (
+            format!("{}\n", memory::snapshot(&node).map_err(report)?).into_bytes(),
+            0,
+        ),
+        "ids" => {
+            let rows = memory::ids(&node, input).map_err(report)?;
+            let rows = rows.iter().map(|v| version_json(v, None)).collect();
+            (encode_line(&Value::Array(rows)), 0)
+        }
+        "get" => {
+            let (path, bytes) = memory::get(&node, input).map_err(report)?.ok_or_else(missing)?;
+            if opts.show_path {
+                writeln!(io::stderr().lock(), "{path}").map_err(output_error)?;
+            }
+            (bytes, 0)
+        }
+        "keys" => {
+            let streams = memory::streams(&node).map_err(report)?;
+            let rows = streams
+                .iter()
+                .filter(|(key, _)| memory::matches_prefix(key, input))
+                .map(|(key, rows)| {
+                    Value::Object(vec![
+                        ("key".into(), Value::text(key.as_str())),
+                        (
+                            "current_order".into(),
+                            Value::Number(rows.last().unwrap().version.order.to_string()),
+                        ),
+                        ("versions".into(), Value::Number(rows.len().to_string())),
+                    ])
+                })
+                .collect();
+            (encode_line(&Value::Array(rows)), 0)
+        }
+        "chain" | "current" => {
+            let streams = memory::streams(&node).map_err(report)?;
+            let chain = streams.get(input).ok_or_else(missing)?;
+            let revision = |r: &memory::Revision| version_json(&r.version, Some(&r.repo_path));
+            let (value, status) = if command == "chain" {
+                (Value::Array(chain.iter().map(revision).collect()), 0)
+            } else {
+                let order = chain.last().unwrap().version.order;
+                let tied = &chain[chain.partition_point(|r| r.version.order < order)..];
+                match tied {
+                    [one] => (revision(one), 0),
+                    many => (Value::Array(many.iter().map(revision).collect()), 6),
+                }
+            };
+            (encode_line(&value), status)
+        }
+        _ => unreachable!(),
+    };
     node.close().map_err(report)?;
-    let array = Value::Array(
-        rows.into_iter()
-            .map(|v| {
-                Value::Object(vec![
-                    ("id".into(), Value::text(v.id)),
-                    ("order".into(), Value::Number(v.order.to_string())),
-                    ("sha256".into(), Value::text(v.sha256)),
-                ])
-            })
-            .collect(),
-    );
     let mut out = io::stdout().lock();
-    out.write_all(&encode_line(&array))
+    out.write_all(&output)
         .and_then(|()| out.flush())
-        .map_err(|e| (3, e.to_string()))
+        .map_err(output_error)?;
+    Ok(status)
+}
+
+fn missing() -> Failure {
+    (5, "not found".into())
+}
+
+fn output_error(error: io::Error) -> Failure {
+    (3, error.to_string())
+}
+
+fn version_json(v: &memory::Version, repo_path: Option<&str>) -> Value {
+    let mut fields = vec![
+        ("id".into(), Value::text(&v.id)),
+        ("order".into(), Value::Number(v.order.to_string())),
+        ("sha256".into(), Value::text(&v.sha256)),
+    ];
+    if let Some(path) = repo_path {
+        fields.push(("repo_path".into(), Value::text(path)));
+    }
+    Value::Object(fields)
 }
 
 fn main() -> std::process::ExitCode {
     match run() {
-        Ok(()) => std::process::ExitCode::SUCCESS,
+        Ok(code) => code.into(),
         Err((code, message)) => {
             eprintln!("{message}");
             code.into()

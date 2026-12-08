@@ -3,8 +3,9 @@
 Synchronous, **zero dependencies**: standard library only, so Cargo fetches nothing and builds offline. Plain `http://` only (HTTP/1.1 keep-alive over a small pool of connections; a `Client` can be shared between threads; `close()` drops the pool), **and only to a loopback address**: the client refuses any other host before sending the whole-store token. There is no TLS yet: for a remote gateway, put a local TLS-terminating proxy in front, or wait for the opt-in `tls` feature (a later, separately reviewed PR; never on by default). Rust 1.80 or newer.
 
 ```sh
-DOSTOEVSKY_TOKEN=a-token-of-at-least-16-bytes go run ./cmd/dostoevsky-gateway &   # from the repository root
-DOSTOEVSKY_TOKEN=a-token-of-at-least-16-bytes cargo run --offline --manifest-path examples/clients/rust/Cargo.toml
+export DOSTOEVSKY_TOKEN=$(go run ./cmd/dostoevsky-gateway -gen-token)   # a new random token; keep it secret
+go run ./cmd/dostoevsky-gateway &   # from the repository root
+cargo run --offline --manifest-path examples/clients/rust/Cargo.toml
 ```
 
 ```rust

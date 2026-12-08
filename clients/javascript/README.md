@@ -3,8 +3,9 @@
 No dependencies. Node 18 or newer (uses the built-in `fetch`). Types ship in `index.d.ts`. Offsets are `bigint`.
 
 ```sh
-DOSTOEVSKY_TOKEN=a-token-of-at-least-16-bytes go run ./cmd/dostoevsky-gateway &   # from the repository root
-DOSTOEVSKY_TOKEN=a-token-of-at-least-16-bytes node examples/clients/javascript/worker.mjs
+export DOSTOEVSKY_TOKEN=$(go run ./cmd/dostoevsky-gateway -gen-token)   # a new random token; keep it secret
+go run ./cmd/dostoevsky-gateway &   # from the repository root
+node examples/clients/javascript/worker.mjs
 # TypeScript: node --experimental-strip-types examples/clients/typescript/worker.mts   (Node 22.6+; on 24+ the flag is not needed)
 ```
 

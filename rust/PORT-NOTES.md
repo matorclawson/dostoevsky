@@ -29,7 +29,7 @@ Every request of the driver works, the `wf_` requests among them. All 176 confor
 reply in it is the same bytes in both engines. The two tools agree with Go's on each of 275 command lines
 (`rust/receipts/row-12/tools-compare.txt`). The two servers give the same answers in each of the 40 cases of
 `scripts/server_compare.py` (`rust/receipts/row-12/server-compare.txt`), and the two gateways in each of
-the 64 cases of `scripts/gateway_compare.py` (`rust/receipts/row-12/gateway-compare.txt`).
+the 75 cases of `scripts/gateway_compare.py` (`rust/receipts/row-12/gateway-compare.txt`).
 
 ## Map from Go to Rust
 
@@ -949,6 +949,26 @@ What follows from it:
     needs no `Host`; its handler is asked for the empty path. `OPTIONS *` is answered by the server, with
     nothing.
 
+    **The lines of a body in chunks end with a carriage return and a line feed, and with nothing else**
+    (`Wire::chunk_line`, Go's `readChunkLine`). The lines of a head may end with a line feed alone, in Go and
+    here; the line of a chunk's size may not, and no carriage return may stand in it before its end. After a
+    chunk come exactly the two bytes. The size is hexadecimal digits, sixteen at most, with nothing before
+    them; spaces and tabs at the line's end are taken off, and then what follows a semicolon. A line is 4096
+    bytes at most with its end. A server in front of this one that took a line feed alone for an end, where
+    this one did not, would see another request than this one does: Go refuses these lines for that reason,
+    and before this note the reader here took them. Go also counts what a sender spends on these lines beyond
+    sixteen bytes a chunk and twice the chunk's length, and refuses the body when that passes sixteen
+    kibibytes; so does this, counting anew when a body the handler left is read after it, which is one
+    reading from the body's start. **The trailers are another matter, in Go and so here** (`Wire::trailers`,
+    Go's `readTrailer`): an empty line at once must end with the two bytes; anything else is read as the
+    lines of a head are, line feeds alone among them, and is refused unless an empty line that ends with the
+    two bytes, after a line that ends with them, lies within 4096 bytes. So `0`, its two bytes, and then a
+    line feed alone end a body when a request that ends as it must follows closely, in both engines. The
+    client's reading of an answer goes through the same code. The comparison sends eleven such bodies that Go
+    refuses and three it takes (note 125). Two are tested here and not compared, because Go's server leaves
+    bytes unread when it refuses them and a connection closed over unread bytes may be reset: a size's line
+    of 4097 bytes, and trailers longer than 4096.
+
     **A body is written as Go's writer would have written it.** Go's writer holds 2048 bytes. A handler here
     returns its whole body at once, as these handlers write theirs in one call in Go; so a body of more than
     2048 bytes with no length named by the handler left Go's writer before the length was known, and is sent
@@ -1042,7 +1062,7 @@ What follows from it:
     each engine's gateway, every answer compared byte for byte but for the two headers that hold a time, and
     what the other engine then reads back from the directory. `make gateway-clients` runs the clients of the
     five languages against the Rust gateway with the script that runs them against Go's. Both need to listen
-    on 127.0.0.1. The comparison has been run on Linux: 64 cases, none different. The clients have not been
+    on 127.0.0.1. The comparison has been run on Linux: 75 cases, none different. The clients have not been
     run against the Rust gateway.
 
 ## The sketches

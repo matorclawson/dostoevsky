@@ -3,11 +3,14 @@
 //! neither the directory nor the hidden one it is staged in. The tool is the built binary, in a process of its own,
 //! which the test stops and continues so that the signal reaches it while it is held in the middle of the work.
 
+#[path = "../../dostoevsky-core/src/testing.rs"]
+mod testing;
+
 use dostoevsky_core::node::{Config, Context, Message, Node};
 use dostoevsky_format::gobind::Slice;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const SIGINT: i32 = 2;
@@ -15,7 +18,6 @@ const SIGTERM: i32 = 15;
 /// The longest any one wait for the tool lasts.
 const LIMIT: Duration = Duration::from_secs(60);
 
-const SIGKILL: i32 = 9;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const SIGSTOP: i32 = 19;
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -24,15 +26,6 @@ const SIGCONT: i32 = 18;
 const SIGSTOP: i32 = 17;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 const SIGCONT: i32 = 19;
-/// `waitpid`: do not wait, and report a child that has stopped.
-const WNOHANG: i32 = 1;
-const WUNTRACED: i32 = 2;
-
-extern "C" {
-    fn kill(pid: i32, signal: i32) -> i32;
-    fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
-}
-
 /// Makes a directory that was not there, so that what is removed at the end is this test's own.
 fn own_scratch() -> PathBuf {
     for number in 0.. {
@@ -66,24 +59,12 @@ enum Seen {
 }
 
 /// The tool in a process of its own. However the test leaves, by a return or by a failed assertion, the process
-/// is killed if it has not ended and is waited for, so none outlives the test and none is left unreaped. The
-/// waiting is done here and not by `Child`, which cannot be asked whether a process has stopped.
+/// is killed if it has not ended and is waited for, so none outlives the test and none is left unreaped: the
+/// supervisor does it when `child` is dropped. Every signal and every wait goes through the supervisor too,
+/// which alone holds the process, so that neither can reach a process that has been waited for.
 struct Tool {
-    child: Child,
+    child: testing::Supervised,
     ended: bool,
-}
-
-impl Drop for Tool {
-    fn drop(&mut self) {
-        if !self.ended {
-            // SAFETY: the process is this test's child and has not been waited for, so the number is still its
-            // own. A stopped process is killed like a running one.
-            unsafe {
-                kill(self.child.id() as i32, SIGKILL);
-                waitpid(self.child.id() as i32, &mut 0, 0);
-            }
-        }
-    }
 }
 
 impl Tool {
@@ -96,32 +77,31 @@ impl Tool {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        Tool { child, ended: false }
+        // A test that runs out of its time ends the run without any guard's drop: the supervisor ends the tool.
+        Tool {
+            child: testing::supervise(child),
+            ended: false,
+        }
     }
 
     fn send(&self, signal: i32) {
         assert!(!self.ended);
-        // SAFETY: sends a signal to the child this test started and has not waited for.
-        assert_eq!(unsafe { kill(self.child.id() as i32, signal) }, 0);
+        assert!(self.child.signal(signal), "signal {signal} was not sent");
     }
 
     /// Asks the system, without waiting.
     fn seen(&mut self) -> Seen {
         assert!(!self.ended);
-        let mut status = 0;
-        // SAFETY: asks about this test's own child, which has not been waited for.
-        let pid = unsafe { waitpid(self.child.id() as i32, &mut status, WNOHANG | WUNTRACED) };
-        assert!(pid >= 0, "waitpid: {}", std::io::Error::last_os_error());
-        if pid == 0 {
-            return Seen::Nothing;
-        }
-        if status & 0xff == 0x7f {
-            return Seen::Stopped;
-        }
+        let (status, stderr) = match self.child.seen() {
+            testing::Seen::Nothing => return Seen::Nothing,
+            testing::Seen::Stopped => return Seen::Stopped,
+            testing::Seen::Ended(status, stderr) => (status, stderr),
+            testing::Seen::Gone => panic!("the tool was ended by another"),
+        };
         self.ended = true;
         // The process is gone, so its end of the pipe is closed and the read ends.
         let mut said = String::new();
-        self.child.stderr.take().unwrap().read_to_string(&mut said).unwrap();
+        stderr.unwrap().read_to_string(&mut said).unwrap();
         // An exit has a status; an end by a signal has none.
         Seen::Ended((status & 0x7f == 0).then_some((status >> 8) & 0xff), said)
     }
@@ -235,6 +215,7 @@ fn stopped(top: &Path, mode: &str, dest: &str, signal: i32, source: u64) -> (Opt
 
 #[test]
 fn a_signal_ends_the_work_and_nothing_of_the_destination_is_left() {
+    testing::limit();
     let top = own_scratch();
     // A legacy store large enough that the work is still under way when the signal arrives: 32 records of a
     // megabyte each. A migration looks at its context before each record, a backup before each 128 KiB.

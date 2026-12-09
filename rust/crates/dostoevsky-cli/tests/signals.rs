@@ -1,6 +1,9 @@
 //! Signals in `dost-storage`. The test is alone in this file so that it has a process of its own: the dispositions
 //! of signals belong to the process.
 
+#[path = "../../dostoevsky-core/src/testing.rs"]
+mod testing;
+
 use dostoevsky_cli::storage_tool::signals::{Watch, SIGINT, SIGTERM};
 
 const SIG_DFL: usize = 0;
@@ -25,10 +28,14 @@ fn disposition(number: i32) -> usize {
 
 #[test]
 fn a_signal_ends_the_context_and_what_was_there_before_comes_back() {
+    testing::limit();
     // The process ignores the termination signal, as one started under `nohup` ignores a hangup, and does the
-    // default on an interrupt.
-    // SAFETY: sets a disposition of this process, which is this test alone.
-    unsafe { signal(SIGTERM, SIG_IGN) };
+    // default on an interrupt. Both are set: a run started in the background comes with the interrupt ignored.
+    // SAFETY: sets two dispositions of this process, which is this test alone.
+    unsafe {
+        signal(SIGINT, SIG_DFL);
+        signal(SIGTERM, SIG_IGN);
+    }
     assert_eq!((disposition(SIGINT), disposition(SIGTERM)), (SIG_DFL, SIG_IGN));
 
     let watch = Watch::start().unwrap();

@@ -1,5 +1,8 @@
 //! The driver as a process: what a test runner on the other end of its pipes sees.
 
+#[path = "../../dostoevsky-core/src/testing.rs"]
+mod testing;
+
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -9,6 +12,7 @@ const DEADLINE: Duration = Duration::from_secs(20);
 
 #[test]
 fn a_request_is_answered_at_its_closing_brace() {
+    testing::limit();
     let mut driver = Command::new(env!("CARGO_BIN_EXE_dost-conform"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -46,6 +50,7 @@ fn a_request_is_answered_at_its_closing_brace() {
 
 #[test]
 fn input_the_go_driver_stops_at_ends_the_driver_with_status_1() {
+    testing::limit();
     for input in [
         "{\"op\":\"close\",\"surprise\":1}\n",
         "[]\n",

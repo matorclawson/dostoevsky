@@ -136,16 +136,19 @@ conformance: ## Run the conformance cases against this engine (Linux, Python 3.1
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/conformance.py --engine go=.dev/bin/dost-conform
 
 # What every implementation must do, from outside (contracts/v1/README.md). Add an implementation by extending these.
-CONTRACT_ENGINES ?= --engine go=.dev/bin/dost-conform
-CONTRACT_SERVERS ?= --server go=.dev/bin/dostoevsky-server
+# Both engines are given, so every case runs against each, and a case with a switch runs both ways between them.
+CONTRACT_ENGINES ?= --engine go=.dev/bin/dost-conform --engine rust=$(RUST_DRIVER)
+CONTRACT_SERVERS ?= --server go=.dev/bin/dostoevsky-server --server rust=.dev/bin/dostoevsky-server-rust
 # Features a server under test does not have yet, as --lacks NAME=FEATURE. Their cases print NOT COVERED.
-CONTRACT_LACKS ?=
+# The Rust server has no TLS in this row; the row that gives it TLS takes this declaration out.
+CONTRACT_LACKS ?= --lacks rust=tls
 
 .PHONY: contracts
-contracts: ## Run the contracts/v1 cases of every area (Linux, Python 3.10+, openssl)
+contracts: rust-driver ## Run the contracts/v1 cases of every area against both engines (Linux, Python 3.10+, openssl, cargo)
 	@mkdir -p .dev/bin
 	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dost-conform ./cmd/dost-conform
 	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dostoevsky-server ./cmd/dostoevsky-server
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/cargo_built.py --cargo "$(CARGO)" --into .dev/bin dostoevsky-server
 	@PYTHONDONTWRITEBYTECODE=1 python3 contracts/v1/engine/run.py $(CONTRACT_ENGINES)
 	@PYTHONDONTWRITEBYTECODE=1 python3 contracts/v1/wire/run.py $(CONTRACT_SERVERS)
 	@PYTHONDONTWRITEBYTECODE=1 python3 contracts/v1/server/run.py $(CONTRACT_SERVERS) $(CONTRACT_LACKS)
@@ -154,7 +157,7 @@ contracts: ## Run the contracts/v1 cases of every area (Linux, Python 3.10+, ope
 CARGO ?= cargo
 RUST_DRIVER = .dev/rust-target/release/dost-conform
 
-.PHONY: rust-check rust-driver conformance-rust differential tools-compare
+.PHONY: rust-check rust-driver conformance-rust differential tools-compare server-compare server-load
 rust-check: ## Check the Rust workspace: format, lints as errors, tests
 	@cd rust && "$(CARGO)" fmt --check && "$(CARGO)" clippy --all-targets -- -D warnings && "$(CARGO)" test
 
@@ -181,6 +184,18 @@ tools-compare: ## Compare dost-repair and dost-storage of both engines: status, 
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/cli_compare.py --go-driver .dev/bin/dost-conform \
 		--go-repair .dev/bin/dost-repair --rust-repair .dev/bin/dost-repair-rust \
 		--go-storage .dev/bin/dost-storage --rust-storage .dev/bin/dost-storage-rust
+
+server-compare: ## Compare dostoevsky-server of both engines: the same bytes sent, the replies and what is read back
+	@mkdir -p .dev/bin
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/cargo_built.py --cargo "$(CARGO)" --into .dev/bin dostoevsky-server
+	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dostoevsky-server ./cmd/dostoevsky-server
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/server_compare.py --go .dev/bin/dostoevsky-server --rust .dev/bin/dostoevsky-server-rust
+
+server-load: ## Load dostoevsky-server of both engines at the default limits; report peak threads and resident memory
+	@mkdir -p .dev/bin
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/cargo_built.py --cargo "$(CARGO)" --into .dev/bin dostoevsky-server
+	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dostoevsky-server ./cmd/dostoevsky-server
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/server_load.py --go .dev/bin/dostoevsky-server --rust .dev/bin/dostoevsky-server-rust
 
 # Clients in other languages (see docs/clients.md). Each target needs only its own toolchain.
 JAVAC ?= javac

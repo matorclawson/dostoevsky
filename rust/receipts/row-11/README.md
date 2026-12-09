@@ -1,9 +1,15 @@
 # Receipts for row 11
 
-One run of `scripts/rust_receipts.sh rust/receipts/row-11`, at the commit and tree `environment.txt` names
-(`5d806b3b`), from a clean clone. Every part passed, nothing is NOT_RUN, and the script ended `complete` with
-status 0. Every file but `claimed` ends with a line naming itself, and each was read again at the end and had the
-digest taken when it was written. The directory is committed as the run left it, with this file added.
+One run of `scripts/rust_receipts.sh`, at the commit and tree `environment.txt` names (`b3e22c6d`), from a
+clean clone. Every part passed, nothing is NOT_RUN, and the script ended `complete` with status 0. Every file
+but `claimed` ends with a line naming itself, and each was read again at the end and had the digest taken when
+it was written.
+
+This is the second run for the row. The first, at `5d806b3b`, was committed here before; two commits followed
+it (the tests' supervisor of child processes, and notes), and its files are replaced by this run's. The script
+does not write into a directory that is there, and that commit holds this one: so the run was given
+`rust/receipts/row-11-r1`, a directory of its own beside this one, and its files were then put here under
+their own names, with this file kept and brought up to date. No file of the run names its directory.
 
 The run was made on a Linux ARM64 host with go1.27.0, Rust 1.97.0 and the committed `Cargo.lock`. Cargo was
 offline: `subtle` 2.6.1 came from a vendored copy of the registry's crate, which cargo checks against the
@@ -36,7 +42,8 @@ engines' `dostoevsky-server`: 40 cases, 0 different or failed. Its output is not
 
 ## Not run by this run
 
-- `scripts/server_load.py`: the servers under load have not been measured.
+- `scripts/server_load.py`. The servers under load were measured once, elsewhere and at the commit before
+  these two, not by this run: the figures are in `rust/PORT-NOTES.md` under "Not yet known".
 
 - macOS. APFS holds no name that is not UTF-8, so the comparison of the tools skips 33 of its 275 cases there,
   and with `--all-cases` a skipped case is a failure: receipts made on that file system cannot be complete.

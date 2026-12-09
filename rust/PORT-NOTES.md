@@ -857,8 +857,11 @@ it is waited for, and may be another process's after. So the supervisor holds ea
 for one by itself; a test asks, signals and ends its child through the handle; each of these looks for the
 child in the supervisor's list and acts while the list's lock is held; a wait that finds the child ended takes
 it out of the list in the same hold; and the supervisor, when a test is late, keeps the lock from its first
-kill to the end of the process. `tests/limit.rs` of the core crate tries all three on a process
-of its own with a limit of 300 ms. Only the tool of `tests/signal_cleanup.rs` is supervised; the other tests
+kill to the end of the process. A handle finds its child by a registration the supervisor counts, which no
+other child has, and not by the number: a handle kept after its child was waited for would otherwise find a
+later child that the system gave the same number, and signal or end that one. `tests/limit.rs` of the core
+crate tries all three on a process of its own with a limit of 300 ms; no test makes the system give a number
+twice. Only the tool of `tests/signal_cleanup.rs` is supervised; the other tests
 that start a process wait for it with no guard.
 
 ## Not yet known

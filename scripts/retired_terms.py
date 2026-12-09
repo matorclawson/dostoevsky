@@ -12,7 +12,7 @@ RETIRED = {r"message[ -]IDs?": "producer ID"}
 
 def main(root):
     files = [root / "README.md"] + sorted((root / "docs").glob("*.md")) + sorted((root / "clients").glob("*/README.md")) \
-        + sorted((root / "docs" / "img").glob("*.svg"))
+        + sorted((root / "docs" / "img").rglob("*.svg"))
     found = 0
     for path in files:
         if path.name == "glossary.md":

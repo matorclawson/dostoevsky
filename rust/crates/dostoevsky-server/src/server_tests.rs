@@ -1,0 +1,969 @@
+//! Go's `wireserver/server_test.go`, test for test where the test can be written here. A client is one end of a
+//! pair of connected unix sockets whose other end the server is handed, as Go's test hands it one end of a pipe;
+//! the tests at the end go through a listener.
+
+use crate::conn::REUSE_GRACE;
+use crate::server::{Config, Error, Server, Store, MAX_FRAME};
+use crate::sock::tests::not_listening;
+use crate::sock::{Listener, Sock};
+use dostoevsky_core::errors::Result as StoreResult;
+use dostoevsky_core::node::{self, Context, Message, Node, Partition, Position, Record};
+use dostoevsky_core::publish_batch::Publication;
+use dostoevsky_core::stream::{Checkpointer, Publisher, Reader};
+use dostoevsky_wire::wire::{self, Code, Hello, Request, Type, Welcome};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex, Once};
+use std::time::{Duration, Instant};
+
+const TOKEN: &[u8] = b"0123456789abcdef0123456789abcdef";
+
+/// Makes a directory that was not there, so that what is removed at the end is this test's own.
+fn own_scratch(stem: &str) -> PathBuf {
+    for number in 0.. {
+        let dir = std::env::temp_dir().join(format!("dostoevsky-server-{stem}-{}-{number}", std::process::id()));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return dir,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("{}: {e}", dir.display()),
+        }
+    }
+    unreachable!()
+}
+
+/// A node in a directory of its own, both gone when this is dropped.
+struct Opened {
+    node: Arc<Node>,
+    dir: PathBuf,
+}
+
+fn open_node(stem: &str) -> Opened {
+    let dir = own_scratch(stem);
+    let config = node::config_from_json(br#"{"Node":"local","Nodes":["local"],"Topics":{"*":1}}"#).unwrap();
+    let node = Node::open(&dir.join("store"), &config).unwrap();
+    Opened { node, dir }
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        let _ = self.node.close();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// A server that is closed when this is dropped, before the node it serves.
+struct Running {
+    srv: Arc<Server>,
+    opened: Option<Opened>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.srv.close();
+    }
+}
+
+fn start_with(store: Arc<dyn Store>, opened: Option<Opened>, set: impl FnOnce(&mut Config)) -> Running {
+    let mut cfg = Config {
+        token: TOKEN.to_vec(),
+        ..Default::default()
+    };
+    set(&mut cfg);
+    Running {
+        srv: Server::new(store, cfg).unwrap(),
+        opened,
+    }
+}
+
+fn start(stem: &str, set: impl FnOnce(&mut Config)) -> Running {
+    let opened = open_node(stem);
+    start_with(Arc::new(opened.node.clone()), Some(opened), set)
+}
+
+/// A reply with its bytes as its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Got {
+    typ: Type,
+    request_id: u32,
+    offset: u64,
+    found: bool,
+    time: i64,
+    value: Vec<u8>,
+    code: Code,
+}
+
+struct Client {
+    nc: UnixStream,
+}
+
+impl Running {
+    /// Go's `connect`: a connection the server has accepted, before its handshake.
+    fn connect(&self) -> Client {
+        let (near, far) = UnixStream::pair().unwrap();
+        near.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        near.set_write_timeout(Some(Duration::from_secs(20))).unwrap();
+        self.srv.accept(Sock::Unix(far));
+        Client { nc: near }
+    }
+
+    /// Go's `dial`: a connection that has authenticated.
+    fn dial(&self) -> Client {
+        let c = self.connect();
+        let w = c.hello(1, TOKEN).unwrap();
+        w.accept(1).unwrap();
+        c
+    }
+}
+
+fn hello_over(nc: &mut (impl Read + Write), version: u16, token: &[u8]) -> std::io::Result<Welcome> {
+    let mut b = Vec::new();
+    let hello = Hello {
+        max_version: version,
+        token: token.to_vec(),
+    };
+    wire::append_hello(&mut b, &hello).unwrap();
+    nc.write_all(&b)?;
+    let mut reply = [0u8; wire::WELCOME_SIZE];
+    nc.read_exact(&mut reply)?;
+    Ok(wire::parse_welcome(&reply).unwrap())
+}
+
+fn receive_over(nc: &mut impl Read) -> std::io::Result<Got> {
+    let mut header = [0u8; wire::HEADER_SIZE];
+    nc.read_exact(&mut header)?;
+    let (h, verdict) = wire::parse_header(&header);
+    verdict.unwrap();
+    let mut body = vec![0u8; h.length as usize];
+    nc.read_exact(&mut body)?;
+    let (p, verdict) = wire::decode_reply(h, &body);
+    verdict.unwrap();
+    Ok(Got {
+        typ: p.typ,
+        request_id: p.request_id,
+        offset: p.offset,
+        found: p.found,
+        time: p.time,
+        value: p.value.to_vec(),
+        code: p.code,
+    })
+}
+
+fn frame_of(q: &Request) -> Vec<u8> {
+    let mut b = Vec::new();
+    wire::append_request(&mut b, q).unwrap();
+    b
+}
+
+impl Client {
+    fn hello(&self, version: u16, token: &[u8]) -> std::io::Result<Welcome> {
+        hello_over(&mut &self.nc, version, token)
+    }
+
+    fn write(&self, b: &[u8]) {
+        (&self.nc).write_all(b).unwrap();
+    }
+
+    fn send(&self, q: &Request) {
+        self.write(&frame_of(q));
+    }
+
+    fn receive(&self) -> std::io::Result<Got> {
+        receive_over(&mut &self.nc)
+    }
+
+    fn reply(&self) -> Got {
+        self.receive().unwrap()
+    }
+
+    fn call(&self, q: &Request) -> Got {
+        self.send(q);
+        let p = self.reply();
+        assert_eq!(p.request_id, q.request_id, "{p:?}");
+        p
+    }
+
+    /// Requires that the server closes without sending anything more.
+    fn ended(&self) {
+        match (&self.nc).read(&mut [0u8; 1]) {
+            Ok(0) => {}
+            Ok(n) => panic!("connection not closed: {n} bytes"),
+            Err(e) => assert!(!crate::sock::timed_out(&e), "connection not closed: {e}"),
+        }
+    }
+}
+
+fn publish<'a>(id: u32, topic: &'a str, message_id: &'a str, value: &'a [u8]) -> Request<'a> {
+    Request {
+        typ: Type::PUBLISH,
+        request_id: id,
+        topic: topic.as_bytes(),
+        message_id: message_id.as_bytes(),
+        value,
+        ..Default::default()
+    }
+}
+
+fn read(id: u32, topic: &str, offset: u64, wait_ms: u16) -> Request<'_> {
+    Request {
+        typ: Type::READ,
+        request_id: id,
+        topic: topic.as_bytes(),
+        offset,
+        wait_ms,
+        ..Default::default()
+    }
+}
+
+fn ping(id: u32) -> Request<'static> {
+    Request {
+        typ: Type::PING,
+        request_id: id,
+        ..Default::default()
+    }
+}
+
+fn frame(typ: u8, flags: u8, id: u32, body: &[u8]) -> Vec<u8> {
+    let mut b = (body.len() as u32).to_le_bytes().to_vec();
+    b.extend_from_slice(&[typ, flags]);
+    b.extend_from_slice(&id.to_le_bytes());
+    b.extend_from_slice(body);
+    b
+}
+
+#[test]
+fn round_trip() {
+    crate::testing::limit();
+    let run = start("round", |_| {});
+    let c = run.dial();
+    assert_eq!(c.call(&ping(1)).typ, Type::PING_OK);
+    let p = c.call(&publish(2, "jobs", "", b"one"));
+    assert_eq!((p.typ, p.offset), (Type::PUBLISH_OK, 0));
+    let p = c.call(&read(3, "jobs", 0, 0));
+    assert!(
+        p.typ == Type::READ_OK && p.found && p.value == b"one" && p.time != 0,
+        "{p:?}"
+    );
+    let position = Request {
+        typ: Type::POSITION,
+        request_id: 4,
+        topic: b"jobs",
+        group: b"g",
+        ..Default::default()
+    };
+    let p = c.call(&position);
+    assert!(
+        p.typ == Type::POSITION_OK && p.offset == 0 && p.value.is_empty(),
+        "{p:?}"
+    );
+    let commit = Request {
+        typ: Type::COMMIT,
+        request_id: 5,
+        topic: b"jobs",
+        group: b"g",
+        value: b"state",
+        ..Default::default()
+    };
+    assert_eq!(c.call(&commit).typ, Type::COMMIT_OK);
+    let p = c.call(&commit);
+    assert_eq!((p.typ, p.code), (Type::ERROR, Code::CONFLICT));
+    let p = c.call(&position);
+    assert!(p.offset == 1 && p.value == b"state", "{p:?}");
+    let p = c.call(&read(6, "jobs", 1, 0));
+    assert!(p.typ == Type::READ_OK && !p.found, "{p:?}");
+}
+
+/// Something that happens once and can be waited for. Go's channel that is closed.
+#[derive(Default)]
+struct Flag {
+    set: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Flag {
+    fn set(&self) {
+        *self.set.lock().unwrap() = true;
+        self.changed.notify_all();
+    }
+
+    fn wait(&self) {
+        let mut set = self.set.lock().unwrap();
+        while !*set {
+            set = self.changed.wait(set).unwrap();
+        }
+    }
+}
+
+/// A node with something done before a publish, at a batch, or before a wait. Go's `gated` and `awaiting`.
+struct Hooked {
+    node: Arc<Node>,
+    before_publish: Box<dyn Fn() + Send + Sync>,
+    at_batch: Box<dyn Fn(usize) + Send + Sync>,
+    before_wait: Box<dyn Fn() + Send + Sync>,
+}
+
+fn hooked(node: &Arc<Node>) -> Hooked {
+    Hooked {
+        node: node.clone(),
+        before_publish: Box::new(|| {}),
+        at_batch: Box::new(|_| {}),
+        before_wait: Box::new(|| {}),
+    }
+}
+
+impl Publisher for Hooked {
+    fn publish(&self, ctx: &Context, topic: &str, m: Message) -> StoreResult<Record> {
+        (self.before_publish)();
+        self.node.publish(ctx, topic, m)
+    }
+}
+
+impl Reader for Hooked {
+    fn read(&self, ctx: &Context, p: &Partition, offset: i64, wait: bool) -> StoreResult<Record> {
+        self.node.read(ctx, p, offset, wait)
+    }
+}
+
+impl Checkpointer for Hooked {
+    fn position(&self, ctx: &Context, p: &Partition, group: &str) -> StoreResult<Position> {
+        self.node.position(ctx, p, group)
+    }
+    fn commit(&self, ctx: &Context, p: &Partition, group: &str, offset: i64, state: Option<&[u8]>) -> StoreResult<()> {
+        self.node.commit(ctx, p, group, offset, state)
+    }
+}
+
+impl Store for Hooked {
+    fn publish_batch(&self, ctx: &Context, items: &[Publication]) -> StoreResult<Vec<Record>> {
+        (self.at_batch)(items.len());
+        self.node.publish_batch(ctx, items)
+    }
+    fn wait_for(&self, ctx: &Context, p: &Partition, offset: i64) -> StoreResult<()> {
+        (self.before_wait)();
+        self.node.wait_for(ctx, p, offset)
+    }
+}
+
+/// Holds the first publish until released, and records the size of each batch. Go's `gate`.
+struct Gate {
+    entered: Arc<Flag>,
+    release: Arc<Flag>,
+    batches: Arc<Mutex<Vec<usize>>>,
+}
+
+fn gated(stem: &str) -> (Running, Gate) {
+    let opened = open_node(stem);
+    let gate = Gate {
+        entered: Arc::default(),
+        release: Arc::default(),
+        batches: Arc::default(),
+    };
+    let mut store = hooked(&opened.node);
+    let (once, entered, release) = (Once::new(), gate.entered.clone(), gate.release.clone());
+    store.before_publish = Box::new(move || {
+        once.call_once(|| {
+            entered.set();
+            release.wait();
+        })
+    });
+    let batches = gate.batches.clone();
+    store.at_batch = Box::new(move |n| batches.lock().unwrap().push(n));
+    (start_with(Arc::new(store), Some(opened), |_| {}), gate)
+}
+
+#[test]
+fn queued_publishes_share_a_batch_in_order_and_one_conflict_fails_alone() {
+    crate::testing::limit();
+    let (run, gate) = gated("batch");
+    let c = run.dial();
+    c.send(&publish(1, "jobs", "x", b"first"));
+    gate.entered.wait();
+    c.send(&publish(2, "jobs", "y", b"second"));
+    c.send(&publish(3, "jobs", "x", b"different"));
+    c.send(&publish(4, "jobs", "z", b"third"));
+    // A ping is answered by the reader, so its reply shows the frames before it were admitted.
+    c.send(&ping(5));
+    assert_eq!(c.reply().typ, Type::PING_OK);
+    gate.release.set();
+    let mut got = std::collections::HashMap::new();
+    for _ in 0..4 {
+        let p = c.reply();
+        got.insert(p.request_id, p);
+    }
+    for (id, offset) in [(1, 0), (2, 1), (4, 2)] {
+        let p = &got[&id];
+        assert!(p.typ == Type::PUBLISH_OK && p.offset == offset, "request {id}: {p:?}");
+    }
+    assert_eq!((got[&3].typ, got[&3].code), (Type::ERROR, Code::CONFLICT));
+    assert_eq!(*gate.batches.lock().unwrap(), [3]);
+}
+
+#[test]
+fn pipelined_writes_take_effect_in_order_beyond_the_window() {
+    crate::testing::limit();
+    for window in [1, 256] {
+        let run = start("pipelined", |c| c.window = window);
+        let c = run.dial();
+        const N: u32 = 100;
+        let mut b = Vec::new();
+        for i in 0..N {
+            wire::append_request(&mut b, &publish(2 * i + 1, "jobs", "", b"v")).unwrap();
+            let commit = Request {
+                typ: Type::COMMIT,
+                request_id: 2 * i + 2,
+                topic: b"jobs",
+                group: b"g",
+                offset: u64::from(i),
+                ..Default::default()
+            };
+            wire::append_request(&mut b, &commit).unwrap();
+        }
+        // Written from another thread: with a window of one the server stops reading until this reads.
+        let writer = {
+            let nc = c.nc.try_clone().unwrap();
+            std::thread::spawn(move || (&nc).write_all(&b).unwrap())
+        };
+        for _ in 0..2 * N {
+            let p = c.reply();
+            let in_order = p.typ != Type::PUBLISH_OK || p.offset == u64::from(p.request_id / 2);
+            assert!(p.typ != Type::ERROR && in_order, "window {window}: {p:?}");
+        }
+        writer.join().unwrap();
+    }
+}
+
+#[test]
+fn a_disconnect_does_not_stop_an_admitted_publish() {
+    crate::testing::limit();
+    let (run, gate) = gated("disconnect");
+    let c = run.dial();
+    c.send(&publish(1, "jobs", "", b"kept"));
+    gate.entered.wait();
+    drop(c);
+    gate.release.set();
+    let node = run.opened.as_ref().unwrap().node.clone();
+    let ctx = Context::with_timeout(Duration::from_secs(10));
+    let r = node.read(&ctx, &Partition::new("jobs", 0), 0, true).unwrap();
+    assert_eq!(r.value.get(), Some(&b"kept"[..]));
+}
+
+#[test]
+fn handshake_refusals() {
+    crate::testing::limit();
+    let run = start("handshake", |_| {});
+    for (version, token, status) in [
+        (1, &b"wrong-token-wrong-token"[..], Code::UNAUTHORIZED),
+        (1, &b"short"[..], Code::UNAUTHORIZED),
+        (0, TOKEN, Code::UNSUPPORTED_VERSION),
+        (0, &b"wrong-token-wrong-token"[..], Code::UNAUTHORIZED),
+    ] {
+        let c = run.connect();
+        let w = c.hello(version, token).unwrap();
+        let want = Welcome {
+            status,
+            ..Default::default()
+        };
+        assert_eq!(w, want, "{version} {token:?}");
+        c.ended();
+    }
+    let c = run.connect();
+    c.write(b"GET / HTTP");
+    c.ended();
+    // A newer client is answered with version 1.
+    let w = run.connect().hello(9, TOKEN).unwrap();
+    assert!(w.status == Code::OK && w.version == 1, "{w:?}");
+}
+
+#[test]
+fn request_errors_keep_the_connection() {
+    crate::testing::limit();
+    let run = start("request-errors", |_| {});
+    let c = run.dial();
+    // POSITION of the topic "a b", group "g".
+    c.write(&frame(Type::POSITION.0, 0, 7, b"\x03a b\x00\x00\x01g"));
+    let p = c.reply();
+    assert!(
+        p.typ == Type::ERROR && p.request_id == 7 && p.code == Code::INVALID,
+        "{p:?}"
+    );
+    assert_eq!(c.call(&read(8, "jobs", 0, 0)).typ, Type::READ_OK);
+    let mut wrong = read(9, "jobs", 0, 0);
+    wrong.partition = 5;
+    let p = c.call(&wrong);
+    assert_eq!((p.typ, p.code), (Type::ERROR, Code::INVALID));
+    assert_eq!(c.call(&ping(9)).typ, Type::PING_OK, "an answered id may be used again");
+}
+
+#[test]
+fn connection_errors() {
+    crate::testing::limit();
+    let run = start("connection-errors", |_| {});
+    let mut waiting = frame_of(&read(1, "jobs", 0, 30000));
+    waiting.extend_from_slice(&frame(Type::PING.0, 0, 1, b""));
+    let mut too_long = (wire::MAX_BODY as u32 + 1).to_le_bytes().to_vec();
+    too_long.extend_from_slice(&[Type::PUBLISH.0, 0, 1, 0, 0, 0]);
+    for (name, bytes, code) in [
+        ("flags", frame(Type::PING.0, 1, 1, b""), Code::PROTOCOL),
+        ("zero id", frame(Type::PING.0, 0, 0, b""), Code::PROTOCOL),
+        ("unknown type", frame(6, 0, 1, b""), Code::PROTOCOL),
+        ("reply type", frame(Type::PING_OK.0, 0, 1, b""), Code::PROTOCOL),
+        ("bytes left", frame(Type::PING.0, 0, 1, &[0]), Code::PROTOCOL),
+        ("overrun", frame(Type::POSITION.0, 0, 1, &[9, b'a']), Code::PROTOCOL),
+        ("too long", too_long, Code::LIMIT),
+        ("unanswered id", waiting, Code::PROTOCOL),
+    ] {
+        let c = run.dial();
+        c.write(&bytes);
+        let p = c.receive().unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(
+            p.typ == Type::ERROR && p.request_id == 0 && p.code == code,
+            "{name}: {p:?}"
+        );
+        c.ended();
+    }
+}
+
+/// Go's test uses a pipe, which has no buffer, so that the server's write of a reply stays in progress until the
+/// whole reply is read. A socket has a buffer, so the reply here is a record larger than a unix socket holds.
+#[test]
+fn an_id_is_taken_until_its_reply_is_written() {
+    crate::testing::limit();
+    let run = start("id-taken", |_| {});
+    let c = run.dial();
+    let large = vec![b'x'; 1 << 20];
+    assert_eq!(c.call(&publish(1, "jobs", "", &large)).typ, Type::PUBLISH_OK);
+    let again = read(2, "jobs", 0, 0);
+    c.send(&again);
+    let mut first = [0u8; wire::HEADER_SIZE];
+    (&c.nc).read_exact(&mut first[..1]).unwrap();
+    c.send(&again);
+    std::thread::sleep(REUSE_GRACE + Duration::from_millis(500));
+    (&c.nc).read_exact(&mut first[1..]).unwrap();
+    let (h, verdict) = wire::parse_header(&first);
+    verdict.unwrap();
+    let mut body = vec![0u8; h.length as usize];
+    (&c.nc).read_exact(&mut body).unwrap();
+    assert_eq!((h.typ, h.request_id), (Type::READ_OK, 2));
+    let p = c.reply();
+    assert!(
+        p.typ == Type::ERROR && p.request_id == 0 && p.code == Code::PROTOCOL,
+        "{p:?}"
+    );
+}
+
+#[test]
+fn an_answered_id_may_be_reused_at_once() {
+    crate::testing::limit();
+    let run = start("id-reused", |_| {});
+    let c = run.dial();
+    for _ in 0..2000 {
+        assert_eq!(c.call(&ping(1)).typ, Type::PING_OK);
+    }
+}
+
+#[test]
+fn long_poll() {
+    crate::testing::limit();
+    let run = start("long-poll", |_| {});
+    let (reader, writer) = (run.dial(), run.dial());
+    let p = reader.call(&read(1, "jobs", 0, 50));
+    assert!(p.typ == Type::READ_OK && !p.found, "{p:?}");
+    reader.send(&read(2, "jobs", 0, 30000));
+    writer.call(&publish(1, "jobs", "", b"late"));
+    let p = reader.reply();
+    assert!(p.found && p.value == b"late", "{p:?}");
+}
+
+#[test]
+fn a_waiting_read_holds_no_reply_budget() {
+    crate::testing::limit();
+    let run = start("no-budget", |c| {
+        (c.reply_pool, c.connection_replies) = (MAX_FRAME, MAX_FRAME)
+    });
+    let (waiter, other) = (run.dial(), run.dial());
+    waiter.send(&read(1, "quiet", 0, 30000));
+    other.call(&publish(1, "jobs", "", b"v"));
+    assert!(other.call(&read(2, "jobs", 0, 0)).found);
+    assert_eq!(waiter.call(&ping(2)).typ, Type::PING_OK);
+}
+
+/// A server whose store reports each wait that reaches it. Go's `awaiting`.
+fn awaiting(stem: &str, set: impl FnOnce(&mut Config)) -> (Running, mpsc::Receiver<()>) {
+    let opened = open_node(stem);
+    let (entered, waits) = mpsc::channel();
+    let entered = Mutex::new(entered);
+    let mut store = hooked(&opened.node);
+    store.before_wait = Box::new(move || entered.lock().unwrap().send(()).unwrap());
+    (start_with(Arc::new(store), Some(opened), set), waits)
+}
+
+#[test]
+fn read_admission_recovers_after_saturation() {
+    crate::testing::limit();
+    let (run, waits) = awaiting("saturation", |c| c.max_read_tasks = 1);
+    let (waiting, active) = (run.dial(), run.dial());
+    waiting.send(&read(1, "jobs", 0, 30000));
+    waits.recv().unwrap();
+    let pos = Request {
+        typ: Type::POSITION,
+        request_id: 2,
+        topic: b"jobs",
+        group: b"group",
+        ..Default::default()
+    };
+    let r = active.call(&pos);
+    assert_eq!((r.typ, r.code), (Type::ERROR, Code::LIMIT));
+    assert_eq!(active.call(&publish(3, "jobs", "", b"item")).typ, Type::PUBLISH_OK);
+    assert!(waiting.reply().found);
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        let r = active.call(&pos);
+        if r.typ == Type::POSITION_OK {
+            break;
+        }
+        assert!(r.code == Code::LIMIT && Instant::now() < deadline, "{r:?}");
+    }
+}
+
+#[test]
+fn journal_cap_produces_limit() {
+    crate::testing::limit();
+    let run = start("cap", |_| {});
+    run.opened.as_ref().unwrap().node.set_journal_cap(1).unwrap();
+    let r = run.dial().call(&publish(1, "jobs", "", b"value"));
+    assert_eq!((r.typ, r.code), (Type::ERROR, Code::LIMIT));
+}
+
+#[test]
+fn waiting_reads_are_bounded() {
+    crate::testing::limit();
+    let (run, waits) = awaiting("bounded", |c| c.max_waits = 1);
+    let (first, second) = (run.dial(), run.dial());
+    second.call(&publish(1, "jobs", "", b"v"));
+    first.send(&read(1, "quiet", 0, 30000));
+    waits.recv().unwrap();
+    let p = second.call(&read(2, "quiet", 0, 30000));
+    assert_eq!((p.typ, p.code), (Type::ERROR, Code::LIMIT));
+    let p = second.call(&read(3, "jobs", 0, 30000));
+    assert!(p.found, "a stored record is served when no wait is free: {p:?}");
+    let p = second.call(&read(4, "quiet", 0, 0));
+    assert!(p.typ == Type::READ_OK && !p.found, "{p:?}");
+    second.call(&publish(5, "quiet", "", b"w"));
+    assert!(first.reply().found);
+    // The slot is free again.
+    let p = second.call(&read(6, "quiet", 1, 50));
+    assert!(p.typ == Type::READ_OK && !p.found, "{p:?}");
+}
+
+#[test]
+fn smallest_pools_still_make_progress() {
+    crate::testing::limit();
+    let run = start("smallest", |c| {
+        (c.request_pool, c.reply_pool, c.connection_replies, c.window_bytes) =
+            (MAX_FRAME, MAX_FRAME, MAX_FRAME, MAX_FRAME);
+    });
+    let value = Arc::new(vec![b'x'; 600 << 10]);
+    let workers: Vec<_> = (0..4)
+        .map(|i| {
+            let (c, value) = (run.dial(), value.clone());
+            std::thread::spawn(move || {
+                let topic = format!("t{i}");
+                for j in 0..3u32 {
+                    c.send(&publish(j + 1, &topic, "", &value));
+                    let p = c.reply();
+                    assert_eq!(p.typ, Type::PUBLISH_OK, "{topic} {j}: {:?}", p.code);
+                    c.send(&read(j + 1, &topic, u64::from(j), 0));
+                    let p = c.reply();
+                    assert!(p.found && p.value.len() == value.len(), "{topic} {j}: {:?}", p.typ);
+                }
+            })
+        })
+        .collect();
+    for worker in workers {
+        worker.join().unwrap();
+    }
+}
+
+#[test]
+fn deadlines() {
+    crate::testing::limit();
+    let run = start("auth-deadline", |c| c.auth_timeout = Duration::from_millis(200));
+    run.connect().ended();
+
+    let run = start("idle-deadline", |c| c.idle_timeout = Duration::from_millis(200));
+    let c = run.dial();
+    // Not idle while a request is unanswered.
+    let p = c.call(&read(1, "jobs", 0, 600));
+    assert!(p.typ == Type::READ_OK && !p.found, "{p:?}");
+    let answered = Instant::now();
+    c.ended();
+    // The time is counted from the reply, though the reader had begun to wait without an end before it.
+    assert!(answered.elapsed() < Duration::from_secs(5));
+
+    let run = start("frame-deadline", |c| c.frame_timeout = Duration::from_millis(200));
+    let c = run.dial();
+    c.write(&[1, 0, 0]);
+    c.ended();
+}
+
+#[test]
+fn connection_slots() {
+    crate::testing::limit();
+    let run = start("unauthenticated-slots", |c| c.max_unauthenticated = 1);
+    let first = run.connect();
+    run.connect().ended();
+    assert_eq!(first.hello(1, TOKEN).unwrap().status, Code::OK);
+
+    let run = start("connection-slots", |c| c.max_connections = 1);
+    let _held = run.dial();
+    run.connect().ended();
+}
+
+#[test]
+fn close_returns_with_waiting_reads_and_part_frames() {
+    crate::testing::limit();
+    let run = start("close", |_| {});
+    let (waiting, part, unauthenticated) = (run.dial(), run.dial(), run.connect());
+    waiting.send(&read(1, "jobs", 0, 30000));
+    part.write(&[1, 0, 0]);
+    let (closed, done) = mpsc::channel();
+    let srv = run.srv.clone();
+    std::thread::spawn(move || {
+        srv.close();
+        closed.send(()).unwrap();
+    });
+    done.recv_timeout(Duration::from_secs(10))
+        .expect("close did not return");
+    unauthenticated.ended();
+    // A connection that comes after the close is closed at once.
+    run.connect().ended();
+}
+
+/// A frame that waits for the window, with no reply to free it coming, is ended by the close and not by its own
+/// deadline of 40 seconds.
+#[test]
+fn close_ends_a_frame_that_waits_for_the_window() {
+    crate::testing::limit();
+    let (run, gate) = gated("close-window");
+    let c = run.dial();
+    c.send(&publish(1, "jobs", "", b"held"));
+    gate.entered.wait();
+    // The request pool holds 16 MiB: each of these waits in it or in the window behind the held publish.
+    let value = vec![b'x'; 1 << 20];
+    let writer = {
+        let nc = c.nc.try_clone().unwrap();
+        std::thread::spawn(move || {
+            for id in 2..40 {
+                if (&nc).write_all(&frame_of(&publish(id, "jobs", "", &value))).is_err() {
+                    return;
+                }
+            }
+        })
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    let (closed, done) = mpsc::channel();
+    let srv = run.srv.clone();
+    std::thread::spawn(move || {
+        srv.close();
+        closed.send(()).unwrap();
+    });
+    // The close waits for the connection, which has ended, and then for the writes, which the gate holds.
+    assert!(done.recv_timeout(Duration::from_millis(500)).is_err());
+    gate.release.set();
+    done.recv_timeout(Duration::from_secs(10))
+        .expect("close did not return");
+    writer.join().unwrap();
+}
+
+/// A client that sends its requests and goes at once: what it sent is read and takes effect, though the
+/// connection had ended before the server came to read it.
+#[test]
+fn what_a_client_sent_before_it_went_is_read() {
+    crate::testing::limit();
+    let run = start("sent-and-gone", |_| {});
+    let c = run.dial();
+    let mut b = Vec::new();
+    for id in 1..=20 {
+        wire::append_request(&mut b, &publish(id, "jobs", "", b"v")).unwrap();
+    }
+    c.write(&b);
+    drop(c);
+    let node = run.opened.as_ref().unwrap().node.clone();
+    let ctx = Context::with_timeout(Duration::from_secs(10));
+    let r = node.read(&ctx, &Partition::new("jobs", 0), 19, true).unwrap();
+    assert_eq!(r.offset, 19);
+}
+
+/// A store without a disk. Go's `memory`.
+struct Memory;
+
+impl Publisher for Memory {
+    fn publish(&self, _: &Context, topic: &str, m: Message) -> StoreResult<Record> {
+        Ok(Record {
+            topic: topic.into(),
+            key: m.key,
+            id: m.id,
+            ..Default::default()
+        })
+    }
+}
+
+impl Reader for Memory {
+    fn read(&self, _: &Context, _: &Partition, _: i64, _: bool) -> StoreResult<Record> {
+        Err(node::empty())
+    }
+}
+
+impl Checkpointer for Memory {
+    fn position(&self, _: &Context, _: &Partition, _: &str) -> StoreResult<Position> {
+        Ok(Position::default())
+    }
+    fn commit(&self, _: &Context, _: &Partition, _: &str, _: i64, _: Option<&[u8]>) -> StoreResult<()> {
+        Ok(())
+    }
+}
+
+impl Store for Memory {
+    fn publish_batch(&self, _: &Context, items: &[Publication]) -> StoreResult<Vec<Record>> {
+        Ok(vec![Record::default(); items.len()])
+    }
+    fn wait_for(&self, ctx: &Context, _: &Partition, _: i64) -> StoreResult<()> {
+        loop {
+            ctx.err()?;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// Whether this process may listen at all: a sandbox may refuse it, and then the tests through a listener have
+/// nothing to say.
+fn loopback() -> Option<TcpListener> {
+    match TcpListener::bind("127.0.0.1:0") {
+        Ok(listener) => Some(listener),
+        Err(e) => {
+            not_listening(&e);
+            None
+        }
+    }
+}
+
+#[test]
+fn a_listener_is_served_until_the_close() {
+    crate::testing::limit();
+    let Some(listener) = loopback() else { return };
+    let addr = listener.local_addr().unwrap();
+    let run = start_with(Arc::new(Memory), None, |_| {});
+    let serving = {
+        let srv = run.srv.clone();
+        std::thread::spawn(move || srv.serve(Listener::Tcp(listener)))
+    };
+    for _ in 0..3 {
+        let mut nc = TcpStream::connect(addr).unwrap();
+        nc.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        assert_eq!(hello_over(&mut nc, 1, TOKEN).unwrap().status, Code::OK);
+        nc.write_all(&frame_of(&ping(1))).unwrap();
+        assert_eq!(receive_over(&mut nc).unwrap().typ, Type::PING_OK);
+        nc.write_all(&frame_of(&publish(2, "jobs", "", b"v"))).unwrap();
+        assert_eq!(receive_over(&mut nc).unwrap().typ, Type::PUBLISH_OK);
+    }
+    run.srv.close();
+    assert!(matches!(serving.join().unwrap(), Error::Closed));
+    // After the close a listener is not served.
+    if let Some(listener) = loopback() {
+        assert!(matches!(run.srv.serve(Listener::Tcp(listener)), Error::Closed));
+    }
+}
+
+#[test]
+fn a_unix_socket_is_served() {
+    crate::testing::limit();
+    let dir = own_scratch("unix");
+    let path = dir.join("s");
+    match UnixListener::bind(&path) {
+        Err(e) => not_listening(&e),
+        Ok(listener) => {
+            let run = start_with(Arc::new(Memory), None, |_| {});
+            let serving = {
+                let srv = run.srv.clone();
+                std::thread::spawn(move || srv.serve(Listener::Unix(listener)))
+            };
+            let mut nc = UnixStream::connect(&path).unwrap();
+            nc.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            assert_eq!(hello_over(&mut nc, 1, TOKEN).unwrap().status, Code::OK);
+            nc.write_all(&frame_of(&ping(1))).unwrap();
+            assert_eq!(receive_over(&mut nc).unwrap().typ, Type::PING_OK);
+            run.srv.close();
+            assert!(matches!(serving.join().unwrap(), Error::Closed));
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Go's `TestPlaintextIsRefusedOffThisMachine`, with listeners that are bound where Go's test names an address.
+#[test]
+fn plaintext_is_refused_off_this_machine() {
+    crate::testing::limit();
+    let run = start_with(Arc::new(Memory), None, |_| {});
+    for address in ["0.0.0.0:0", "[::]:0"] {
+        match TcpListener::bind(address) {
+            Err(e) => eprintln!("no listener at {address}, not tested: {e}"),
+            Ok(listener) => {
+                let refused = run.srv.serve(Listener::Tcp(listener));
+                assert!(matches!(refused, Error::Plaintext), "{address}: {refused}");
+            }
+        }
+    }
+}
+
+/// Go's `FuzzFrames` and `FuzzHandshake`, for their seeds and for bytes made here: whatever is sent, the server
+/// answers or closes, and a close of the server returns.
+#[test]
+fn arbitrary_bytes_end_in_a_reply_or_a_close() {
+    crate::testing::limit();
+    let run = start_with(Arc::new(Memory), None, |c| {
+        c.frame_timeout = Duration::from_millis(100);
+        c.auth_timeout = Duration::from_millis(100);
+        c.idle_timeout = Duration::from_millis(100);
+    });
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut inputs: Vec<Vec<u8>> = vec![
+        frame_of(&publish(1, "jobs", "id", b"value")),
+        frame_of(&read(2, "jobs", 1, 5)),
+        frame(Type::PING.0, 1, 1, b""),
+        vec![0xff; 64],
+        Vec::new(),
+    ];
+    for _ in 0..200 {
+        let mut bytes = frame_of(&publish(1 + (next() % 4) as u32, "jobs", "", b"v"));
+        for _ in 0..1 + next() % 3 {
+            let at = (next() % bytes.len() as u64) as usize;
+            bytes[at] = next() as u8;
+        }
+        bytes.truncate(1 + (next() % bytes.len() as u64) as usize);
+        inputs.push(bytes);
+    }
+    for (number, bytes) in inputs.iter().enumerate() {
+        // After a handshake, and in place of one.
+        for authenticated in [true, false] {
+            let c = if authenticated { run.dial() } else { run.connect() };
+            c.write(bytes);
+            let _ = c.nc.shutdown(std::net::Shutdown::Write);
+            // The end may come as a reset where the server closed with bytes of this input unread.
+            let mut rest = Vec::new();
+            if let Err(e) = (&c.nc).read_to_end(&mut rest) {
+                assert!(
+                    !crate::sock::timed_out(&e),
+                    "input {number}, authenticated {authenticated}: {e}"
+                );
+            }
+        }
+    }
+}

@@ -16,6 +16,12 @@ use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::{Component, Path, PathBuf};
 
+#[cfg(test)]
+thread_local! {
+    /// How many entries this thread has read from a journal by their location. A test of a lookup counts them.
+    pub(crate) static READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 pub const MAX_FRAME: usize = 4 << 20;
 pub const FRAME_HEADER: usize = 20;
 pub const SIGNATURE: &[u8; 8] = b"DOST0002";
@@ -599,6 +605,8 @@ impl Journal {
 
     /// Reads the entry whose payload is at `loc`, checking the frame around it. Go's `read`.
     pub fn read(&self, loc: Location) -> Result<Entry> {
+        #[cfg(test)]
+        READS.with(|reads| reads.set(reads.get() + 1));
         let mut b = vec![0u8; loc.size as usize + FRAME_HEADER];
         read_exact_at(&self.file, &mut b, (loc.at - FRAME_HEADER as i64) as u64)?;
         if !valid_header(&b[..FRAME_HEADER])

@@ -1,0 +1,714 @@
+//! The sockets the server listens on and talks over: TCP and unix, blocking, with the deadlines Go's `net.Conn`
+//! has. No Go file is mirrored; `wireserver` uses `net.Listener` and `net.Conn` where this is used.
+//!
+//! Go sets a deadline, an instant, on a connection. The system has a time-out for each call. A read or a write
+//! here is given its deadline and asks the system for what is left until then.
+
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::time::{Duration, Instant};
+
+/// A connection.
+#[derive(Debug)]
+pub enum Sock {
+    Tcp(TcpStream),
+    Unix(UnixStream),
+}
+
+/// Whether a read or a write ended because its time was up.
+pub fn timed_out(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
+}
+
+/// What setting a time-out gave, where a refusal that the system gives for a connection whose other side has
+/// gone is no error: macOS refuses the option then (`EINVAL`), and a read or a write of such a connection
+/// returns at once, with what is still to be read, the end, or the refusal of the write.
+fn set(gave: io::Result<()>) -> io::Result<()> {
+    match gave {
+        Err(e) if e.kind() == io::ErrorKind::InvalidInput => Ok(()),
+        gave => gave,
+    }
+}
+
+fn late() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "i/o timeout")
+}
+
+impl Sock {
+    pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
+        match self {
+            Sock::Tcp(s) => s.shutdown(how),
+            Sock::Unix(s) => s.shutdown(how),
+        }
+    }
+
+    fn set_read_timeout(&self, after: Duration) -> io::Result<()> {
+        set(match self {
+            Sock::Tcp(s) => s.set_read_timeout(Some(after)),
+            Sock::Unix(s) => s.set_read_timeout(Some(after)),
+        })
+    }
+
+    fn set_write_timeout(&self, after: Duration) -> io::Result<()> {
+        set(match self {
+            Sock::Tcp(s) => s.set_write_timeout(Some(after)),
+            Sock::Unix(s) => s.set_write_timeout(Some(after)),
+        })
+    }
+
+    fn read_some(&self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Sock::Tcp(s) => (&*s).read(buf),
+            Sock::Unix(s) => (&*s).read(buf),
+        }
+    }
+
+    fn write_some(&self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Sock::Tcp(s) => (&*s).write(buf),
+            Sock::Unix(s) => (&*s).write(buf),
+        }
+    }
+
+    /// Reads what is there, waiting for it no longer than `wait`. Nothing read means the other side has closed.
+    /// An error for which [`timed_out`] holds means the wait is over and nothing was read.
+    pub fn read_within(&self, buf: &mut [u8], wait: Duration) -> io::Result<usize> {
+        if wait.is_zero() {
+            return Err(late());
+        }
+        // The wait is the system's `poll`, whose time is kept by a clock of its own. The time-out of the socket
+        // alone was seen not to end a read on macOS when another holder shut the socket down meanwhile: beside
+        // other tests, a read with two seconds had not ended after thirty. After the wait the read finds bytes,
+        // the end or an error at once; the socket's time-out stays as a second limit.
+        //
+        // One wait for all of it, kept by the monotonic clock: what the `poll` used up is not given again to the
+        // read, and a read that a signal interrupted goes on with what is left, not with the whole wait.
+        let begun = Instant::now();
+        if !sys::readable_within(self.descriptor(), wait)? {
+            return Err(late());
+        }
+        loop {
+            let left = wait.saturating_sub(begun.elapsed());
+            if left.is_zero() {
+                return Err(late());
+            }
+            self.set_read_timeout(left)?;
+            match self.read_some(buf) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                gave => return gave,
+            }
+        }
+    }
+
+    /// Fills `buf` by `deadline`.
+    pub fn read_full_by(&self, buf: &mut [u8], deadline: Instant) -> io::Result<()> {
+        let mut filled = 0;
+        while filled < buf.len() {
+            match self.read_within(&mut buf[filled..], deadline.saturating_duration_since(Instant::now()))? {
+                0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+                n => filled += n,
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes some of `buf`, waiting for room no longer than `wait`, and says how much. An error for which
+    /// [`timed_out`] holds means the wait is over and nothing was written in it.
+    pub fn write_within(&self, buf: &[u8], wait: Duration) -> io::Result<usize> {
+        let begun = Instant::now();
+        loop {
+            let left = wait.saturating_sub(begun.elapsed());
+            if left.is_zero() {
+                return Err(late());
+            }
+            self.set_write_timeout(left)?;
+            match self.write_some(buf) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                gave => return gave,
+            }
+        }
+    }
+
+    /// Writes all of `buf` by `deadline`.
+    pub fn write_all_by(&self, mut buf: &[u8], deadline: Instant) -> io::Result<()> {
+        while !buf.is_empty() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(late());
+            }
+            self.set_write_timeout(left)?;
+            match self.write_some(buf) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => buf = &buf[n..],
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// What the other side has done that has not been read, without reading it or waiting.
+    pub fn pending(&self) -> Pending {
+        sys::pending(self.descriptor())
+    }
+
+    pub(crate) fn descriptor(&self) -> RawFd {
+        match self {
+            Sock::Tcp(s) => s.as_raw_fd(),
+            Sock::Unix(s) => s.as_raw_fd(),
+        }
+    }
+
+    /// On TCP, has the system throw unsent output away when the connection is closed. Go's `SetLinger(0)`. On a
+    /// unix socket it does nothing, as Go does nothing there.
+    pub fn discard_unsent(&self) {
+        if let Sock::Tcp(s) = self {
+            sys::linger_zero(s.as_raw_fd());
+        }
+    }
+}
+
+/// What a connection holds that has not been read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pending {
+    /// Nothing.
+    Nothing,
+    /// Bytes.
+    Bytes,
+    /// The other side's end of the connection, or a fault of it.
+    End,
+}
+
+/// Waits until one of `socks` has something to read or has ended, or `stop` has. Says which of `socks`, and
+/// whether `stop`.
+pub(crate) fn wait_for_any(socks: &[RawFd], stop: RawFd) -> io::Result<(Vec<bool>, bool)> {
+    sys::wait_for_any(socks, stop)
+}
+
+/// What a listener is bound to.
+#[derive(Debug, Clone)]
+pub enum Bound {
+    Tcp(SocketAddr),
+    Unix,
+}
+
+impl Bound {
+    /// Whether the address stays on this machine. Go's `plaintextAllowed`.
+    pub fn stays_here(&self) -> bool {
+        match self {
+            Bound::Unix => true,
+            Bound::Tcp(SocketAddr::V4(a)) => a.ip().is_loopback(),
+            // Go's `IP.IsLoopback` takes an IPv4 address written as IPv6 for what it is.
+            Bound::Tcp(SocketAddr::V6(a)) => a
+                .ip()
+                .to_ipv4_mapped()
+                .map_or(a.ip().is_loopback(), |v4| v4.is_loopback()),
+        }
+    }
+}
+
+/// A socket that is listened on.
+#[derive(Debug)]
+pub enum Listener {
+    Tcp(TcpListener),
+    Unix(UnixListener),
+}
+
+/// What [`Listener::accept_or`] gave.
+#[derive(Debug)]
+pub enum Accepted {
+    Sock(Sock),
+    /// The stop was given.
+    Stopped,
+}
+
+impl Listener {
+    pub fn bound(&self) -> io::Result<Bound> {
+        match self {
+            Listener::Tcp(l) => l.local_addr().map(Bound::Tcp),
+            Listener::Unix(_) => Ok(Bound::Unix),
+        }
+    }
+
+    fn fd(&self) -> RawFd {
+        match self {
+            Listener::Tcp(l) => l.as_raw_fd(),
+            Listener::Unix(l) => l.as_raw_fd(),
+        }
+    }
+
+    /// Makes `accept` return at once when nobody is there, so that [`Listener::accept_or`] can wait for a
+    /// connection and for the stop together.
+    pub fn prepare(&self) -> io::Result<()> {
+        match self {
+            Listener::Tcp(l) => l.set_nonblocking(true),
+            Listener::Unix(l) => l.set_nonblocking(true),
+        }
+    }
+
+    fn accept_now(&self) -> io::Result<Sock> {
+        // A connection taken from a listener that does not block may not block either on some systems.
+        match self {
+            Listener::Tcp(l) => {
+                let (s, _) = l.accept()?;
+                s.set_nonblocking(false)?;
+                Ok(Sock::Tcp(s))
+            }
+            Listener::Unix(l) => {
+                let (s, _) = l.accept()?;
+                s.set_nonblocking(false)?;
+                Ok(Sock::Unix(s))
+            }
+        }
+    }
+
+    /// Waits for a connection, or for `stop` to be readable or closed by its other end. Go closes the listener
+    /// from another goroutine to end `Accept`; a thread that waits in the system's `accept` is not woken by that
+    /// on every system.
+    pub fn accept_or(&self, stop: &UnixStream) -> io::Result<Accepted> {
+        loop {
+            if sys::wait_for_either(self.fd(), stop.as_raw_fd())? {
+                return Ok(Accepted::Stopped);
+            }
+            match self.accept_now() {
+                Ok(sock) => return Ok(Accepted::Sock(sock)),
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod sys {
+    use std::ffi::{c_int, c_short, c_void};
+    use std::io;
+    use std::os::fd::RawFd;
+
+    /// The system's `struct pollfd`, the same on both systems.
+    #[repr(C)]
+    struct PollFd {
+        fd: c_int,
+        events: c_short,
+        revents: c_short,
+    }
+    const POLLIN: c_short = 1;
+    const MSG_PEEK: c_int = 2;
+    #[cfg(target_os = "linux")]
+    const MSG_DONTWAIT: c_int = 0x40;
+    #[cfg(target_os = "macos")]
+    const MSG_DONTWAIT: c_int = 0x80;
+
+    /// The system's `struct linger`.
+    #[repr(C)]
+    struct Linger {
+        on: c_int,
+        seconds: c_int,
+    }
+    #[cfg(target_os = "linux")]
+    const SOL_SOCKET: c_int = 1;
+    #[cfg(target_os = "linux")]
+    const SO_LINGER: c_int = 13;
+    #[cfg(target_os = "macos")]
+    const SOL_SOCKET: c_int = 0xffff;
+    #[cfg(target_os = "macos")]
+    const SO_LINGER: c_int = 0x0080;
+
+    #[cfg(target_os = "linux")]
+    type Count = std::ffi::c_ulong;
+    #[cfg(target_os = "macos")]
+    type Count = std::ffi::c_uint;
+
+    extern "C" {
+        fn poll(fds: *mut PollFd, count: Count, timeout: c_int) -> c_int;
+        fn setsockopt(fd: c_int, level: c_int, name: c_int, value: *const c_void, size: u32) -> c_int;
+        fn recv(fd: c_int, buf: *mut c_void, size: usize, flags: c_int) -> isize;
+    }
+
+    pub(super) fn pending(fd: RawFd) -> super::Pending {
+        let mut byte = 0u8;
+        loop {
+            // SAFETY: one byte is given, which lives across the call; the descriptor is the caller's open
+            // socket. The byte is looked at and stays in the socket.
+            let got = unsafe { recv(fd, std::ptr::addr_of_mut!(byte).cast(), 1, MSG_PEEK | MSG_DONTWAIT) };
+            if got > 0 {
+                return super::Pending::Bytes;
+            }
+            if got == 0 {
+                return super::Pending::End;
+            }
+            match io::Error::last_os_error().kind() {
+                io::ErrorKind::Interrupted => {}
+                io::ErrorKind::WouldBlock => return super::Pending::Nothing,
+                _ => return super::Pending::End,
+            }
+        }
+    }
+
+    pub(super) fn wait_for_any(socks: &[RawFd], stop: RawFd) -> io::Result<(Vec<bool>, bool)> {
+        let mut fds: Vec<PollFd> = socks
+            .iter()
+            .chain([&stop])
+            .map(|fd| PollFd {
+                fd: *fd,
+                events: POLLIN,
+                revents: 0,
+            })
+            .collect();
+        loop {
+            // SAFETY: `fds` lives across the call and its length is the one given; the caller holds what the
+            // descriptors belong to.
+            let ready = unsafe { poll(fds.as_mut_ptr(), fds.len() as Count, -1) };
+            if ready >= 0 {
+                let stopped = fds.pop().is_some_and(|f| f.revents != 0);
+                return Ok((fds.iter().map(|f| f.revents != 0).collect(), stopped));
+            }
+            let e = io::Error::last_os_error();
+            if e.kind() != io::ErrorKind::Interrupted {
+                return Err(e);
+            }
+        }
+    }
+
+    /// Waits until a read of `fd` would not wait: there are bytes, the end, or an error to report. False when
+    /// `wait` passed first.
+    pub(super) fn readable_within(fd: RawFd, wait: std::time::Duration) -> io::Result<bool> {
+        let until = std::time::Instant::now() + wait;
+        let mut fds = [PollFd {
+            fd,
+            events: POLLIN,
+            revents: 0,
+        }];
+        loop {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            // Rounded up, so that the wait is never shorter than asked; at most the largest number `poll` takes.
+            let ms = left.as_millis() + u128::from(!left.subsec_nanos().is_multiple_of(1_000_000));
+            let ms = c_int::try_from(ms).unwrap_or(c_int::MAX);
+            // SAFETY: `fds` is one entry that lives across the call, and the caller holds the socket the
+            // descriptor belongs to.
+            let ready = unsafe { poll(fds.as_mut_ptr(), 1, ms) };
+            if ready > 0 {
+                return Ok(true);
+            }
+            if ready == 0 {
+                if std::time::Instant::now() >= until {
+                    return Ok(false);
+                }
+            } else {
+                let e = io::Error::last_os_error();
+                if e.kind() != io::ErrorKind::Interrupted {
+                    return Err(e);
+                }
+            }
+        }
+    }
+
+    /// Waits until `listener` has a connection or `stop` has something to say. True when it is the stop.
+    pub(super) fn wait_for_either(listener: RawFd, stop: RawFd) -> io::Result<bool> {
+        let mut fds = [
+            PollFd {
+                fd: listener,
+                events: POLLIN,
+                revents: 0,
+            },
+            PollFd {
+                fd: stop,
+                events: POLLIN,
+                revents: 0,
+            },
+        ];
+        loop {
+            // SAFETY: `fds` is two entries that live across the call, and both descriptors are open: the
+            // caller holds what they belong to.
+            let ready = unsafe { poll(fds.as_mut_ptr(), 2, -1) };
+            if ready >= 0 {
+                return Ok(fds[1].revents != 0);
+            }
+            let e = io::Error::last_os_error();
+            if e.kind() != io::ErrorKind::Interrupted {
+                return Err(e);
+            }
+        }
+    }
+
+    pub(super) fn linger_zero(fd: RawFd) {
+        let value = Linger { on: 1, seconds: 0 };
+        // SAFETY: `value` lives across the call and its size is the one given; the descriptor is the caller's
+        // open socket. Go does nothing with the result either.
+        let _ = unsafe {
+            setsockopt(
+                fd,
+                SOL_SOCKET,
+                SO_LINGER,
+                std::ptr::addr_of!(value).cast(),
+                std::mem::size_of::<Linger>() as u32,
+            )
+        };
+    }
+}
+
+/// Elsewhere the listener is asked every few milliseconds, and unsent output is left to the system.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+mod sys {
+    use std::io::{self, Read};
+    use std::os::fd::{BorrowedFd, RawFd};
+
+    pub(super) fn wait_for_either(_listener: RawFd, stop: RawFd) -> io::Result<bool> {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        // SAFETY: the caller holds the stream the descriptor belongs to across the call.
+        let stop = unsafe { BorrowedFd::borrow_raw(stop) };
+        let mut stream = std::os::unix::net::UnixStream::from(stop.try_clone_to_owned()?);
+        stream.set_nonblocking(true)?;
+        match stream.read(&mut [0]) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(false),
+            _ => Ok(true),
+        }
+    }
+
+    pub(super) fn linger_zero(_fd: RawFd) {}
+
+    /// Nobody is seen to leave here.
+    pub(super) fn pending(_fd: RawFd) -> super::Pending {
+        super::Pending::Nothing
+    }
+
+    pub(super) fn wait_for_any(_socks: &[RawFd], _stop: RawFd) -> io::Result<(Vec<bool>, bool)> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// The socket's own time-out is the only limit here.
+    pub(super) fn readable_within(_fd: RawFd, _wait: std::time::Duration) -> io::Result<bool> {
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    fn pair() -> (Sock, Sock) {
+        let (a, b) = UnixStream::pair().unwrap();
+        (Sock::Unix(a), Sock::Unix(b))
+    }
+
+    #[test]
+    fn a_read_ends_at_its_deadline_and_a_later_one_still_reads() {
+        crate::testing::limit();
+        let (a, b) = pair();
+        let begun = Instant::now();
+        let e = a
+            .read_full_by(&mut [0; 4], begun + Duration::from_millis(40))
+            .unwrap_err();
+        assert!(timed_out(&e), "{e}");
+        assert!(begun.elapsed() >= Duration::from_millis(40));
+        assert!(timed_out(&a.read_within(&mut [0; 4], Duration::ZERO).unwrap_err()));
+        b.write_all_by(b"abcd", Instant::now() + Duration::from_secs(5))
+            .unwrap();
+        let mut got = [0; 4];
+        a.read_full_by(&mut got, Instant::now() + Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(&got, b"abcd");
+        // What the other side wrote before it went is still read, and then the end.
+        b.write_all_by(b"last", Instant::now() + Duration::from_secs(5))
+            .unwrap();
+        drop(b);
+        a.read_full_by(&mut got, Instant::now() + Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(&got, b"last");
+        let e = a
+            .read_full_by(&mut got, Instant::now() + Duration::from_secs(5))
+            .unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    /// How long a read may take to be told of a shutdown before its round is counted as one that was not told.
+    const TOLD_WITHIN: Duration = Duration::from_secs(2);
+    const ROUNDS: usize = 2000;
+    /// After so many reads that were not told, a test has its answer and stops.
+    const ENOUGH: usize = 10;
+    /// A read with a limit of two seconds that has not ended by now has not kept its limit.
+    const NEVER: Duration = Duration::from_secs(30);
+
+    /// Shutting both directions of one end down should end a read at the other end, whether that read has begun
+    /// or not. On macOS it does not always: a helper of a test waited without end for such an end, and then runs
+    /// of this test found up to 7 reads in 2,000 that waited out their limit. Why is not known. What was seen
+    /// besides: the system then refused to set a time-out on the reader's socket, as it does for a connection
+    /// whose other side has gone, so it knew of the end and the read in progress was not woken.
+    ///
+    /// The test counts such reads and prints the count; they are not failures, since nothing in the product
+    /// waits for the other end without a limit. It fails on what the product does rely on: a reader that was not
+    /// told must be told when it asks again, or at the latest when the end is closed.
+    #[test]
+    fn a_read_at_the_other_end_is_told_of_a_shutdown_or_else_of_the_close() {
+        crate::testing::limit();
+        let (mut lost, mut closed) = (Vec::new(), 0);
+        for round in 0..ROUNDS {
+            let (ours, mut theirs) = UnixStream::pair().unwrap();
+            theirs.set_read_timeout(Some(TOLD_WITHIN)).unwrap();
+            // The reader says after each read that was late that it was, and after the last one what it gave.
+            let (say, said) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut byte = [0u8];
+                loop {
+                    let got = std::io::Read::read(&mut theirs, &mut byte);
+                    let late = matches!(&got, Err(e) if timed_out(e));
+                    if say.send((late, format!("{got:?}"), matches!(got, Ok(0)))).is_err() || !late {
+                        return;
+                    }
+                }
+            });
+            let ours = Sock::Unix(ours);
+            // Half of the rounds give the reader the chance to be in its read first.
+            if round % 2 == 0 {
+                std::thread::yield_now();
+            }
+            if let Err(e) = ours.shutdown(Shutdown::Both) {
+                panic!("round {round}: the shutdown was refused: {e}");
+            }
+            let mut ours = Some(ours);
+            let mut late = 0;
+            loop {
+                let (was_late, gave, ended) = said
+                    .recv_timeout(NEVER)
+                    .unwrap_or_else(|_| panic!("round {round}: a read with a limit has not ended in {NEVER:?}"));
+                if ended {
+                    break;
+                }
+                assert!(was_late, "round {round}: the read at the other end ended with {gave}");
+                late += 1;
+                match late {
+                    // The reader asks again by itself.
+                    1 => lost.push(round),
+                    2 => {
+                        closed += 1;
+                        ours = None;
+                    }
+                    _ => panic!("round {round}: the close did not end the read at the other end"),
+                }
+            }
+            drop(ours);
+            if lost.len() >= ENOUGH {
+                break;
+            }
+        }
+        eprintln!(
+            "SHUTDOWN other end: {} reads were not told within {TOLD_WITHIN:?}, rounds {lost:?} of at most {ROUNDS}; \
+             {} of them were told on asking again and {closed} only by the close",
+            lost.len(),
+            lost.len() - closed
+        );
+    }
+
+    /// The same for a read of the socket that is shut down, by another holder of it: the server ends its own
+    /// connections so. The read is the server's own, `read_within`, which waits in `poll`: a read with the
+    /// socket's time-out alone, two seconds, twice had not ended after thirty when this test ran beside the
+    /// crate's others on macOS. The test counts the reads that end late, and fails if one does not end.
+    #[test]
+    fn a_read_of_the_socket_that_is_shut_down_is_told_or_ends_at_its_limit() {
+        crate::testing::limit();
+        let mut lost = Vec::new();
+        for round in 0..ROUNDS {
+            let (ours, _theirs) = UnixStream::pair().unwrap();
+            let ours = std::sync::Arc::new(Sock::Unix(ours));
+            let reader = ours.clone();
+            let (say, said) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut byte = [0u8];
+                let got = reader.read_within(&mut byte, TOLD_WITHIN);
+                let late = matches!(&got, Err(e) if timed_out(e));
+                let _ = say.send((late, format!("{got:?}"), matches!(got, Ok(0))));
+            });
+            if round % 2 == 0 {
+                std::thread::yield_now();
+            }
+            if let Err(e) = ours.shutdown(Shutdown::Both) {
+                panic!("round {round}: the shutdown was refused: {e}");
+            }
+            let (late, gave, ended) = said
+                .recv_timeout(NEVER)
+                .unwrap_or_else(|_| panic!("round {round}: a read with a limit has not ended in {NEVER:?}"));
+            assert!(late || ended, "round {round}: the read ended with {gave}");
+            if late {
+                lost.push(round);
+                if lost.len() >= ENOUGH {
+                    break;
+                }
+            }
+        }
+        eprintln!(
+            "SHUTDOWN same socket: {} reads were not told within {TOLD_WITHIN:?}, rounds {lost:?} of at most {ROUNDS}",
+            lost.len()
+        );
+    }
+
+    #[test]
+    fn a_write_nobody_reads_ends_at_its_deadline() {
+        crate::testing::limit();
+        let (a, _b) = pair();
+        let begun = Instant::now();
+        let e = a
+            .write_all_by(&vec![0; 64 << 20], begun + Duration::from_millis(60))
+            .unwrap_err();
+        assert!(timed_out(&e), "{e}");
+        assert!(begun.elapsed() >= Duration::from_millis(60));
+    }
+
+    /// Called by a test that could not listen. A sandbox may refuse every listener, and then the test has nothing to
+    /// say: the line goes to standard error past the harness's capture, so that the run's log shows what did not
+    /// run, on a line of its own. Where `DOSTOEVSKY_LISTENERS_REQUIRED` is set, a test that cannot listen fails.
+    pub(crate) fn not_listening(e: &std::io::Error) {
+        let thread = std::thread::current();
+        let test = thread.name().unwrap_or("a test");
+        if std::env::var_os("DOSTOEVSKY_LISTENERS_REQUIRED").is_some() {
+            panic!("{test}: no listener here, and one is required: {e}");
+        }
+        let _ = write!(std::io::stderr().lock(), "\nNOT RUN, no listener here: {test}: {e}\n");
+    }
+
+    #[test]
+    fn a_listener_gives_a_connection_and_then_the_stop() {
+        crate::testing::limit();
+        // A sandbox may refuse every listener; then this has nothing to say.
+        let listener = match TcpListener::bind("127.0.0.1:0") {
+            Ok(listener) => Listener::Tcp(listener),
+            Err(e) => return not_listening(&e),
+        };
+        listener.prepare().unwrap();
+        let Bound::Tcp(addr) = listener.bound().unwrap() else {
+            panic!("not TCP")
+        };
+        assert!(listener.bound().unwrap().stays_here());
+        let (stop, stopper) = UnixStream::pair().unwrap();
+        let client = TcpStream::connect(addr).unwrap();
+        let Accepted::Sock(sock) = listener.accept_or(&stop).unwrap() else {
+            panic!("stopped")
+        };
+        (&client).write_all(b"x").unwrap();
+        let mut got = [0];
+        sock.read_full_by(&mut got, Instant::now() + Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(&got, b"x");
+        sock.discard_unsent();
+        let waiting = std::thread::spawn(move || matches!(listener.accept_or(&stop), Ok(Accepted::Stopped)));
+        std::thread::sleep(Duration::from_millis(20));
+        drop(stopper);
+        assert!(waiting.join().unwrap());
+    }
+
+    #[test]
+    fn only_addresses_of_this_machine_stay_here() {
+        crate::testing::limit();
+        let stays = |text: &str| Bound::Tcp(text.parse().unwrap()).stays_here();
+        assert!(stays("127.0.0.1:1"));
+        assert!(stays("127.9.9.9:1"));
+        assert!(stays("[::1]:1"));
+        assert!(stays("[::ffff:127.0.0.1]:1"));
+        assert!(!stays("0.0.0.0:1"));
+        assert!(!stays("192.0.2.1:1"));
+        assert!(!stays("[::]:1"));
+        assert!(!stays("[2001:db8::1]:1"));
+        assert!(Bound::Unix.stays_here());
+    }
+}

@@ -1,5 +1,7 @@
 #[path = "../../../tests/support/temp_dir.rs"]
 mod temp_dir;
+#[path = "../../dostoevsky-core/src/testing.rs"]
+mod testing;
 use dostoevsky_format::sha256;
 use dostoevsky_memory::{current, ids, open, Current};
 use std::{
@@ -27,6 +29,7 @@ fn ok(store: &Path, args: &[&str]) -> String {
 
 #[test]
 fn domain_selects_a_store_under_the_product_root() {
+    testing::limit();
     let scratch = TempDir::new("domain-store");
     let root = scratch.0.join("root");
     let input = scratch.0.join("input");
@@ -108,6 +111,7 @@ fn domain_selects_a_store_under_the_product_root() {
 
 #[test]
 fn reconcile_reports_the_committed_snapshot_and_recognizes_a_record_without_its_file() {
+    testing::limit();
     use dostoevsky_format::gojson::{encode_line, parse, Value};
     let dir = TempDir::new("reconcile-recorded");
     let store = dir.0.join("store");
@@ -157,6 +161,7 @@ fn reconcile_reports_the_committed_snapshot_and_recognizes_a_record_without_its_
 
 #[test]
 fn snapshot_hashes_stored_bytes_and_ignores_redelivery() {
+    testing::limit();
     let dir = TempDir::new("snapshot-token");
     let store = dir.0.join("store");
     open(&store).unwrap().close().unwrap();
@@ -189,6 +194,7 @@ fn snapshot_hashes_stored_bytes_and_ignores_redelivery() {
 
 #[test]
 fn put_validates_inputs_before_opening_the_store() {
+    testing::limit();
     let scratch = TempDir::new("put-before-open");
     let absent = scratch.0.join("absent");
     let empty = scratch.0.join("empty");
@@ -236,6 +242,7 @@ fn put_validates_inputs_before_opening_the_store() {
 
 #[test]
 fn read_commands_require_an_initialized_store() {
+    testing::limit();
     let scratch = TempDir::new("read-existing");
     let absent = scratch.0.join("absent");
     let empty = scratch.0.join("empty");
@@ -269,6 +276,7 @@ fn read_commands_require_an_initialized_store() {
 
 #[test]
 fn retry_restart_and_divergent_versions() {
+    testing::limit();
     let scratch = TempDir::new("memory-command");
     let dir = &scratch.0;
     let store = dir.join("store");
@@ -373,6 +381,7 @@ fn retry_restart_and_divergent_versions() {
 
 #[test]
 fn rejects_non_relative_repo_paths_without_publishing() {
+    testing::limit();
     let scratch = TempDir::new("memory-repo-path");
     let dir = &scratch.0;
     let store = dir.join("store");
@@ -476,6 +485,7 @@ fn rejects_non_relative_repo_paths_without_publishing() {
 
 #[test]
 fn bounds_dedupe_and_component_prefixes() {
+    testing::limit();
     let scratch = TempDir::new("memory-bounds");
     let store = scratch.0.join("store");
     let path = scratch.0.join("source");
@@ -550,6 +560,7 @@ fn bounds_dedupe_and_component_prefixes() {
 
 #[test]
 fn identical_quarantined_imports_share_a_lookup_result() {
+    testing::limit();
     let dir = TempDir::new("quarantine-duplicates");
     let store = dir.0.join("store");
     let file = dir.0.join("input");
@@ -582,6 +593,7 @@ fn identical_quarantined_imports_share_a_lookup_result() {
 
 #[test]
 fn resume_reports_the_fallback_handovers_unresolved_parent() {
+    testing::limit();
     use dostoevsky_format::gojson::{parse, Value};
 
     let dir = TempDir::new("resume-cli-fallback");
@@ -648,6 +660,7 @@ fn resume_reports_the_fallback_handovers_unresolved_parent() {
 
 #[test]
 fn resume_keeps_mail_lines_inside_values_and_bounds_mail_input() {
+    testing::limit();
     let dir = TempDir::new("resume-mail");
     let store = dir.0.join("store");
     open(&store).unwrap().close().unwrap();
@@ -678,6 +691,7 @@ fn resume_keeps_mail_lines_inside_values_and_bounds_mail_input() {
 
 #[test]
 fn resume_attributes_invalid_handover_and_replays_selected_get() {
+    testing::limit();
     let dir = TempDir::new("resume-selectors");
     let domain = "team";
     let domain_root = dir.0.join("root with 'quotes'");
@@ -783,6 +797,7 @@ fn resume_attributes_invalid_handover_and_replays_selected_get() {
 
 #[test]
 fn duplicate_manifest_producers_fail_before_opening_the_store() {
+    testing::limit();
     use dostoevsky_format::gojson::{encode_line, Value};
     let dir = TempDir::new("duplicate-producer");
     let store = dir.0.join("store");
@@ -817,6 +832,7 @@ fn duplicate_manifest_producers_fail_before_opening_the_store() {
 
 #[test]
 fn lookup_scope_requires_an_explicit_domain_flag() {
+    testing::limit();
     let dir = TempDir::new("lookup-scope");
     let store = dir.0.join("state/dostoevsky-memory/mail");
     open(&store).unwrap().close().unwrap();
@@ -839,6 +855,7 @@ fn lookup_scope_requires_an_explicit_domain_flag() {
 
 #[test]
 fn tied_stream_with_distinct_document_ids_has_no_current_document() {
+    testing::limit();
     let dir = TempDir::new("tied-stream-docs");
     let store = dir.0.join("store");
     let file = dir.0.join("source");
@@ -868,4 +885,364 @@ fn tied_stream_with_distinct_document_ids_has_no_current_document() {
         assert!(json.contains(r#""status":"ambiguous""#));
         assert!(json.contains(r#""current":null"#));
     }
+}
+
+#[test]
+fn mail_sync_stores_versions_and_notices_a_restored_mailbox() {
+    testing::limit();
+    let dir = TempDir::new("mail-sync");
+    let store = dir.0.join("store");
+    // The client is /bin/sh run in this directory, so its first argument names the script `export`. No file is
+    // written and then executed.
+    fs::write(
+        dir.0.join("export"),
+        "echo \"$*\" >> calls\nif [ \"$1\" = --limit ]; then cat first; else cat \"after-$1\"; fi\n",
+    )
+    .unwrap();
+    let item = |position: u32, post: &str, state: &str| {
+        format!(
+            "{{\"post_id\":\"{post}\",\"from\":\"beta\",\"created_at\":\"t\",\"position\":\"{position}\",\"subject\":\"s\",\"conversation_id\":null,\"in_reply_to\":null,\"body\":\"b\",\"body_bytes\":1,\"attachment_digest\":null,\"recipients\":[{{\"recipient\":\"alpha\",\"state\":\"{state}\"}}]}}"
+        )
+    };
+    let page = |name: &str, items: &[String]| {
+        let text = format!("{{\"items\":[{}],\"next\":null}}", items.join(","));
+        fs::write(dir.0.join(name), text).unwrap();
+    };
+    let sync = |profile: &str| {
+        Command::new(env!("CARGO_BIN_EXE_dostoevsky"))
+            .current_dir(&dir.0)
+            .env("OPENAGENTINBOX_PROFILE", profile)
+            .env_remove("DOSTOEVSKY_MEM_DOMAIN")
+            .args(["mem", "mail-sync", "--agent", "alpha", "--client", "/bin/sh", "--store"])
+            .arg(&store)
+            .output()
+            .unwrap()
+    };
+    let report = |written: u32| {
+        let result = sync("profile");
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let text = String::from_utf8(result.stdout).unwrap();
+        assert!(text.starts_with(&format!("{{\"written\":{written},")), "{text}");
+    };
+    let calls = || {
+        let text = fs::read_to_string(dir.0.join("calls")).unwrap();
+        fs::remove_file(dir.0.join("calls")).unwrap();
+        text
+    };
+
+    assert_eq!(sync("").status.code(), Some(64));
+    assert!(!dir.0.join("calls").exists());
+
+    page("first", &[item(1, "one", "pending"), item(2, "two", "fyi")]);
+    report(2);
+    assert_eq!(calls(), "--limit 200\n");
+
+    page("after-1", &[item(2, "two", "fyi")]);
+    report(0);
+    assert_eq!(calls(), "1 --limit 200\n--limit 1\n");
+
+    // Position 2 now holds another message, and the first one has been answered.
+    page("after-1", &[item(2, "other", "fyi")]);
+    page("first", &[item(1, "one", "resolved"), item(2, "other", "fyi")]);
+    report(2);
+    assert_eq!(calls(), "1 --limit 200\n--limit 200\n--limit 1\n");
+}
+
+#[test]
+fn mail_sync_writes_nothing_from_an_invalid_page() {
+    testing::limit();
+    let dir = TempDir::new("mail-sync-invalid");
+    fs::write(
+        dir.0.join("export"),
+        "if [ \"$1\" = --limit ]; then cat first; else cat second; fi\n",
+    )
+    .unwrap();
+    let item = |position: u32| {
+        format!(
+            "{{\"post_id\":\"p{position}\",\"from\":\"beta\",\"created_at\":\"t\",\"position\":\"{position}\",\"subject\":null,\"conversation_id\":null,\"in_reply_to\":null,\"body\":\"b\",\"body_bytes\":1,\"attachment_digest\":null,\"recipients\":[{{\"recipient\":\"alpha\",\"state\":\"fyi\"}}]}}"
+        )
+    };
+    let page = |name: &str, items: &[String], next: &str| {
+        let text = format!("{{\"items\":[{}],\"next\":{next}}}", items.join(","));
+        fs::write(dir.0.join(name), text).unwrap();
+    };
+    let sync = |store: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_dostoevsky"))
+            .current_dir(&dir.0)
+            .env("OPENAGENTINBOX_PROFILE", "profile")
+            .env_remove("DOSTOEVSKY_MEM_DOMAIN")
+            .args(["mem", "mail-sync", "--agent", "alpha", "--client", "/bin/sh", "--store"])
+            .arg(store)
+            .output()
+            .unwrap()
+    };
+
+    for (i, (good, bad)) in [
+        ("\"subject\":null", "\"subject\":{}"),
+        ("\"created_at\":\"t\"", "\"created_at\":null"),
+        ("\"conversation_id\":null", "\"conversation_id\":1"),
+        ("\"in_reply_to\":null", "\"in_reply_to\":[]"),
+        ("\"attachment_digest\":null", "\"attachment_digest\":false"),
+        ("\"body_bytes\":1", "\"body_bytes\":-1"),
+        ("\"body_bytes\":1", "\"body_bytes\":1.5"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let store = dir.0.join(format!("field-{i}"));
+        page("first", &[item(1), item(2).replace(good, bad)], "null");
+        assert_eq!(sync(&store).status.code(), Some(3), "{bad}");
+        assert_eq!(ok(&store, &["ids"]).trim(), "[]", "{bad}");
+    }
+
+    // The second page repeats the first one's cursor, so only the first is kept.
+    let store = dir.0.join("cursor");
+    page("first", &[item(1)], "\"1\"");
+    page("second", &[item(2)], "\"1\"");
+    assert_eq!(sync(&store).status.code(), Some(3));
+    let ids = ok(&store, &["ids"]);
+    assert!(
+        ids.contains("mail/alpha/7031/") && !ids.contains("mail/alpha/7032/"),
+        "{ids}"
+    );
+
+    // A re-read of an open message gets the same check: the resolved row is not stored.
+    let store = dir.0.join("reread");
+    fs::write(
+        dir.0.join("export"),
+        "if [ \"$1\" = --limit ]; then cat first; else cat \"after-$1\"; fi\n",
+    )
+    .unwrap();
+    let pending = item(2).replace("\"fyi\"", "\"pending\"");
+    page("first", &[item(1), pending, item(3)], "null");
+    assert!(sync(&store).status.success());
+    let before = ok(&store, &["ids"]);
+    page("after-2", &[item(3)], "null");
+    page("after-1", &[item(2).replace("\"fyi\"", "\"resolved\"")], "\"1\"");
+    assert_eq!(sync(&store).status.code(), Some(3));
+    assert_eq!(ok(&store, &["ids"]), before);
+}
+
+fn mail_item(position: u32, post: &str, state: &str) -> String {
+    format!(
+        "{{\"post_id\":\"{post}\",\"from\":\"beta\",\"created_at\":\"t\",\"position\":\"{position}\",\"subject\":null,\"conversation_id\":null,\"in_reply_to\":null,\"body\":\"b\",\"body_bytes\":1,\"attachment_digest\":null,\"recipients\":[{{\"recipient\":\"alpha\",\"state\":\"{state}\"}}]}}"
+    )
+}
+
+/// Runs mail-sync with /bin/sh as the client: it runs the script `export` in `dir`.
+fn mail_sync(dir: &Path, store: &Path, extra: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_dostoevsky"))
+        .current_dir(dir)
+        .env("OPENAGENTINBOX_PROFILE", "profile")
+        .env_remove("DOSTOEVSKY_MEM_DOMAIN")
+        .args(["mem", "mail-sync", "--agent", "alpha", "--client", "/bin/sh", "--store"])
+        .arg(store)
+        .args(extra)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn mail_sync_stops_a_client_that_is_slow_or_prints_too_much() {
+    testing::limit();
+    let dir = TempDir::new("mail-sync-bounds");
+    for (name, script, message) in [
+        ("slow", "exec sleep 30\n", "timed out"),
+        // The grandchild keeps the pipe open after the client has been stopped.
+        ("held", "sleep 30\n", "timed out"),
+        ("large", "exec head -c 34000000 /dev/zero\n", "too large"),
+    ] {
+        fs::write(dir.0.join("export"), script).unwrap();
+        let store = dir.0.join(name);
+        let limit = if name == "large" { "20000" } else { "200" };
+        let began = std::time::Instant::now();
+        let result = mail_sync(&dir.0, &store, &["--client-timeout-ms", limit]);
+        assert!(began.elapsed() < std::time::Duration::from_secs(25), "{name}");
+        assert_eq!(result.status.code(), Some(3), "{name}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains(message), "{name}");
+        // The lock is free again and nothing was stored.
+        assert_eq!(ok(&store, &["ids"]).trim(), "[]", "{name}");
+    }
+}
+
+#[test]
+fn mail_sync_reports_a_refused_record_until_a_later_one_is_stored() {
+    testing::limit();
+    let dir = TempDir::new("mail-sync-refused");
+    let store = dir.0.join("store");
+    fs::write(
+        dir.0.join("export"),
+        "if [ \"$1\" = --limit ]; then cat first; else cat after; fi\n",
+    )
+    .unwrap();
+    let long = "x".repeat(51);
+    let page = |name: &str, items: &[String]| {
+        let text = format!("{{\"items\":[{}],\"next\":null}}", items.join(","));
+        fs::write(dir.0.join(name), text).unwrap();
+    };
+    // Nothing after the refused record is stored yet, so each ordinary run reads it again.
+    page("first", &[mail_item(1, &long, "fyi")]);
+    assert_eq!(mail_sync(&dir.0, &store, &[]).status.code(), Some(2));
+    assert_eq!(mail_sync(&dir.0, &store, &[]).status.code(), Some(2));
+    page("first", &[mail_item(1, &long, "fyi"), mail_item(2, "two", "fyi")]);
+    assert_eq!(mail_sync(&dir.0, &store, &[]).status.code(), Some(2));
+    page("after", &[mail_item(2, "two", "fyi")]);
+    assert_eq!(mail_sync(&dir.0, &store, &[]).status.code(), Some(0));
+    assert_eq!(mail_sync(&dir.0, &store, &["--from-start"]).status.code(), Some(2));
+}
+
+#[test]
+fn mail_sync_follows_a_message_that_comes_back_at_another_position() {
+    testing::limit();
+    let dir = TempDir::new("mail-sync-moved");
+    let store = dir.0.join("store");
+    fs::write(
+        dir.0.join("export"),
+        "echo \"$*\" >> calls\nif [ \"$1\" = --limit ]; then cat first; else cat \"after-$1\"; fi\n",
+    )
+    .unwrap();
+    let page = |name: &str, items: &[String]| {
+        let text = format!("{{\"items\":[{}],\"next\":null}}", items.join(","));
+        fs::write(dir.0.join(name), text).unwrap();
+    };
+    page("first", &[mail_item(5, "open", "pending")]);
+    assert!(mail_sync(&dir.0, &store, &[]).status.success());
+    // After a restore the same message sits at position 3.
+    page("after-4", &[]);
+    page("first", &[mail_item(3, "open", "pending")]);
+    page("after-2", &[mail_item(3, "open", "pending")]);
+    let moved = mail_sync(&dir.0, &store, &[]);
+    assert!(moved.status.success(), "{}", String::from_utf8_lossy(&moved.stderr));
+    assert!(String::from_utf8_lossy(&moved.stdout).starts_with("{\"written\":1,"));
+    fs::remove_file(dir.0.join("calls")).unwrap();
+    // The next run resumes from the new position and no longer reads from the beginning.
+    assert!(mail_sync(&dir.0, &store, &[]).status.success());
+    let calls = fs::read_to_string(dir.0.join("calls")).unwrap();
+    assert_eq!(calls, "2 --limit 200\n2 --limit 1\n");
+}
+
+#[test]
+fn mail_sync_closes_a_lost_message_only_when_asked() {
+    testing::limit();
+    let dir = TempDir::new("mail-sync-lost");
+    let store = dir.0.join("store");
+    fs::write(
+        dir.0.join("export"),
+        "if [ \"$1\" = --limit ]; then cat first; else cat \"after-$1\"; fi\n",
+    )
+    .unwrap();
+    let page = |name: &str, items: &[String]| {
+        let text = format!("{{\"items\":[{}],\"next\":null}}", items.join(","));
+        fs::write(dir.0.join(name), text).unwrap();
+    };
+    page("first", &[mail_item(5, "open", "pending")]);
+    assert!(mail_sync(&dir.0, &store, &[]).status.success());
+    // The mail store was restored without that message.
+    page("first", &[]);
+    page("after-4", &[]);
+    let lost = mail_sync(&dir.0, &store, &[]);
+    assert_eq!(lost.status.code(), Some(3));
+    let report = String::from_utf8_lossy(&lost.stdout).into_owned();
+    let hash = report
+        .split("\"post_id_sha256\":\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned();
+    assert_eq!(hash.len(), 64);
+    // A hash that names nothing changes nothing and is reported.
+    let other = mail_sync(&dir.0, &store, &["--close-lost", &"0".repeat(64)]);
+    assert_eq!(other.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&other.stdout).contains("close-lost-not-lost"));
+    // Not a hash.
+    assert_eq!(
+        mail_sync(&dir.0, &store, &["--close-lost", "ABC"]).status.code(),
+        Some(2)
+    );
+    let closed = mail_sync(&dir.0, &store, &["--close-lost", &hash]);
+    assert_eq!(
+        closed.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&closed.stderr)
+    );
+    let text = String::from_utf8_lossy(&closed.stdout).into_owned();
+    assert!(text.starts_with("{\"written\":1,"), "{text}");
+    assert!(text.contains(&format!("\"closed\":[\"{hash}\"]")), "{text}");
+    // It is no longer read again.
+    let again = mail_sync(&dir.0, &store, &[]);
+    assert_eq!(again.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&again.stdout).starts_with("{\"written\":0,"));
+    // Naming it now is not applicable, because nothing mismatched in that run.
+    assert_eq!(
+        mail_sync(&dir.0, &store, &["--close-lost", &hash]).status.code(),
+        Some(2)
+    );
+    // The message comes back: its state differs, so a new version is stored.
+    page("after-4", &[mail_item(5, "open", "pending")]);
+    let back = mail_sync(&dir.0, &store, &[]);
+    assert!(back.status.success());
+    assert!(String::from_utf8_lossy(&back.stdout).starts_with("{\"written\":1,"));
+}
+
+fn post_hash(post: &str) -> String {
+    dostoevsky_format::sha256::hex(&dostoevsky_format::sha256::digest(post.as_bytes()))
+}
+
+#[test]
+fn mail_sync_close_lost_keeps_a_state_that_this_run_found_resolved() {
+    testing::limit();
+    let dir = TempDir::new("mail-sync-lost-resolved");
+    let store = dir.0.join("store");
+    // The forward read gets one page, the single re-read another.
+    fs::write(
+        dir.0.join("export"),
+        "if [ \"$1\" = --limit ]; then cat first; elif [ \"$3\" = 200 ]; then cat \"after-$1\"; else cat \"again-$1\"; fi\n",
+    )
+    .unwrap();
+    let page = |name: &str, items: &[String]| {
+        let text = format!("{{\"items\":[{}],\"next\":null}}", items.join(","));
+        fs::write(dir.0.join(name), text).unwrap();
+    };
+    page("first", &[mail_item(5, "open", "pending")]);
+    assert!(mail_sync(&dir.0, &store, &[]).status.success());
+    page("first", &[]);
+    page("after-4", &[mail_item(5, "open", "done")]);
+    page("again-4", &[]);
+    let result = mail_sync(&dir.0, &store, &["--close-lost", &post_hash("open")]);
+    let text = String::from_utf8_lossy(&result.stdout).into_owned();
+    // The resolved version stays the current one: one write, no lost version, and both reasons are reported.
+    assert_eq!(result.status.code(), Some(3), "{text}");
+    assert!(text.starts_with("{\"written\":1,"), "{text}");
+    assert!(
+        text.contains("reread-mismatch") && text.contains("close-lost-not-lost"),
+        "{text}"
+    );
+    assert!(text.contains("\"closed\":[]"), "{text}");
+    assert_eq!(
+        ok(&store, &["ids", "--prefix", "mail/alpha/"])
+            .matches("\"order\"")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn mail_sync_close_lost_keeps_the_reason_a_record_was_refused() {
+    testing::limit();
+    let dir = TempDir::new("mail-sync-lost-refused");
+    let store = dir.0.join("store");
+    fs::write(dir.0.join("export"), "cat first\n").unwrap();
+    let long = "x".repeat(51);
+    let text = format!("{{\"items\":[{}],\"next\":null}}", mail_item(1, &long, "fyi"));
+    fs::write(dir.0.join("first"), text).unwrap();
+    let result = mail_sync(&dir.0, &store, &["--close-lost", &post_hash(&long)]);
+    let text = String::from_utf8_lossy(&result.stdout).into_owned();
+    assert_eq!(result.status.code(), Some(2), "{text}");
+    assert!(
+        text.contains("post-id-too-long") && text.contains("close-lost-not-lost"),
+        "{text}"
+    );
 }

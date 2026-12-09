@@ -1394,7 +1394,15 @@ impl SegReader<'_> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many records this thread has asked a segment for by their place. A test of a lookup counts them.
+    pub(crate) static RECORD_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 fn read_record_in(file: &File, size: i64, id: u64, pos: i64, pid: u32, off: u64) -> Result<OwnedRecord> {
+    #[cfg(test)]
+    RECORD_READS.with(|reads| reads.set(reads.get() + 1));
     let mut reader = FrameReader::new(file, size, 16 << 10);
     let mut at = pos;
     while at < size {

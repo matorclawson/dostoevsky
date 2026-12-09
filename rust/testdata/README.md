@@ -8,6 +8,7 @@ edited by hand. `regenerate.sh` writes them all again.
 | `gojson-strings.txt` | `gojson_vectors.go`, **Go 1.27.0** | 2,075 | `gojson::write_string`, with and without HTML escaping |
 | `gojson-reader.txt` | `gojson_reader_vectors.go`, **Go 1.27.0** | 1,595 | `gojson::parse`: what Go refuses, accepts and decodes |
 | `seam-go.txt` | `seam_vectors.go` | 64 | the fixed clock and random source against `internal/seam` |
+| `sketch-go.txt` | `sketch_vectors.go` | 201 | the three sketches against package `sketch`: a HyperLogLog's bytes and estimate, a histogram's percentiles, the hot topics of one bucket |
 | `wire-go.txt` | `wire_vectors.go` | 8,513 | every verdict and decoded field of package `wire` on damaged frames, the long one included |
 | `wire-more-go.txt` | `wire_more_vectors.go` | 8,545 | package `wire` on 2,968 large inputs, fields at and beyond every limit up to a body one byte too long; and its three encoders on 5,577 calls, with what they refuse |
 | `driver-requests-go.txt` | `driver_vectors_test.go.txt`, **Go 1.27.0** | 7,625 | how the Go conformance driver binds a request: bytes as numbers, folded names, `null`, a key given two and three times |

@@ -20,7 +20,9 @@ Go behavior the port keeps on purpose, each it changes, and what is not yet know
 | 9 | The workflow log | Done |
 | 10 | The workflow store | Done |
 | 11 | The wire server and the server command, without TLS | Done (notes 112 to 118) |
-| 12 to 14 | The gateway and everything after it | Not started |
+| 12 | The gateway | Not started |
+| 13 | The sketches | Done (notes 126 to 128) |
+| 14 | The bindings | Not started |
 
 Every request of the driver works, the `wf_` requests among them. All 176 conformance pairings pass
 (`rust/receipts/row-11/conformance.txt`). The differential agrees with Go at every comparison, 42 of them, and every
@@ -84,9 +86,9 @@ says so in its first line and names its row.
 | 11 | `wireserver/server.go` | `dostoevsky-server` | `server` | ported |
 | 12 | `clienthttp/handler.go` | `dostoevsky-server` | `clienthttp` | stub |
 | 12 | `peers.go` | `dostoevsky-core` | `peers` | stub |
-| 13 | `sketch/hll.go` | `dostoevsky-core` | `sketch::hll` | stub |
-| 13 | `sketch/hot_topics.go` | `dostoevsky-core` | `sketch::hot_topics` | stub |
-| 13 | `sketch/latency.go` | `dostoevsky-core` | `sketch::latency` | stub |
+| 13 | `sketch/hll.go` | `dostoevsky-core` | `sketch::hll` | ported |
+| 13 | `sketch/hot_topics.go` | `dostoevsky-core` | `sketch::hot_topics` | ported |
+| 13 | `sketch/latency.go` | `dostoevsky-core` | `sketch::latency` | ported |
 | 4 | `checkpoint3.go` (the replayer) | `dostoevsky-core` | `replay` | ported |
 | 8 | `cmd/dost-repair`, `cmd/dost-storage` | `dostoevsky-cli` | binaries of the same names (`repair_tool`, `storage_tool`, `goflag`) | ported |
 | 11 | Go's `net.Listener`, `net.Conn`, `context` and closed channels as the server uses them | `dostoevsky-server` | `sock`, `done` | ported (notes 113, 114) |
@@ -426,6 +428,15 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
 75. **The zone of a time at the year edge** is kept since row 7 (note 43), which brought the first path that writes
     again a record it read.
 76. **`verify` is row 8.** `VerifySegments` is in `backup.go`. The driver named row 5 for it before.
+
+- **A record can be asked for by its ID, and Go has no such call** (`Node::read_by_id`). It answers from the index
+  a publish asks for a record stored before: the fingerprints of a legacy stream, the ID indexes and filters of
+  the segments. It gives the retained record published with exactly that ID, or nothing when no record has it or
+  retention has removed it. No wire request reaches it and Go is not changed. A test counts the records read: one
+  for a record found, none for an ID that is unknown or gone. In a segmented store that one read runs forward from
+  the nearest indexed position, which is the same cost as a read by offset, so it is not a scan. A fingerprint
+  collision adds a read: the record that shares the fingerprint is read, its ID is compared, and the lookup goes
+  on. No test provokes one.
 
 ## Retention of a legacy journal
 
@@ -862,6 +873,45 @@ it out of the list in the same hold; and the supervisor, when a test is late, ke
 kill to the end of the process. `tests/limit.rs` of the core crate tries all three on a process
 of its own with a limit of 300 ms. Only the tool of `tests/signal_cleanup.rs` is supervised; the other tests
 that start a process wait for it with no guard.
+
+## The sketches
+
+126. **A duration and an instant are a count of nanoseconds** (`sketch`). Go's `time.Duration` is an `int64` of
+    nanoseconds and `Observe` is given one that may be negative; `HotTopics` takes a `time.Time` and uses its
+    `UnixNano`. The Rust sketches take an `i64` of nanoseconds for both, so that every value Go's can be given
+    can be given here and nothing is converted on the way. Go's `Merge` refuses a nil sketch; there is none
+    here. Go's `UnmarshalBinary` fills a sketch that exists; `HyperLogLog::from_bytes` makes one.
+127. **The numbers are Go's but for their last bits.** A HyperLogLog's bytes are the same in both engines: the
+    registers come from SHA-256 and from whole numbers. Its estimate below two and a half times its size is a
+    logarithm, and a topic's score is a power of two with a fraction for an exponent. Go computes both with
+    its own code, and on some processors joins a multiplication and an addition into one instruction, so Go's
+    own answers differ in their last bits from processor to processor; Rust calls the system's library. The
+    vectors hold these numbers with ten digits (`%.9e`), which is within five parts in ten thousand million of
+    what Go computed, and the test takes a number that is within six such parts of what is written. A
+    histogram's percentiles are whole numbers and are the same.
+
+    **Those last bits can change which names a sketch of hot topics holds, not only their scores.** A name
+    leaves a bucket when its score is the lowest by a strict comparison, and a name on probation enters by
+    one. Where two scores are the same but for the last bit of a power, Go on one processor, Go on another and
+    Rust may each put out a different one of the two. The vectors hold twelve such traces (`hottie`), and the
+    test takes either of the two names there and nothing else. Go's `Exp2` is not ported: it would make Rust
+    agree with Go on one processor only.
+128. **The hot topics are keyed as Go's are, and so are compared in one bucket.** Go hashes a name with
+    `maphash` under a seed made for each sketch; Rust uses the standard library's `RandomState`, a keyed
+    SipHash with a key for each sketch. Which names share a bucket therefore differs between two sketches of
+    one engine, and no vector can hold it. With one bucket the hash decides nothing but whether a name is the
+    one a probation entry remembers: `sketch-go.txt` has 40 runs of events into one bucket, names that stay,
+    names that are passed over and names that push another out, with time going back as well as on, and what
+    `Top` then gives at three instants. With more buckets the Rust sketch is checked by Go's own tests of
+    recall, ported. A further 52 rows (`hotk`) ask `Top` for fewer names than the bucket holds, so that one
+    name puts another out of the ranking, with names of more than one byte, names at and over the bucket's
+    limit in bytes, and four names with one score to the bit, which are ranked by their bytes. Twelve rows
+    (`hllbad`) are bytes that are and are not a HyperLogLog, and one (`latfull`) is a histogram whose counter
+    is full.
+
+    **A topic's name is UTF-8 here** (`&str`), where Go takes any bytes as a `string`. A name that is not
+    UTF-8 cannot be given to the Rust sketch at all. Lengths and the order of equal scores are by bytes in
+    both, as the rows above check. The engine's own topic names are ASCII letters, digits, `_` and `-`.
 
 ## Not yet known
 

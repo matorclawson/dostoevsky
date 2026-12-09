@@ -5,7 +5,7 @@ use dostoevsky_core::node::Node;
 use dostoevsky_format::gojson::{encode_line, parse, Value};
 use dostoevsky_format::sha256;
 use dostoevsky_memory as memory;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
@@ -222,8 +222,31 @@ fn fetch(client: Client<'_>, agent: &str, cursor: Option<u64>, limit: &str) -> R
     Err(failed(format!("mail client failed: {status}")))
 }
 
+/// Sets the agent's own copy to `lost`. False when the record has no such copy.
+fn mark_lost(record: &mut Value, agent: &str) -> bool {
+    let Value::Object(fields) = record else { return false };
+    let Some((_, Value::Array(copies))) = fields.iter_mut().find(|(name, _)| name == "copies") else {
+        return false;
+    };
+    let Some(Value::Object(copy)) = copies
+        .iter_mut()
+        .find(|c| matches!(c, Value::Object(f) if f.iter().any(|(n, v)| n == "recipient" && *v == Value::text(agent))))
+    else {
+        return false;
+    };
+    match copy.iter_mut().find(|(name, _)| name == "state") {
+        Some((_, state)) => {
+            *state = Value::text("lost");
+            true
+        }
+        None => false,
+    }
+}
+
 /// What the store holds as the current version of one message.
 struct Known {
+    /// The current version's ID, which names its record.
+    id: String,
     post_id: String,
     position: u64,
     order: u64,
@@ -258,6 +281,7 @@ fn stored(node: &Node, agent: &str) -> Result<BTreeMap<String, Known>, Failure> 
         known.insert(
             key,
             Known {
+                id: version.id.clone(),
                 post_id,
                 position,
                 order: version.order,
@@ -314,13 +338,13 @@ struct Pass<'a> {
     known: BTreeMap<String, Known>,
     written: u64,
     unchanged: u64,
-    refused: BTreeMap<String, &'static str>,
+    refused: BTreeSet<(String, &'static str)>,
 }
 
 impl Pass<'_> {
     fn refuse(&mut self, post_id: &str, reason: &'static str) {
         self.refused
-            .insert(sha256::hex(&sha256::digest(post_id.as_bytes())), reason);
+            .insert((sha256::hex(&sha256::digest(post_id.as_bytes())), reason));
     }
 
     /// Stores a first version, or a new one when the agent's own state differs or the message has another
@@ -352,12 +376,39 @@ impl Pass<'_> {
         self.known.insert(
             key,
             Known {
+                id: id.clone(),
                 post_id: item.post_id.clone(),
                 position: item.position,
                 order,
                 state: item.state.clone(),
             },
         );
+        self.written += 1;
+        Ok(())
+    }
+
+    /// Writes a new version of a stored message whose own copy is `lost`, all else unchanged.
+    fn close(&mut self, key: &str) -> Result<(), Failure> {
+        let known = &self.known[key];
+        let corrupt = || (4, format!("unreadable mail record {}", known.id));
+        let (_, bytes) = memory::get(self.node, &format!("{}/{}", known.id, known.order))
+            .map_err(report)?
+            .ok_or_else(corrupt)?;
+        let mut value = parse(&bytes).map_err(|_| corrupt())?;
+        if !mark_lost(&mut value, self.agent) {
+            return Err(corrupt());
+        }
+        let bytes = encode_line(&value);
+        let order = known.order + 1;
+        let digest = sha256::hex(&sha256::digest(&bytes));
+        let id = format!("{key}/rev/{digest}");
+        memory::PreparedPut::from_bytes(&id, &digest, &bytes, order, &format!("{key}.json"))
+            .and_then(|revision| revision.publish(self.node))
+            .map_err(report)?;
+        let known = self.known.get_mut(key).expect("known above");
+        known.id = id;
+        known.order = order;
+        known.state = Some("lost".to_owned());
         self.written += 1;
         Ok(())
     }
@@ -424,6 +475,7 @@ pub(super) fn run(
     agent: &str,
     client: Client<'_>,
     from_start: bool,
+    close_lost: &[&str],
 ) -> Result<(Vec<u8>, u8), Failure> {
     let known = stored(node, agent)?;
     // The open set comes from the store as it was before this run read anything.
@@ -438,17 +490,33 @@ pub(super) fn run(
         known,
         written: 0,
         unchanged: 0,
-        refused: BTreeMap::new(),
+        refused: BTreeSet::new(),
     };
     sync.forward(client, from_start)?;
-    let mut mismatch = false;
+    let mut lost = Vec::new();
     for key in open {
         // The position as it is now: the read above may have found the message at another one.
         let (post_id, at) = (sync.known[&key].post_id.clone(), sync.known[&key].position);
         if sync.reread(client, &post_id, at)? {
+            lost.push((key, post_id));
+        }
+    }
+    // Only a message that did not answer in this run, is still open after this run's own reads, and is asked for
+    // by its hash. A message that the forward read has just found resolved keeps that state.
+    let mut mismatch = false;
+    let mut closed = Vec::new();
+    for (key, post_id) in lost {
+        let hash = sha256::hex(&sha256::digest(post_id.as_bytes()));
+        if close_lost.contains(&hash.as_str()) && open_state(sync.known[&key].state.as_deref()) {
+            sync.close(&key)?;
+            closed.push(hash);
+        } else {
             sync.refuse(&post_id, "reread-mismatch");
             mismatch = true;
         }
+    }
+    for hash in close_lost.iter().filter(|h| !closed.iter().any(|c| c == **h)) {
+        sync.refused.insert(((*hash).to_owned(), "close-lost-not-lost"));
     }
     let status = if mismatch {
         3
@@ -467,10 +535,17 @@ pub(super) fn run(
             ])
         })
         .collect();
-    let report = Value::Object(vec![
+    let mut fields = vec![
         ("written".into(), Value::Number(sync.written.to_string())),
         ("unchanged".into(), Value::Number(sync.unchanged.to_string())),
         ("refused".into(), Value::Array(refused)),
-    ]);
+    ];
+    if !close_lost.is_empty() {
+        fields.push((
+            "closed".into(),
+            Value::Array(closed.into_iter().map(Value::text).collect()),
+        ));
+    }
+    let report = Value::Object(fields);
     Ok((encode_line(&report), status))
 }

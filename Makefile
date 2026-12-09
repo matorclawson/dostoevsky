@@ -16,7 +16,7 @@ VERSION := $(shell cat VERSION)
 help: ## List development, release and deployment commands
 	@awk 'BEGIN {FS=":.*## "} /^[a-z][a-z-]*:.*## / {printf "  %-18s %s\n", $$1, $$2}' Makefile
 
-verify: dev terms contracts ## Run every check (format, vet, tests, race, build, retired terms, contracts)
+verify: dev terms rust-install-test contracts ## Run every check (format, vet, tests, race, build, retired terms, contracts)
 
 terms: ## Fail on retired names in user documentation (Python 3)
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/retired_terms.py
@@ -158,6 +158,42 @@ CARGO ?= cargo
 RUST_DRIVER = .dev/rust-target/release/dost-conform
 
 .PHONY: rust-check rust-driver conformance-rust differential tools-compare server-compare server-load
+.PHONY: rust-install rust-install-test
+SHA256 = $$(command -v sha256sum >/dev/null && echo sha256sum || echo shasum -a 256)
+# The new files are prepared in a private directory inside DESTDIR, under a lock, and only then renamed into place.
+rust-install: ## Build the Rust dostoevsky command (or take BINARY=FILE) and install it into DESTDIR (macOS, Linux)
+	@test -n "$$DESTDIR" || { echo "set DESTDIR to the binary installation directory" >&2; exit 2; }
+	@if [ -n "$$BINARY" ]; then \
+		test -f "$$BINARY" || { echo "BINARY is not a file: $$BINARY" >&2; exit 2; }; \
+		test -f "$$BINARY.sha256" || { echo "no checksum file: $$BINARY.sha256" >&2; exit 2; }; \
+	else \
+		PYTHONDONTWRITEBYTECODE=1 python3 scripts/cargo_built.py --cargo "$(CARGO)" --into .dev/bin dostoevsky; \
+	fi
+	@set -e; umask 022; mkdir -p "$$DESTDIR"; d=$$(cd "$$DESTDIR" && pwd); \
+	test -z "$$(find "$$d" -prune \( -perm -020 -o -perm -002 \))" || { echo "not installed: others can write to $$d" >&2; exit 2; }; \
+	for f in "$$d/dostoevsky" "$$d/dostoevsky.sha256"; do \
+		if [ -L "$$f" ] || { [ -e "$$f" ] && [ ! -f "$$f" ]; }; then echo "not installed: $$f is not a regular file" >&2; exit 2; fi; \
+	done; \
+	mkdir "$$d/.dostoevsky.lock" 2>/dev/null || { echo "not installed: cannot take $$d/.dostoevsky.lock; remove it if no install is running" >&2; exit 2; }; \
+	stage=; \
+	trap 'if [ -n "$$stage" ]; then rm -f "$$stage/dostoevsky" "$$stage/dostoevsky.sha256"; rmdir "$$stage"; fi; rmdir "$$d/.dostoevsky.lock"' EXIT; \
+	trap 'exit 2' HUP INT TERM; \
+	stage=$$(mktemp -d "$$d/.dostoevsky.XXXXXX"); \
+	install -m 0755 "$${BINARY:-.dev/bin/dostoevsky-rust}" "$$stage/dostoevsky"; \
+	if [ -n "$$BINARY" ]; then \
+		got=$$($(SHA256) < "$$stage/dostoevsky" | cut -c1-64); want=$$(cut -c1-64 < "$$BINARY.sha256"); \
+		test "$$got" = "$$want" || { echo "not installed: checksum of $$BINARY is $$got, $$BINARY.sha256 says $$want" >&2; exit 2; }; \
+	fi; \
+	rc=0; "$$stage/dostoevsky" mem >/dev/null 2>&1 || rc=$$?; \
+	test "$$rc" = 64 || { echo "not installed: the command does not run here (exit $$rc, expected the usage exit 64)" >&2; exit 2; }; \
+	(cd "$$stage" && $(SHA256) dostoevsky > dostoevsky.sha256); chmod 0644 "$$stage/dostoevsky.sha256"; \
+	mv -f "$$stage/dostoevsky" "$$d/dostoevsky"; \
+	mv -f "$$stage/dostoevsky.sha256" "$$d/dostoevsky.sha256"; \
+	echo "Installed $$d/dostoevsky"
+
+rust-install-test: ## Check that rust-install refuses unsafe or failed installs and keeps the old files (stand-in commands)
+	@sh scripts/rust_install_test.sh
+
 rust-check: ## Check the Rust workspace: format, lints as errors, tests
 	@cd rust && "$(CARGO)" fmt --check && "$(CARGO)" clippy --all-targets -- -D warnings && "$(CARGO)" test
 

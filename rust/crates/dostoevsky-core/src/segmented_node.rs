@@ -396,7 +396,7 @@ impl Inner {
     }
 
     /// The record already stored under a message ID in the partition, if one is. Go's `segmentPrior`.
-    fn segment_prior(log: &mut SegLog, p: &Partition, id: &str) -> NodeResult<Option<Record>> {
+    pub(crate) fn segment_prior(log: &mut SegLog, p: &Partition, id: &str) -> NodeResult<Option<Record>> {
         let Some(pid) = log.state.pid(&p.key()) else {
             return Ok(None);
         };

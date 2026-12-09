@@ -860,8 +860,14 @@ crate, those of the memory command among them, call `testing::limit()` first: a 
 later is named on standard error (`NOT ENDED within 300 s: ...`) and the run of tests ends with status 124. It
 names the test and ends the run; it does not say where the test waits. A new test in those crates takes the
 same first line, and `tests/limit_line.rs` of the core crate reads the sources of the server and command
-crates and fails for a test of theirs whose first line is another. A test that takes a turn it shares with others takes the turn first and the limit after it,
-so that its wait for the turn is not counted.
+crates and fails for a test of theirs whose first line is another. **Where a test shares a turn, the order
+depends on the crate.** In the server and command crates the limit is first and the turn after it, as the rule
+has it, so the wait for the turn is counted there. The node's tests of the core crate (`tests/node.rs`) may
+take the turn first and the limit in the next line, so that their wait for the turn is not counted; the same
+file reads that source too, and fails for a test of it whose limit is neither first nor right after the turn.
+The other tests of the core crate that take the limit (five in `node.rs`, one each in `notify.rs` and
+`publish_queue.rs`) are not read. The limit's own tests (`tests/limit.rs`) are not read either: one of them
+takes the limit late on purpose.
 The line is written to the descriptor itself, since the harness keeps what a test prints, a thread the test
 started included, and loses it when the process exits. The run ends without any destructor, so a test that
 starts a process and guards it gives the process itself to the supervisor (`testing::supervise` takes the
@@ -874,8 +880,10 @@ it out of the list in the same hold; and the supervisor, when a test is late, ke
 kill to the end of the process. A handle finds its child by a registration the supervisor counts, which no
 other child has, and not by the number: a handle kept after its child was waited for would otherwise find a
 later child that the system gave the same number, and signal or end that one. `tests/limit.rs` of the core
-crate tries all three on a process of its own with a limit of 300 ms; no test makes the system give a number
-twice. Only the tool of `tests/signal_cleanup.rs` is supervised; the other tests
+crate tries all three on a process of its own with a limit of 300 ms. No test makes the system give a number
+twice, which it cannot be made to do; the same file has a handle whose child was ended, gives it the number of
+a later child that runs, as the system might have, and sees that it sends that child no signal, says its own
+child is gone, and ends nothing, while the later child's own handle still finds it running. Only the tool of `tests/signal_cleanup.rs` is supervised; the other tests
 that start a process wait for it with no guard.
 
 **The run that waited without end, and what is not known about it.** On macOS one run of the server crate's

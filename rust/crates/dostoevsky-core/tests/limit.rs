@@ -1,6 +1,6 @@
 //! The limit of time of a test, tried on this file's own tests in a process of their own: a test that does not
 //! end is named although the harness keeps what tests print, the run ends with 124, and a child the test
-//! supervises does not outlive it.
+//! supervises does not outlive it. And a handle whose child was waited for does nothing to a later child.
 
 #[path = "../src/testing.rs"]
 mod testing;
@@ -76,4 +76,39 @@ fn a_test_past_its_limit_is_named_its_child_is_ended_and_the_run_ends_with_124()
     // The child was killed and waited for before the process ended, so nothing has that number now.
     // SAFETY: signal 0 sends nothing; it asks whether there is such a process.
     assert_eq!(unsafe { kill(pid, 0) }, -1, "process {pid} is still there");
+}
+
+/// A child of this test that would last a minute, supervised.
+fn lasting() -> testing::Supervised {
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_child_that_lasts"])
+        .env(LASTS, "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    testing::supervise(child)
+}
+
+#[test]
+fn a_handle_whose_child_was_waited_for_does_nothing_to_a_later_child() {
+    testing::limit();
+    const KILL: i32 = 9;
+    let first = lasting();
+    first.end();
+    let later = lasting();
+    // The first handle as it would be if the system had given its child's number to the later child.
+    let stale = first.with_the_number_of(&later);
+    assert_eq!(stale.id(), later.id());
+    assert!(!stale.signal(KILL));
+    assert!(matches!(stale.seen(), testing::Seen::Gone));
+    stale.end();
+    drop(stale);
+    drop(first);
+    // The later child was sent nothing and was not waited for: it runs, and its own handle finds it.
+    assert!(matches!(later.seen(), testing::Seen::Nothing));
+    assert!(later.signal(0));
+    later.end();
+    assert!(matches!(later.seen(), testing::Seen::Gone));
 }

@@ -13,7 +13,7 @@ Ids emits one JSON array sorted by ID and numeric order. The optional prefix mat
 
 The dedicated memory topic keeps every version indefinitely. The memory commands never run retention or advance a retention floor. Preserve the full log when operating this store so that replay of an acknowledged ID and order remains idempotent.
 
-`dostoevsky mem get ID/ORDER` writes the exact file bytes to stdout. Add `--show-path` to print the repository path to stderr. Get currently scans the log once per call. It will use the producer-ID index when the core exposes its lookup. A missing record exits 5 with empty stdout.
+`dostoevsky mem get ID/ORDER` writes the exact file bytes to stdout. Add `--show-path` to print the repository path to stderr. Get reads the one record through the core's producer-ID index and does not scan the log. A missing record exits 5 with empty stdout.
 
 A key has three components with the same character rules as a put ID, for example `project/stream/PLAN-1` or `mail/agent/abc123`. `mem chain KEY` lists revisions by numeric order and then ID bytes. Each row includes the ID, order, SHA-256 and repository path. `mem current KEY` prints the highest-order row. When several records share that order it prints their rows in ID order and exits 6. Both commands exit 2 for malformed keys and 5 for unknown keys.
 

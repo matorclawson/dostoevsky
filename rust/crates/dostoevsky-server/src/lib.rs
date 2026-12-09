@@ -6,6 +6,7 @@
 pub mod clienthttp;
 pub mod conn;
 pub mod done;
+pub mod http;
 pub mod pool;
 pub mod sequencer;
 pub mod server;

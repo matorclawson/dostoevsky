@@ -96,15 +96,40 @@ pub struct Entry {
     pub fence: i64,
 }
 
-fn object(members: Vec<(&str, Value)>) -> Value {
+pub(crate) fn object(members: Vec<(&str, Value)>) -> Value {
     Value::Object(members.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
-fn position_value(p: &Position) -> Value {
+pub(crate) fn position_value(p: &Position) -> Value {
     object(vec![
         ("Next", Value::int(p.next)),
         ("State", Value::bytes(p.state.get())),
     ])
+}
+
+/// A `Record` as Go's `json.Marshal` writes it. It fails only for a time that cannot be written in its zone.
+pub(crate) fn record_value(r: &Record) -> Result<Value, MarshalError> {
+    let time = gotime::format_rfc3339(r.time, r.zone).ok_or_else(|| {
+        // Go looks at the year first and at the zone after it.
+        let zone_only = gotime::format_rfc3339(r.time, r.zone % 3600).is_some();
+        let what = if zone_only {
+            "zone hour outside of range [0,23]"
+        } else {
+            "year outside of range [0,9999]"
+        };
+        MarshalError(format!(
+            "json: error calling MarshalJSON for type time.Time: Time.MarshalJSON: {what}"
+        ))
+    })?;
+    Ok(object(vec![
+        ("Topic", Value::text(r.topic.as_str())),
+        ("Number", Value::int(r.number)),
+        ("Key", Value::text(r.key.as_str())),
+        ("Value", Value::bytes(r.value.get())),
+        ("ID", Value::text(r.id.as_str())),
+        ("Offset", Value::int(r.offset)),
+        ("Time", Value::text(time)),
+    ]))
 }
 
 /// Why an entry cannot be written.
@@ -135,30 +160,7 @@ impl Entry {
             ));
         }
         if let Some(r) = &self.record {
-            let time = gotime::format_rfc3339(r.time, r.zone).ok_or_else(|| {
-                // Go looks at the year first and at the zone after it.
-                let zone_only = gotime::format_rfc3339(r.time, r.zone % 3600).is_some();
-                let what = if zone_only {
-                    "zone hour outside of range [0,23]"
-                } else {
-                    "year outside of range [0,9999]"
-                };
-                MarshalError(format!(
-                    "json: error calling MarshalJSON for type time.Time: Time.MarshalJSON: {what}"
-                ))
-            })?;
-            top.push((
-                "Record",
-                object(vec![
-                    ("Topic", Value::text(r.topic.as_str())),
-                    ("Number", Value::int(r.number)),
-                    ("Key", Value::text(r.key.as_str())),
-                    ("Value", Value::bytes(r.value.get())),
-                    ("ID", Value::text(r.id.as_str())),
-                    ("Offset", Value::int(r.offset)),
-                    ("Time", Value::text(time)),
-                ]),
-            ));
+            top.push(("Record", record_value(r)?));
         }
         if let Some(s) = &self.seed {
             let groups = match &s.groups {
@@ -310,7 +312,7 @@ fn set_time(to: &mut Instant, zone: &mut i32, v: &Value) -> Decoded<()> {
     }
 }
 
-fn bind_record(r: &mut Record, v: &Value, path: &str) -> Decoded<()> {
+pub(crate) fn bind_record(r: &mut Record, v: &Value, path: &str) -> Decoded<()> {
     for (key, v) in fields(v, path, "dostoevsky.Record")? {
         let name = format!("{path}.{key}");
         match field_of(key, &["Topic", "Number", "Key", "Value", "ID", "Offset", "Time"]) {
@@ -327,7 +329,7 @@ fn bind_record(r: &mut Record, v: &Value, path: &str) -> Decoded<()> {
     Ok(())
 }
 
-fn bind_position(p: &mut Position, v: &Value, path: &str) -> Decoded<()> {
+pub(crate) fn bind_position(p: &mut Position, v: &Value, path: &str) -> Decoded<()> {
     for (key, v) in fields(v, path, "dostoevsky.Position")? {
         let name = format!("{path}.{key}");
         match field_of(key, &["Next", "State"]) {

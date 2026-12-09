@@ -12,4 +12,5 @@ workspace = true
 
 [dependencies]
 dostoevsky-core = { path = "../dostoevsky-core" }
+dostoevsky-format = { path = "../dostoevsky-format" }
 dostoevsky-wire = { path = "../dostoevsky-wire" }

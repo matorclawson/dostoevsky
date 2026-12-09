@@ -102,13 +102,6 @@ impl Sock {
         }
     }
 
-    fn descriptor(&self) -> RawFd {
-        match self {
-            Sock::Tcp(s) => s.as_raw_fd(),
-            Sock::Unix(s) => s.as_raw_fd(),
-        }
-    }
-
     /// Fills `buf` by `deadline`.
     pub fn read_full_by(&self, buf: &mut [u8], deadline: Instant) -> io::Result<()> {
         let mut filled = 0;
@@ -139,6 +132,18 @@ impl Sock {
         Ok(())
     }
 
+    /// What the other side has done that has not been read, without reading it or waiting.
+    pub fn pending(&self) -> Pending {
+        sys::pending(self.descriptor())
+    }
+
+    pub(crate) fn descriptor(&self) -> RawFd {
+        match self {
+            Sock::Tcp(s) => s.as_raw_fd(),
+            Sock::Unix(s) => s.as_raw_fd(),
+        }
+    }
+
     /// On TCP, has the system throw unsent output away when the connection is closed. Go's `SetLinger(0)`. On a
     /// unix socket it does nothing, as Go does nothing there.
     pub fn discard_unsent(&self) {
@@ -146,6 +151,23 @@ impl Sock {
             sys::linger_zero(s.as_raw_fd());
         }
     }
+}
+
+/// What a connection holds that has not been read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pending {
+    /// Nothing.
+    Nothing,
+    /// Bytes.
+    Bytes,
+    /// The other side's end of the connection, or a fault of it.
+    End,
+}
+
+/// Waits until one of `socks` has something to read or has ended, or `stop` has. Says which of `socks`, and
+/// whether `stop`.
+pub(crate) fn wait_for_any(socks: &[RawFd], stop: RawFd) -> io::Result<(Vec<bool>, bool)> {
+    sys::wait_for_any(socks, stop)
 }
 
 /// What a listener is bound to.
@@ -256,6 +278,11 @@ mod sys {
         revents: c_short,
     }
     const POLLIN: c_short = 1;
+    const MSG_PEEK: c_int = 2;
+    #[cfg(target_os = "linux")]
+    const MSG_DONTWAIT: c_int = 0x40;
+    #[cfg(target_os = "macos")]
+    const MSG_DONTWAIT: c_int = 0x80;
 
     /// The system's `struct linger`.
     #[repr(C)]
@@ -280,6 +307,52 @@ mod sys {
     extern "C" {
         fn poll(fds: *mut PollFd, count: Count, timeout: c_int) -> c_int;
         fn setsockopt(fd: c_int, level: c_int, name: c_int, value: *const c_void, size: u32) -> c_int;
+        fn recv(fd: c_int, buf: *mut c_void, size: usize, flags: c_int) -> isize;
+    }
+
+    pub(super) fn pending(fd: RawFd) -> super::Pending {
+        let mut byte = 0u8;
+        loop {
+            // SAFETY: one byte is given, which lives across the call; the descriptor is the caller's open
+            // socket. The byte is looked at and stays in the socket.
+            let got = unsafe { recv(fd, std::ptr::addr_of_mut!(byte).cast(), 1, MSG_PEEK | MSG_DONTWAIT) };
+            if got > 0 {
+                return super::Pending::Bytes;
+            }
+            if got == 0 {
+                return super::Pending::End;
+            }
+            match io::Error::last_os_error().kind() {
+                io::ErrorKind::Interrupted => {}
+                io::ErrorKind::WouldBlock => return super::Pending::Nothing,
+                _ => return super::Pending::End,
+            }
+        }
+    }
+
+    pub(super) fn wait_for_any(socks: &[RawFd], stop: RawFd) -> io::Result<(Vec<bool>, bool)> {
+        let mut fds: Vec<PollFd> = socks
+            .iter()
+            .chain([&stop])
+            .map(|fd| PollFd {
+                fd: *fd,
+                events: POLLIN,
+                revents: 0,
+            })
+            .collect();
+        loop {
+            // SAFETY: `fds` lives across the call and its length is the one given; the caller holds what the
+            // descriptors belong to.
+            let ready = unsafe { poll(fds.as_mut_ptr(), fds.len() as Count, -1) };
+            if ready >= 0 {
+                let stopped = fds.pop().is_some_and(|f| f.revents != 0);
+                return Ok((fds.iter().map(|f| f.revents != 0).collect(), stopped));
+            }
+            let e = io::Error::last_os_error();
+            if e.kind() != io::ErrorKind::Interrupted {
+                return Err(e);
+            }
+        }
     }
 
     /// Waits until a read of `fd` would not wait: there are bytes, the end, or an error to report. False when
@@ -379,6 +452,15 @@ mod sys {
 
     pub(super) fn linger_zero(_fd: RawFd) {}
 
+    /// Nobody is seen to leave here.
+    pub(super) fn pending(_fd: RawFd) -> super::Pending {
+        super::Pending::Nothing
+    }
+
+    pub(super) fn wait_for_any(_socks: &[RawFd], _stop: RawFd) -> io::Result<(Vec<bool>, bool)> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     /// The socket's own time-out is the only limit here.
     pub(super) fn readable_within(_fd: RawFd, _wait: std::time::Duration) -> io::Result<bool> {
         Ok(true)
@@ -422,6 +504,126 @@ pub(crate) mod tests {
             .read_full_by(&mut got, Instant::now() + Duration::from_secs(5))
             .unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    /// How long a read may take to be told of a shutdown before its round is counted as one that was not told.
+    const TOLD_WITHIN: Duration = Duration::from_secs(2);
+    const ROUNDS: usize = 2000;
+    /// After so many reads that were not told, a test has its answer and stops.
+    const ENOUGH: usize = 10;
+    /// A read with a limit of two seconds that has not ended by now has not kept its limit.
+    const NEVER: Duration = Duration::from_secs(30);
+
+    /// Shutting both directions of one end down should end a read at the other end, whether that read has begun
+    /// or not. On macOS it does not always: a helper of a test waited without end for such an end, and then runs
+    /// of this test found up to 7 reads in 2,000 that waited out their limit. Why is not known. What was seen
+    /// besides: the system then refused to set a time-out on the reader's socket, as it does for a connection
+    /// whose other side has gone, so it knew of the end and the read in progress was not woken.
+    ///
+    /// The test counts such reads and prints the count; they are not failures, since nothing in the product
+    /// waits for the other end without a limit. It fails on what the product does rely on: a reader that was not
+    /// told must be told when it asks again, or at the latest when the end is closed.
+    #[test]
+    fn a_read_at_the_other_end_is_told_of_a_shutdown_or_else_of_the_close() {
+        crate::testing::limit();
+        let (mut lost, mut closed) = (Vec::new(), 0);
+        for round in 0..ROUNDS {
+            let (ours, mut theirs) = UnixStream::pair().unwrap();
+            theirs.set_read_timeout(Some(TOLD_WITHIN)).unwrap();
+            // The reader says after each read that was late that it was, and after the last one what it gave.
+            let (say, said) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut byte = [0u8];
+                loop {
+                    let got = std::io::Read::read(&mut theirs, &mut byte);
+                    let late = matches!(&got, Err(e) if timed_out(e));
+                    if say.send((late, format!("{got:?}"), matches!(got, Ok(0)))).is_err() || !late {
+                        return;
+                    }
+                }
+            });
+            let ours = Sock::Unix(ours);
+            // Half of the rounds give the reader the chance to be in its read first.
+            if round % 2 == 0 {
+                std::thread::yield_now();
+            }
+            if let Err(e) = ours.shutdown(Shutdown::Both) {
+                panic!("round {round}: the shutdown was refused: {e}");
+            }
+            let mut ours = Some(ours);
+            let mut late = 0;
+            loop {
+                let (was_late, gave, ended) = said
+                    .recv_timeout(NEVER)
+                    .unwrap_or_else(|_| panic!("round {round}: a read with a limit has not ended in {NEVER:?}"));
+                if ended {
+                    break;
+                }
+                assert!(was_late, "round {round}: the read at the other end ended with {gave}");
+                late += 1;
+                match late {
+                    // The reader asks again by itself.
+                    1 => lost.push(round),
+                    2 => {
+                        closed += 1;
+                        ours = None;
+                    }
+                    _ => panic!("round {round}: the close did not end the read at the other end"),
+                }
+            }
+            drop(ours);
+            if lost.len() >= ENOUGH {
+                break;
+            }
+        }
+        eprintln!(
+            "SHUTDOWN other end: {} reads were not told within {TOLD_WITHIN:?}, rounds {lost:?} of at most {ROUNDS}; \
+             {} of them were told on asking again and {closed} only by the close",
+            lost.len(),
+            lost.len() - closed
+        );
+    }
+
+    /// The same for a read of the socket that is shut down, by another holder of it: the server ends its own
+    /// connections so. The read is the server's own, `read_within`, which waits in `poll`: a read with the
+    /// socket's time-out alone, two seconds, twice had not ended after thirty when this test ran beside the
+    /// crate's others on macOS. The test counts the reads that end late, and fails if one does not end.
+    #[test]
+    fn a_read_of_the_socket_that_is_shut_down_is_told_or_ends_at_its_limit() {
+        crate::testing::limit();
+        let mut lost = Vec::new();
+        for round in 0..ROUNDS {
+            let (ours, _theirs) = UnixStream::pair().unwrap();
+            let ours = std::sync::Arc::new(Sock::Unix(ours));
+            let reader = ours.clone();
+            let (say, said) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut byte = [0u8];
+                let got = reader.read_within(&mut byte, TOLD_WITHIN);
+                let late = matches!(&got, Err(e) if timed_out(e));
+                let _ = say.send((late, format!("{got:?}"), matches!(got, Ok(0))));
+            });
+            if round % 2 == 0 {
+                std::thread::yield_now();
+            }
+            if let Err(e) = ours.shutdown(Shutdown::Both) {
+                panic!("round {round}: the shutdown was refused: {e}");
+            }
+            let (late, gave, ended) = said
+                .recv_timeout(NEVER)
+                .unwrap_or_else(|_| panic!("round {round}: a read with a limit has not ended in {NEVER:?}"));
+            assert!(late || ended, "round {round}: the read ended with {gave}");
+            if late {
+                lost.push(round);
+                if lost.len() >= ENOUGH {
+                    break;
+                }
+            }
+        }
+        eprintln!(
+            "SHUTDOWN same socket: {} reads were not told within {TOLD_WITHIN:?}, rounds {lost:?} of at most {ROUNDS}",
+            lost.len()
+        );
     }
 
     #[test]

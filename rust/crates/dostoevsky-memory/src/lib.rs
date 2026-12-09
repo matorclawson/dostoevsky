@@ -254,11 +254,15 @@ fn checked_content<'a>(record: &'a Record, hash: &str) -> Result<(&'a str, &'a [
 
 /// The path and bytes of one stored revision, through the core's producer-ID index: no scan.
 pub fn get(node: &Node, producer: &str) -> Result<Option<(String, Vec<u8>)>> {
-    let (_, _, hash, _) = producer_parts(producer).ok_or_else(|| invalid("expected ID/ORDER"))?;
+    let (_, key, hash, _) = producer_parts(producer).ok_or_else(|| invalid("expected ID/ORDER"))?;
     let partition = Partition::new(TOPIC, 0);
     let Some(record) = node.read_by_id(&Context::background(), &partition, producer)? else {
         return Ok(None);
     };
+    // The same checks as a scan makes of every record it reads.
+    if record.id != producer || record.key != key {
+        return Err(corrupt(&record));
+    }
     let (path, bytes) = checked_content(&record, hash)?;
     Ok(Some((path.into(), bytes.into())))
 }

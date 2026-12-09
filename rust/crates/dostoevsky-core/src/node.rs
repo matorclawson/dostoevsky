@@ -952,6 +952,32 @@ impl Node {
         }
     }
 
+    /// The retained record of the partition that was published with exactly this ID, or `None`: no record has
+    /// the ID, or retention has removed the one that had it. The index is the one a publish asks for a record
+    /// stored before, so nothing is scanned: the lookup reads the record it returns and no other, unless two IDs
+    /// share a fingerprint. An empty ID, or one over 256 bytes, is invalid. Go has no such call, and no wire
+    /// request asks for it.
+    pub fn read_by_id(&self, ctx: &Context, p: &Partition, id: &str) -> Result<Option<Record>> {
+        if id.is_empty() || id.len() > 256 {
+            return Err(invalid());
+        }
+        ctx.err()?;
+        let n = self.read_lock();
+        if n.closed {
+            return Err(closed());
+        }
+        if n.owner(p)? != n.cfg.node {
+            return Err(not_owner());
+        }
+        if let Some(mut log) = n.seg() {
+            return Inner::segment_prior(&mut log, p, id);
+        }
+        match n.streams.get(p) {
+            Some(s) => s.stored_id(n.journal(), id),
+            None => Ok(None),
+        }
+    }
+
     /// Waits until the partition changes or the context ends. It returns at once when the offset already
     /// exists. The caller looks at both again. Go's `sleep`.
     fn sleep(&self, ctx: &Context, p: &Partition, offset: i64) -> Result<()> {
@@ -1242,6 +1268,148 @@ mod tests {
         };
         let dir = own_scratch(stem);
         (Node::open(&dir, &c).unwrap(), dir)
+    }
+
+    fn message(value: &str, id: &str) -> Message {
+        Message {
+            key: String::new(),
+            value: Some(value.as_bytes().to_vec()),
+            id: id.to_string(),
+        }
+    }
+
+    /// The records this thread has read by their place: journal entries and located segment records.
+    fn record_reads() -> u64 {
+        crate::journal::READS.with(std::cell::Cell::get) + crate::seglayer::RECORD_READS.with(std::cell::Cell::get)
+    }
+
+    /// Asks for every ID of the first forty records. One below the floor is gone and costs no read; any other is
+    /// the record a read of its offset gives, for one read.
+    fn look_up_all(node: &Node, floor: i64, name: &str) {
+        let ctx = Context::background();
+        let p = Partition::new("jobs", 0);
+        for i in (0..40i64).filter(|i| i % 5 != 4) {
+            let before = record_reads();
+            let got = node.read_by_id(&ctx, &p, &format!("id{i}")).unwrap();
+            let reads = record_reads() - before;
+            if i < floor {
+                assert_eq!(got, None, "{name}: id{i} is below the floor {floor}");
+                assert_eq!(reads, 0, "{name}: id{i}, which is gone");
+            } else {
+                assert_eq!(reads, 1, "{name}: id{i}");
+                assert_eq!(got, Some(node.read(&ctx, &p, i, false).unwrap()), "{name}: id{i}");
+            }
+        }
+        let before = record_reads();
+        assert_eq!(node.read_by_id(&ctx, &p, "id-nobody-used").unwrap(), None, "{name}");
+        assert_eq!(
+            node.read_by_id(&ctx, &p, "id4").unwrap(),
+            None,
+            "{name}: offset 4 has no ID"
+        );
+        assert_eq!(record_reads(), before, "{name}: an unknown ID");
+    }
+
+    /// A lookup by ID gives the record a read of its offset gives and reads no other record; an unknown ID and
+    /// one whose record retention removed give nothing and read nothing; a store opened again answers the same.
+    #[test]
+    fn a_lookup_by_id_reads_the_record_it_returns_and_no_other() {
+        crate::testing::limit();
+        let _turn = crate::seam::test_turn();
+        for segmented in [false, true] {
+            let name = if segmented { "segmented" } else { "legacy" };
+            let dir = own_scratch(&format!("by-id-{name}"));
+            let mut nodes = Slice::default();
+            nodes.set(vec!["a".to_string()]);
+            let c = Config {
+                node: "a".into(),
+                nodes,
+                topics: Some(vec![("jobs".to_string(), 1)]),
+            };
+            let open = || {
+                if segmented {
+                    Node::open_segmented(&dir, &c).unwrap()
+                } else {
+                    Node::open(&dir, &c).unwrap()
+                }
+            };
+            let ctx = Context::background();
+            let p = Partition::new("jobs", 0);
+
+            let node = open();
+            assert_eq!(
+                node.read_by_id(&ctx, &p, "id0").unwrap(),
+                None,
+                "{name}: an empty partition"
+            );
+            for i in 0..40 {
+                // Every fifth record has no ID.
+                let id = if i % 5 == 4 { String::new() } else { format!("id{i}") };
+                node.publish(&ctx, "jobs", message(&format!("v{i}"), &id)).unwrap();
+            }
+            look_up_all(&node, 0, name);
+            node.close().unwrap();
+            drop(node);
+
+            let node = open();
+            look_up_all(&node, 0, name);
+            let floors: BTreeMap<Partition, i64> = [(p.clone(), 10)].into();
+            node.retain(&ctx, &floors).unwrap();
+            look_up_all(&node, 10, name);
+            // An ID that left with its record is free: its next publish is a new record, and the lookup finds it.
+            let again = node.publish(&ctx, "jobs", message("again", "id3")).unwrap();
+            assert_eq!(again.offset, 40, "{name}");
+            let late = node.publish(&ctx, "jobs", message("late", "late")).unwrap();
+            for record in [&again, &late] {
+                let before = record_reads();
+                let got = node.read_by_id(&ctx, &p, &record.id).unwrap();
+                assert_eq!(record_reads() - before, 1, "{name}: {}", record.id);
+                assert_eq!(got, Some(node.read(&ctx, &p, record.offset, false).unwrap()), "{name}");
+                assert_eq!(got.unwrap().id, record.id, "{name}");
+            }
+            node.close().unwrap();
+            drop(node);
+
+            let node = open();
+            for record in [&again, &late] {
+                let got = node.read_by_id(&ctx, &p, &record.id).unwrap();
+                assert_eq!(got, Some(node.read(&ctx, &p, record.offset, false).unwrap()), "{name}");
+            }
+            for i in (10..40i64).filter(|i| i % 5 != 4) {
+                let got = node.read_by_id(&ctx, &p, &format!("id{i}")).unwrap();
+                assert_eq!(
+                    got,
+                    Some(node.read(&ctx, &p, i, false).unwrap()),
+                    "{name}: id{i}, opened again"
+                );
+            }
+            assert_eq!(
+                node.read_by_id(&ctx, &p, "id7").unwrap(),
+                None,
+                "{name}: gone, opened again"
+            );
+
+            // What is refused: no ID, one too long, a partition this node does not have, a closed node.
+            assert!(node.read_by_id(&ctx, &p, "").unwrap_err().is(Kind::Invalid), "{name}");
+            assert!(
+                node.read_by_id(&ctx, &p, &"i".repeat(257))
+                    .unwrap_err()
+                    .is(Kind::Invalid),
+                "{name}"
+            );
+            assert_eq!(node.read_by_id(&ctx, &p, &"i".repeat(256)).unwrap(), None, "{name}");
+            assert!(
+                node.read_by_id(&ctx, &Partition::new("jobs", 1), "id12").is_err(),
+                "{name}"
+            );
+            node.close().unwrap();
+            assert!(
+                node.read_by_id(&ctx, &p, "id12").unwrap_err().is(Kind::Closed),
+                "{name}"
+            );
+            drop(node);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     /// Readers that wait with a context that can be cancelled sleep until something happens: they are not woken

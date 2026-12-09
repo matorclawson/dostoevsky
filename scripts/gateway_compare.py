@@ -408,13 +408,20 @@ def cases():
         post(b"commit?" + group + b"&expected=0", b"s" * 4097),
     ], [get(read + b"0"), get(read + b"1"), get(read + b"2"), get(read + b"3"), get(b"position?" + group)])
 
+    chunked = request(b"POST", V1 + b"publish?topic=jobs", None, headers=[b"Transfer-Encoding: chunked"])
     case("bodies", [
         post(b"publish?topic=jobs", b"x" * MAX_VALUE), post(b"publish?topic=jobs", b"x" * (MAX_VALUE + 1)),
         request(b"POST", V1 + b"publish?topic=jobs", None, headers=[b"Transfer-Encoding: chunked"]) + b"5\r\nhello\r\n3\r\n, c\r\n0\r\n\r\n",
         request(b"POST", V1 + b"publish?topic=jobs", None, headers=[b"Transfer-Encoding: chunked"]) + b"5;x=y\r\nhello\r\n0\r\nTrailer: t\r\n\r\n",
         request(b"POST", V1 + b"publish?topic=jobs", None), post(b"publish?topic=jobs", b"body", headers=[b"Expect: 100-continue"]),
         get(read + b"0", body=b"a body on a read"),
-    ], [get(read + b"0"), get(read + b"1"), get(read + b"2"), get(read + b"3"), get(read + b"4"), get(read + b"5")])
+        # Spaces and tabs after a chunk's size, and a line of 4096 bytes with its end.
+        chunked + b"6 \t\r\nspaces\r\n0\r\n\r\n", chunked + b"4;" + b"x" * 4092 + b"\r\nlong\r\n0\r\n\r\n",
+        # Trailers are read as headers are: an empty line that ends with a line feed alone ends the body, when a
+        # request that ends as it must follows it.
+        [request(b"POST", V1 + b"publish?topic=jobs", None, headers=[b"Transfer-Encoding: chunked"], close=False)
+         + b"4\r\nbare\r\n0\r\n\n" + get(read + b"0"), b""],
+    ], [get(read + b"%d" % n) for n in range(9)])
 
     alive = dict(close=False)
     case("one connection, several requests", [
@@ -452,6 +459,19 @@ def cases():
         ("a length and chunks", request(b"POST", V1 + b"publish?topic=jobs", b"", headers=[b"Transfer-Encoding: chunked"]) + b"0\r\n\r\n"),
         ("an encoding that is not known", request(b"POST", V1 + b"publish?topic=jobs", None, headers=[b"Transfer-Encoding: gzip"])),
         ("a chunk size that is none", request(b"POST", V1 + b"publish?topic=jobs", None, headers=[b"Transfer-Encoding: chunked"]) + b"zz\r\n"),
+        # The lines of chunks end with a carriage return and a line feed and nothing else, as in Go 1.27.0. Each
+        # of these ends where the fault is, so that nothing is left unread when the server answers.
+        ("a chunk size's line that ends with a line feed alone", chunked + b"1\n"),
+        ("the last chunk's line that ends with a line feed alone", chunked + b"1\r\nA\r\n0\n"),
+        ("a carriage return inside a chunk size's line", chunked + b"1;a\rb\r\n"),
+        ("two carriage returns at the end of a chunk size's line", chunked + b"1\r\r\n"),
+        ("a chunk that ends with a line feed alone", chunked + b"1\r\nA\n0"),
+        ("a chunk that ends with a carriage return alone", chunked + b"1\r\nA\r0"),
+        ("a space before a chunk's size", chunked + b" 1\r\n"),
+        ("a space between a chunk's size and its extension", chunked + b"1 ;x\r\n"),
+        ("a trailer that is no header", chunked + b"0\r\nnothing here\r\n\r\n"),
+        ("a trailer that begins with a space", chunked + b"0\r\n T: t\r\n\r\n"),
+        ("chunks whose lines cost too much", (chunked + (b"1;" + b"x" * 2014 + b"\r\nA\r\n") * 9)[:-3]),
         ("a head that is too long", request(b"GET", V1 + b"read", headers=[b"X-Long: " + b"x" * (1 << 20)] * 2)),
         ("a target that is no path", request(b"GET", b"read")), ("an escape that is none", request(b"GET", b"/%zz")),
         ("an absolute target", request(b"GET", b"http://gateway" + V1 + read + b"0")),

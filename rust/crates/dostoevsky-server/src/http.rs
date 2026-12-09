@@ -19,6 +19,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Go's `DefaultMaxHeaderBytes`, and the slack its server adds.
 const MAX_HEAD: usize = (1 << 20) + 4096;
+
+/// The longest line of a body in chunks, with its end, and the most that trailers take: what Go's reader holds.
+const MAX_CHUNK_LINE: usize = 4096;
+
 /// What Go's server reads of a body the handler left, to keep the connection, before it closes it instead.
 const MAX_DRAIN: usize = 256 << 10;
 /// The bytes Go's writer of a response holds before it writes: `bufferBeforeChunkingSize`.
@@ -141,9 +145,9 @@ impl Wire<'_> {
         }
     }
 
-    /// One line without its end, which is a line feed with or without a carriage return before it. `None` when
-    /// the line and what was read before it are longer than `budget`.
-    fn line(&mut self, budget: &mut usize) -> io::Result<Option<Vec<u8>>> {
+    /// One line with its end, which is a line feed. `None` when the line and what was read before it are longer
+    /// than `budget`.
+    fn raw_line(&mut self, budget: &mut usize) -> io::Result<Option<Vec<u8>>> {
         let mut seen = 0;
         loop {
             if let Some(at) = self.buf[seen..].iter().position(|b| *b == b'\n') {
@@ -152,12 +156,7 @@ impl Wire<'_> {
                     return Ok(None);
                 }
                 *budget -= end + 1;
-                let mut line: Vec<u8> = self.buf.drain(..=end).collect();
-                line.pop();
-                if line.last() == Some(&b'\r') {
-                    line.pop();
-                }
-                return Ok(Some(line));
+                return Ok(Some(self.buf.drain(..=end).collect()));
             }
             seen = self.buf.len();
             if seen > *budget {
@@ -169,13 +168,80 @@ impl Wire<'_> {
         }
     }
 
-    /// Up to `n` bytes, fewer only at the end of the connection.
-    fn take(&mut self, n: usize) -> io::Result<Vec<u8>> {
+    /// One line without its end, which is a line feed with or without a carriage return before it. `None` when
+    /// the line and what was read before it are longer than `budget`.
+    fn line(&mut self, budget: &mut usize) -> io::Result<Option<Vec<u8>>> {
+        Ok(self.raw_line(budget)?.map(|mut line| {
+            line.pop();
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            line
+        }))
+    }
+
+    /// One line of a body in chunks without its end, which is a carriage return and a line feed and nothing
+    /// else: a line feed alone is refused, and so is a carriage return anywhere before the end. Go's
+    /// `readChunkLine`, which reads no more than 4096 bytes for a line.
+    fn chunk_line(&mut self) -> io::Result<Vec<u8>> {
+        let mut budget = MAX_CHUNK_LINE;
+        let Some(mut line) = self.raw_line(&mut budget)? else {
+            return Err(bad("header line too long"));
+        };
+        match line.iter().position(|b| *b == b'\r') {
+            None => Err(bad("chunked line ends with bare LF")),
+            Some(at) if at + 2 != line.len() => Err(bad("invalid CR in chunked line")),
+            Some(at) => {
+                line.truncate(at);
+                Ok(line)
+            }
+        }
+    }
+
+    /// Reads until `n` bytes are held, or fewer at the end of the connection.
+    fn fill(&mut self, n: usize) -> io::Result<()> {
         while self.buf.len() < n {
             if self.more()? == 0 {
                 break;
             }
         }
+        Ok(())
+    }
+
+    /// What follows the last chunk, to the empty line; nobody reads the trailers. Go's `readTrailer`: an empty
+    /// line at once ends with a carriage return and a line feed. Anything else is read as headers are, and only
+    /// when an empty line that ends so, after a line that ends so, is within the 4096 bytes Go's reader holds.
+    fn trailers(&mut self) -> io::Result<()> {
+        self.fill(2)?;
+        if self.buf.len() < 2 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        if self.buf.starts_with(b"\r\n") {
+            self.buf.drain(..2);
+            return Ok(());
+        }
+        loop {
+            let held = self.buf.len().min(MAX_CHUNK_LINE);
+            if self.buf[..held].windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+            if self.buf.len() >= MAX_CHUNK_LINE {
+                return Err(bad("suspiciously long trailer after chunked body"));
+            }
+            if self.more()? == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+        }
+        let mut budget = MAX_CHUNK_LINE;
+        if read_headers(self, &mut budget)?.is_err() {
+            return Err(bad("malformed trailer"));
+        }
+        Ok(())
+    }
+
+    /// Up to `n` bytes, fewer only at the end of the connection.
+    fn take(&mut self, n: usize) -> io::Result<Vec<u8>> {
+        self.fill(n)?;
         let n = n.min(self.buf.len());
         Ok(self.buf.drain(..n).collect())
     }
@@ -195,6 +261,8 @@ enum Framing {
 /// Reads up to `limit` + 1 bytes of a body, and says whether all of it has been read.
 fn read_body(wire: &mut Wire<'_>, framing: &mut Framing, limit: usize) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
+    // What the lines of chunks have cost beyond what Go allows a sender.
+    let mut excess: u64 = 0;
     let room = |have: usize| limit + 1 - have;
     loop {
         if out.len() > limit {
@@ -218,29 +286,30 @@ fn read_body(wire: &mut Wire<'_>, framing: &mut Framing, limit: usize) -> io::Re
                 out.extend_from_slice(&got);
             }
             Framing::Chunked(false) => {
-                let mut budget = 4096;
-                let Some(size) = wire.line(&mut budget)? else {
-                    return Err(bad("chunk size line too long"));
-                };
-                // The size in hexadecimal, and after a semicolon what nobody reads.
-                let digits = size.split(|b| *b == b';').next().unwrap_or_default().trim_ascii();
+                let line = wire.chunk_line()?;
+                excess += line.len() as u64 + 2;
+                // The size in hexadecimal, with spaces and tabs after it but none before, and after a semicolon
+                // what nobody reads. Go takes the spaces off the line's end before it looks for the semicolon.
+                let mut digits = line.as_slice();
+                while let [rest @ .., b' ' | b'\t'] = digits {
+                    digits = rest;
+                }
+                let digits = digits.split(|b| *b == b';').next().unwrap_or_default();
                 let size = std::str::from_utf8(digits)
                     .ok()
                     .filter(|d| !d.is_empty() && d.len() <= 16 && d.bytes().all(|b| b.is_ascii_hexdigit()))
                     .and_then(|d| usize::from_str_radix(d, 16).ok())
                     .ok_or_else(|| bad("invalid chunk size"))?;
                 if size == 0 {
-                    // The trailers, to the empty line.
-                    let mut budget = MAX_HEAD;
-                    loop {
-                        match wire.line(&mut budget)? {
-                            None => return Err(bad("trailers too long")),
-                            Some(line) if line.is_empty() => break,
-                            Some(_) => {}
-                        }
-                    }
+                    wire.trailers()?;
                     *framing = Framing::Chunked(true);
                     continue;
+                }
+                // Go counts what a sender spends on lines over sixteen bytes a chunk and twice the chunk, and
+                // refuses a body that has spent sixteen kibibytes so.
+                excess = excess.saturating_sub((size as u64).saturating_mul(2).saturating_add(16));
+                if excess > 16 << 10 {
+                    return Err(bad("chunked encoding contains too much non-data"));
                 }
                 // A chunk is read whole or the reading stops above the limit.
                 let mut left = size;
@@ -255,8 +324,12 @@ fn read_body(wire: &mut Wire<'_>, framing: &mut Framing, limit: usize) -> io::Re
                 if left > 0 {
                     return Ok(out);
                 }
-                let mut budget = 2;
-                if wire.line(&mut budget)?.is_none_or(|end| !end.is_empty()) {
+                // After a chunk, a carriage return and a line feed and nothing else.
+                let end = wire.take(2)?;
+                if end.len() < 2 {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+                if end != b"\r\n" {
                     return Err(bad("malformed chunked encoding"));
                 }
             }

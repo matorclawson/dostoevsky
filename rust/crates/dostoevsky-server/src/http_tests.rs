@@ -425,6 +425,89 @@ fn a_body_in_chunks_is_read_and_one_too_long_ends_the_connection() {
 }
 
 #[test]
+fn a_line_of_chunks_ends_as_gos_reader_has_it_end() {
+    crate::testing::limit();
+    let srv = server(Arc::new(Echo), TIMES);
+    // What the handler says of a body in chunks, each on a connection of its own.
+    let said = |body: &[u8]| {
+        let mut c = connect(&srv);
+        c.write_all(b"POST /c HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n")
+            .unwrap();
+        c.write_all(body).unwrap();
+        text(&response(&mut c)).to_string()
+    };
+    for refused in [
+        // A size's line that ends with a line feed alone, on a chunk and on the last one.
+        &b"1\nA\r\n0\r\n\r\n"[..],
+        b"1\r\nA\r\n0\n\r\n",
+        // A carriage return that is not the line's end.
+        b"1;a\rb\r\nA\r\n0\r\n\r\n",
+        b"1\r\r\nA\r\n0\r\n\r\n",
+        // A chunk that does not end with the two bytes.
+        b"1\r\nA\n0\r\n\r\n",
+        b"1\r\nA\r0\r\n\r\n",
+        // A space before the size, and one between the size and the semicolon.
+        b" 1\r\nA\r\n0\r\n\r\n",
+        b"1 ;x\r\nA\r\n0\r\n\r\n",
+        // Trailers that are no headers.
+        b"0\r\nnothing here\r\n\r\n",
+        b"0\r\n T: t\r\n\r\n",
+    ] {
+        assert_eq!(
+            said(refused),
+            "POST /c? [] Failed",
+            "{:?}",
+            String::from_utf8_lossy(refused)
+        );
+    }
+    // Spaces and tabs after the size are taken off, and a trailer may be continued.
+    assert_eq!(said(b"1 \t\r\nA\r\n0\r\n\r\n"), "POST /c? [] 1 \"A\"");
+    assert_eq!(
+        said(b"1;x=\"y\"\r\nA\r\n0\r\nT: t\r\n u\r\n\r\n"),
+        "POST /c? [] 1 \"A\""
+    );
+
+    // A size's line of 4096 bytes with its end is read, and one byte more is not.
+    let line = |extension: usize| {
+        let mut body = b"1;".to_vec();
+        body.extend_from_slice(&vec![b'x'; extension]);
+        body.extend_from_slice(b"\r\nA\r\n0\r\n\r\n");
+        body
+    };
+    assert_eq!(said(&line(4092)), "POST /c? [] 1 \"A\"");
+    assert_eq!(said(&line(4093)), "POST /c? [] Failed");
+
+    // Trailers whose end is not within 4096 bytes are refused.
+    let mut long = b"1\r\nA\r\n0\r\nT: ".to_vec();
+    long.extend_from_slice(&[b'x'; 4096]);
+    long.extend_from_slice(b"\r\n\r\n");
+    assert_eq!(said(&long), "POST /c? [] Failed");
+
+    // Lines that cost much more than their chunks hold: 2000 bytes too many a chunk, and at the ninth line the
+    // sixteen kibibytes Go allows are spent. Eight such chunks are read.
+    let mut wasteful = Vec::new();
+    for _ in 0..8 {
+        wasteful.extend_from_slice(&line(2014)[..2 + 2014 + 5]);
+    }
+    let mut read = wasteful.clone();
+    read.extend_from_slice(b"0\r\n\r\n");
+    assert_eq!(said(&read), "POST /c? [] 8 \"AAAAAAAA\"");
+    wasteful.extend_from_slice(&line(2014)[..2 + 2014 + 2]);
+    assert_eq!(said(&wasteful), "POST /c? [] Failed");
+
+    // Trailers are read as headers are, and not as the lines of chunks: Go's reader of headers ends a line at a
+    // line feed alone. So an empty line that ends so ends the body, when a request that ends as it must follows
+    // within the 4096 bytes.
+    let mut c = connect(&srv);
+    c.write_all(
+        b"POST /c HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nA\r\n0\r\n\nGET /next HTTP/1.1\r\nHost: h\r\n\r\n",
+    )
+    .unwrap();
+    assert_eq!(text(&response(&mut c)), "POST /c? [] 1 \"A\"");
+    assert_eq!(text(&response(&mut c)), "GET /next? [] 0 \"\"");
+}
+
+#[test]
 fn a_body_the_handler_left_is_read_if_it_is_little() {
     crate::testing::limit();
     let srv = server(Arc::new(Echo), TIMES);
@@ -1089,6 +1172,14 @@ fn the_client_reads_chunks_and_a_body_that_ends_with_the_connection() {
     let to_end = by_hand(b"HTTP/1.0 200 OK\r\n\r\nto the end\n").unwrap();
     assert_eq!((to_end.status, to_end.body.as_slice()), (200, &b"to the end\n"[..]));
     assert!(by_hand(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nshort").is_err());
+    // The lines of chunks end as they do for the server: a line feed alone is no end.
+    for answer in [
+        &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\nwiki\r\n0\r\n\r\n"[..],
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nwiki\n0\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nwiki\r\n0\n\r\n",
+    ] {
+        assert!(by_hand(answer).is_err(), "{:?}", String::from_utf8_lossy(answer));
+    }
     // A status other than 200 is the answer, whatever its body is: unread, cut short, or not framed at all.
     for answer in [
         &b"HTTP/1.0 409 Conflict\r\n\r\npeer manifest mismatch\n"[..],

@@ -12,7 +12,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem reconcile --manifest FILE [--dry-run] | mem mail-sync --agent AGENT --client PROGRAM [--from-start] [--client-timeout-ms MS] (all accept --store DIR and --domain NAME)";
+const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem reconcile --manifest FILE [--dry-run] | mem mail-sync --agent AGENT --client PROGRAM [--from-start] [--client-timeout-ms MS] [--close-lost POST_ID_SHA256]... (all accept --store DIR and --domain NAME)";
 type Failure = (u8, String);
 
 fn usage() -> Failure {
@@ -50,6 +50,7 @@ struct Options<'a> {
     client: Option<&'a Path>,
     from_start: bool,
     client_timeout_ms: Option<u64>,
+    close_lost: Vec<&'a str>,
     order: Option<u64>,
     repo_path: Option<&'a str>,
 }
@@ -128,6 +129,15 @@ fn options<'a>(args: &'a [OsString], command: &str) -> Result<Options<'a>, Failu
             }
             Some("--client") if command == "mail-sync" && opts.client.is_none() && !value.is_empty() => {
                 opts.client = Some(Path::new(value))
+            }
+            Some("--close-lost") if command == "mail-sync" => {
+                let hash = value
+                    .to_str()
+                    .filter(|s| s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+                    .ok_or_else(|| invalid("expected a 64-digit lowercase hex SHA-256"))?;
+                if !opts.close_lost.contains(&hash) {
+                    opts.close_lost.push(hash);
+                }
             }
             Some("--client-timeout-ms") if command == "mail-sync" && opts.client_timeout_ms.is_none() => {
                 opts.client_timeout_ms = Some(
@@ -227,7 +237,7 @@ fn run() -> Result<u8, Failure> {
             program: client,
             timeout: Duration::from_millis(opts.client_timeout_ms.unwrap_or(mail_sync::CLIENT_TIMEOUT_MS)),
         };
-        let (output, status) = mail_sync::run(&node, agent, client, opts.from_start)?;
+        let (output, status) = mail_sync::run(&node, agent, client, opts.from_start, &opts.close_lost)?;
         node.close().map_err(report)?;
         write_output(&output)?;
         return Ok(status);

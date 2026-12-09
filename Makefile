@@ -157,7 +157,7 @@ contracts: rust-driver ## Run the contracts/v1 cases of every area against both 
 CARGO ?= cargo
 RUST_DRIVER = .dev/rust-target/release/dost-conform
 
-.PHONY: rust-check rust-driver conformance-rust differential tools-compare server-compare server-load
+.PHONY: rust-check rust-driver conformance-rust differential tools-compare server-compare server-load gateway-compare gateway-clients
 rust-check: ## Check the Rust workspace: format, lints as errors, tests
 	@cd rust && "$(CARGO)" fmt --check && "$(CARGO)" clippy --all-targets -- -D warnings && "$(CARGO)" test
 
@@ -196,6 +196,18 @@ server-load: ## Load dostoevsky-server of both engines at the default limits; re
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/cargo_built.py --cargo "$(CARGO)" --into .dev/bin dostoevsky-server
 	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dostoevsky-server ./cmd/dostoevsky-server
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/server_load.py --go .dev/bin/dostoevsky-server --rust .dev/bin/dostoevsky-server-rust
+
+gateway-compare: ## Compare dostoevsky-gateway of both engines: the same HTTP requests sent, the answers and what is read back
+	@mkdir -p .dev/bin
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/gateway_compare.py --selftest
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/cargo_built.py --cargo "$(CARGO)" --into .dev/bin dostoevsky-gateway
+	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dostoevsky-gateway ./cmd/dostoevsky-gateway
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/gateway_compare.py --go .dev/bin/dostoevsky-gateway --rust .dev/bin/dostoevsky-gateway-rust
+
+gateway-clients: ## The clients of every language against the Rust engine's gateway: CLIENT_LANGUAGES="python java" for a subset
+	@mkdir -p .dev/bin
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/cargo_built.py --cargo "$(CARGO)" --into .dev/bin dostoevsky-gateway
+	@DOSTOEVSKY_TEST_GATEWAY=.dev/bin/dostoevsky-gateway-rust PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=clients/python python3 scripts/client_interop.py $(CLIENT_LANGUAGES)
 
 # Clients in other languages (see docs/clients.md). Each target needs only its own toolchain.
 JAVAC ?= javac

@@ -1123,6 +1123,7 @@ fn mail_sync_follows_a_message_that_comes_back_at_another_position() {
 
 #[test]
 fn mail_sync_closes_a_lost_message_only_when_asked() {
+    testing::limit();
     let dir = TempDir::new("mail-sync-lost");
     let store = dir.0.join("store");
     fs::write(
@@ -1192,6 +1193,7 @@ fn post_hash(post: &str) -> String {
 
 #[test]
 fn mail_sync_close_lost_keeps_a_state_that_this_run_found_resolved() {
+    testing::limit();
     let dir = TempDir::new("mail-sync-lost-resolved");
     let store = dir.0.join("store");
     // The forward read gets one page, the single re-read another.
@@ -1229,6 +1231,7 @@ fn mail_sync_close_lost_keeps_a_state_that_this_run_found_resolved() {
 
 #[test]
 fn mail_sync_close_lost_keeps_the_reason_a_record_was_refused() {
+    testing::limit();
     let dir = TempDir::new("mail-sync-lost-refused");
     let store = dir.0.join("store");
     fs::write(dir.0.join("export"), "cat first\n").unwrap();

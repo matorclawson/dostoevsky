@@ -846,7 +846,8 @@ minutes. Every test of the server crate, the node's tests of the core crate, and
 crate, those of the memory command among them, call `testing::limit()` first: a test that has not ended 300 s
 later is named on standard error (`NOT ENDED within 300 s: ...`) and the run of tests ends with status 124. It
 names the test and ends the run; it does not say where the test waits. A new test in those crates takes the
-same first line. A test that takes a turn it shares with others takes the turn first and the limit after it,
+same first line, and `tests/limit_line.rs` of the core crate reads the sources of the server and command
+crates and fails for a test of theirs whose first line is another. A test that takes a turn it shares with others takes the turn first and the limit after it,
 so that its wait for the turn is not counted.
 The line is written to the descriptor itself, since the harness keeps what a test prints, a thread the test
 started included, and loses it when the process exits. The run ends without any destructor, so a test that

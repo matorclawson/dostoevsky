@@ -889,6 +889,7 @@ fn tied_stream_with_distinct_document_ids_has_no_current_document() {
 
 #[test]
 fn mail_sync_stores_versions_and_notices_a_restored_mailbox() {
+    testing::limit();
     let dir = TempDir::new("mail-sync");
     let store = dir.0.join("store");
     // The client is /bin/sh run in this directory, so its first argument names the script `export`. No file is
@@ -949,6 +950,7 @@ fn mail_sync_stores_versions_and_notices_a_restored_mailbox() {
 
 #[test]
 fn mail_sync_writes_nothing_from_an_invalid_page() {
+    testing::limit();
     let dir = TempDir::new("mail-sync-invalid");
     fs::write(
         dir.0.join("export"),
@@ -1042,6 +1044,7 @@ fn mail_sync(dir: &Path, store: &Path, extra: &[&str]) -> Output {
 
 #[test]
 fn mail_sync_stops_a_client_that_is_slow_or_prints_too_much() {
+    testing::limit();
     let dir = TempDir::new("mail-sync-bounds");
     for (name, script, message) in [
         ("slow", "exec sleep 30\n", "timed out"),
@@ -1064,6 +1067,7 @@ fn mail_sync_stops_a_client_that_is_slow_or_prints_too_much() {
 
 #[test]
 fn mail_sync_reports_a_refused_record_until_a_later_one_is_stored() {
+    testing::limit();
     let dir = TempDir::new("mail-sync-refused");
     let store = dir.0.join("store");
     fs::write(
@@ -1089,6 +1093,7 @@ fn mail_sync_reports_a_refused_record_until_a_later_one_is_stored() {
 
 #[test]
 fn mail_sync_follows_a_message_that_comes_back_at_another_position() {
+    testing::limit();
     let dir = TempDir::new("mail-sync-moved");
     let store = dir.0.join("store");
     fs::write(

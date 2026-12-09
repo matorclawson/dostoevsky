@@ -32,9 +32,13 @@ fn allowed() -> Duration {
 /// nothing outside this file can wait for it; and every wait for one that has ended takes it out of the list
 /// before the lock is given up. A process's number is its own until it is waited for, so a number in this
 /// list, read under the lock, is that child's and nobody else's.
-static CHILDREN: Mutex<Vec<Child>> = Mutex::new(Vec::new());
+static CHILDREN: Mutex<Vec<(u64, Child)>> = Mutex::new(Vec::new());
 
-fn children() -> MutexGuard<'static, Vec<Child>> {
+/// The next registration. A child is found in the list by its registration, which no other child ever has,
+/// and not by its number, which the system gives to another process once the child has been waited for.
+static REGISTERED: AtomicU64 = AtomicU64::new(0);
+
+fn children() -> MutexGuard<'static, Vec<(u64, Child)>> {
     CHILDREN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -44,11 +48,15 @@ extern "C" {
     fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
 }
 
-/// A child a test has given up to be supervised: what the test may still do with it. It holds the child's
-/// number only to find the child in the list, and does nothing once the child is no longer there. When it is
-/// dropped the child is killed, if it has not ended, and waited for.
+/// A child a test has given up to be supervised: what the test may still do with it. It finds the child in the
+/// list by the registration it was given there, and does nothing once the child is no longer there: a later
+/// child that has the same number from the system has another registration, and this handle does not find it.
+/// When it is dropped the child is killed, if it has not ended, and waited for.
 #[allow(dead_code)]
-pub(crate) struct Supervised(u32);
+pub(crate) struct Supervised {
+    registration: u64,
+    number: u32,
+}
 
 /// What the system says of a supervised child when asked without waiting.
 #[allow(dead_code)]
@@ -69,16 +77,24 @@ pub(crate) enum Seen {
 /// run ends there without a destructor, so a guard that kills its child when it is dropped would not act.
 #[allow(dead_code)]
 pub(crate) fn supervise(child: Child) -> Supervised {
-    let id = child.id();
-    children().push(child);
-    Supervised(id)
+    let number = child.id();
+    let registration = REGISTERED.fetch_add(1, Ordering::SeqCst);
+    children().push((registration, child));
+    Supervised { registration, number }
 }
 
 #[allow(dead_code)]
 impl Supervised {
     /// The child's number, for words only: to write it down or to print it. Never a thing to send a signal to.
     pub(crate) fn id(&self) -> u32 {
-        self.0
+        self.number
+    }
+
+    /// Where the child is in the list, if nobody has waited for it: found by its registration.
+    fn place(&self, children: &[(u64, Child)]) -> Option<usize> {
+        children
+            .iter()
+            .position(|(registration, _)| *registration == self.registration)
     }
 
     /// Sends the child a signal, if it has not been waited for, and says whether it was sent.
@@ -87,7 +103,7 @@ impl Supervised {
         let children = children();
         // SAFETY: the child is in the list and the lock is held, so nobody has waited for it and nobody can
         // until the call has returned: the number is this child's.
-        children.iter().any(|c| c.id() == self.0) && unsafe { kill(self.0 as i32, signal) } == 0
+        self.place(&children).is_some() && unsafe { kill(self.number as i32, signal) } == 0
     }
 
     /// Asks the system about the child, without waiting, as `Child` cannot be asked: whether it has stopped.
@@ -97,12 +113,12 @@ impl Supervised {
         const WNOHANG: i32 = 1;
         const WUNTRACED: i32 = 2;
         let mut children = children();
-        let Some(at) = children.iter().position(|c| c.id() == self.0) else {
+        let Some(at) = self.place(&children) else {
             return Seen::Gone;
         };
         let mut status = 0;
         // SAFETY: as in `signal`: the child has not been waited for, and the lock is held.
-        let pid = unsafe { waitpid(self.0 as i32, &mut status, WNOHANG | WUNTRACED) };
+        let pid = unsafe { waitpid(self.number as i32, &mut status, WNOHANG | WUNTRACED) };
         assert!(pid >= 0, "waitpid: {}", std::io::Error::last_os_error());
         if pid == 0 {
             return Seen::Nothing;
@@ -112,15 +128,15 @@ impl Supervised {
         }
         // The child has been waited for just above, by its number, and is dropped here without a second wait.
         #[allow(clippy::zombie_processes)]
-        let mut child = children.swap_remove(at);
+        let (_, mut child) = children.swap_remove(at);
         Seen::Ended(status, child.stderr.take())
     }
 
     /// Kills the child, a stopped one like a running one, and waits for it, if nobody has yet.
     pub(crate) fn end(&self) {
         let mut children = children();
-        if let Some(at) = children.iter().position(|c| c.id() == self.0) {
-            end_one(children.swap_remove(at));
+        if let Some(at) = self.place(&children) {
+            end_one(children.swap_remove(at).1);
         }
     }
 }
@@ -200,7 +216,7 @@ fn watch() {
             // No destructor runs after this, so the children are ended here. The lock is kept to the end of the
             // process: a test that still runs can neither wait for a child nor send one a signal meanwhile.
             let mut children = children();
-            for child in children.drain(..) {
+            for (_, child) in children.drain(..) {
                 end_one(child);
             }
             std::process::exit(124);

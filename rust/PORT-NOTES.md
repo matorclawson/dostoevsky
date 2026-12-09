@@ -20,7 +20,8 @@ Go behavior the port keeps on purpose, each it changes, and what is not yet know
 | 9 | The workflow log | Done |
 | 10 | The workflow store | Done |
 | 11 | The wire server and the server command, without TLS | Done (notes 112 to 118) |
-| 12 to 14 | The gateway and everything after it | Not started |
+| 12 | The mesh of peers, the HTTP API for clients, and the gateway command, without TLS | Done (notes 119 to 125) |
+| 13 to 14 | The sketches and the bindings | Not started |
 
 Every request of the driver works, the `wf_` requests among them. All 176 conformance pairings pass
 (`rust/receipts/row-11/conformance.txt`). The differential agrees with Go at every comparison, 42 of them, and every
@@ -82,8 +83,8 @@ says so in its first line and names its row.
 | 11 | `wireserver/pool.go` | `dostoevsky-server` | `pool` | ported |
 | 11 | `wireserver/sequencer.go` | `dostoevsky-server` | `sequencer` | ported |
 | 11 | `wireserver/server.go` | `dostoevsky-server` | `server` | ported |
-| 12 | `clienthttp/handler.go` | `dostoevsky-server` | `clienthttp` | stub |
-| 12 | `peers.go` | `dostoevsky-core` | `peers` | stub |
+| 12 | `clienthttp/handler.go` | `dostoevsky-server` | `clienthttp` | ported |
+| 12 | `peers.go` | `dostoevsky-core` | `peers` | ported |
 | 13 | `sketch/hll.go` | `dostoevsky-core` | `sketch::hll` | stub |
 | 13 | `sketch/hot_topics.go` | `dostoevsky-core` | `sketch::hot_topics` | stub |
 | 13 | `sketch/latency.go` | `dostoevsky-core` | `sketch::latency` | stub |
@@ -91,11 +92,12 @@ says so in its first line and names its row.
 | 8 | `cmd/dost-repair`, `cmd/dost-storage` | `dostoevsky-cli` | binaries of the same names (`repair_tool`, `storage_tool`, `goflag`) | ported |
 | 11 | Go's `net.Listener`, `net.Conn`, `context` and closed channels as the server uses them | `dostoevsky-server` | `sock`, `done` | ported (notes 113, 114) |
 | 11 | `cmd/dostoevsky-server` | `dostoevsky-cli` | binary of the same name (`server_tool`) | ported, without TLS (notes 116, 117) |
-| 12 | `cmd/dostoevsky-gateway` | `dostoevsky-server` | binary of the same name | not started |
+| 12 | Go's `net/http` as the handlers, the mesh and the gateway use it | `dostoevsky-core`, `dostoevsky-server` | `gohttp`, `http` | ported (notes 119, 120) |
+| 12 | `cmd/dostoevsky-gateway` | `dostoevsky-cli` | binary of the same name (`gateway_tool`) | ported, without TLS (note 124) |
 | 14 | (none) | `dostoevsky-py`, `dostoevsky-node` | | empty |
 
-`peers` and the `sketch` package are in `dostoevsky-core`. `clienthttp` and the gateway binary are in
-`dostoevsky-server`. Not ported in phase 1: `cmd/plots`, `cmd/sketchreport`, `examples/`, `benchmarks/`, the existing
+`peers` and the `sketch` package are in `dostoevsky-core`. `clienthttp` is in `dostoevsky-server`, and the gateway
+binary in `dostoevsky-cli`, beside the server's. Not ported in phase 1: `cmd/plots`, `cmd/sketchreport`, `examples/`, `benchmarks/`, the existing
 clients. `benchmarks/rustcore` is a frozen record of an earlier prototype: it lies outside `rust/`, is not a workspace
 member, and the gates do not touch it.
 
@@ -386,7 +388,7 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     journal whose frame conflicts answers `conflict`. `JournalError::Replay` carries text only; the node keeps the
     error its callback returned and gives its kinds to the error it reports.
 66. **`topology` is not computed.** Go's `Open` stores the SHA-256 of the configuration without the node's own name.
-    Only `peers.go` reads it (row 12), which brings it.
+    Only `peers.go` reads it, and `Mesh::new` computes it there (note 121).
 67. **A segment is retired in one step, by the node alone.** In Go, `segLog.retire` forgets any segment and unlinks
     its side files, and the loop in `segmentRetain` is what checks that a segment may go and moves the range file
     first; nothing but the node's lock stands between another caller and those functions. In Rust everything in
@@ -863,6 +865,151 @@ kill to the end of the process. `tests/limit.rs` of the core crate tries all thr
 of its own with a limit of 300 ms. Only the tool of `tests/signal_cleanup.rs` is supervised; the other tests
 that start a process wait for it with no guard.
 
+**The run that waited without end, and what is not known about it.** On macOS one run of the server crate's
+tests stopped in `the_client_writes_no_value_that_ends_its_line`: the test had shut both directions of its end
+of a pair of unix sockets down (`shutdown` with `SHUT_RDWR`, nothing having been written) and waited for its
+helper thread, and the helper's read at the other end, which had no limit of time, was never told. The same
+lines had passed in every run before and in the six calls before it in that run. The helper's read now has a
+limit and the test closes its end.
+
+**It was seen again, by tests written to ask.** `sock` first had a test that shut one end of 2,000 pairs of
+unix sockets down and failed on the first read at the other end that was not ended: in one run of five on macOS
+one read waited its whole ten seconds. A second form counted: run alone three times it found 0, 5 and 7 reads of
+2,000 that were not told within two seconds, and closing the end told each of them. In one of those runs the
+system refused to set a time-out on the reader's socket afterwards, as it does for a connection whose other side
+has gone: it knew of the end, and the read in progress had not been woken. **Why is not known,** and nothing here
+says whose fault it is. A read of the very socket that is shut down, by another holder of it, was told in every
+one of 6,000 rounds run alone. Run beside the crate's other tests it was not: one run had not ended after
+300 s, and in the next form, which allows a read with a limit of two seconds thirty, two runs of three failed
+on a read that had not ended. That is a read that outlasts the socket's time-out, and the server relied on that
+time-out everywhere: note 113 says what was changed for it. The test now reads as the server does.
+
+What follows from it:
+
+- The two tests now count and print (`SHUTDOWN ...`), stop after ten late reads, and fail only on what the
+  product relies on: that a reader which was not told is told when it asks again, or at the latest by the close,
+  and that a read with a limit ends by its limit (30 s are allowed for a limit of 2 s). This form has not run.
+- Every read the server and the client make has a limit of time (`read_within`), so a connection that is not
+  told ends late and not never, provided the limit holds. On macOS the socket's time-out did not hold it, so
+  the read waits in `poll` (note 113), and the second test asks whether that holds. It has not run.
+- A caller at the other end of a unix socket that the server has cut may learn of it only at its next read or
+  when the server's last holder of the connection lets go.
+- **Linux was asked and shows none:** on Linux 7.0.0, aarch64, three runs of the two tests alone found 0 late
+  reads in 6,000 rounds at the other end and 0 in 6,000 on the same socket, and the crate's tests beside each
+  other ended with 0. So the late reads are seen on macOS only. That is a measurement and names no cause.
+- TCP has not been asked: no run can listen.
+- This stays among the open questions ("Not yet known") until a cause is found. The counts are kept in
+  `SHUTDOWN.txt` of every run, so that a rise is seen.
+
+## The mesh, the client API and the gateway
+
+119. **The core knows HTTP as three traits and no socket** (`gohttp`). Go's `Mesh` is an `http.Handler` and calls
+    its peers through an `http.Client`, and both are in the root package. `dostoevsky-core` has no network code
+    and gets none: `gohttp` holds what a handler sees of a request (`Request`), what it answers (`Response`),
+    `Handler`, and `Client`, the one call the mesh makes, a POST with a body and three headers that follows no
+    redirect. The server crate has the sockets behind them. A handler builds its whole answer and returns it,
+    where Go's writes to a `ResponseWriter`; no handler of this row streams. `gohttp::same_bytes` is Go's
+    `subtle.ConstantTimeCompare` for the tokens, written here because the core has no crate from outside.
+120. **HTTP/1.1 is written here, and no crate was added** (`http`). The server reads a request as Go 1.27.0's
+    does and answers the faults Go's answers itself, in Go's words: a head that is not one (400), one over a
+    mebibyte (431), an encoding it does not know (501), a version it does not serve (505), an expectation it
+    does not know (417). It reads bodies with a length and in chunks, answers `Expect: 100-continue`, keeps a
+    connection as Go does and reads up to 256 KiB of a body the handler left before it closes instead. The
+    four time-outs are Go's four fields. The headers of an answer are written in the order Go writes them,
+    and a handler's names in Go's canonical form (`Dostoevsky-Id`, whatever the handler wrote).
+
+    **Of two faults in one head, the one Go looks for first is named.** Go's reader of a request refuses, with
+    `400 Bad Request` and no more words: a line that is not a header, a name that is empty or holds a byte no
+    name may (other than a space), a control byte in a value, a second `Host`, two lengths. Only when the
+    whole head has been read does its server look, in this order, at the version (505: any 1.x is served, and
+    the one line HTTP/2 begins with, which goes to the handler and ends the connection), a `Host` that is
+    missing, a `Host` with a byte no host holds, and last a name with a space in it; each of these is named
+    in the status line and the body. So a request of HTTP/3.0 with a line that is no header is a plain 400,
+    and one with no `Host` and a space in a name is told of the `Host`. `CONNECT` names a host and a port and
+    needs no `Host`; its handler is asked for the empty path. `OPTIONS *` is answered by the server, with
+    nothing.
+
+    **A body is written as Go's writer would have written it.** Go's writer holds 2048 bytes. A handler here
+    returns its whole body at once, as these handlers write theirs in one call in Go; so a body of more than
+    2048 bytes with no length named by the handler left Go's writer before the length was known, and is sent
+    in one chunk, or to a caller of HTTP/1.0 with no length and the connection's end after it. A shorter one
+    has its length. A `HEAD` is answered with the length of a body the handler wrote for it, if that was
+    short, and never with the body. A handler in Go that wrote a body in several calls would be chunked
+    otherwise than here; there is none. A body over the limit a handler set ends the connection, and the
+    answer says so (`Connection: close`); a handler that names the connection's fate has it said once, and
+    one that says `close` has the connection ended, whatever the caller asked. What
+    Go's has and this has not: HTTP/2, TLS, trailers given to the handler and upgrades.
+    The client makes one connection for each call and closes it, where Go's keeps connections; it speaks to
+    `http://` only, so a peer with an `https://` URL is refused when it is called, and a mesh between machines
+    waits for the TLS row. A port that is empty (`http://host:`) is 80 and is not named in `Host`, as in Go.
+    The client refuses a header's value with a control byte other than a tab, in Go's words, and so a token
+    that would end its line; Go's transport refuses it at the same place, each call, not when the mesh is
+    made. An answer whose status is not 200 is given without its body, which is not waited for: Go's mesh
+    looks at the status first, and a body that is late or broken must not hide it. That is a deliberate
+    difference: Go reads that body and throws it away, and neither engine uses it.
+
+    **The host of a peer's URL has three forms, as in Go** (`called`): the name that is dialed has its escapes
+    undone and, for an address of IPv6, its zone and no brackets; the port is 80 where the URL names none; and
+    `Host` names an address without its zone, and the port only if the URL names one. **A host with a byte
+    that is not ASCII is accepted when the mesh is made and refused when it is called:** Go names such a host
+    by the rules of IDNA, which are not ported, so a mesh must not be given one.
+
+    **A request ends when its caller goes.** Each request has a context below the server's (`Context::child`,
+    Go's `WithCancel`), and one thread of the server waits on the connections whose handlers run (`poll`) and
+    ends the context of one whose other side has closed, which it sees without reading (`recv` with
+    `MSG_PEEK`). The thread and the pair of sockets it is told by are made with the first watch; if the system
+    gives either of them not, that request is not watched and is counted (`HttpServer::unwatched`), and the
+    next one asks again. Go reads in the background on each connection; the rule for when is Go's: from the moment the
+    whole request has been read, and not for a caller whose next request is there already. A caller that ends
+    only its sending is gone too, as in Go. A read that waits, of the client API or of a peer, then ends at
+    once and gives up its thread. On a system that is neither Linux nor macOS nobody is watched.
+
+    **A server serves 1,024 connections at one time at most** (`MAX_CONNECTIONS`, or the number given to
+    `HttpServer::with_room`). Go's has no such number: a connection costs it a goroutine and costs this one a
+    thread. A listener of a full server takes no connection until one ends, so the next ones wait with the
+    system and are not refused. **1,024 is a chosen number, not a measured one;** it is a deliberate difference
+    from Go, and a constant, not a flag, so that `-h` stays Go's.
+121. **The mesh's topology is Go's digest, by construction and by no comparison yet** (`peers`). A peer refuses a
+    call whose topology differs from its own, so an engine of each kind in one mesh must compute the same
+    SHA-256 from the same configuration. It is taken over the JSON that `config_json` writes for the
+    configuration without the node's own name, which is how Go makes it; no vector from Go holds one, and no
+    run has had a Go node and a Rust node call each other.
+122. **A peer's URL is checked by Go's rules, ported** (`peers`). Go parses it with `net/url` and refuses what
+    that refuses. Here a URL must be `http` or `https`, without a user, a query, a fragment, a space or a
+    control character, and its host is checked by a port of Go 1.27's `parseHost`: a `[` only at the start,
+    only an IPv6 address in brackets (with a zone after `%25` if it has one), one colon at most outside them
+    with digits or nothing after it, only the bytes Go takes in a host, and escapes only of bytes that are not
+    ASCII and of `%`. A `%` in the path must begin an escape. What is left: the address in brackets is parsed
+    by the standard library's parser where Go uses `netip.ParseAddr`, with no vector from Go between them;
+    Go writes the URL back from its parts, which this does for the host only (its escapes are undone and it
+    is written anew, so an escape in a zone of a byte that needs none goes), so a path that Go would write
+    anew (one with bytes that are not ASCII) is kept as given; a space in a path and a lone `?` at the end are
+    refused where Go takes them; and Go's `urlstrictcolons=0` setting has no counterpart.
+123. **The router is Go's `ServeMux` for these four routes, written out** (`clienthttp`). `GET` serves `HEAD`; a
+    route asked with another method is answered 405 with `Allow`; a path that is not clean is answered 307 to
+    the clean one, as Go 1.27.0 does, and without Go's page, since the handler has named a type by then; the
+    star (`GET *`) is refused with 400 and no words, and a caller of HTTP/1.1 is told that the connection
+    ends; anything else is 404 in Go's words, before the token is looked
+    at for a path that is none of the API's and after it for one that is. The query is read by Go's rules: a
+    semicolon refuses it, a name given twice refuses it, `+` is a space. Go's five tests of the handler are
+    ported; what Go's `ServeMux` does beyond them was written from its source and is compared by
+    `gateway_compare` only (note 125).
+124. **The gateway command is in the tools crate, and has no TLS.** `cmd/dostoevsky-gateway` is the binary
+    `dostoevsky-gateway` of `dostoevsky-cli`, beside the server's and for the same reasons (note 117). Its
+    flags, the order of its checks and the texts of what it refuses are Go's, `net.SplitHostPort`'s among
+    them. `-tls-cert` with `-tls-key` is refused with an error of its own, after the checks Go makes first, so
+    the gateway serves loopback only. The token is the bytes of `DOSTOEVSKY_TOKEN` as they are. `-gen-token`
+    takes 32 bytes from the system's `getentropy`. A host that is a name is bound at the first of its
+    addresses that binds, and a port that is no port is refused in the standard library's words and not in
+    Go's. Every request's context ends on an interrupt or a termination signal; the requests in flight then
+    have five seconds, as with Go's `Shutdown`.
+125. **The gateways are compared by `scripts/gateway_compare.py`** (`make gateway-compare`): the same bytes to
+    each engine's gateway, every answer compared byte for byte but for the two headers that hold a time, and
+    what the other engine then reads back from the directory. `make gateway-clients` runs the clients of the
+    five languages against the Rust gateway with the script that runs them against Go's. Both need to listen
+    on 127.0.0.1. The comparison has been run on Linux: 64 cases, none different. The clients have not been
+    run against the Rust gateway.
+
 ## Not yet known
 
 - **One row of `journal-entries-go.txt` was set by hand to Go 1.27.0's stated answer:** the time written with an
@@ -950,6 +1097,11 @@ that start a process wait for it with no guard.
   reason. The signal test of `dost-storage` sets the interrupt to its default itself: a run started in the
   background comes with it ignored.
 - **Go's two fuzz targets of the server** are a test over their seeds and 200 inputs made from them, not fuzzing.
+- **Why a read on macOS is sometimes not told of a shutdown at the other end of a unix socket pair.** Open.
+  Up to 7 reads in 2,000 waited out a limit of two seconds; none in 12,000 on Linux; the close told each. The
+  cause is not known, TCP has not been asked, and whether a read of the same socket can outlast its limit
+  beside other tests on macOS has one unexplained sighting (the wire server's section, "The run that waited
+  without end"). The tests count and do not accept: a count is a measurement, not a bound that was met.
 - **The server on a system other than Linux and macOS:** not compiled (note 114).
 - **Other platforms.** The first part of this row was run on one x86-64 Linux machine only. What changed after
   it was run on macOS, ARM64, under go1.27.0, and each set of receipts names its own machine and its Go.

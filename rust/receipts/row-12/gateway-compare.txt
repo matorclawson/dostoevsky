@@ -1,13 +1,13 @@
 $ python3 scripts/gateway_compare.py --selftest && python3 scripts/gateway_compare.py --go .dev/bin/dostoevsky-gateway --rust .dev/bin/dostoevsky-gateway-rust
-commit: 5804f9fd002f2b52350037be737b8036a5927711
-tree: 095058bb42981c8cd036af4f032cfbea8e42540d
+commit: 6fe5598e5a92ea91d67713b0a743f299afbeb9cc
+tree: 53ef4bacec9227be64e2cc33de91572eeeba012f
 gateway_compare selftest: 0 faults
 same       the protocol (41)
 same       the protocol, two partitions (55)
 same       authorization (25)
 same       the router (49)
 same       queries (69)
-same       bodies (30)
+same       bodies (43)
 same       one connection, several requests (22)
 same       a request that is not one: no request line (3)
 same       a request that is not one: not HTTP (3)
@@ -39,6 +39,17 @@ same       a request that is not one: a negative length (3)
 same       a request that is not one: a length and chunks (3)
 same       a request that is not one: an encoding that is not known (3)
 same       a request that is not one: a chunk size that is none (3)
+same       a request that is not one: a chunk size's line that ends with a line feed alone (3)
+same       a request that is not one: the last chunk's line that ends with a line feed alone (3)
+same       a request that is not one: a carriage return inside a chunk size's line (3)
+same       a request that is not one: two carriage returns at the end of a chunk size's line (3)
+same       a request that is not one: a chunk that ends with a line feed alone (3)
+same       a request that is not one: a chunk that ends with a carriage return alone (3)
+same       a request that is not one: a space before a chunk's size (3)
+same       a request that is not one: a space between a chunk's size and its extension (3)
+same       a request that is not one: a trailer that is no header (3)
+same       a request that is not one: a trailer that begins with a space (3)
+same       a request that is not one: chunks whose lines cost too much (3)
 same       a request that is not one: a head that is too long (3)
 same       a request that is not one: a target that is no path (3)
 same       a request that is not one: an escape that is none (3)
@@ -66,6 +77,6 @@ same       refused: a flag that is not there (3)
 same       refused: a flag with no value (3)
 same       refused: help (3)
 same       a token is made (3)
-gateway_compare: 64 cases, 0 different or failed
+gateway_compare: 75 cases, 0 different or failed
 exit status 0
 end of gateway-compare.txt

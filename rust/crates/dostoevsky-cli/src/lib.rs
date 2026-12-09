@@ -6,4 +6,9 @@
 pub mod conform;
 pub mod goflag;
 pub mod repair_tool;
+pub mod server_tool;
 pub mod storage_tool;
+
+#[cfg(test)]
+#[path = "../../dostoevsky-core/src/testing.rs"]
+mod testing;

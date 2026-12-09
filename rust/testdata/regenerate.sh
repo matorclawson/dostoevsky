@@ -17,7 +17,8 @@ set -o pipefail
 here=$(cd "$(dirname "$0")" && pwd -P)
 root=$(cd "$here/../.." && pwd -P)
 cd "$root"
-new=$(mktemp -d)
+# Under TMPDIR when it is set: a run whose sandbox denies the usual places names one it may write to.
+new=$(mktemp -d "${TMPDIR:-/tmp}/dostoevsky-vectors.XXXXXXXX")
 trap 'rm -rf "$new"' EXIT
 mkdir "$new/out" "$new/src"
 version=$(go env GOVERSION)

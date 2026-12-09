@@ -1,1 +1,221 @@
-//! Mirrors `wireserver/sequencer.go`. Row 11 of the port. Not ported yet.
+//! Mirrors `wireserver/sequencer.go`. Row 11 of the port.
+
+use crate::conn::{Conn, Request};
+use crate::server::Store;
+use dostoevsky_core::errors::{Error, Kind};
+use dostoevsky_core::node::{Context, Message, Partition, Record};
+use dostoevsky_core::publish_batch::Publication;
+use dostoevsky_wire::wire::{Reply, Type};
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+
+/// A group is bounded like the node's own publish queue. One publish above the byte bound goes alone.
+const MAX_GROUP: usize = 64;
+const MAX_GROUP_BYTES: usize = 1 << 20;
+
+pub(crate) struct Write {
+    pub(crate) c: Arc<Conn>,
+    pub(crate) r: Request,
+}
+
+#[derive(Default)]
+struct Pending {
+    writes: VecDeque<Write>,
+    stop: bool,
+}
+
+#[derive(Default)]
+struct Queue {
+    pending: Mutex<Pending>,
+    more: Condvar,
+}
+
+/// Applies every PUBLISH and COMMIT of the server in arrival order, which keeps each connection's order.
+/// Publishes that queued up while the disk was busy go to the store as one batch, under one sync. What is queued
+/// is bounded by the request pool, whose bytes each write holds until it is durable or has failed.
+pub(crate) struct Sequencer {
+    queue: Arc<Queue>,
+    /// Go's `done` channel: the thread that runs the writes, until it has been waited for.
+    running: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Sequencer {
+    pub(crate) fn start(store: Arc<dyn Store>) -> std::io::Result<Sequencer> {
+        let queue = Arc::new(Queue::default());
+        let running = {
+            let queue = queue.clone();
+            std::thread::Builder::new()
+                .name("dostoevsky-writes".into())
+                .spawn(move || {
+                    while let Some(group) = queue.take() {
+                        apply(&*store, group);
+                    }
+                })?
+        };
+        Ok(Sequencer {
+            queue,
+            running: Mutex::new(Some(running)),
+        })
+    }
+
+    pub(crate) fn add(&self, w: Write) {
+        self.queue.pending.lock().unwrap().writes.push_back(w);
+        self.queue.more.notify_one();
+    }
+
+    /// Runs what is queued and stops. No add may follow it.
+    pub(crate) fn close(&self) {
+        self.queue.pending.lock().unwrap().stop = true;
+        self.queue.more.notify_one();
+        if let Some(running) = self.running.lock().unwrap().take() {
+            let _ = running.join();
+        }
+    }
+}
+
+/// How many writes at the head of the queue go together: one commit, or the run of publishes within the bounds.
+/// Each item says whether the write is a publish, and its frame's size. Go's `take`, the counting.
+fn head_run(mut heads: impl Iterator<Item = (bool, usize)>) -> usize {
+    let Some((publish, mut bytes)) = heads.next() else {
+        return 0;
+    };
+    let mut n = 1;
+    if publish {
+        for (publish, size) in heads {
+            if n >= MAX_GROUP || !publish || bytes + size > MAX_GROUP_BYTES {
+                break;
+            }
+            bytes += size;
+            n += 1;
+        }
+    }
+    n
+}
+
+impl Queue {
+    /// One commit, or the run of publishes at the head of the queue. `None` when stopped and empty.
+    fn take(&self) -> Option<Vec<Write>> {
+        let mut pending = self.pending.lock().unwrap();
+        while pending.writes.is_empty() {
+            if pending.stop {
+                return None;
+            }
+            pending = self.more.wait(pending).unwrap();
+        }
+        let n = head_run(pending.writes.iter().map(|w| (w.r.typ == Type::PUBLISH, w.r.size)));
+        Some(pending.writes.drain(..n).collect())
+    }
+}
+
+fn publication(r: &Request) -> Publication {
+    Publication {
+        topic: r.topic.clone(),
+        message: Message {
+            key: r.key.clone(),
+            value: Some(r.value.clone()),
+            id: r.message_id.clone(),
+        },
+    }
+}
+
+pub(crate) fn partition(r: &Request) -> Partition {
+    Partition {
+        topic: r.topic.clone(),
+        number: i64::from(r.partition),
+    }
+}
+
+/// After one of these from a batch, each publish is resolved on its own.
+fn alone(e: &Error) -> bool {
+    e.is(Kind::Owner) || e.is(Kind::Conflict) || e.is(Kind::Invalid) || e.is(Kind::Limit)
+}
+
+/// Writes a group. The writes run to completion even if their connections have closed.
+fn apply(store: &dyn Store, group: Vec<Write>) {
+    let ctx = Context::background();
+    let first = &group[0];
+    if first.r.typ == Type::COMMIT {
+        let q = &first.r;
+        let gave = store.commit(&ctx, &partition(q), &q.group, q.offset as i64, Some(&q.value));
+        let ok = Reply {
+            typ: Type::COMMIT_OK,
+            request_id: q.request_id,
+            ..Default::default()
+        };
+        first.finish(&ok, gave.err());
+        return;
+    }
+    if group.len() > 1 {
+        let items: Vec<Publication> = group.iter().map(|w| publication(&w.r)).collect();
+        // The batch is validated before anything is written, so after one of these each publish is resolved on
+        // its own: one conflicting retry must not fail another sender's publish.
+        match store.publish_batch(&ctx, &items) {
+            Err(e) if alone(&e) => {}
+            Err(e) => {
+                for w in &group {
+                    w.published(Err(e.clone()));
+                }
+                return;
+            }
+            Ok(records) => {
+                for (w, rec) in group.iter().zip(records) {
+                    w.published(Ok(rec));
+                }
+                return;
+            }
+        }
+    }
+    for w in &group {
+        let item = publication(&w.r);
+        w.published(store.publish(&ctx, &item.topic, item.message));
+    }
+}
+
+impl Write {
+    fn published(&self, gave: Result<Record, Error>) {
+        let (rec, err) = match gave {
+            Ok(rec) => (rec, None),
+            Err(e) => (Record::default(), Some(e)),
+        };
+        let ok = Reply {
+            typ: Type::PUBLISH_OK,
+            request_id: self.r.request_id,
+            partition: rec.number as u16,
+            offset: rec.offset as u64,
+            ..Default::default()
+        };
+        self.finish(&ok, err);
+    }
+
+    /// Gives back the frame's bytes and queues the reply.
+    fn finish(&self, ok: &Reply, err: Option<Error>) {
+        self.c.server().requests.give(self.r.size);
+        match err {
+            Some(e) => self.c.refuse(&self.r, &e),
+            None => self.c.answer(ok, self.r.size, false),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_commit_goes_alone_and_publishes_go_together_within_the_bounds() {
+        crate::testing::limit();
+        let publish = |size| (true, size);
+        let commit = (false, 100);
+        assert_eq!(head_run(std::iter::empty()), 0);
+        assert_eq!(head_run([commit, publish(1), publish(1)].into_iter()), 1);
+        assert_eq!(head_run([publish(1), publish(1), commit, publish(1)].into_iter()), 2);
+        assert_eq!(head_run(std::iter::repeat_n(publish(1), 200)), MAX_GROUP);
+        // The bytes of the group may reach the bound and not pass it.
+        let half = MAX_GROUP_BYTES / 2;
+        assert_eq!(head_run([publish(half), publish(half), publish(1)].into_iter()), 2);
+        assert_eq!(head_run([publish(half), publish(half + 1)].into_iter()), 1);
+        // One publish above the bound goes alone.
+        assert_eq!(head_run([publish(MAX_GROUP_BYTES + 1), publish(1)].into_iter()), 1);
+    }
+}

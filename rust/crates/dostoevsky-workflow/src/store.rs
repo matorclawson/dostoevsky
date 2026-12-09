@@ -290,6 +290,23 @@ fn label(v: &str) -> bool {
     !v.is_empty() && v.len() <= 256
 }
 
+/// Whether two lists of attributes are the same map. No key is twice in either, and `sorted` is in the order of
+/// its keys, so each pair of `had` is looked up in it; `had` may be in any order.
+fn same_attrs(had: &[(String, String)], sorted: &[(String, String)]) -> bool {
+    if had.len() != sorted.len() {
+        return false;
+    }
+    for (key, value) in had {
+        let Ok(at) = sorted.binary_search_by(|(k, _)| k.as_str().cmp(key.as_str())) else {
+            return false;
+        };
+        if sorted[at].1 != *value {
+            return false;
+        }
+    }
+    true
+}
+
 /// Go's `time.UnixMilli` of the seam's clock.
 fn now_millis() -> i64 {
     seam::now_nanos().div_euclid(1_000_000)
@@ -845,10 +862,7 @@ impl Store {
                 if a.definition != def
                     || a.queue != queue
                     || a.data.get().unwrap_or_default() != input
-                    || had.len() != attrs.len()
-                    || attrs
-                        .iter()
-                        .any(|(k, v)| !had.iter().any(|(old, was)| old == k && was == v))
+                    || !same_attrs(had, &attrs)
                 {
                     return Err(start_conflict());
                 }

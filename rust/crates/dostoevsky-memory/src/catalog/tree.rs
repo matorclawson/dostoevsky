@@ -26,27 +26,32 @@ fn optional(value: Option<&str>) -> Value {
 impl Tree {
     pub fn read(node: &Node, pin: Option<&SnapshotPin<'_>>) -> Result<Self> {
         let view = documents(node, pin)?;
+        let rows = view.streams.into_values().flat_map(|stream| {
+            let tied = stream.len() > 1;
+            stream.into_iter().map(move |row| (tied, row))
+        });
+        Ok(Self::from_rows(view.snapshot, rows))
+    }
+
+    pub(super) fn from_rows(snapshot: String, rows: impl IntoIterator<Item = (bool, Row)>) -> Self {
         let mut claims = BTreeMap::<String, Vec<Row>>::new();
         let mut unidentified = Vec::new();
         let mut tied_ids = BTreeSet::new();
-        for stream in view.streams.into_values() {
-            let tied = stream.len() > 1;
-            for (version, doc) in stream {
-                let id = match &doc.identity {
-                    Identity::Document(id) => {
-                        if tied {
-                            tied_ids.insert(id.clone());
-                        }
-                        id.clone()
+        for (tied, (version, doc)) in rows {
+            let id = match &doc.identity {
+                Identity::Document(id) => {
+                    if tied {
+                        tied_ids.insert(id.clone());
                     }
-                    Identity::Quarantined => format!("q-{}", version.sha256),
-                    Identity::Missing => {
-                        unidentified.push(version.id);
-                        continue;
-                    }
-                };
-                claims.entry(id).or_default().push((version, doc));
-            }
+                    id.clone()
+                }
+                Identity::Quarantined => format!("q-{}", version.sha256),
+                Identity::Missing => {
+                    unidentified.push(version.id);
+                    continue;
+                }
+            };
+            claims.entry(id).or_default().push((version, doc));
         }
         for (id, rows) in &mut claims {
             rows.sort_by(|a, b| a.0.id.cmp(&b.0.id));
@@ -55,12 +60,12 @@ impl Tree {
                 rows.truncate(1);
             }
         }
-        Ok(Self {
-            snapshot: view.snapshot,
+        Self {
+            snapshot,
             claims,
             tied_ids,
             unidentified,
-        })
+        }
     }
 
     fn rows(&self, id: &str) -> &[Row] {
@@ -131,7 +136,7 @@ impl Tree {
         (Value::Object(fields), exit)
     }
 
-    pub fn findings(&self) -> Value {
+    pub(super) fn finding_rows(&self) -> BTreeSet<(&'static str, Option<&str>, Option<&str>)> {
         let mut findings = BTreeSet::new();
         let mut roots = Vec::new();
         let mut parents = BTreeMap::new();
@@ -211,8 +216,12 @@ impl Tree {
                 }
             }
         }
+        findings
+    }
+
+    pub fn findings(&self) -> Value {
         Value::Array(
-            findings
+            self.finding_rows()
                 .into_iter()
                 .map(|(kind, id, rev)| {
                     Value::Object(vec![

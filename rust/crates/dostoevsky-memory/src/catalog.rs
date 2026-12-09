@@ -1,3 +1,4 @@
+pub mod resume;
 mod tree;
 pub use tree::{valid_lookup_id, Tree};
 
@@ -80,18 +81,20 @@ fn scalar(raw: &str) -> &str {
     raw
 }
 
+fn metadata(bytes: &[u8]) -> impl Iterator<Item = (&str, &str)> {
+    bytes.split(|&b| b == b'\n').filter_map(|line| {
+        let (key, raw) = std::str::from_utf8(line).ok()?.split_once(':')?;
+        Some((key, scalar(raw)))
+    })
+}
+
 fn project(path: &str, bytes: &[u8]) -> Document {
     let fields = header(bytes);
     let mut doc_id = None;
     let mut parent = None;
     let mut root = false;
     let mut imported_from = None;
-    for row in fields.unwrap_or_default().split(|&b| b == b'\n') {
-        let Ok(row) = std::str::from_utf8(row) else { continue };
-        let Some((key, raw)) = row.split_once(':') else {
-            continue;
-        };
-        let value = scalar(raw);
+    for (key, value) in metadata(fields.unwrap_or_default()) {
         match key {
             "doc_id" => doc_id = Some(value),
             "parent" => parent = (!value.is_empty()).then(|| value.to_owned()),

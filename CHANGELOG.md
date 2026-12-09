@@ -4,97 +4,106 @@ Dostoevsky is an MIT-licensed, pure-Go library for durable messaging and stream 
 
 **Repository status.** The complete 0.2.3 source was merged into this repository on **22 November 2026 at 00:28:38 UTC** (PR #1, before the move to `rodriveracom/dostoevsky`). The versions below follow the six source packages delivered during development.
 
-## Unreleased — sync the directory that was written
+## 0.5.0 — Memory commands, contracts, workflow tests and a Rust engine begun (unreleased)
+
+Folds into one release what was listed as Unreleased after 0.4.0, and adds the items below, which had no entry.  The engine changes are in the subsections below.
+
+- **Memory commands.** `dostoevsky mem` gained `get`, `chain`, `current` and `keys` (PR 135), a catalog with snapshot, reconcile, lookup and tree findings (PR 137), agent resume packets (PR 141), ids on `put` (PR 134) and a mail sync that copies one mailbox export into the store (PR 146).
+- **Contracts.** The contract cases live under `contracts/v1` with workflows as the fourth area (PRs 130 to 132); a publish resent with its id after a lost connection is stored once, and the reconnect case closes the first connection only after the server has the publishes (PRs 140, 143).
+- **Rust engine, begun.** `rust/` holds a Rust workspace ported from the Go engine, checked against it by the conformance driver and a differential driver: rows 0 to 11 of `rust/PORT-NOTES.md` (wire codec, segment frames, indexes, journal, segmented store, node, retention, backup, upgrade and the repair and storage tools, the workflow log and store, and the wire server with its `server` command without TLS). The Go engine is the reference; nothing here switches an application to Rust. `make rust-check` runs format, lints and tests; `make server-compare` and `make server-load` compare the servers of both engines.
+- **Documents and scripts.** A glossary, `-gen-token` in the client READMEs, scripts that put temporary directories under `$ZEO_ROOT/tmp`, a check for retired terms that also reads the diagrams under `docs/img`, and six planning notes removed from `docs/` (PRs 136, 138, 144, 147).
+
+### sync the directory that was written
 
 - With a `..` after a symbolic link in a data directory path, opening, repair and upgrade, segmented initialization and the workflow identity wrote their files in one directory and synced another, so the new entries were not confirmed durable. Where the other directory did not exist, they failed. They now sync the directory they write in.
 
-## Unreleased — one armed point at a time
+### one armed point at a time
 
 - The test seam refuses to arm a point while another is armed and not yet reported by disarm. No change to the engine.
 
-## Unreleased — workflow kill and failure cases
+### workflow kill and failure cases
 
 - Added conformance cases that kill the workflow store at each commit point, or fail its append, and check what is there after reopening. No change to the engine.
 
-## Unreleased — conformance requests for the test seam
+### conformance requests for the test seam
 
 - `dost-conform` can fix the clock and randomness and arm the named points; the runner can require that a request kills the driver. Five cases use them.
 
-## Unreleased — named failure and kill points
+### named failure and kill points
 
 - Added internal, test-only points in the write paths where a test can inject a failure or kill the process. Applications cannot reach them; unarmed they do nothing.
 
-## Unreleased — test seam for stored inputs
+### test seam for stored inputs
 
 - The clock and randomness that reach stored bytes now go through an internal package so that tests can fix them. Applications cannot reach it, and unset it is the standard library.
 - Legacy retention, the legacy export of a segmented store and migration now write partitions and consumer groups in a fixed order (they followed Go's random map order). Contents are unchanged.
 
-## Unreleased — workflow conformance cases
+### workflow conformance cases
 
 - Added workflow operations to `cmd/dost-conform` and cases for registration, starts, leases, outcomes, signals and a killed process. No change to the engine.
 
-## Unreleased — workflow examples
+### workflow examples
 
 - Added six examples under [examples/workflows](examples/workflows/README.md): one-shot reservation, task queue, webhook intake, saga, payment callback and text ingestion, each with a restart test. The format targets now include them.
 
-## Unreleased — conformance suite, first set
+### conformance suite, first set
 
 - Added `cmd/dost-conform`, a driver that runs the engine from outside, case files, and `make conformance`. No change to the engine. The cases cover a first part of past recovery fixes; `cmd/dost-conform/README.md` lists what is not covered yet.
 
-## Unreleased — durable workflow signal waits
+### durable workflow signal waits
 
 - Added a named signal step and a durable, step-addressed Signal call. Waiting runs hold no leases or worker slots. A signal supplies the input to the next activity.
 - Added replay, stale-signal, repeated-name and process-kill tests. Older readers reject the new transition format when a signal definition first appears.
 - Added a Linux scale benchmark for 100,000 waiting runs and a 1,024-signal burst with one and 32 polling workers. Extended the existing three-activity workload to 30 activities and measured fresh-process recovery. See the [scale report](docs/workflow-wait-scale.md).
 
-## Unreleased — workflow crash recovery
+### workflow crash recovery
 
 - Added a durable workflow commit boundary and per-store identity. Recovery verifies committed segments and repairs unacknowledged suffixes, including an interrupted rollover. It preserves committed corruption for inspection.
 - Added strict adoption of existing segmented workflow stores, fencing of uncertain writes and reads, and bounded grouping of waiting workflow commands.
 - Added process-kill, corruption, migration and payload-budget tests plus paired ext4 performance and reopen measurements. See the [recovery report](docs/workflow-commit-boundary.md).
 
-## Unreleased — experimental embedded workflow lifecycle
+### experimental embedded workflow lifecycle
 
 - Added a separate segmented workflow store with immutable sequential activity definitions, exact-input StartOnce, leased Poll, successful or failed Finish, bounded attempts, fixed backoff and paginated History.
 - Added bounded group validation, post-sync replies, replay and fail-closed handling of uncertain writes. Preserved independent stream-only builds.
 - Added shared SQLite conformance cases, abrupt-exit and damaged-tail tests, a runnable Go example, development Make targets and per-completion measurements. See the [workflow guide](docs/workflow-lifecycle.md).
 
-## Unreleased — fresh durable publishing
+### fresh durable publishing
 
 - Reduced allocation during segmented publication through bounded frame-buffer reuse, frame size reservation and fewer intermediate batch allocations.
 - Added paired fresh-publish benchmarks, single-producer storage timing, a Linux sync comparison, and process-kill recovery tests for one and 32 segmented publishers. See the [benchmark report](benchmarks/fresh/README.md).
 
-## Unreleased — review fixes for the workflow candidate
+### review fixes for the workflow candidate
 
 - An interrupted first initialization of a segmented or workflow directory can be started again.
 - A workflow directory in the older format is converted only after its history replays.
 
-## Unreleased — cache admission and hot-topic analytics
+### cache admission and hot-topic analytics
 
 - Added optional frequency-based admission for verified sealed indexes, charged to the ID-table budget. FIFO remains the default. A duplicate receipt can reuse the index already decoded during lookup.
 - Added a bounded time-decayed hot-topic tracker for Go consumers. Updates retain fixed-size names and probation fingerprints. Top-k queries use O(k) scratch space.
 - Added reproducible comparisons with the original FIFO commit, three-way raw benchmark results and analytics accuracy and allocation measurements. See the [benchmark report](benchmarks/admission/README.md).
 
-## Unreleased — review fixes for the council candidate
+### review fixes for the council candidate
 
 - `Open` syncs the parent of every directory it creates.
 - `dostoevsky-server` refuses a unix socket path below a directory another user can rewrite.
 - A segmented store refuses records it could not index (a segment checkpoint near 4 GiB) instead of acknowledging them.
 
-## Unreleased — publishing with retained producer IDs
+### publishing with retained producer IDs
 
 - Sealed segments now have optional per-segment Bloom filters for producer ID lookups. Full-record comparison still determines duplicate receipts and conflicts. Missing, damaged or mismatched hints fall back to the verified exact index. Retention removes expired hints.
 - Added a 64 MiB budget for resident filter bits and an 8 MiB target for cached exact ID tables, with room for one oversized table. Retry lookups read directly from the matching segment.
 - Added `PrepareIDFilters` and offline `dost-storage -mode prepare-ids`, deep-history publish and rollover measurements, and native-protocol peer benchmarks with identified messages and restart verification.
 
-## Unreleased — segmented storage recovery
+### segmented storage recovery
 
 - Added opt-in segmented storage to the public Go node and native server, with format discovery on reopen and durable checkpoints for topology, offsets, floors and consumer groups.
 - Added range validation for missing segment files, active-tail recovery, bounded index caching, index reconstruction and a sequential batch reader over sealed segments. Retention reclaims fully expired contiguous prefix segments.
 - Added staged migration from existing journals, backward-compatible backup export, a full integrity scan and the offline `dost-storage` tool.
 - Added recovery, missing-file, migration and rollback tests, public API scale and catalog benchmarks, an eight-producer process-kill check and development Make targets. See the [storage guide](docs/segmented-recovery.md).
 
-## Unreleased — 27 November 2026 council recovery candidate
+### 27 November 2026 council recovery candidate
 
 - Integrated the strict journal scanner from PR 81. Recovery verifies framing and checksums, extracts the fields needed to index canonical records, and falls back to the existing JSON decoder for other journal entries.
 - Compressed physical locations for longer partitions. Each block anchors every 32 entries, bounding the number of entries decoded on a random read. Small partitions retain direct locations.

@@ -379,6 +379,7 @@ fn a_body_longer_than_go_s_writer_holds_has_no_length() {
 
 #[test]
 fn a_header_s_name_is_written_as_go_writes_it() {
+    crate::testing::limit();
     use dostoevsky_core::gohttp::canonical;
     assert_eq!(canonical("Dostoevsky-ID"), "Dostoevsky-Id");
     assert_eq!(canonical("content-type"), "Content-Type");

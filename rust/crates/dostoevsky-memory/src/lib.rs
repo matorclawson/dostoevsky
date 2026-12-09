@@ -252,16 +252,15 @@ fn checked_content<'a>(record: &'a Record, hash: &str) -> Result<(&'a str, &'a [
     Ok(content)
 }
 
-/// Temporary lookup until the core exposes its producer-ID index for reads.
+/// The path and bytes of one stored revision, through the core's producer-ID index: no scan.
 pub fn get(node: &Node, producer: &str) -> Result<Option<(String, Vec<u8>)>> {
-    let (id, _, _, order) = producer_parts(producer).ok_or_else(|| invalid("expected ID/ORDER"))?;
-    let mut found = None;
-    visit(node, id, None, |_, version, path, bytes| {
-        if version.id == id && version.order == order {
-            found = Some((path.into(), bytes.into()));
-        }
-    })?;
-    Ok(found)
+    let (_, _, hash, _) = producer_parts(producer).ok_or_else(|| invalid("expected ID/ORDER"))?;
+    let partition = Partition::new(TOPIC, 0);
+    let Some(record) = node.read_by_id(&Context::background(), &partition, producer)? else {
+        return Ok(None);
+    };
+    let (path, bytes) = checked_content(&record, hash)?;
+    Ok(Some((path.into(), bytes.into())))
 }
 
 fn visit(

@@ -1,18 +1,19 @@
 # Receipts for row 12
 
-One run of `scripts/rust_receipts.sh`, at the commit and tree `environment.txt` names (`7f243611`), from a
+One run of `scripts/rust_receipts.sh`, at the commit and tree `environment.txt` names (`5804f9fd`), from a
 clean clone. Every part passed, nothing is NOT_RUN, and the script ended `complete` with status 0. Every file
 but `claimed` ends with a line naming itself, and each was read again at the end and had the digest taken when
 it was written. Row 11's receipts are removed.
 
-This is the fifth run for the row. Those at `cef370a1`, `b3874d0e`, `7c3b58ad` and `40dec923` were
-committed here before. Three times main was then merged in with Rust sources the run had not seen: the
+This is the sixth run for the row. Those at `cef370a1`, `b3874d0e`, `7c3b58ad`, `40dec923` and `7f243611`
+were committed here before. Three times main was then merged in with Rust sources the run had not seen: the
 sketches (row 13); the lookup of a record by its ID, which changes `node.rs` as this row does; and the tests'
-limit of time with the test that reads the sources for it. Once a line of the row's own changed, the limit in
-a test of the server crate. Each time the files were replaced by a run at the new commit. The script does not
-write into a directory that is there, and the commit holds this one: so the run was given
-`rust/receipts/row-12-r1`, a directory of its own beside this one, and its files were then put here under
-their own names, with this file kept and brought up to date. No file of the run names its directory.
+limit of time with the test that reads the sources for it. Twice the row's own sources changed: the limit in a
+test of the server crate, and the client's call under its context, after a review. Each time the files were
+replaced by a run at the new commit. The script does not write into a directory that is there, and the
+commit holds this one: so the run was given `rust/receipts/row-12-r1`, a directory of its own beside this
+one, and its files were then put here under their own names, with this file kept and brought up to date. No
+file of the run names its directory.
 
 The run was made on a Linux ARM64 host with go1.27.0, Rust 1.97.0 and the committed `Cargo.lock`. Cargo was
 offline: `subtle` 2.6.1 came from a vendored copy of the registry's crate, which cargo checks against the
@@ -27,7 +28,7 @@ interrupt and quit signals are ignored; both were set back to the default before
 | `environment.txt` | the commit, its tree, a clean working tree, the committed `Cargo.lock`; Linux ARM64, go1.27.0 as `go.mod` pins it, Rust 1.97.0, the locked `subtle`. No NOT_RUN line |
 | `status.txt` | the exit status of every part: twelve PASS |
 | `build.txt`, `drivers.txt` | PASS. The two drivers and the four tools built by this run, Rust's with `--locked` and taken from the paths cargo reported; the SHA-256 and size of each |
-| `rust-check.txt` | PASS. `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, with `--locked`: 350 tests passed, 0 failed, and no test wrote `NOT RUN` |
+| `rust-check.txt` | PASS. `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, with `--locked`: 355 tests passed, 0 failed, and no test wrote `NOT RUN` |
 | `private-calls.txt` | PASS. Each of the 21 examples that must not compile is refused once, for the private item it names |
 | `crc32c-backend.txt` | PASS. CRC-32C went through `armv8-crc` |
 | `differential-selftest.txt` | PASS. 80 cases, 0 failed |
@@ -40,9 +41,21 @@ interrupt and quit signals are ignored; both were set back to the default before
 
 ## Beside the run
 
-After the script, at the same commit and on the same host, `scripts/server_compare.py` compared the two
-engines' `dostoevsky-server`: 40 cases, 0 different or failed. Then `scripts/gateway_compare.py` compared the
-two engines' `dostoevsky-gateway`: 64 cases, 0 different or failed. Their output is not among these files.
+Two files here are not the script's. After the script, in the same job, on the same host and in the same
+clone, the job ran the two comparisons as `make server-compare` and `make gateway-compare` run them, each
+with the binaries it built there from that commit:
+
+| File | What it shows |
+| --- | --- |
+| `server-compare.txt` | `scripts/server_compare.py` on the two engines' `dostoevsky-server`: 40 cases, 0 different or failed |
+| `gateway-compare.txt` | `scripts/gateway_compare.py`, its self-test and then the two engines' `dostoevsky-gateway`: 64 cases, 0 different or failed |
+
+Each is the comparison's whole output. Its first line is the command, and the two after it are the commit
+and the tree the job's clone had before the script and still had after both comparisons, when no tracked
+file of it had changed; they are the ones `environment.txt` names. The lines cargo printed while it built the binary (two for each, with the job's own
+directory in them) are left out, and the last two lines, the status the job recorded for the step and the
+file's name, are added in the form of the script's files. The script took no digest of these two, and its
+`still-clean.txt` was written before them.
 
 ## Not run by this run
 

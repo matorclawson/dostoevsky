@@ -1,17 +1,18 @@
 # Receipts for row 12
 
-One run of `scripts/rust_receipts.sh`, at the commit and tree `environment.txt` names (`7c3b58ad`), from a
+One run of `scripts/rust_receipts.sh`, at the commit and tree `environment.txt` names (`40dec923`), from a
 clean clone. Every part passed, nothing is NOT_RUN, and the script ended `complete` with status 0. Every file
 but `claimed` ends with a line naming itself, and each was read again at the end and had the digest taken when
 it was written. Row 11's receipts are removed.
 
-This is the third run for the row. The first, at `cef370a1`, and the second, at `b3874d0e`, were committed
-here before; each time main was then merged in with Rust sources the run had not seen, the sketches (row 13)
-and then the lookup of a record by its ID, which changes `node.rs` as this row does, and the files were
-replaced by a run at the merge. The script does not write into a directory that is there, and the commit
-holds this one: so the run was given `rust/receipts/row-12-r1`, a directory of its own beside this one, and
-its files were then put here under their own names, with this file kept and brought up to date. No file of
-the run names its directory.
+This is the fourth run for the row. The first, at `cef370a1`, the second, at `b3874d0e`, and the third, at
+`7c3b58ad`, were committed here before. Twice main was then merged in with Rust sources the run had not
+seen, the sketches (row 13) and then the lookup of a record by its ID, which changes `node.rs` as this row
+does, and the files were replaced by a run at the merge; the fourth followed one line in a test of the server
+crate, its limit of time. The script does not write into a directory that is there, and the commit holds
+this one: so the run was given `rust/receipts/row-12-r1`, a directory of its own beside this one, and its
+files were then put here under their own names, with this file kept and brought up to date. No file of the
+run names its directory.
 
 The run was made on a Linux ARM64 host with go1.27.0, Rust 1.97.0 and the committed `Cargo.lock`. Cargo was
 offline: `subtle` 2.6.1 came from a vendored copy of the registry's crate, which cargo checks against the

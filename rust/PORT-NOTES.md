@@ -842,14 +842,12 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
 
 **The tests that can wait have a limit of time** (`dostoevsky-core/src/testing.rs`, compiled into the tests of
 the server and command crates by its path). Rust's test harness has none, where `go test` ends a run after ten
-minutes. Every test of the server crate, the node's tests of the core crate, and the tests of the command crate
-but those of the memory command, call `testing::limit()` first: a test that has not ended 300 s later is named
-on standard error (`NOT ENDED within 300 s: ...`) and the run of tests ends with status 124. It names the test
-and ends the run; it does not say where the test waits. A new test in those crates takes the same first line.
-**The memory command's tests have no limit yet:** the twelve of `tests/memory_command.rs`, several of which
-start the binary and wait for it, and the one in `src/bin/dostoevsky.rs`. A wait in one of them that never
-ends holds the run as before. They take the line when the files are next at rest on main. A test that takes a turn it
-shares with others takes the turn first and the limit after it, so that its wait for the turn is not counted.
+minutes. Every test of the server crate, the node's tests of the core crate, and the tests of the command
+crate, those of the memory command among them, call `testing::limit()` first: a test that has not ended 300 s
+later is named on standard error (`NOT ENDED within 300 s: ...`) and the run of tests ends with status 124. It
+names the test and ends the run; it does not say where the test waits. A new test in those crates takes the
+same first line. A test that takes a turn it shares with others takes the turn first and the limit after it,
+so that its wait for the turn is not counted.
 The line is written to the descriptor itself, since the harness keeps what a test prints, a thread the test
 started included, and loses it when the process exits. The run ends without any destructor, so a test that
 starts a process and guards it gives the process itself to the supervisor (`testing::supervise` takes the

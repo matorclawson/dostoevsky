@@ -1,5 +1,7 @@
 #[path = "../../../tests/support/temp_dir.rs"]
 mod temp_dir;
+#[path = "../../dostoevsky-core/src/testing.rs"]
+mod testing;
 use dostoevsky_format::sha256;
 use dostoevsky_memory::{current, ids, open, Current};
 use std::{
@@ -27,6 +29,7 @@ fn ok(store: &Path, args: &[&str]) -> String {
 
 #[test]
 fn domain_selects_a_store_under_the_product_root() {
+    testing::limit();
     let scratch = TempDir::new("domain-store");
     let root = scratch.0.join("root");
     let input = scratch.0.join("input");
@@ -108,6 +111,7 @@ fn domain_selects_a_store_under_the_product_root() {
 
 #[test]
 fn reconcile_reports_the_committed_snapshot_and_recognizes_a_record_without_its_file() {
+    testing::limit();
     use dostoevsky_format::gojson::{encode_line, parse, Value};
     let dir = TempDir::new("reconcile-recorded");
     let store = dir.0.join("store");
@@ -157,6 +161,7 @@ fn reconcile_reports_the_committed_snapshot_and_recognizes_a_record_without_its_
 
 #[test]
 fn snapshot_hashes_stored_bytes_and_ignores_redelivery() {
+    testing::limit();
     let dir = TempDir::new("snapshot-token");
     let store = dir.0.join("store");
     open(&store).unwrap().close().unwrap();
@@ -189,6 +194,7 @@ fn snapshot_hashes_stored_bytes_and_ignores_redelivery() {
 
 #[test]
 fn put_validates_inputs_before_opening_the_store() {
+    testing::limit();
     let scratch = TempDir::new("put-before-open");
     let absent = scratch.0.join("absent");
     let empty = scratch.0.join("empty");
@@ -236,6 +242,7 @@ fn put_validates_inputs_before_opening_the_store() {
 
 #[test]
 fn read_commands_require_an_initialized_store() {
+    testing::limit();
     let scratch = TempDir::new("read-existing");
     let absent = scratch.0.join("absent");
     let empty = scratch.0.join("empty");
@@ -269,6 +276,7 @@ fn read_commands_require_an_initialized_store() {
 
 #[test]
 fn retry_restart_and_divergent_versions() {
+    testing::limit();
     let scratch = TempDir::new("memory-command");
     let dir = &scratch.0;
     let store = dir.join("store");
@@ -373,6 +381,7 @@ fn retry_restart_and_divergent_versions() {
 
 #[test]
 fn rejects_non_relative_repo_paths_without_publishing() {
+    testing::limit();
     let scratch = TempDir::new("memory-repo-path");
     let dir = &scratch.0;
     let store = dir.join("store");
@@ -476,6 +485,7 @@ fn rejects_non_relative_repo_paths_without_publishing() {
 
 #[test]
 fn bounds_dedupe_and_component_prefixes() {
+    testing::limit();
     let scratch = TempDir::new("memory-bounds");
     let store = scratch.0.join("store");
     let path = scratch.0.join("source");
@@ -550,6 +560,7 @@ fn bounds_dedupe_and_component_prefixes() {
 
 #[test]
 fn identical_quarantined_imports_share_a_lookup_result() {
+    testing::limit();
     let dir = TempDir::new("quarantine-duplicates");
     let store = dir.0.join("store");
     let file = dir.0.join("input");
@@ -582,6 +593,7 @@ fn identical_quarantined_imports_share_a_lookup_result() {
 
 #[test]
 fn resume_reports_the_fallback_handovers_unresolved_parent() {
+    testing::limit();
     use dostoevsky_format::gojson::{parse, Value};
 
     let dir = TempDir::new("resume-cli-fallback");
@@ -648,6 +660,7 @@ fn resume_reports_the_fallback_handovers_unresolved_parent() {
 
 #[test]
 fn resume_keeps_mail_lines_inside_values_and_bounds_mail_input() {
+    testing::limit();
     let dir = TempDir::new("resume-mail");
     let store = dir.0.join("store");
     open(&store).unwrap().close().unwrap();
@@ -678,6 +691,7 @@ fn resume_keeps_mail_lines_inside_values_and_bounds_mail_input() {
 
 #[test]
 fn resume_attributes_invalid_handover_and_replays_selected_get() {
+    testing::limit();
     let dir = TempDir::new("resume-selectors");
     let domain = "team";
     let domain_root = dir.0.join("root with 'quotes'");
@@ -783,6 +797,7 @@ fn resume_attributes_invalid_handover_and_replays_selected_get() {
 
 #[test]
 fn duplicate_manifest_producers_fail_before_opening_the_store() {
+    testing::limit();
     use dostoevsky_format::gojson::{encode_line, Value};
     let dir = TempDir::new("duplicate-producer");
     let store = dir.0.join("store");
@@ -817,6 +832,7 @@ fn duplicate_manifest_producers_fail_before_opening_the_store() {
 
 #[test]
 fn lookup_scope_requires_an_explicit_domain_flag() {
+    testing::limit();
     let dir = TempDir::new("lookup-scope");
     let store = dir.0.join("state/dostoevsky-memory/mail");
     open(&store).unwrap().close().unwrap();
@@ -839,6 +855,7 @@ fn lookup_scope_requires_an_explicit_domain_flag() {
 
 #[test]
 fn tied_stream_with_distinct_document_ids_has_no_current_document() {
+    testing::limit();
     let dir = TempDir::new("tied-stream-docs");
     let store = dir.0.join("store");
     let file = dir.0.join("source");

@@ -379,6 +379,7 @@ mod tests {
 
     #[test]
     fn full_journal_reports_storage_failure() {
+        testing::limit();
         let scratch = temp_dir::TempDir::new("memory-cli-cap");
         let node = memory::open(&scratch.0.join("store")).unwrap();
         node.set_journal_cap(1).unwrap();
@@ -396,3 +397,7 @@ mod tests {
 #[cfg(test)]
 #[path = "../../../../tests/support/temp_dir.rs"]
 mod temp_dir;
+
+#[cfg(test)]
+#[path = "../../../dostoevsky-core/src/testing.rs"]
+mod testing;

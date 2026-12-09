@@ -33,8 +33,7 @@ fn a_test_that_does_not_end() {
     let Some(file) = std::env::var_os(LATE) else {
         return;
     };
-    testing::limit();
-    let mut child = Command::new(std::env::current_exe().unwrap())
+    let child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "a_child_that_lasts"])
         .env(LASTS, "1")
         .env_remove(LATE)
@@ -43,11 +42,16 @@ fn a_test_that_does_not_end() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    testing::supervise(child.id());
+    let child = testing::supervise(child);
     std::fs::write(file, child.id().to_string()).unwrap();
+    // The limit is counted from here and not from the test's first line, as it is elsewhere: this limit is a
+    // third of a second, and a process that is slow to start must not take it before the child is supervised
+    // and its number written, which the test below reads.
+    testing::limit();
     std::thread::sleep(Duration::from_secs(60));
-    // Not come to when the limit works: the process has ended by then, and the supervisor has waited for the child.
-    let _ = child.wait();
+    // Not come to when the limit works: the process has ended by then, and the supervisor has waited for the
+    // child. If it is come to, the child is ended as this is dropped.
+    drop(child);
 }
 
 #[test]

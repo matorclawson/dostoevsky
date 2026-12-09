@@ -1,15 +1,17 @@
 # Receipts for row 12
 
-One run of `scripts/rust_receipts.sh`, at the commit and tree `environment.txt` names (`b3874d0e`), from a
+One run of `scripts/rust_receipts.sh`, at the commit and tree `environment.txt` names (`7c3b58ad`), from a
 clean clone. Every part passed, nothing is NOT_RUN, and the script ended `complete` with status 0. Every file
 but `claimed` ends with a line naming itself, and each was read again at the end and had the digest taken when
 it was written. Row 11's receipts are removed.
 
-This is the second run for the row. The first, at `cef370a1`, was committed here before; main was then merged
-in, with row 13 (the sketches), and its files are replaced by this run's, made at the merge. The script does
-not write into a directory that is there, and that commit holds this one: so the run was given
-`rust/receipts/row-12-r1`, a directory of its own beside this one, and its files were then put here under
-their own names, with this file kept and brought up to date. No file of the run names its directory.
+This is the third run for the row. The first, at `cef370a1`, and the second, at `b3874d0e`, were committed
+here before; each time main was then merged in with Rust sources the run had not seen, the sketches (row 13)
+and then the lookup of a record by its ID, which changes `node.rs` as this row does, and the files were
+replaced by a run at the merge. The script does not write into a directory that is there, and the commit
+holds this one: so the run was given `rust/receipts/row-12-r1`, a directory of its own beside this one, and
+its files were then put here under their own names, with this file kept and brought up to date. No file of
+the run names its directory.
 
 The run was made on a Linux ARM64 host with go1.27.0, Rust 1.97.0 and the committed `Cargo.lock`. Cargo was
 offline: `subtle` 2.6.1 came from a vendored copy of the registry's crate, which cargo checks against the
@@ -24,7 +26,7 @@ interrupt and quit signals are ignored; both were set back to the default before
 | `environment.txt` | the commit, its tree, a clean working tree, the committed `Cargo.lock`; Linux ARM64, go1.27.0 as `go.mod` pins it, Rust 1.97.0, the locked `subtle`. No NOT_RUN line |
 | `status.txt` | the exit status of every part: twelve PASS |
 | `build.txt`, `drivers.txt` | PASS. The two drivers and the four tools built by this run, Rust's with `--locked` and taken from the paths cargo reported; the SHA-256 and size of each |
-| `rust-check.txt` | PASS. `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, with `--locked`: 347 tests passed, 0 failed, and no test wrote `NOT RUN` |
+| `rust-check.txt` | PASS. `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, with `--locked`: 348 tests passed, 0 failed, and no test wrote `NOT RUN` |
 | `private-calls.txt` | PASS. Each of the 21 examples that must not compile is refused once, for the private item it names |
 | `crc32c-backend.txt` | PASS. CRC-32C went through `armv8-crc` |
 | `differential-selftest.txt` | PASS. 80 cases, 0 failed |

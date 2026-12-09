@@ -431,6 +431,15 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     again a record it read.
 76. **`verify` is row 8.** `VerifySegments` is in `backup.go`. The driver named row 5 for it before.
 
+- **A record can be asked for by its ID, and Go has no such call** (`Node::read_by_id`). It answers from the index
+  a publish asks for a record stored before: the fingerprints of a legacy stream, the ID indexes and filters of
+  the segments. It gives the retained record published with exactly that ID, or nothing when no record has it or
+  retention has removed it. No wire request reaches it and Go is not changed. A test counts the records read: one
+  for a record found, none for an ID that is unknown or gone. In a segmented store that one read runs forward from
+  the nearest indexed position, which is the same cost as a read by offset, so it is not a scan. A fingerprint
+  collision adds a read: the record that shares the fingerprint is read, its ID is compared, and the lookup goes
+  on. No test provokes one.
+
 ## Retention of a legacy journal
 
 77. **The staging file.** Go's `os.CreateTemp(dir, ".retention-*")` makes a file for its user alone under a name that

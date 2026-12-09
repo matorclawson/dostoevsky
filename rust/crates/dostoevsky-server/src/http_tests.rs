@@ -603,6 +603,184 @@ fn the_host_of_a_url_is_dialed_and_named_as_go_does() {
     assert!(forms(":80").is_err());
 }
 
+/// What work under a context made, which says when it is dropped.
+struct Made(Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Work that lasts until it is let go, as a connect does that nobody answers: the sender lets it go.
+fn held() -> (
+    std::sync::mpsc::Sender<()>,
+    Arc<std::sync::atomic::AtomicBool>,
+    impl FnOnce() -> io::Result<Made> + Send + 'static,
+) {
+    let (lets_go, waits) = std::sync::mpsc::channel::<()>();
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let made = Made(dropped.clone());
+    let work = move || {
+        let _ = waits.recv();
+        Ok(made)
+    };
+    (lets_go, dropped, work)
+}
+
+/// The longest a call may take to see that its context ended, in these tests: many looks, for a slow machine.
+const SEEN_WITHIN: Duration = Duration::from_secs(10);
+
+/// A dial that the system keeps is given up when the caller's context is cancelled, and the connection it
+/// makes afterwards is closed.
+#[test]
+fn a_dial_ends_when_its_context_is_cancelled_and_what_it_makes_later_is_dropped() {
+    crate::testing::limit();
+    let (lets_go, dropped, work) = held();
+    let (ctx, cancel) = Context::with_cancel();
+    let cancelling = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        cancel.cancel();
+    });
+    let begun = Instant::now();
+    let gave = under(&ctx, begun + Duration::from_secs(3600), work);
+    let took = begun.elapsed();
+    cancelling.join().unwrap();
+    assert_eq!(gave.err().map(|e| e.to_string()).as_deref(), Some("context canceled"));
+    assert!(took >= Duration::from_millis(100) && took < SEEN_WITHIN, "{took:?}");
+    assert!(!dropped.load(std::sync::atomic::Ordering::SeqCst));
+    // The work ends now, with nobody waiting for it.
+    lets_go.send(()).unwrap();
+    let begun = Instant::now();
+    while !dropped.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(begun.elapsed() < SEEN_WITHIN, "what the work made was not dropped");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A dial ends at its context's deadline with the context's words, and at its own limit with a time-out.
+#[test]
+fn a_dial_ends_at_its_context_s_deadline_and_at_its_own_limit() {
+    crate::testing::limit();
+    let (lets_go, _, work) = held();
+    let begun = Instant::now();
+    let ctx = Context::with_timeout(Duration::from_millis(300));
+    let gave = under(&ctx, begun + Duration::from_secs(3600), work);
+    let took = begun.elapsed();
+    assert_eq!(
+        gave.err().map(|e| e.to_string()).as_deref(),
+        Some("context deadline exceeded")
+    );
+    assert!(took >= Duration::from_millis(300) && took < SEEN_WITHIN, "{took:?}");
+    drop(lets_go);
+
+    let (lets_go, _, work) = held();
+    let begun = Instant::now();
+    let gave = under(&Context::background(), begun + Duration::from_millis(300), work);
+    let took = begun.elapsed();
+    let Err(e) = gave else {
+        panic!("a dial past its limit gave a connection");
+    };
+    assert!(timed_out(&e), "{e}");
+    assert_eq!(e.to_string(), "i/o timeout");
+    assert!(took >= Duration::from_millis(300) && took < SEEN_WITHIN, "{took:?}");
+    drop(lets_go);
+
+    // A context that has ended starts no work at all.
+    let (ctx, cancel) = Context::with_cancel();
+    cancel.cancel();
+    let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = started.clone();
+    let gave = under(&ctx, Instant::now() + Duration::from_secs(3600), move || {
+        seen.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    });
+    assert_eq!(gave.err().map(|e| e.to_string()).as_deref(), Some("context canceled"));
+    assert!(!started.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+/// A dial gives what its work gives, and says so when the work ended without giving anything.
+#[test]
+fn a_dial_gives_what_its_work_gives() {
+    crate::testing::limit();
+    let far = Instant::now() + Duration::from_secs(3600);
+    let ctx = Context::background();
+    assert_eq!(under(&ctx, far, || Ok(7)).unwrap(), 7);
+    let refused = under(&ctx, far, || {
+        Err::<(), _>(io::Error::from(io::ErrorKind::ConnectionRefused))
+    });
+    assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::ConnectionRefused);
+    let gone = under(&ctx, far, || -> io::Result<()> {
+        std::panic::resume_unwind(Box::new(()))
+    });
+    assert_eq!(gone.unwrap_err().to_string(), "the dial ended without an answer");
+}
+
+/// A request that the other side does not read is given up when the caller's context is cancelled or its
+/// deadline comes, while the write still waits for room.
+#[test]
+fn a_write_nobody_reads_ends_when_its_context_does() {
+    crate::testing::limit();
+    // More than a pair of sockets holds, so the write waits; the other end is kept and never read.
+    let body = vec![b'x'; 32 << 20];
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let (ctx, cancel) = Context::with_cancel();
+    let cancelling = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        cancel.cancel();
+    });
+    let begun = Instant::now();
+    let gave = exchange(&Sock::Unix(ours), &ctx, "h", "/", &[], &body, 100);
+    let took = begun.elapsed();
+    cancelling.join().unwrap();
+    assert_eq!(gave.err().map(|e| e.to_string()).as_deref(), Some("context canceled"));
+    assert!(took >= Duration::from_millis(100) && took < SEEN_WITHIN, "{took:?}");
+    drop(theirs);
+
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let ctx = Context::with_timeout(Duration::from_millis(300));
+    let begun = Instant::now();
+    let gave = exchange(&Sock::Unix(ours), &ctx, "h", "/", &[], &body, 100);
+    let took = begun.elapsed();
+    let Err(e) = gave else {
+        panic!("a write past its deadline was answered");
+    };
+    assert!(timed_out(&e) || e.to_string() == "context deadline exceeded", "{e}");
+    assert!(ctx.err().is_err());
+    assert!(took >= Duration::from_millis(300) && took < SEEN_WITHIN, "{took:?}");
+    drop(theirs);
+}
+
+/// A call whose context ends while its dial waits says so as Go does, with the method and the URL before it;
+/// and a port nobody listens on is refused at once, long before the dial's limit.
+#[test]
+fn the_client_s_call_names_a_context_that_ended_and_a_dial_that_was_refused() {
+    crate::testing::limit();
+    let (ctx, cancel) = Context::with_cancel();
+    cancel.cancel();
+    let gave = HttpClient::default().post(&ctx, "http://127.0.0.1:9/p", &[], b"", 100);
+    assert_eq!(
+        gave.unwrap_err().message(),
+        "Post \"http://127.0.0.1:9/p\": context canceled"
+    );
+
+    // A port that was bound a moment ago and is closed again: nobody listens on it.
+    let port = match std::net::TcpListener::bind("127.0.0.1:0") {
+        Ok(listener) => listener.local_addr().unwrap().port(),
+        Err(e) => return crate::sock::tests::not_listening(&e),
+    };
+    let url = format!("http://127.0.0.1:{port}/p");
+    let begun = Instant::now();
+    let gave = HttpClient::default().post(&Context::background(), &url, &[], b"", 100);
+    let took = begun.elapsed();
+    let said = gave.unwrap_err().message().to_string();
+    assert!(
+        said.starts_with(&format!("Post {url:?}: dial tcp 127.0.0.1:{port}: ")),
+        "{said}"
+    );
+    assert!(took < SEEN_WITHIN, "{took:?}");
+}
+
 /// The hosts a mesh takes are reached by a dial, and named to the other side without what is the dial's alone.
 #[test]
 fn the_client_reaches_a_host_by_each_of_its_forms() {

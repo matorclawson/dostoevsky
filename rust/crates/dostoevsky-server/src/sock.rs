@@ -114,6 +114,23 @@ impl Sock {
         Ok(())
     }
 
+    /// Writes some of `buf`, waiting for room no longer than `wait`, and says how much. An error for which
+    /// [`timed_out`] holds means the wait is over and nothing was written in it.
+    pub fn write_within(&self, buf: &[u8], wait: Duration) -> io::Result<usize> {
+        let begun = Instant::now();
+        loop {
+            let left = wait.saturating_sub(begun.elapsed());
+            if left.is_zero() {
+                return Err(late());
+            }
+            self.set_write_timeout(left)?;
+            match self.write_some(buf) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                gave => return gave,
+            }
+        }
+    }
+
     /// Writes all of `buf` by `deadline`.
     pub fn write_all_by(&self, mut buf: &[u8], deadline: Instant) -> io::Result<()> {
         while !buf.is_empty() {

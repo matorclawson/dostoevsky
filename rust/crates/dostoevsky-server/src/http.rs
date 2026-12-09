@@ -23,8 +23,14 @@ const MAX_HEAD: usize = (1 << 20) + 4096;
 const MAX_DRAIN: usize = 256 << 10;
 /// The bytes Go's writer of a response holds before it writes: `bufferBeforeChunkingSize`.
 const BUFFERED: usize = 2048;
-/// How often a read that a context may end looks at the context.
+/// How often a dial, a write or a read that a context may end looks at the context. Go is told of a context's
+/// end at once; a call here ends within this of it.
 const LOOK: Duration = Duration::from_millis(200);
+/// The longest the client's dial may take, the finding of the address with it: the `Timeout` of the dialer of
+/// Go's default transport, which is the one Go's mesh calls through when it is given no other.
+const DIAL: Duration = Duration::from_secs(30);
+/// The least an address is given of a dial's time while more addresses follow: Go's `partialDeadline`.
+const DIAL_SHARE: Duration = Duration::from_secs(2);
 /// The connections a server serves at one time unless it is told another number. Go's server has no such
 /// number; a connection costs it a goroutine, and costs this one a thread.
 pub const MAX_CONNECTIONS: usize = 1024;
@@ -1137,6 +1143,64 @@ impl HttpServer {
     }
 }
 
+/// What a context's end is to a call on a socket: the error with the context's own words.
+fn ended(ctx: &Context) -> io::Result<()> {
+    ctx.err().map_err(|e| io::Error::other(e.message().to_string()))
+}
+
+/// Writes all of `buf` by `by`, or until `ctx` ends: a write that waits for room looks at the context every
+/// [`LOOK`], as a read does, so that a peer which reads nothing does not hold a call that was given up.
+fn write_under(sock: &Sock, ctx: &Context, mut buf: &[u8], by: Instant) -> io::Result<()> {
+    while !buf.is_empty() {
+        ended(ctx)?;
+        let left = by.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(late());
+        }
+        match sock.write_within(buf, left.min(LOOK)) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => buf = &buf[n..],
+            Err(e) if timed_out(&e) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Has `work` done on a thread of its own and waits for what it gives, no longer than to `by` and no longer
+/// than `ctx` lasts, looking at the context every [`LOOK`]. Work that is left behind ends by itself, and what
+/// it gives then is dropped: a connection made too late is closed by that.
+///
+/// It is how a call that the system cannot be asked to give up, the finding of an address and a connect, is
+/// given up all the same. Go's dialer does both under the request's context.
+fn under<T: Send + 'static>(
+    ctx: &Context,
+    by: Instant,
+    work: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    ended(ctx)?;
+    let (gives, given) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new().name("dial".into()).spawn(move || {
+        // Nobody waits any more when this fails, and what was made is dropped with it.
+        let _ = gives.send(work());
+    })?;
+    loop {
+        ended(ctx)?;
+        let left = by.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(late());
+        }
+        match given.recv_timeout(left.min(LOOK)) {
+            Ok(gave) => return gave,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            // The thread ended without an answer: the work panicked.
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(io::Error::other("the dial ended without an answer"));
+            }
+        }
+    }
+}
+
 /// Makes one POST on a connection and reads the answer. The connection is used for nothing else.
 pub fn exchange(
     sock: &Sock,
@@ -1175,7 +1239,7 @@ pub fn exchange(
     head.push_str("Connection: close\r\n\r\n");
     let mut bytes = head.into_bytes();
     bytes.extend_from_slice(body);
-    sock.write_all_by(&bytes, by)?;
+    write_under(sock, ctx, &bytes, by)?;
 
     let mut wire = Wire {
         sock,
@@ -1305,22 +1369,34 @@ pub struct HttpClient {
 }
 
 impl HttpClient {
-    fn dial(to: &Called, by: Option<Instant>) -> io::Result<TcpStream> {
+    /// Finds the addresses of `name` and connects to the first that takes the connection, by `by`. Each address
+    /// has its share of the time that is left, as Go's dialer gives it: the time divided by the addresses still
+    /// to try, and not less than [`DIAL_SHARE`] while that much is left.
+    fn connect(name: &str, port: u16, by: Instant) -> io::Result<TcpStream> {
+        let addrs: Vec<_> = (name, port).to_socket_addrs()?.collect();
         let mut last = io::Error::new(io::ErrorKind::NotFound, "no such host");
-        for addr in (to.name.as_str(), to.port).to_socket_addrs()? {
-            let dialed = match by {
-                None => TcpStream::connect(addr),
-                Some(by) => match by.saturating_duration_since(Instant::now()) {
-                    left if left.is_zero() => Err(late()),
-                    left => TcpStream::connect_timeout(&addr, left),
-                },
-            };
-            match dialed {
+        for (tried, addr) in addrs.iter().enumerate() {
+            let left = by.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(late());
+            }
+            let share = (left / (addrs.len() - tried) as u32).max(DIAL_SHARE).min(left);
+            match TcpStream::connect_timeout(addr, share) {
                 Ok(stream) => return Ok(stream),
+                Err(e) if timed_out(&e) => last = late(),
                 Err(e) => last = e,
             }
         }
         Err(last)
+    }
+
+    /// A connection to `to`, made while `ctx` lasts and in no more than [`DIAL`]: the dial ends when the
+    /// context does, whatever the system is doing for it then.
+    fn dial(to: &Called, ctx: &Context) -> io::Result<TcpStream> {
+        let limit = Instant::now() + DIAL;
+        let by = ctx.deadline().map_or(limit, |own| own.min(limit));
+        let (name, port) = (to.name.clone(), to.port);
+        under(ctx, by, move || Self::connect(&name, port, by))
     }
 }
 
@@ -1347,7 +1423,11 @@ impl Client for HttpClient {
             None => ctx.clone(),
         };
         let to = called(host).map_err(|why| failed(format!("dial tcp: {why}")))?;
-        let stream = Self::dial(&to, ctx.deadline()).map_err(|e| failed(format!("dial tcp {host}: {e}")))?;
+        // A context that ended while the dial waited is the reason, as it is for the exchange below.
+        let stream = Self::dial(&to, &ctx).map_err(|e| match ctx.err() {
+            Err(ended) => failed(ended.message().to_string()),
+            Ok(()) => failed(format!("dial tcp {host}: {e}")),
+        })?;
         let _ = stream.set_nodelay(true);
         let sock = Sock::Tcp(stream);
         let answered = exchange(&sock, &ctx, &to.host, target, headers, body, limit);

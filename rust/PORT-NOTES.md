@@ -773,8 +773,8 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     workspace is needed. The cost is threads: at the default limits a server may have 1024 connections with
     two threads each and 4608 read tasks, about 6,700 threads. A thread the system refuses is answered as over
     the limit: a connection is closed at once, a read request gets `limit`. Go cannot run out of goroutines
-    that way. How many threads and how much memory the server holds under load, beside Go's, has not been
-    measured.
+    that way. How many threads and how much memory the server holds under load, beside Go's, is under
+    "Not yet known" below: 6148 threads where Go has 8.
 113. **Go's deadlines are made from the system's time-outs** (`sock`). Go sets an instant on a connection and
     may move it from another goroutine while a read waits. The system has a time-out for each call, which a
     read that already waits does not see changed. So a read or a write is given its deadline and asks for what
@@ -842,15 +842,24 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
 
 **The tests that can wait have a limit of time** (`dostoevsky-core/src/testing.rs`, compiled into the tests of
 the server and command crates by its path). Rust's test harness has none, where `go test` ends a run after ten
-minutes. Every test of the server crate and of the command crate, and the node's tests of the core crate, call
-`testing::limit()` first: a test that has not ended 300 s later is named on standard error (`NOT ENDED within
-300 s: ...`) and the run of tests ends with status 124. It names the test and ends the run; it does not say
-where the test waits. A new test in those crates takes the same first line. A test that takes a turn it
+minutes. Every test of the server crate, the node's tests of the core crate, and the tests of the command crate
+but those of the memory command, call `testing::limit()` first: a test that has not ended 300 s later is named
+on standard error (`NOT ENDED within 300 s: ...`) and the run of tests ends with status 124. It names the test
+and ends the run; it does not say where the test waits. A new test in those crates takes the same first line.
+**The memory command's tests have no limit yet:** the twelve of `tests/memory_command.rs`, several of which
+start the binary and wait for it, and the one in `src/bin/dostoevsky.rs`. A wait in one of them that never
+ends holds the run as before. They take the line when the files are next at rest on main. A test that takes a turn it
 shares with others takes the turn first and the limit after it, so that its wait for the turn is not counted.
 The line is written to the descriptor itself, since the harness keeps what a test prints, a thread the test
 started included, and loses it when the process exits. The run ends without any destructor, so a test that
-starts a process and guards it has it supervised (`testing::supervise`), and the processes supervised are
-killed and waited for before the run ends. `tests/limit.rs` of the core crate tries all three on a process
+starts a process and guards it gives the process itself to the supervisor (`testing::supervise` takes the
+`Child` and gives back a handle), and the processes supervised are killed and waited for before the run ends.
+**Nothing sends a signal to a process that has been waited for.** A process's number is its own only until
+it is waited for, and may be another process's after. So the supervisor holds each child and no test can wait
+for one by itself; a test asks, signals and ends its child through the handle; each of these looks for the
+child in the supervisor's list and acts while the list's lock is held; a wait that finds the child ended takes
+it out of the list in the same hold; and the supervisor, when a test is late, keeps the lock from its first
+kill to the end of the process. `tests/limit.rs` of the core crate tries all three on a process
 of its own with a limit of 300 ms. Only the tool of `tests/signal_cleanup.rs` is supervised; the other tests
 that start a process wait for it with no guard.
 
@@ -911,7 +920,15 @@ that start a process wait for it with no guard.
 - **Wire bytes of a server.** `scripts/server_compare.py` (`make server-compare`) sends both servers the same
   bytes and compares the replies, where a connection is closed, the exit status, and what the other engine's
   server reads back from the directory. It needs to bind unix sockets.
-- **The server under load.** Threads, memory, and records a second beside Go's: not measured (note 112).
+- **The server under load.** Measured once on a Linux machine of two cores (ARM64), at
+  `1ef728ac`, with `scripts/server_load.py` as described below, Go beside Rust: the most threads 8 and 6148;
+  the most resident memory 62 MB and 96 MB; processor time over the 30 s in which the reads wait 0.16 s and
+  5.27 s; at rest with the waits held 0.0% and 14.3% of one processor. The threads are note 112's, to the
+  unit: two for each of 1024 connections, one for each of 4096 waiting reads, and four more. Most of the
+  processor at rest is the look every 200 ms of a connection's reader while a request is unanswered (note
+  113): with the look at 1 s, three runs each, the median at rest fell from 17.3% to 6.7%; what the rest is
+  has not been found. Records a second have not been measured. Neither figure is acceptable for a server
+  that is to take Go's place, and a row after the sketches puts the server on one loop of `poll`.
   `scripts/server_load.py` (`make server-load`) gives both servers 1024 connections and 4096 reads that wait at
   once, at the default limits, and reports the largest count of threads and the largest resident memory of each.
   It also reports the processor time each server uses while its reads wait and nothing happens, over a window
@@ -920,7 +937,7 @@ that start a process wait for it with no guard.
   after it, with no answer to an offered read at either end. Then connections are closed with their reads
   waiting and nothing else is sent for a second, and the processor time of that is the cancellations'; the
   connections and reads that take their places are a part of their own with its own time, nothing in it is
-  tried again, and one more read is refused after it. It needs to bind unix sockets, and has not been run.
+  tried again, and one more read is refused after it. It needs to bind unix sockets.
 - **The server's tests through a listener.** A sandbox that refuses every listener leaves three tests of the
   server crate, and those of the command that bind a socket, with nothing to say: they pass without testing.
   Each writes a line that begins `NOT RUN, no listener here:` and names the test, past the harness's capture.

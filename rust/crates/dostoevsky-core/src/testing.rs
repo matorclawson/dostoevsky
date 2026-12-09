@@ -90,6 +90,16 @@ impl Supervised {
         self.number
     }
 
+    /// For the test of a handle kept after its child was waited for: a handle with this one's registration and
+    /// `other`'s number, as this one would be if the system had given its child's number to `other`'s child,
+    /// which the system cannot be made to do.
+    pub(crate) fn with_the_number_of(&self, other: &Supervised) -> Supervised {
+        Supervised {
+            registration: self.registration,
+            number: other.number,
+        }
+    }
+
     /// Where the child is in the list, if nobody has waited for it: found by its registration.
     fn place(&self, children: &[(u64, Child)]) -> Option<usize> {
         children

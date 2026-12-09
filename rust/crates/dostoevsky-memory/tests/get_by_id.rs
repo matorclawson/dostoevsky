@@ -40,3 +40,23 @@ fn get_refuses_a_record_stored_under_another_key() {
     let error = get(&node, &producer).unwrap_err();
     assert!(error.is(Kind::CorruptLog), "{error}");
 }
+
+#[test]
+fn get_refuses_content_that_does_not_match_its_digest() {
+    let dir = TempDir::new("get-digest");
+    let node = open(&dir.0.join("store")).unwrap();
+    let hash = sha256::hex(&sha256::digest(b"record"));
+    let producer = format!("project/stream/item/rev/{hash}/1");
+    node.publish(
+        &Context::background(),
+        "memory",
+        Message {
+            key: "project/stream/item".into(),
+            id: producer.clone(),
+            value: Some(b"doc.md\0other".to_vec()),
+        },
+    )
+    .unwrap();
+    let error = get(&node, &producer).unwrap_err();
+    assert!(error.is(Kind::CorruptLog), "{error}");
+}

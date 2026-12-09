@@ -901,15 +901,22 @@ What follows from it:
 
 - The two tests now count and print (`SHUTDOWN ...`), stop after ten late reads, and fail only on what the
   product relies on: that a reader which was not told is told when it asks again, or at the latest by the close,
-  and that a read with a limit ends by its limit (30 s are allowed for a limit of 2 s). This form has not run.
+  and that a read with a limit ends by its limit (30 s are allowed for a limit of 2 s). This form has run on
+  macOS since, beside the crate's other tests, and passed (below).
 - Every read the server and the client make has a limit of time (`read_within`), so a connection that is not
   told ends late and not never, provided the limit holds. On macOS the socket's time-out did not hold it, so
-  the read waits in `poll` (note 113), and the second test asks whether that holds. It has not run.
+  the read waits in `poll` (note 113), and the second test asks whether that holds. It has run on macOS
+  since and passed (below).
 - A caller at the other end of a unix socket that the server has cut may learn of it only at its next read or
   when the server's last holder of the connection lets go.
 - **Linux was asked and shows none:** on Linux 7.0.0, aarch64, three runs of the two tests alone found 0 late
   reads in 6,000 rounds at the other end and 0 in 6,000 on the same socket, and the crate's tests beside each
   other ended with 0. So the late reads are seen on macOS only. That is a measurement and names no cause.
+- **macOS was asked again with the tests in this form:** one run of the whole crate's tests on macOS 27.2,
+  arm64, at this row's head, had both tests pass. So in that run every reader that was not told was told when
+  it asked again or by the close, and every read with a limit of two seconds ended within thirty. It is one
+  run: it does not say that no read was late in it, how many were, or how late a read can be, and it names no
+  cause. The reads that were late before were seen in some runs and not in others.
 - TCP has not been asked: no run can listen.
 - This stays among the open questions ("Not yet known") until a cause is found. The counts are kept in
   `SHUTDOWN.txt` of every run, so that a rise is seen.
@@ -960,6 +967,21 @@ What follows from it:
     made. An answer whose status is not 200 is given without its body, which is not waited for: Go's mesh
     looks at the status first, and a body that is late or broken must not hide it. That is a deliberate
     difference: Go reads that body and throws it away, and neither engine uses it.
+
+    **A call of the client ends when its context does, at every step, and is not told at once.** Go binds the
+    request to its context, and its transport gives up the finding of the address, the connect, the write and
+    the read the moment the context ends. Here the system's resolver and `connect` cannot be asked to give up,
+    so both are done on a thread of their own (`under`), and the caller waits for it, looking at the context
+    every 200 ms; the write and the read look as often. A call therefore ends within about 200 ms of its
+    context, not at once, with the context's words where Go has them (`Post "URL": context canceled`). A dial
+    has 30 s at most for all of it, the `Timeout` of the dialer of Go's default transport, through which Go's
+    mesh calls when it is given no client of its own, and each address has its share of the time left, as
+    Go's dialer divides it. **What is left behind:** the thread of a dial that was given up lasts until the
+    system answers it, a connect at the end of its share and the resolver when the system's own limit comes,
+    which this code does not set; a connection it then makes is closed at once. Go's dialer also tries a
+    second family of addresses beside the first after 300 ms; here the addresses are tried one after another.
+    The tests give the dial and the write doubles that last until they are let go; no test has the system's
+    resolver or a real connect wait, and no test compares these ends with Go's.
 
     **The host of a peer's URL has three forms, as in Go** (`called`): the name that is dialed has its escapes
     undone and, for an address of IPv6, its zone and no brackets; the port is 80 where the URL names none; and

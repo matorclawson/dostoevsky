@@ -98,16 +98,93 @@ pub(crate) fn path_error(op: &str, path: &Path, e: &std::io::Error) -> Error {
 #[derive(Debug, Clone, Default)]
 pub struct Context {
     deadline: Option<std::time::Instant>,
-    cancelled: Option<Arc<AtomicBool>>,
+    cancelled: Option<Arc<Cancelled>>,
+}
+
+/// Entries under a number of their own each, so that one is taken out without a search for it: a thousand
+/// sleepers that leave at one time each pay for themselves and not for the others.
+#[derive(Debug)]
+struct Keyed<T> {
+    next: u64,
+    of: BTreeMap<u64, T>,
+}
+
+impl<T> Default for Keyed<T> {
+    fn default() -> Self {
+        Keyed {
+            next: 0,
+            of: BTreeMap::new(),
+        }
+    }
+}
+
+impl<T> Keyed<T> {
+    /// Keeps `entry` and returns the number it is taken out by. A number is given once.
+    fn put(&mut self, entry: T) -> u64 {
+        self.next += 1;
+        self.of.insert(self.next, entry);
+        self.next
+    }
+
+    fn take(&mut self, key: u64) -> Option<T> {
+        self.of.remove(&key)
+    }
+
+    /// Every entry, and none is left.
+    fn take_all(&mut self) -> BTreeMap<u64, T> {
+        std::mem::take(&mut self.of)
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.of.len()
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.of.is_empty()
+    }
+}
+
+/// Whether a context has been cancelled, and who sleeps until it is: Go's `ctx.Done()`, which a waiter selects
+/// on beside what it waits for.
+#[derive(Debug, Default)]
+struct Cancelled {
+    flag: AtomicBool,
+    /// Those who sleep with this context: for each, the node's count of changes, whose lock it sleeps with,
+    /// and the condition that wakes it and nobody else.
+    sleepers: Mutex<Keyed<(Arc<Changed>, Arc<Condvar>)>>,
 }
 
 /// Cancels the context it was made with.
 #[derive(Debug, Clone)]
-pub struct Cancel(Arc<AtomicBool>);
+pub struct Cancel(Arc<Cancelled>);
 
 impl Cancel {
+    /// Ends the context and wakes those who sleep until it ends.
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.0.flag.store(true, Ordering::SeqCst);
+        let sleepers: Vec<_> = held(self.0.sleepers.lock()).of.values().cloned().collect();
+        for (changed, own) in sleepers {
+            // With the lock a sleeper holds from its look at the context until it sleeps, so that none sleeps
+            // through this. Only the sleepers of this context are woken: the others of the node sleep on.
+            let _count = held(changed.count.lock());
+            own.notify_all();
+        }
+    }
+}
+
+/// A sleeper's entry among those a cancellation wakes; dropping it takes the entry out.
+struct Sleeping<'a> {
+    /// The context's list and the entry's number in it.
+    of: Option<(&'a Arc<Cancelled>, u64)>,
+}
+
+impl Drop for Sleeping<'_> {
+    fn drop(&mut self) {
+        if let Some((cancelled, key)) = self.of {
+            held(cancelled.sleepers.lock()).take(key);
+        }
     }
 }
 
@@ -127,7 +204,7 @@ impl Context {
 
     /// A context that ends when the returned handle is told to.
     pub fn with_cancel() -> (Context, Cancel) {
-        let flag = Arc::new(AtomicBool::new(false));
+        let flag = Arc::new(Cancelled::default());
         (
             Context {
                 deadline: None,
@@ -137,9 +214,18 @@ impl Context {
         )
     }
 
+    /// This context, ending at `at` as well, or at its own deadline if that is earlier. Go's
+    /// `context.WithDeadline` with this as the parent.
+    pub fn until(&self, at: std::time::Instant) -> Context {
+        Context {
+            deadline: Some(self.deadline.map_or(at, |own| own.min(at))),
+            cancelled: self.cancelled.clone(),
+        }
+    }
+
     /// Go's `ctx.Err()`, as a result.
     pub fn err(&self) -> Result<()> {
-        if self.cancelled.as_ref().is_some_and(|c| c.load(Ordering::SeqCst)) {
+        if self.cancelled.as_ref().is_some_and(|c| c.flag.load(Ordering::SeqCst)) {
             return Err(Error::other("context canceled"));
         }
         if self.deadline.is_some_and(|d| std::time::Instant::now() >= d) {
@@ -148,16 +234,23 @@ impl Context {
         Ok(())
     }
 
-    /// How long a waiter may sleep before it must look at the context again; `None` when it never ends.
-    fn tick(&self) -> Option<Duration> {
-        let left = self
-            .deadline
-            .map(|d| d.saturating_duration_since(std::time::Instant::now()));
-        match (left, &self.cancelled) {
-            (None, None) => None,
-            (Some(left), None) => Some(left),
-            // A cancellation cannot wake the node's condition, so a waiter that can be cancelled looks again.
-            (left, Some(_)) => Some(left.unwrap_or(Duration::MAX).min(Duration::from_millis(2))),
+    /// How long is left to the deadline; `None` when there is none.
+    fn left(&self) -> Option<Duration> {
+        self.deadline
+            .map(|d| d.saturating_duration_since(std::time::Instant::now()))
+    }
+
+    /// Has a cancellation of this context wake the sleeper whose condition is `own` and whose lock is
+    /// `changed`'s, for as long as what is returned lives. It is called before the look at the context that
+    /// precedes a sleep.
+    fn wakes(&self, changed: &Arc<Changed>, own: &Arc<Condvar>) -> Sleeping<'_> {
+        Sleeping {
+            of: self.cancelled.as_ref().map(|cancelled| {
+                (
+                    cancelled,
+                    held(cancelled.sleepers.lock()).put((changed.clone(), own.clone())),
+                )
+            }),
         }
     }
 }
@@ -421,11 +514,16 @@ pub(crate) struct Inner {
     changed: Arc<Changed>,
 }
 
-/// What waiters sleep on: a count of changes, and the condition that announces one.
+/// What waiters sleep on: a count of changes, and each sleeper's own condition, which a change announces to
+/// every one of them and a cancellation to its own. A sleeper is in the list from before it sleeps until a
+/// change empties the list or the sleeper takes itself out, and the list is changed and read only with `count`
+/// locked.
 #[derive(Debug, Default)]
 struct Changed {
     count: Mutex<u64>,
-    wake: Condvar,
+    sleepers: Mutex<Keyed<Arc<Condvar>>>,
+    /// How often a sleeper has woken, for whatever reason. A test reads it.
+    woken: std::sync::atomic::AtomicU64,
 }
 
 fn held<T>(r: std::result::Result<T, std::sync::PoisonError<T>>) -> T {
@@ -448,8 +546,13 @@ impl std::fmt::Debug for Node {
 impl Inner {
     /// Wakes every waiter. Go's `stream.signal`, for the whole node.
     pub(crate) fn signal(&self) {
-        *held(self.changed.count.lock()) += 1;
-        self.changed.wake.notify_all();
+        let mut count = held(self.changed.count.lock());
+        *count += 1;
+        // Every sleeper leaves at a change, so the list is emptied here and none of them has to look for
+        // itself in it.
+        for own in held(self.changed.sleepers.lock()).take_all().into_values() {
+            own.notify_all();
+        }
     }
 
     pub(crate) fn journal(&self) -> &Journal {
@@ -861,14 +964,32 @@ impl Node {
             let count = *held(self.changed.count.lock());
             count
         };
+        // A change, the deadline and a cancellation each wake the sleeper; nothing else does. Go selects on the
+        // stream's signal and on the context.
+        let own = Arc::new(Condvar::new());
+        let _sleeping = ctx.wakes(&self.changed, &own);
         let mut count = held(self.changed.count.lock());
-        while *count == seen && ctx.err().is_ok() {
-            count = match ctx.tick() {
-                None => held(self.changed.wake.wait(count)),
-                Some(tick) => held(self.changed.wake.wait_timeout(count, tick)).0,
-            };
+        if *count != seen || ctx.err().is_err() {
+            return Ok(());
         }
+        let key = held(self.changed.sleepers.lock()).put(own.clone());
+        while *count == seen && ctx.err().is_ok() {
+            count = match ctx.left() {
+                None => held(own.wait(count)),
+                Some(left) => held(own.wait_timeout(count, left)).0,
+            };
+            self.changed.woken.fetch_add(1, Ordering::Relaxed);
+        }
+        // A change has emptied the list already; a sleeper that leaves for another reason takes itself out by
+        // its number.
+        held(self.changed.sleepers.lock()).take(key);
         Ok(())
+    }
+
+    /// How often a caller that slept in a read or in `wait_for` has woken.
+    #[cfg(test)]
+    fn woken(&self) -> u64 {
+        self.changed.woken.load(Ordering::Relaxed)
     }
 
     /// Returns once a read of the offset would no longer find the end of the log: the record exists, or
@@ -1091,4 +1212,174 @@ fn recover_legacy(n: &mut Inner, j: &mut Journal) -> Result<()> {
         j.append(&fence).map_err(from_journal)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant as Clock;
+
+    /// Makes a directory that was not there, so that what is removed at the end is this test's own.
+    fn own_scratch(stem: &str) -> PathBuf {
+        for number in 0.. {
+            let dir = std::env::temp_dir().join(format!("dostoevsky-waits-{stem}-{}-{number}", std::process::id()));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return dir,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("{}: {e}", dir.display()),
+            }
+        }
+        unreachable!()
+    }
+
+    fn open(stem: &str) -> (Arc<Node>, PathBuf) {
+        let mut nodes = Slice::default();
+        nodes.set(vec!["a".to_string()]);
+        let c = Config {
+            node: "a".into(),
+            nodes,
+            topics: Some(vec![("jobs".to_string(), 1)]),
+        };
+        let dir = own_scratch(stem);
+        (Node::open(&dir, &c).unwrap(), dir)
+    }
+
+    /// Readers that wait with a context that can be cancelled sleep until something happens: they are not woken
+    /// to look at the context. Sixty-four of them, for a third of a second, wake only when they are cancelled.
+    #[test]
+    fn a_waiting_read_sleeps_until_a_change_the_deadline_or_a_cancellation() {
+        crate::testing::limit();
+        let (node, dir) = open("idle");
+        let p = Partition::new("jobs", 0);
+        let (ctx, cancel) = Context::with_cancel();
+        let waiting: Vec<_> = (0..64)
+            .map(|i| {
+                let (node, p) = (node.clone(), p.clone());
+                // Half of them have a deadline as well, far away, as a read of the server has.
+                let ctx = if i % 2 == 0 {
+                    ctx.clone()
+                } else {
+                    ctx.until(Clock::now() + Duration::from_secs(600))
+                };
+                std::thread::spawn(move || {
+                    if i % 4 < 2 {
+                        node.wait_for(&ctx, &p, 0).unwrap_err()
+                    } else {
+                        node.read(&ctx, &p, 0, true).unwrap_err()
+                    }
+                })
+            })
+            .collect();
+        let begun = Clock::now();
+        while held(ctx.cancelled.as_ref().unwrap().sleepers.lock()).len() < 64 {
+            assert!(
+                begun.elapsed() < Duration::from_secs(20),
+                "the readers did not come to sleep"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        // The system may wake a sleeper for no reason, rarely. Looking every 2 ms would be 9,600 wakes here.
+        assert!(
+            node.woken() < 8,
+            "sleepers woke with nothing to wake them: {}",
+            node.woken()
+        );
+
+        let cancelled_at = Clock::now();
+        cancel.cancel();
+        for reader in waiting {
+            assert_eq!(reader.join().unwrap().message(), "context canceled");
+        }
+        assert!(
+            cancelled_at.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            cancelled_at.elapsed()
+        );
+        // Each woke once; one whose cancellation came between its look and its sleep did not sleep at all.
+        assert!(node.woken() < 64 + 8, "{}", node.woken());
+        assert!(held(ctx.cancelled.as_ref().unwrap().sleepers.lock()).is_empty());
+        node.close().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// What one connection's end costs the others: nothing. Of 32 sleepers with a context each, a cancellation
+    /// wakes its own and no other, and none of the others ends. The server measures the same with real
+    /// connections (`server_load.py`).
+    #[test]
+    fn a_cancellation_wakes_its_own_sleeper_and_no_other() {
+        crate::testing::limit();
+        let (node, dir) = open("others");
+        let p = Partition::new("jobs", 0);
+        let contexts: Vec<_> = (0..32).map(|_| Context::with_cancel()).collect();
+        let asleep = |ctx: &Context| held(ctx.cancelled.as_ref().unwrap().sleepers.lock()).len();
+        let waiting: Vec<_> = contexts
+            .iter()
+            .map(|(ctx, _)| {
+                let (node, p, ctx) = (node.clone(), p.clone(), ctx.clone());
+                std::thread::spawn(move || node.wait_for(&ctx, &p, 0).unwrap_err())
+            })
+            .collect();
+        let begun = Clock::now();
+        while contexts.iter().any(|(ctx, _)| asleep(ctx) == 0) {
+            assert!(
+                begun.elapsed() < Duration::from_secs(20),
+                "the readers did not come to sleep"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let before = node.woken();
+        contexts[0].1.cancel();
+        let mut waiting = waiting.into_iter();
+        assert_eq!(waiting.next().unwrap().join().unwrap().message(), "context canceled");
+        std::thread::sleep(Duration::from_millis(200));
+        // The one that ended woke once, or not at all if its cancellation came between its look and its sleep.
+        // The 31 others did not wake; the system may wake a sleeper for no reason, rarely, and with the old
+        // shared condition this was 32.
+        let woke = node.woken() - before;
+        assert!(woke < 8, "{woke}");
+        let rest: Vec<_> = waiting.collect();
+        assert!(rest.iter().all(|w| !w.is_finished()));
+        assert!(contexts[1..].iter().all(|(ctx, _)| asleep(ctx) == 1));
+
+        for (_, cancel) in &contexts[1..] {
+            cancel.cancel();
+        }
+        for reader in rest {
+            assert_eq!(reader.join().unwrap().message(), "context canceled");
+        }
+        node.close().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_deadline_and_a_record_still_end_a_wait() {
+        crate::testing::limit();
+        let (node, dir) = open("ends");
+        let p = Partition::new("jobs", 0);
+        let (ctx, _cancel) = Context::with_cancel();
+        let begun = Clock::now();
+        let timed = node
+            .read(&ctx.until(begun + Duration::from_millis(200)), &p, 0, true)
+            .unwrap_err();
+        assert_eq!(timed.message(), "context deadline exceeded");
+        assert!(begun.elapsed() >= Duration::from_millis(200) && begun.elapsed() < Duration::from_secs(5));
+
+        let reading = {
+            let (node, p, ctx) = (node.clone(), p.clone(), ctx.clone());
+            std::thread::spawn(move || node.read(&ctx, &p, 0, true))
+        };
+        while held(ctx.cancelled.as_ref().unwrap().sleepers.lock()).is_empty() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let m = Message {
+            key: String::new(),
+            value: Some(b"v".to_vec()),
+            id: String::new(),
+        };
+        node.publish(&Context::background(), "jobs", m).unwrap();
+        assert_eq!(reading.join().unwrap().unwrap().offset, 0);
+        node.close().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

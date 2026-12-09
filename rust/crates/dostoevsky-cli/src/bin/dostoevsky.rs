@@ -2,12 +2,14 @@
 use dostoevsky_core::errors::{Error, Kind};
 use dostoevsky_format::gojson::{encode_line, Value};
 use dostoevsky_memory as memory;
+#[path = "resume/packet.rs"]
+mod resume;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem reconcile --manifest FILE [--dry-run] (all accept --store DIR and --domain NAME)";
+const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem reconcile --manifest FILE [--dry-run] (all accept --store DIR and --domain NAME)";
 type Failure = (u8, String);
 
 fn usage() -> Failure {
@@ -32,9 +34,14 @@ struct Options<'a> {
     store: Option<&'a Path>,
     domain: Option<&'a OsStr>,
     prefix: Option<&'a str>,
+    owner_field: Option<&'a str>,
+    plan_genre: Option<&'a str>,
     show_path: bool,
     manifest: Option<&'a Path>,
     pin: Option<memory::SnapshotPin<'a>>,
+    mail: Option<&'a Path>,
+    deadline_ms: Option<u64>,
+    format: Option<&'a str>,
     dry_run: bool,
     order: Option<u64>,
     repo_path: Option<&'a str>,
@@ -54,9 +61,56 @@ fn options<'a>(args: &'a [OsString], command: &str) -> Result<Options<'a>, Failu
         }
         let value = iter.next().ok_or_else(usage)?;
         match flag.to_str() {
-            Some("--snapshot") if matches!(command, "lookup" | "findings") && opts.pin.is_none() => {
+            Some(flag @ ("--owner-field" | "--plan-genre")) if matches!(command, "resume" | "get") => {
+                if flag == "--owner-field"
+                    && matches!(
+                        value.to_str(),
+                        Some("genre" | "rev" | "status" | "your_next" | "doc_id" | "parent" | "root" | "imported_from")
+                    )
+                {
+                    return Err(invalid("owner field conflicts with a reserved metadata field"));
+                }
+                if flag == "--plan-genre" && value == "handover" {
+                    return Err(invalid("handover is reserved for handovers"));
+                }
+                let slot = if flag == "--owner-field" {
+                    &mut opts.owner_field
+                } else {
+                    &mut opts.plan_genre
+                };
+                if slot.is_some() {
+                    return Err(invalid("duplicate metadata option"));
+                }
+                *slot = Some(
+                    value
+                        .to_str()
+                        .filter(|v| memory::valid_component(v))
+                        .ok_or_else(|| invalid("expected a metadata component"))?,
+                );
+            }
+            Some("--snapshot") if matches!(command, "lookup" | "findings" | "resume") && opts.pin.is_none() => {
                 let token = value.to_str().ok_or_else(|| invalid("expected a snapshot token"))?;
                 opts.pin = Some(memory::SnapshotPin::parse(token).map_err(report)?);
+            }
+            Some("--mail") if command == "resume" && opts.mail.is_none() && !value.is_empty() => {
+                opts.mail = Some(Path::new(value));
+            }
+            Some("--mail-deadline-ms") if command == "resume" && opts.deadline_ms.is_none() => {
+                opts.deadline_ms = Some(
+                    value
+                        .to_str()
+                        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                        .and_then(|s| s.parse().ok())
+                        .ok_or_else(|| invalid("expected milliseconds"))?,
+                );
+            }
+            Some("--format") if command == "resume" && opts.format.is_none() => {
+                opts.format = Some(
+                    value
+                        .to_str()
+                        .filter(|s| matches!(*s, "json" | "text"))
+                        .ok_or_else(|| invalid("expected json or text"))?,
+                );
             }
             Some("--manifest") if command == "reconcile" && opts.manifest.is_none() => {
                 opts.manifest = Some(Path::new(value))
@@ -91,12 +145,19 @@ fn run() -> Result<u8, Failure> {
     }
     let command = args.get(1).and_then(|arg| arg.to_str()).ok_or_else(usage)?;
     let first_option = match command {
+        "resume" if args.len() < 3 => return Err(invalid("missing agent")),
         "put" if args.len() >= 5 => 5,
-        "get" | "chain" | "current" | "lookup" if args.len() >= 3 => 3,
+        "get" | "chain" | "current" | "lookup" | "resume" if args.len() >= 3 => 3,
         "ids" | "keys" | "snapshot" | "reconcile" | "findings" => 2,
         _ => return Err(usage()),
     };
-    let opts = options(&args[first_option..], command)?;
+    let opts = options(&args[first_option..], command).map_err(|error| {
+        if command == "resume" && error.0 == 64 {
+            invalid("invalid resume options")
+        } else {
+            error
+        }
+    })?;
     let explicit = opts.store.map(PathBuf::from).or_else(|| {
         env::var_os("DOSTOEVSKY_MEM_DIR")
             .filter(|v| !v.is_empty())
@@ -137,6 +198,13 @@ fn run() -> Result<u8, Failure> {
     }
     let argument = || args[2].to_str().ok_or_else(|| invalid("identifier must be UTF-8"));
     let input = match command {
+        "resume" => {
+            let agent = argument()?;
+            if agent.len() > 64 || !memory::valid_component(agent) {
+                return Err(invalid("expected an agent component of at most 64 bytes"));
+            }
+            agent
+        }
         "lookup" => {
             let id = argument()?;
             if !memory::catalog::valid_lookup_id(id) {
@@ -177,11 +245,28 @@ fn run() -> Result<u8, Failure> {
     let node = if manifest.is_some() && !opts.dry_run {
         memory::open(&directory).map_err(report)?
     } else {
-        memory::open_existing(&directory)
-            .map_err(report)?
-            .ok_or_else(|| (2, format!("store not found: {}", directory.display())))?
+        memory::open_existing(&directory).map_err(report)?.ok_or_else(|| {
+            (
+                if command == "resume" { 3 } else { 2 },
+                format!("store not found: {}", directory.display()),
+            )
+        })?
     };
     let (output, status) = match command {
+        "resume" => {
+            let records = memory::catalog::resume::records_with_fields(
+                &node,
+                opts.pin.as_ref(),
+                input,
+                opts.owner_field.unwrap_or("agent"),
+                opts.plan_genre.unwrap_or("plan"),
+            )
+            .map_err(report)?;
+            node.close().map_err(report)?;
+            let output = resume::render(input, records, &opts);
+            write_output(&output)?;
+            return Ok(0);
+        }
         "reconcile" => {
             let (value, status) = manifest.unwrap().reconcile(&node, opts.dry_run).map_err(report)?;
             (encode_line(&value), status)
@@ -248,11 +333,13 @@ fn run() -> Result<u8, Failure> {
         _ => unreachable!(),
     };
     node.close().map_err(report)?;
-    let mut out = io::stdout().lock();
-    out.write_all(&output)
-        .and_then(|()| out.flush())
-        .map_err(output_error)?;
+    write_output(&output)?;
     Ok(status)
+}
+
+fn write_output(output: &[u8]) -> Result<(), Failure> {
+    let mut out = io::stdout().lock();
+    out.write_all(output).and_then(|()| out.flush()).map_err(output_error)
 }
 
 fn missing() -> Failure {
@@ -298,7 +385,7 @@ mod tests {
         let file = scratch.0.join("source");
         std::fs::write(&file, b"A").unwrap();
         let hash = sha256::hex(&sha256::digest(b"A"));
-        let id = format!("project/editor/SOW-1/a/{hash}");
+        let id = format!("project/editor/PLAN-1/a/{hash}");
         let error = memory::put(&node, &id, &hash, &file, 1, "note.md").unwrap_err();
         assert!(error.is(Kind::JournalFull));
         assert_eq!(report(error).0, 3);

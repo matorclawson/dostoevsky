@@ -9,6 +9,7 @@ dependencies = [
  "dostoevsky-core",
  "dostoevsky-format",
  "dostoevsky-memory",
+ "dostoevsky-server",
  "dostoevsky-workflow",
 ]
 
@@ -42,6 +43,10 @@ version = "0.0.0"
 [[package]]
 name = "dostoevsky-server"
 version = "0.0.0"
+dependencies = [
+ "dostoevsky-core",
+ "dostoevsky-wire",
+]
 
 [[package]]
 name = "dostoevsky-wire"

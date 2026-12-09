@@ -623,6 +623,7 @@ mod tests {
 
     #[test]
     fn requests_decode_as_in_go() {
+        crate::testing::limit();
         let v = gojson::parse(br#"{"op":"publish","topic":"t","Partition":3,"value":"aGk=","value":"eW8=","key":null,"items":[{"topic":"a","value":null}],"topics":{"a":1,"b":2,"a":4},"nodes":["n1"],"floors":[{"topic":"a","partition":1,"floor":9}]}"#).unwrap();
         let q = decode(&v).unwrap();
         assert_eq!((q.op.as_str(), q.topic.as_str(), q.partition), ("publish", "t", 3));
@@ -746,6 +747,7 @@ mod tests {
 
     #[test]
     fn replies_are_the_go_driver_s_bytes() {
+        crate::testing::limit();
         assert_eq!(reply(None, None), b"{\"ok\":true}\n");
         let record = Value::Object(vec![
             ("topic".into(), Value::text("t")),
@@ -769,6 +771,7 @@ mod tests {
 
     #[test]
     fn the_node_s_requests_reach_the_node() {
+        crate::testing::limit();
         let _turn = turn();
         for segmented in [false, true] {
             let dir = std::env::temp_dir().join(format!("dostoevsky-driver-{segmented}-{}", std::process::id()));
@@ -891,6 +894,7 @@ mod tests {
 
     #[test]
     fn serves_until_end_of_input_and_keeps_the_order_of_checks() {
+        crate::testing::limit();
         let _turn = turn();
         let (out, status) = served(
             "{\"op\":\"close\"}\n{\"op\":\"nonsense\"}\n{\"op\":\"open\",\n \"dir\":\"d\",\"segmented\":true}\n\n",

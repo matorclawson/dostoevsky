@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail when user-facing documentation uses a retired name for a thing docs/glossary.md names.
+"""Fail when user-facing documentation or a diagram in docs/img uses a retired name for a thing docs/glossary.md names.
 
 Error strings are not read: "checkpoint or message ID conflict" is the same exact text in the Go and Rust engines.
 """
@@ -11,7 +11,8 @@ RETIRED = {r"message[ -]IDs?": "producer ID"}
 
 
 def main(root):
-    files = [root / "README.md"] + sorted((root / "docs").glob("*.md")) + sorted((root / "clients").glob("*/README.md"))
+    files = [root / "README.md"] + sorted((root / "docs").glob("*.md")) + sorted((root / "clients").glob("*/README.md")) \
+        + sorted((root / "docs" / "img").rglob("*.svg"))
     found = 0
     for path in files:
         if path.name == "glossary.md":

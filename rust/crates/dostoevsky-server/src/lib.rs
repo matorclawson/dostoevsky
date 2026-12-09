@@ -5,6 +5,14 @@
 
 pub mod clienthttp;
 pub mod conn;
+pub mod done;
 pub mod pool;
 pub mod sequencer;
 pub mod server;
+pub mod sock;
+
+#[cfg(test)]
+mod server_tests;
+#[cfg(test)]
+#[path = "../../dostoevsky-core/src/testing.rs"]
+mod testing;

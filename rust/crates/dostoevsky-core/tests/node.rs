@@ -3,6 +3,9 @@
 //! sending one request at a time cannot reach: callers in parallel, readers that wait, a context that ends, the
 //! size cap, and a step that fails where a test's point stands.
 
+#[path = "../src/testing.rs"]
+mod testing;
+
 use dostoevsky_core::batch::Limits;
 use dostoevsky_core::errors::Kind;
 use dostoevsky_core::node::{Config, Context, Message, Node, Partition};
@@ -80,6 +83,7 @@ const FORMATS: [(bool, &str); 2] = [(false, "legacy"), (true, "segmented")];
 #[test]
 fn callers_in_parallel_each_get_their_own_offset() {
     let _turn = turn();
+    testing::limit();
     for (segmented, name) in FORMATS {
         let dir = scratch(&format!("parallel-{name}"));
         let n = open(&dir, segmented);
@@ -128,6 +132,7 @@ fn callers_in_parallel_each_get_their_own_offset() {
 #[test]
 fn a_reader_waits_for_its_record_and_for_nothing_else() {
     let _turn = turn();
+    testing::limit();
     for (segmented, name) in FORMATS {
         let dir = scratch(&format!("wait-{name}"));
         let n = open(&dir, segmented);
@@ -198,6 +203,7 @@ fn a_reader_waits_for_its_record_and_for_nothing_else() {
 #[test]
 fn the_cap_refuses_publishes_first_and_commits_after_a_reserve() {
     let _turn = turn();
+    testing::limit();
     for (segmented, name) in FORMATS {
         let dir = scratch(&format!("cap-{name}"));
         let n = open(&dir, segmented);
@@ -263,6 +269,7 @@ fn floor(at: i64) -> BTreeMap<Partition, i64> {
 #[test]
 fn segmented_retention_retires_only_what_every_reader_is_past() {
     let _turn = turn();
+    testing::limit();
     let dir = scratch("retire");
     let n = open(&dir, true);
     let ctx = Context::background();
@@ -337,6 +344,7 @@ fn failing_at<T>(point: &str, skip: i64, step: impl FnOnce() -> T) -> (T, bool) 
 #[test]
 fn a_failed_range_publication_or_directory_sync_stops_the_store_until_it_is_opened_again() {
     let _turn = turn();
+    testing::limit();
     // The point before the new range file replaces the old one, and the directory sync after the replacement,
     // which is the first the named point counts in a retention: creating the new segment syncs the directory
     // outside the point.
@@ -419,6 +427,7 @@ fn a_failed_range_publication_or_directory_sync_stops_the_store_until_it_is_open
 #[test]
 fn a_failed_append_stops_a_store_of_either_format() {
     let _turn = turn();
+    testing::limit();
     for (segmented, name, point) in [
         (false, "legacy", "journal.sync"),
         (true, "segmented", "segment.sync"),
@@ -457,6 +466,7 @@ fn a_failed_append_stops_a_store_of_either_format() {
 #[test]
 fn a_directory_is_opened_by_one_node_in_one_format_with_one_layout() {
     let _turn = turn();
+    testing::limit();
     let dir = scratch("one");
     let n = open(&dir, false);
     let again = Node::open(&dir, &config(&[("events", 1), ("out", 1)])).unwrap_err();
@@ -520,6 +530,7 @@ fn until_committed<T: Send>(n: &Node, group: &str, next: i64, step: impl FnOnce(
 #[test]
 fn fold_and_pipe_run_until_their_context_ends() {
     let _turn = turn();
+    testing::limit();
     for (segmented, name) in FORMATS {
         let dir = scratch(&format!("fold-{name}"));
         let n = open(&dir, segmented);
@@ -577,6 +588,7 @@ fn fold_and_pipe_run_until_their_context_ends() {
 
 #[test]
 fn legacy_retention_rewrites_the_journal_and_releases_the_old_file() {
+    testing::limit();
     use dostoevsky_core::entry::Entry;
     use dostoevsky_core::journal::encode_frame;
     use std::io::Read;
@@ -655,6 +667,7 @@ fn legacy_retention_rewrites_the_journal_and_releases_the_old_file() {
 
 #[test]
 fn retention_writes_back_a_time_at_the_year_edge_in_the_zone_it_was_read_with() {
+    testing::limit();
     use dostoevsky_core::entry::Entry;
     use dostoevsky_core::journal::encode_frame;
     let _turn = turn();
@@ -737,6 +750,7 @@ fn names(dir: &Path) -> Vec<String> {
 #[test]
 fn a_backup_is_whole_or_absent_and_a_damaged_segment_is_found() {
     let _turn = turn();
+    testing::limit();
     let ctx = Context::background();
     for (segmented, name) in FORMATS {
         let top = scratch(&format!("backup-{name}"));

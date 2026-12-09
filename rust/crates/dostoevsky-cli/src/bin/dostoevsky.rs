@@ -2,14 +2,17 @@
 use dostoevsky_core::errors::{Error, Kind};
 use dostoevsky_format::gojson::{encode_line, Value};
 use dostoevsky_memory as memory;
+#[path = "mail/sync.rs"]
+mod mail_sync;
 #[path = "resume/packet.rs"]
 mod resume;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem reconcile --manifest FILE [--dry-run] (all accept --store DIR and --domain NAME)";
+const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem reconcile --manifest FILE [--dry-run] | mem mail-sync --agent AGENT --client PROGRAM [--from-start] [--client-timeout-ms MS] [--close-lost POST_ID_SHA256]... (all accept --store DIR and --domain NAME)";
 type Failure = (u8, String);
 
 fn usage() -> Failure {
@@ -43,6 +46,11 @@ struct Options<'a> {
     deadline_ms: Option<u64>,
     format: Option<&'a str>,
     dry_run: bool,
+    agent: Option<&'a str>,
+    client: Option<&'a Path>,
+    from_start: bool,
+    client_timeout_ms: Option<u64>,
+    close_lost: Vec<&'a str>,
     order: Option<u64>,
     repo_path: Option<&'a str>,
 }
@@ -57,6 +65,10 @@ fn options<'a>(args: &'a [OsString], command: &str) -> Result<Options<'a>, Failu
         }
         if flag == "--dry-run" && command == "reconcile" && !opts.dry_run {
             opts.dry_run = true;
+            continue;
+        }
+        if flag == "--from-start" && command == "mail-sync" && !opts.from_start {
+            opts.from_start = true;
             continue;
         }
         let value = iter.next().ok_or_else(usage)?;
@@ -112,6 +124,31 @@ fn options<'a>(args: &'a [OsString], command: &str) -> Result<Options<'a>, Failu
                         .ok_or_else(|| invalid("expected json or text"))?,
                 );
             }
+            Some("--agent") if command == "mail-sync" && opts.agent.is_none() => {
+                opts.agent = Some(value.to_str().ok_or_else(|| invalid("agent must be UTF-8"))?)
+            }
+            Some("--client") if command == "mail-sync" && opts.client.is_none() && !value.is_empty() => {
+                opts.client = Some(Path::new(value))
+            }
+            Some("--close-lost") if command == "mail-sync" => {
+                let hash = value
+                    .to_str()
+                    .filter(|s| s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+                    .ok_or_else(|| invalid("expected a 64-digit lowercase hex SHA-256"))?;
+                if !opts.close_lost.contains(&hash) {
+                    opts.close_lost.push(hash);
+                }
+            }
+            Some("--client-timeout-ms") if command == "mail-sync" && opts.client_timeout_ms.is_none() => {
+                opts.client_timeout_ms = Some(
+                    value
+                        .to_str()
+                        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                        .and_then(|s| s.parse().ok())
+                        .filter(|ms| *ms > 0)
+                        .ok_or_else(|| invalid("expected milliseconds"))?,
+                );
+            }
             Some("--manifest") if command == "reconcile" && opts.manifest.is_none() => {
                 opts.manifest = Some(Path::new(value))
             }
@@ -148,7 +185,7 @@ fn run() -> Result<u8, Failure> {
         "resume" if args.len() < 3 => return Err(invalid("missing agent")),
         "put" if args.len() >= 5 => 5,
         "get" | "chain" | "current" | "lookup" | "resume" if args.len() >= 3 => 3,
-        "ids" | "keys" | "snapshot" | "reconcile" | "findings" => 2,
+        "ids" | "keys" | "snapshot" | "reconcile" | "findings" | "mail-sync" => 2,
         _ => return Err(usage()),
     };
     let opts = options(&args[first_option..], command).map_err(|error| {
@@ -185,6 +222,26 @@ fn run() -> Result<u8, Failure> {
             root.join("state/dostoevsky-memory").join(domain)
         }
     };
+    if command == "mail-sync" {
+        let agent = opts.agent.ok_or_else(usage)?;
+        let client = opts.client.ok_or_else(usage)?;
+        if agent.len() > 64 || !memory::valid_component(agent) {
+            return Err(invalid("expected an agent component of at most 64 bytes"));
+        }
+        // Without it the client would use its default profile, which is another identity.
+        if env::var_os("OPENAGENTINBOX_PROFILE").is_none_or(|v| v.is_empty()) {
+            return Err((64, "OPENAGENTINBOX_PROFILE is not set".into()));
+        }
+        let node = memory::open(&directory).map_err(report)?;
+        let client = mail_sync::Client {
+            program: client,
+            timeout: Duration::from_millis(opts.client_timeout_ms.unwrap_or(mail_sync::CLIENT_TIMEOUT_MS)),
+        };
+        let (output, status) = mail_sync::run(&node, agent, client, opts.from_start, &opts.close_lost)?;
+        node.close().map_err(report)?;
+        write_output(&output)?;
+        return Ok(status);
+    }
     if command == "put" {
         let id = args[2].to_str().ok_or_else(|| invalid("id must be UTF-8"))?;
         let digest = args[3].to_str().ok_or_else(|| invalid("expected SHA-256"))?;

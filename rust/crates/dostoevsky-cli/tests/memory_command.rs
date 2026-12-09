@@ -1163,3 +1163,61 @@ fn mail_sync_closes_a_lost_message_only_when_asked() {
     assert!(back.status.success());
     assert!(String::from_utf8_lossy(&back.stdout).starts_with("{\"written\":1,"));
 }
+
+fn post_hash(post: &str) -> String {
+    dostoevsky_format::sha256::hex(&dostoevsky_format::sha256::digest(post.as_bytes()))
+}
+
+#[test]
+fn mail_sync_close_lost_keeps_a_state_that_this_run_found_resolved() {
+    let dir = TempDir::new("mail-sync-lost-resolved");
+    let store = dir.0.join("store");
+    // The forward read gets one page, the single re-read another.
+    fs::write(
+        dir.0.join("export"),
+        "if [ \"$1\" = --limit ]; then cat first; elif [ \"$3\" = 200 ]; then cat \"after-$1\"; else cat \"again-$1\"; fi\n",
+    )
+    .unwrap();
+    let page = |name: &str, items: &[String]| {
+        let text = format!("{{\"items\":[{}],\"next\":null}}", items.join(","));
+        fs::write(dir.0.join(name), text).unwrap();
+    };
+    page("first", &[mail_item(5, "open", "pending")]);
+    assert!(mail_sync(&dir.0, &store, &[]).status.success());
+    page("first", &[]);
+    page("after-4", &[mail_item(5, "open", "done")]);
+    page("again-4", &[]);
+    let result = mail_sync(&dir.0, &store, &["--close-lost", &post_hash("open")]);
+    let text = String::from_utf8_lossy(&result.stdout).into_owned();
+    // The resolved version stays the current one: one write, no lost version, and both reasons are reported.
+    assert_eq!(result.status.code(), Some(3), "{text}");
+    assert!(text.starts_with("{\"written\":1,"), "{text}");
+    assert!(
+        text.contains("reread-mismatch") && text.contains("close-lost-not-lost"),
+        "{text}"
+    );
+    assert!(text.contains("\"closed\":[]"), "{text}");
+    assert_eq!(
+        ok(&store, &["ids", "--prefix", "mail/alpha/"])
+            .matches("\"order\"")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn mail_sync_close_lost_keeps_the_reason_a_record_was_refused() {
+    let dir = TempDir::new("mail-sync-lost-refused");
+    let store = dir.0.join("store");
+    fs::write(dir.0.join("export"), "cat first\n").unwrap();
+    let long = "x".repeat(51);
+    let text = format!("{{\"items\":[{}],\"next\":null}}", mail_item(1, &long, "fyi"));
+    fs::write(dir.0.join("first"), text).unwrap();
+    let result = mail_sync(&dir.0, &store, &["--close-lost", &post_hash(&long)]);
+    let text = String::from_utf8_lossy(&result.stdout).into_owned();
+    assert_eq!(result.status.code(), Some(2), "{text}");
+    assert!(
+        text.contains("post-id-too-long") && text.contains("close-lost-not-lost"),
+        "{text}"
+    );
+}

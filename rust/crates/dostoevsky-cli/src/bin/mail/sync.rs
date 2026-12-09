@@ -5,7 +5,7 @@ use dostoevsky_core::node::Node;
 use dostoevsky_format::gojson::{encode_line, parse, Value};
 use dostoevsky_format::sha256;
 use dostoevsky_memory as memory;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
@@ -338,13 +338,13 @@ struct Pass<'a> {
     known: BTreeMap<String, Known>,
     written: u64,
     unchanged: u64,
-    refused: BTreeMap<String, &'static str>,
+    refused: BTreeSet<(String, &'static str)>,
 }
 
 impl Pass<'_> {
     fn refuse(&mut self, post_id: &str, reason: &'static str) {
         self.refused
-            .insert(sha256::hex(&sha256::digest(post_id.as_bytes())), reason);
+            .insert((sha256::hex(&sha256::digest(post_id.as_bytes())), reason));
     }
 
     /// Stores a first version, or a new one when the agent's own state differs or the message has another
@@ -490,7 +490,7 @@ pub(super) fn run(
         known,
         written: 0,
         unchanged: 0,
-        refused: BTreeMap::new(),
+        refused: BTreeSet::new(),
     };
     sync.forward(client, from_start)?;
     let mut lost = Vec::new();
@@ -501,12 +501,13 @@ pub(super) fn run(
             lost.push((key, post_id));
         }
     }
-    // Only a message that did not answer in this run, and only when asked for by its hash.
+    // Only a message that did not answer in this run, is still open after this run's own reads, and is asked for
+    // by its hash. A message that the forward read has just found resolved keeps that state.
     let mut mismatch = false;
     let mut closed = Vec::new();
     for (key, post_id) in lost {
         let hash = sha256::hex(&sha256::digest(post_id.as_bytes()));
-        if close_lost.contains(&hash.as_str()) {
+        if close_lost.contains(&hash.as_str()) && open_state(sync.known[&key].state.as_deref()) {
             sync.close(&key)?;
             closed.push(hash);
         } else {
@@ -515,7 +516,7 @@ pub(super) fn run(
         }
     }
     for hash in close_lost.iter().filter(|h| !closed.iter().any(|c| c == **h)) {
-        sync.refused.insert((*hash).to_owned(), "close-lost-not-lost");
+        sync.refused.insert(((*hash).to_owned(), "close-lost-not-lost"));
     }
     let status = if mismatch {
         3

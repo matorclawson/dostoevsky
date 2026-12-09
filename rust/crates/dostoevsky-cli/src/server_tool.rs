@@ -21,7 +21,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
-mod sys {
+pub(crate) mod sys {
     use std::ffi::{c_int, c_void};
     use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -266,7 +266,7 @@ fn serve(
 /// Go's `net.Listen("tcp", addr)`, for the addresses Go's takes that the standard library does not: a port with
 /// no host is every address of this machine, and so is a port at `0.0.0.0`, which Go listens to in both
 /// families where the machine has both, and names `[::]`.
-fn listen_tcp(addr: &str) -> Result<TcpListener, String> {
+pub(crate) fn listen_tcp(addr: &str) -> Result<TcpListener, String> {
     let every = match addr.rsplit_once(':') {
         Some((host, port)) if host.is_empty() || host == "0.0.0.0" => Some(port),
         _ => None,
@@ -512,4 +512,4 @@ fn bind_unix(path: &Path) -> Result<UnixListener, String> {
 
 #[cfg(test)]
 #[path = "server_tool_tests.rs"]
-mod tests;
+pub(crate) mod tests;

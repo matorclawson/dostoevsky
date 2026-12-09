@@ -154,6 +154,26 @@ struct Cancelled {
     /// Those who sleep with this context: for each, the node's count of changes, whose lock it sleeps with,
     /// and the condition that wakes it and nobody else.
     sleepers: Mutex<Keyed<(Arc<Changed>, Arc<Condvar>)>>,
+    /// The contexts made below this one that are still in use: they end when this one does.
+    children: Mutex<Vec<std::sync::Weak<Cancelled>>>,
+}
+
+impl Cancelled {
+    /// Ends this context and those below it, and wakes those who sleep until one of them ends.
+    fn end(&self) {
+        self.flag.store(true, Ordering::SeqCst);
+        let sleepers: Vec<_> = held(self.sleepers.lock()).of.values().cloned().collect();
+        for (changed, own) in sleepers {
+            // With the lock a sleeper holds from its look at the context until it sleeps, so that none sleeps
+            // through this. Only the sleepers of this context are woken: the others of the node sleep on.
+            let _count = held(changed.count.lock());
+            own.notify_all();
+        }
+        let children = std::mem::take(&mut *held(self.children.lock()));
+        for child in children.iter().filter_map(std::sync::Weak::upgrade) {
+            child.end();
+        }
+    }
 }
 
 /// Cancels the context it was made with.
@@ -163,14 +183,7 @@ pub struct Cancel(Arc<Cancelled>);
 impl Cancel {
     /// Ends the context and wakes those who sleep until it ends.
     pub fn cancel(&self) {
-        self.0.flag.store(true, Ordering::SeqCst);
-        let sleepers: Vec<_> = held(self.0.sleepers.lock()).of.values().cloned().collect();
-        for (changed, own) in sleepers {
-            // With the lock a sleeper holds from its look at the context until it sleeps, so that none sleeps
-            // through this. Only the sleepers of this context are woken: the others of the node sleep on.
-            let _count = held(changed.count.lock());
-            own.notify_all();
-        }
+        self.0.end();
     }
 }
 
@@ -214,6 +227,31 @@ impl Context {
         )
     }
 
+    /// A context that ends when this one does, and when the returned handle is told to. Go's
+    /// `context.WithCancel` with this as the parent.
+    pub fn child(&self) -> (Context, Cancel) {
+        let own = Arc::new(Cancelled::default());
+        if let Some(parent) = &self.cancelled {
+            {
+                // Those no longer in use are dropped here, so the list is as long as the children in use.
+                let mut children = held(parent.children.lock());
+                children.retain(|c| c.strong_count() > 0);
+                children.push(Arc::downgrade(&own));
+            }
+            // A parent that ended before the child was listed has not told it.
+            if parent.flag.load(Ordering::SeqCst) {
+                own.flag.store(true, Ordering::SeqCst);
+            }
+        }
+        (
+            Context {
+                deadline: self.deadline,
+                cancelled: Some(own.clone()),
+            },
+            Cancel(own),
+        )
+    }
+
     /// This context, ending at `at` as well, or at its own deadline if that is earlier. Go's
     /// `context.WithDeadline` with this as the parent.
     pub fn until(&self, at: std::time::Instant) -> Context {
@@ -221,6 +259,11 @@ impl Context {
             deadline: Some(self.deadline.map_or(at, |own| own.min(at))),
             cancelled: self.cancelled.clone(),
         }
+    }
+
+    /// Go's `ctx.Deadline()`.
+    pub fn deadline(&self) -> Option<std::time::Instant> {
+        self.deadline
     }
 
     /// Go's `ctx.Err()`, as a result.
@@ -1520,6 +1563,51 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A context made below another ends with it and by its own handle, and leaves the one above alone.
+    #[test]
+    fn a_context_below_another_ends_with_it_and_alone() {
+        crate::testing::limit();
+        let (node, dir) = open("below");
+        let p = Partition::new("jobs", 0);
+        let (above, end_above) = Context::with_cancel();
+        let (first, end_first) = above.child();
+        let (second, _end_second) = above.child();
+        end_first.cancel();
+        assert_eq!(first.err().unwrap_err().message(), "context canceled");
+        assert!(second.err().is_ok() && above.err().is_ok());
+
+        // A sleeper on the one below wakes when the one above ends.
+        let asleep = |ctx: &Context| held(ctx.cancelled.as_ref().unwrap().sleepers.lock()).len();
+        let reader = {
+            let (node, p, ctx) = (node.clone(), p.clone(), second.clone());
+            std::thread::spawn(move || node.wait_for(&ctx, &p, 0).unwrap_err())
+        };
+        let begun = Clock::now();
+        while asleep(&second) == 0 {
+            assert!(
+                begun.elapsed() < Duration::from_secs(20),
+                "the reader did not come to sleep"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        end_above.cancel();
+        assert_eq!(reader.join().unwrap().message(), "context canceled");
+
+        // One made after the end has ended, a deadline is kept, and those out of use are not kept.
+        assert!(above.child().0.err().is_err());
+        let timed = Context::with_timeout(Duration::from_secs(60));
+        assert_eq!(timed.child().0.deadline(), timed.deadline());
+        let (parent, _end_parent) = Context::with_cancel();
+        for _ in 0..100 {
+            let _ = parent.child();
+        }
+        let (_kept, _end_kept) = parent.child();
+        assert_eq!(held(parent.cancelled.as_ref().unwrap().children.lock()).len(), 1);
+        node.close().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A deadline ends a wait at its time, and a record ends it at once, with a context that can be cancelled.
     #[test]
     fn a_deadline_and_a_record_still_end_a_wait() {
         crate::testing::limit();

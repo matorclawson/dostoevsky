@@ -179,6 +179,7 @@
 
 pub mod entry;
 pub mod errors;
+pub mod gohttp;
 pub mod goos;
 pub mod seam;
 

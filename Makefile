@@ -186,12 +186,15 @@ tools-compare: ## Compare dost-repair and dost-storage of both engines: status, 
 JAVAC ?= javac
 CLIENT_LANGUAGES ?= python javascript typescript java rust
 
-.PHONY: dev-gateway dev-client-python dev-client-javascript dev-client-typescript dev-client-java dev-client-rust dev-client-interop
+.PHONY: dev-gateway dev-client-python dev-client-projection dev-client-javascript dev-client-typescript dev-client-java dev-client-rust dev-client-interop
 dev-gateway: ## Run the client gateway on loopback (needs DOSTOEVSKY_TOKEN; make one with: go run ./cmd/dostoevsky-gateway -gen-token)
 	@"$(GO)" run ./cmd/dostoevsky-gateway
 
 dev-client-python: ## Run the Python publisher and consumer (Python 3.10+)
 	@PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=clients/python python3 examples/clients/python/worker.py
+
+dev-client-projection: ## Publish observations and rebuild a table from the stream (Python 3.10+; use a new gateway directory)
+	@PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=clients/python python3 examples/clients/python/projection.py
 
 dev-client-javascript: ## Run the JavaScript publisher and consumer (Node 18+)
 	@node examples/clients/javascript/worker.mjs

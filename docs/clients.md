@@ -65,7 +65,7 @@ Each example publishes a job with a stable ID, processes records in order, and s
 
 ## Keep a table from a stream
 
-[`projection.py`](../examples/clients/python/projection.py) publishes made-up observations of a repository's branches and rebuilds the current table by reading the topic from offset 0 (`make dev-client-projection`, with the gateway running as above on a new data directory). Three rules make it safe to retry and to rebuild:
+[`projection.py`](../examples/clients/python/projection.py) publishes made-up observations of a repository's branches and rebuilds the current table by reading the topic from offset 0 (`make dev-client-projection`, with the gateway running as above on a new data directory). Run it a second time on the same directory and nothing is added: every publish is a retry of a stored one, so both lines show the final table. Three rules make it safe to retry and to rebuild:
 
 - **One id for each event, and the same bytes again on a retry.** The gateway then stores it once. Other bytes under a used id are refused.
 - **A pass says when it is over.** Its rows come first and its summary last; only a summary of a pass that listed everything removes the rows it did not name.

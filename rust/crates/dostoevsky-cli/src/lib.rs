@@ -4,6 +4,7 @@
 //! row of the port in which it is filled in. See `rust/PORT-NOTES.md` for the full map.
 
 pub mod conform;
+pub mod gateway_tool;
 pub mod goflag;
 pub mod repair_tool;
 pub mod server_tool;

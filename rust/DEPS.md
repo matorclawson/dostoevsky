@@ -44,5 +44,6 @@ blocking sockets of the standard library (`PORT-NOTES.md`, note 112).
 | JSON reader and writer | `dostoevsky-format::gojson` | The format is the output of Go's encoder, byte for byte, and what Go's decoder accepts |
 | Reading times | `dostoevsky-format::gotime` | What Go's `Time.UnmarshalJSON` accepts is wider than RFC 3339 |
 | base64 | `dostoevsky-format::base64` | Part of the same Go-compatible encoding |
+| HTTP/1.1 server and client | `dostoevsky-server::http` | The gateway's answers are compared with Go's `net/http` byte for byte, the faults it answers itself among them; the server's threads and sockets were there (`PORT-NOTES.md`, note 120). `hyper` was not added |
 | CRC-32C | `dostoevsky-format::crc32c` | Small, and uses the processor's instructions directly |
 | SHA-256 | `dostoevsky-format::sha256` | **Temporary.** `sha2` replaces it as soon as a registry can be reached. Until then it is checked against the standard vectors and 200 digests from another implementation |

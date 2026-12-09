@@ -42,7 +42,7 @@ fn mode_of(path: &Path) -> u32 {
 /// Called by a test that could not listen. A sandbox may refuse every listener, and then the test has nothing to
 /// say: the line goes to standard error past the harness's capture, so that the run's log shows what did not
 /// run, on a line of its own. Where `DOSTOEVSKY_LISTENERS_REQUIRED` is set, a test that cannot listen fails.
-fn not_listening(e: &std::io::Error) {
+pub(crate) fn not_listening(e: &std::io::Error) {
     let thread = std::thread::current();
     let test = thread.name().unwrap_or("a test");
     if std::env::var_os("DOSTOEVSKY_LISTENERS_REQUIRED").is_some() {

@@ -26,7 +26,7 @@ bindings are not ported yet.
 | `dostoevsky-format` | frames, checkpoints, sidecars and the journal encoding, no I/O; JSON as Go writes and reads it |
 | `dostoevsky-core` | the store; the test seam; the error kinds; `peers`; the `sketch` package |
 | `dostoevsky-workflow` | the workflow layer |
-| `dostoevsky-server` | the server; `clienthttp` and the HTTP gateway |
+| `dostoevsky-server` | the wire server; `clienthttp` and HTTP/1.1 for the gateway |
 | `dostoevsky-cli` | the command-line tools and the conformance driver |
 | `dostoevsky-py`, `dostoevsky-node` | the bindings |
 

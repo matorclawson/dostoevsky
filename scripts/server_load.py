@@ -154,7 +154,9 @@ def readable(conns):
     for c in conns:
         poll.register(c, select.POLLIN)
         by[c.fileno()] = c
-    return [by[fd] for fd, _ in poll.poll(0)]
+    ready = [by[fd] for fd, _ in poll.poll(0)]
+    # Over TLS a session may hold bytes it has taken from its connection already, which the system no longer shows.
+    return ready + [c for c in conns if c not in ready and getattr(c, "pending", lambda: 0)() > 0]
 
 
 def greeted(welcome):
@@ -195,7 +197,7 @@ def all_held(c, request_id, end, over, when):
 
 
 def load(binary, root, o):
-    server = sc.Server(binary, root)
+    server = sc.Server(binary, root, ["+tls"] if o.tls else [])
     pid = server.process.pid
     watch = Watch(pid)
     watch.start()
@@ -324,6 +326,9 @@ def main():
     parser.add_argument("--settle", type=float, default=1, help="seconds in which nothing is sent: after the reads are taken, and after the closes")
     parser.add_argument("--server-waits", type=int, default=4096, help="the server's limit of waiting reads; its default")
     parser.add_argument("--value-bytes", type=int, default=256)
+    parser.add_argument("--tls", action="store_true",
+                        help="every connection over TLS: each server is started with a certificate made for the run, "
+                             "as server_compare.py makes its own (needs the openssl command)")
     o = parser.parse_args()
 
     if o.connections * o.waits != o.server_waits:
@@ -343,8 +348,9 @@ def main():
             return 2
         resource.setrlimit(resource.RLIMIT_NOFILE, (need, hard))
 
-    print("load: %d connections, each %d publishes of %d bytes, then %d reads waiting %d ms; %g s at rest, %d closes, "
-          "%g s to settle" % (o.connections, o.publishes, o.value_bytes, o.waits, o.wait_ms, o.window, o.closes, o.settle))
+    print("load: %d connections%s, each %d publishes of %d bytes, then %d reads waiting %d ms; %g s at rest, %d closes, "
+          "%g s to settle" % (o.connections, " over TLS" if o.tls else "", o.publishes, o.value_bytes, o.waits, o.wait_ms,
+                              o.window, o.closes, o.settle))
     failed = False
     for name, binary in (("go", o.go), ("rust", o.rust)):
         # A short path: the socket's name must fit a unix address. In /tmp, or in the short directory

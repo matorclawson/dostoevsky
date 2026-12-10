@@ -8,7 +8,8 @@ shipping until the Rust engine passes every gate.
 migrated, verified, inspected, repaired and upgraded, and both engines open what the other wrote. `dost-repair` and
 `dost-storage` are built and behave as Go's do. The workflow store runs on its log: definitions, runs, leases,
 signals and histories, with every conformance case passing in both directions. The wire server, the mesh of peers, the
-HTTP gateway and the sketches are ported too. Not yet ported: TLS, and the Python and Node bindings (row 14).
+HTTP gateway and the sketches are ported too, and the Python binding is written (row 14a, `crates/dostoevsky-py`).
+Not yet ported: TLS, and the Node addon (row 14b).
 
 | Read | For |
 | --- | --- |

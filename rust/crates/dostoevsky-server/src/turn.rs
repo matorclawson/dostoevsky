@@ -66,7 +66,8 @@ impl Turns {
     /// after that until a connection had something of its own.
     fn told(&self, woken: bool) -> Vec<u64> {
         if woken {
-            while matches!((&self.far).read(&mut [0u8; 64]), Ok(n) if n > 0) {}
+            // A read that did not fill its buffer took all there was: nothing more is asked of the system.
+            while matches!((&self.far).read(&mut [0u8; 64]), Ok(64)) {}
             self.woken.store(false, Ordering::SeqCst);
         }
         std::mem::take(&mut *self.due.lock().unwrap())

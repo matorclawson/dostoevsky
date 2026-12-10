@@ -16,7 +16,7 @@ use crate::publish_batch::Publication;
 use crate::seam;
 use crate::seglayer::{
     corrupt, corrupt_log, open_seg_log, open_seg_log_as, read_full_at, scan_segment_core, seg_name, seg_tmp_name,
-    FrameReader, MarkWhen, OwnedRecord, Result, SegError, SegLog, SEG_HEADER_SIZE,
+    FrameReader, MarkWhen, OwnedRecord, Result, SegError, SegLog, SEG_HEADER_SIZE, SEG_VERSION_FULL,
 };
 use crate::sync::{sync_dir, SyncDirError};
 use dostoevsky_format::checkpoint3::append_checkpoint3;
@@ -217,6 +217,11 @@ fn workflow_store() -> Error {
     )
 }
 
+/// What the workflow package is told of a store whose segments have their full length.
+fn full_length_workflow() -> Error {
+    Error::other("the store's segments are version 4, and a workflow store is version 3: it is left as it is")
+}
+
 fn record_from(p: &Partition, r: OwnedRecord) -> Record {
     let mut value = Slice::default();
     value.set(r.value);
@@ -332,6 +337,11 @@ impl Inner {
             false => open_seg_log(&path),
         }
         .map_err(from_seg)?;
+        if workflow && log.active.as_ref().is_some_and(|a| a.version == SEG_VERSION_FULL) {
+            // The witness is checked and the tail past it removed by the file's size, which in a full-length
+            // segment is not where the data ends: a version 4 store is refused before anything of it is cut.
+            return Err(full_length_workflow());
+        }
         if marked {
             let Some(active) = log.active.as_ref().map(|a| a.id) else {
                 return Err(Error::other("segmented store has no active segment"));

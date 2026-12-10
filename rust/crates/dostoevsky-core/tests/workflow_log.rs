@@ -66,6 +66,25 @@ fn a_store_from_before_the_witness_is_adopted_and_then_only_the_workflow_log_ope
     n.publish(&ctx, "transitions", item("old").message).unwrap();
     n.close().unwrap();
 
+    if std::env::var_os("DOSTOEVSKY_SEGMENT_FORMAT").is_some_and(|v| v == "4") {
+        // The environment made that store with full-length segments. The workflow log reads a segment by its
+        // size, so it refuses the store and leaves every file of it as it was.
+        let files = || {
+            let segment = dir.join("segments").join("seg-0000000000000001.log");
+            (
+                std::fs::read(segment).unwrap(),
+                std::fs::read(dir.join("journal.v1")).unwrap(),
+            )
+        };
+        let before = files();
+        let refused = WorkflowLog::open(&dir).unwrap_err().to_string();
+        assert!(refused.contains("version 4"), "{refused}");
+        assert!(files() == before && !dir.join("WORKFLOW-ID").exists());
+        Node::open_segmented(&dir, &cfg).unwrap().close().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        return;
+    }
+
     // A replay that refuses leaves the older format as it was.
     let marker = std::fs::read(dir.join("journal.v1")).unwrap();
     let refused = WorkflowLog::open_replaying(

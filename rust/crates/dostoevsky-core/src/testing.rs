@@ -1,8 +1,10 @@
-//! A limit of time for a test that can wait: for a connection, a thread, a process or a condition. The test
-//! harness has none, so a test that waits for what never comes holds its run, and whatever waits for that run,
-//! until somebody ends it by hand. No Go file is mirrored: `go test` has its own limit of ten minutes.
-//!
-//! The server and command crates compile this file into their own tests by its path.
+// A limit of time for a test that can wait: for a connection, a thread, a process or a condition. The test
+// harness has none, so a test that waits for what never comes holds its run, and whatever waits for that run,
+// until somebody ends it by hand. No Go file is mirrored: `go test` has its own limit of ten minutes.
+//
+// The server and command crates compile this file into their own tests by its path. The limit's own test
+// (`tests/limit.rs`) includes it into a module to which it adds what no other test may have, so these lines
+// are comments and not the module's documentation, which an included file cannot begin with.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -88,16 +90,6 @@ impl Supervised {
     /// The child's number, for words only: to write it down or to print it. Never a thing to send a signal to.
     pub(crate) fn id(&self) -> u32 {
         self.number
-    }
-
-    /// For the test of a handle kept after its child was waited for: a handle with this one's registration and
-    /// `other`'s number, as this one would be if the system had given its child's number to `other`'s child,
-    /// which the system cannot be made to do.
-    pub(crate) fn with_the_number_of(&self, other: &Supervised) -> Supervised {
-        Supervised {
-            registration: self.registration,
-            number: other.number,
-        }
     }
 
     /// Where the child is in the list, if nobody has waited for it: found by its registration.

@@ -865,8 +865,8 @@ depends on the crate.** In the server and command crates the limit is first and 
 has it, so the wait for the turn is counted there. The node's tests of the core crate (`tests/node.rs`) may
 take the turn first and the limit in the next line, so that their wait for the turn is not counted; the same
 file reads that source too, and fails for a test of it whose limit is neither first nor right after the turn.
-The other tests of the core crate that take the limit (five in `node.rs`, one each in `notify.rs` and
-`publish_queue.rs`) are not read. The limit's own tests (`tests/limit.rs`) are not read either: one of them
+The other tests of the core crate that take the limit (six in `src/node.rs`, one each in `src/notify.rs` and
+`src/publish_queue.rs`) are not read. The limit's own tests (`tests/limit.rs`) are not read either: one of them
 takes the limit late on purpose.
 The line is written to the descriptor itself, since the harness keeps what a test prints, a thread the test
 started included, and loses it when the process exits. The run ends without any destructor, so a test that
@@ -883,8 +883,10 @@ later child that the system gave the same number, and signal or end that one. `t
 crate tries all three on a process of its own with a limit of 300 ms. No test makes the system give a number
 twice, which it cannot be made to do; the same file has a handle whose child was ended, gives it the number of
 a later child that runs, as the system might have, and sees that it sends that child no signal, says its own
-child is gone, and ends nothing, while the later child's own handle still finds it running. Only the tool of `tests/signal_cleanup.rs` is supervised; the other tests
-that start a process wait for it with no guard.
+child is gone, and ends nothing, while the later child's own handle still finds it running. Such a handle can
+be made in that file only: it includes the limit's source into a module of its own and adds the one function
+there, so the other crates' tests, which compile the same source, cannot make a handle. Only the tool of
+`tests/signal_cleanup.rs` is supervised; the other tests that start a process wait for it with no guard.
 
 **The run that waited without end, and what is not known about it.** On macOS one run of the server crate's
 tests stopped in `the_client_writes_no_value_that_ends_its_line`: the test had shut both directions of its end

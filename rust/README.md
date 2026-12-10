@@ -4,11 +4,13 @@ Dostoevsky is being rebuilt in Rust, in two phases. Phase 1, here, is a faithful
 repository root: module by module, the same bytes on disk and on the wire, the same error codes. The Go engine keeps
 shipping until the Rust engine passes every gate.
 
-**State: rows 0 to 13 are done.** A store of either format opens, publishes, reads, commits, retains, is backed up,
+**State: rows 0 to 13, TLS, and the Node addon and the WebAssembly module of row 14 are done.** A store of either format opens, publishes, reads, commits, retains, is backed up,
 migrated, verified, inspected, repaired and upgraded, and both engines open what the other wrote. `dost-repair` and
 `dost-storage` are built and behave as Go's do. The workflow store runs on its log: definitions, runs, leases,
 signals and histories, with every conformance case passing in both directions. The wire server, the mesh of peers, the
-HTTP gateway and the sketches are ported too. Not yet ported: TLS, and the Python and Node bindings (row 14).
+HTTP gateway and the sketches are ported too; the server and the gateway speak TLS (`rustls`). A store is opened from
+Node through an addon, and the frame format and the wire codec are built as a WebAssembly module. Not yet ported:
+the Python binding (row 14).
 
 | Read | For |
 | --- | --- |

@@ -2,8 +2,8 @@
 //! (`docs/wire-v1.md`). Row 11 of the port.
 //!
 //! The token in `DOSTOEVSKY_TOKEN` grants access to the whole store, so the server listens on loopback by
-//! default and refuses any other address. Go's server serves other addresses with TLS; this one has no TLS yet,
-//! and refuses `-tls-cert` and `-tls-key`.
+//! default and refuses any other address. Other addresses are served with TLS, when the command is given a
+//! certificate and its key with `-tls-cert` and `-tls-key`.
 
 use crate::goflag::{FlagSet, Stopped};
 use dostoevsky_core::errors::{go_io_text, named};
@@ -11,6 +11,7 @@ use dostoevsky_core::journal::{clean_path, join};
 use dostoevsky_core::node::{config_from_json, Node};
 use dostoevsky_server::server::{Config, Error as ServeError, Server};
 use dostoevsky_server::sock::Listener;
+use dostoevsky_server::tls::Tls;
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
 use std::io::Write;
@@ -168,7 +169,7 @@ fn work(flags: &FlagSet, out: &mut dyn Write) -> Result<(), String> {
     if cert.is_empty() != key.is_empty() {
         return Err("set both -tls-cert and -tls-key, or neither".into());
     }
-    let cfg = Config {
+    let mut cfg = Config {
         max_read_tasks: read_tasks as usize,
         token: std::env::var_os("DOSTOEVSKY_TOKEN").unwrap_or_default().into_vec(),
         ..Default::default()
@@ -177,11 +178,7 @@ fn work(flags: &FlagSet, out: &mut dyn Write) -> Result<(), String> {
         return Err("set DOSTOEVSKY_TOKEN to at least 16 bytes; make one with: dostoevsky-gateway -gen-token".into());
     }
     if !cert.is_empty() {
-        return Err(
-            "this server has no TLS yet: -tls-cert and -tls-key are refused, and it serves loopback \
-                    and unix sockets only"
-                .into(),
-        );
+        cfg.tls = Some(Tls::load(Path::new(cert), Path::new(key))?);
     }
     let parts = flags.get_int("partitions");
     let config =
@@ -209,6 +206,7 @@ fn serve(
     out: &mut dyn Write,
 ) -> Result<(), String> {
     node.set_journal_cap(journal_cap).map_err(|e| e.to_string())?;
+    let secure = cfg.tls.is_some();
     let srv = Server::new(std::sync::Arc::new(node.clone()), cfg).map_err(|e| e.to_string())?;
     let unix = flags.get("unix");
     let (listener, bound, held) = if unix.is_empty() {
@@ -250,7 +248,7 @@ fn serve(
             let _ = ended.send(Some(srv.serve(listener)));
         })
     };
-    let _ = out.write_all(format!("listening {bound} (tls=false)\n").as_bytes());
+    let _ = out.write_all(format!("listening {bound} (tls={secure})\n").as_bytes());
     let _ = out.flush();
     let outcome = match wait.recv() {
         Ok(Some(e)) => Err(e.to_string()),

@@ -222,6 +222,8 @@ fn one_trial_prints_one_line_and_never_the_token() {
     assert_eq!(code, 0);
     assert_eq!(out.trim().lines().count(), 1);
     assert!(out.contains("verified=200") && !out.contains("secret-token-value"), "{out}");
+    let took = out.trim_end().rsplit(' ').next().and_then(|f| f.strip_prefix("verify_s=")).and_then(|v| v.parse::<f64>().ok());
+    assert!(took.is_some_and(|t| (0.0..60.0).contains(&t)), "the line ends with the read-back time: {out}");
     let (code, out, _) = trial(&["--engine", "memory", "--addr", "x:1", "--target", "50"], Memory::with(11, false, "n/a", 0));
     assert!(code == 0 && out.contains("stop=failed") && out.contains("result=FAILED") && out.contains("acked=10 verified=10"), "{out}");
     let (code, out, _) = trial(&["--engine", "memory", "--addr", "x:1", "--target", "20"], Memory::with(0, true, "n/a", 0));

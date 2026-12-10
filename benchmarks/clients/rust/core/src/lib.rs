@@ -516,6 +516,7 @@ pub fn run(argv: &[String], env: &BTreeMap<String, String>, out: &mut dyn Write,
     let rss = Rss::start();
     let mut res = run_workload_batched(adapter.clone(), workers, target, window, batch);
     let mut verified = 0;
+    let reading = Instant::now();
     if res.stop != FAILED || !res.records.is_empty() {
         // also read back what a failed run acknowledged
         let why = verify(adapter.as_ref(), &res.records);
@@ -526,11 +527,14 @@ pub fn run(argv: &[String], env: &BTreeMap<String, String>, out: &mut dyn Write,
             res.detail = why;
         }
     }
+    // How long the read-back of every acknowledged record took (one read a record, in offset order). It is outside
+    // the rate and the quantiles; it is printed because an engine that is slow to read its own log should show it.
+    let verify_s = reading.elapsed().as_secs_f64();
     adapter.close();
     rss.stop();
     let line = receipt_line(&format!("rust-{engine}"), workers, &res, verified, &adapter.client_name(), rss.peak_kib(), rss.source(), &adapter.client_build());
     // As the JavaScript worker marks it: the quantiles of a grouped trial are of whole groups, never of single records.
     let grouped = if batch > 1 { format!(" batch_size={batch} latency_unit=batch") } else { String::new() };
-    let _ = writeln!(out, "{line}{grouped}");
+    let _ = writeln!(out, "{line} verify_s={verify_s:.2}{grouped}");
     0
 }

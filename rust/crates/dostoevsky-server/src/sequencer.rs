@@ -218,6 +218,10 @@ fn alone(e: &Error) -> bool {
 /// not the thread, which is the loop or the only one that applies groups; a thread lost here would leave every
 /// later write waiting for one that never ends. In Go a panic in a goroutine ends the process, and the command
 /// has it end this one.
+///
+/// Every connection of the group is closed, because nobody knows which write the store fell under. A write of
+/// the group that was already durable, with its reply queued, loses that reply with its connection; a client
+/// that sends it again with its message ID gets its record.
 fn apply_or_close(store: &dyn Store, group: Vec<Write>) {
     let conns: Vec<Arc<Conn>> = group.iter().map(|w| w.c.clone()).collect();
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| apply(store, group))).is_err() {

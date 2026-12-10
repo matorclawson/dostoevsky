@@ -1149,6 +1149,10 @@ fn a_store_that_panics_under_a_task_costs_its_connection_and_no_thread() {
 /// applying it: the loop's own, for a write that came alone, or the one that takes the groups. The next publish
 /// of another connection is answered each time, so no thread was lost and no later write waits for the one
 /// that never ended, and the server's close returns.
+///
+/// The store of this test panics by topic and holds no lock when it does. A real store that panics under its
+/// own lock has usually poisoned it: then every later write panics too and costs its connection in turn, and
+/// the server stays up for reads. This test does not say that writes go on after such a panic.
 #[test]
 fn a_store_that_panics_under_a_publish_costs_its_connection_and_no_thread() {
     crate::testing::limit();

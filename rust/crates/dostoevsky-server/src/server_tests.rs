@@ -266,6 +266,38 @@ fn tls() {
     assert!(run.connect().hello(1, TOKEN).is_err());
 }
 
+/// A reply over TLS that the connection has no room for at once. The client asks for a megabyte and reads
+/// none of it for a while: the loop gives the session what it takes and writes the rest as room comes, and the
+/// reply arrives whole. The request after it is answered, so the reply left the window when it was written.
+#[test]
+fn tls_reply_larger_than_the_connection_takes_at_once() {
+    crate::testing::limit();
+    let made = crate::tls::tests::made();
+    let run = start("tls-large", |c| c.tls = Some(made.tls()));
+    let (near, far) = UnixStream::pair().unwrap();
+    near.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    near.set_write_timeout(Some(Duration::from_secs(20))).unwrap();
+    run.srv.accept(Sock::Unix(far));
+    let mut nc = made.client(near);
+    assert_eq!(hello_over(&mut nc, 1, TOKEN).unwrap().status, Code::OK);
+    let value = vec![b'x'; 1 << 20];
+    nc.write_all(&frame_of(&publish(1, "jobs", "", &value))).unwrap();
+    assert_eq!(receive_over(&mut nc).unwrap().typ, Type::PUBLISH_OK);
+    nc.write_all(&frame_of(&read(2, "jobs", 0, 0))).unwrap();
+    nc.flush().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let p = receive_over(&mut nc).unwrap();
+    assert!(
+        p.typ == Type::READ_OK && p.found && p.value == value,
+        "{:?} {}",
+        p.typ,
+        p.value.len()
+    );
+    nc.write_all(&frame_of(&ping(3))).unwrap();
+    let p = receive_over(&mut nc).unwrap();
+    assert!(p.typ == Type::PING_OK && p.request_id == 3, "{:?}", p.typ);
+}
+
 #[test]
 fn round_trip() {
     crate::testing::limit();

@@ -1159,32 +1159,49 @@ What follows from it:
     offers suites with CBC and SHA-1, and this offers only the ECDHE suites with AES-GCM and ChaCha20; a key
     may be RSA of 2048 bits or more, P-256, P-384 or Ed25519, where Go also takes P-521 and shorter RSA; and
     how a session is resumed is each library's own. None of this has been compared with Go by a run.
-130. **A session sits behind the connection type.** `Sock` has a third kind, a TCP or unix connection with a
-    session over it, and the server, the HTTP server and their deadlines are the same code with and without
-    it. As Go's `tls.Server` does, accepting reads and writes nothing: the session is agreed by the first
-    reads, on the connection's own thread and within the deadline those reads have, which for the wire server
-    is the time allowed from accept to WELCOME. One thread reads while another writes, as the wire server
-    does: a lock is held for the whole of a read so that what arrives reaches the session in order, and
-    another from the making of output to the end of its writing. What the session must send because of what
-    it read, the server's half of the agreement or the answer to a change of keys, is sent by the reader,
-    unless a writer is at work, which then sends it with its own next output. The HTTP server's watch on a
-    caller asks the session what it holds (`Secure::pending`): bytes for the next read come first, so a caller
-    that wrote its next request and then closed its side has not gone, and its closing counts once those
-    bytes are read. One look reads the connection once at most, and is made outside the lock of the list of
-    watches; a request is ended outside that lock too. The session is also asked at the moment a watch begins
-    (`Secure::held`): the read that took the request may have taken the caller's closing with it, and then
-    nothing more arrives on the connection to tell the watch, though the caller keeps the connection open for
-    the answer. Such a request is ended at once; one whose session holds the next request is not watched.
+130. **A session sits behind the connection type, in two forms.** `Sock` has a third kind, a TCP or unix
+    connection with a session over it, and the wire server, the HTTP server and their deadlines are the same
+    code with and without it. As Go's `tls.Server` does, accepting reads and writes nothing: the session is
+    agreed by the first reads, within the deadline those reads have, which for the wire server is the time
+    allowed from accept to WELCOME. **The HTTP server's connection has a thread,** which reads and writes
+    with deadlines and waits; one thread reads while another writes: a lock is held for the whole of a read
+    so that what arrives reaches the session in order, and another from the making of output to the end of
+    its writing. What the session must send because of what it read, the server's half of the agreement or
+    the answer to a change of keys, is sent by the reader, unless a writer is at work, which then sends it
+    with its own next output. **The wire server's connection has none** (note 112) and its session never
+    waits: a read gives what the session holds, after giving it what has arrived, or says that there is
+    nothing now; a write gives the session bytes, and the session takes none while what it made before has
+    not left, so it never holds more than it took at once (64 KiB, the library's limit). What the
+    connection had no room for is kept and written when the loop finds room, the server's half of the
+    agreement among it, so that nothing in a turn waits. A reply is written when the session's bytes for it
+    have left, not when the session has taken it: until then it holds its place in the window and its time
+    to be written runs, as Go's `Write` has not returned. A test writes a megabyte to a client that reads
+    none of it yet, in both versions. The loop waits on the connection alone and never on the session: a
+    turn reads until the session and the connection both have nothing, so nothing the session holds is left
+    behind a wait.
+    The HTTP server's watch on a caller asks the session what it holds (`Secure::pending`): bytes for the
+    next read come first, so a caller that wrote its next request and then closed its side has not gone, and
+    its closing counts once those bytes are read. One look reads the connection once at most, and is made
+    outside the lock of the list of watches; a request is ended outside that lock too. The session is also
+    asked at the moment a watch begins (`Secure::held`): the read that took the request may have taken the
+    caller's closing with it, and then nothing more arrives on the connection to tell the watch, though the
+    caller keeps the connection open for the answer. Such a request is ended at once; one whose session holds
+    the next request is not watched.
 131. **Closing.** Closing the writing side tells the other side that the session is closed, as Go's
-    `CloseWrite` and `Close` do, with one second allowed where Go allows five, and not at all while a write is
-    under way; that write is ended by the closing of the connection, as in Go. A server that is closing cuts
-    each connection and writes nothing (`Sock::cut`), as Go's wire server closes the accepted connection and
-    not the session. The HTTP server does the same to the connections it ends at a shutdown, where Go's closes
-    their sessions. A connection that ends without its session being closed is an ended connection to the
-    server, as it is without TLS. The reply just written may still hold the writer's turn for an instant after
-    its bytes have left, so a caller that closes its session right after a reply reads either the server's
-    closing or the end of the connection without it: seen on Linux in 3 of 11 runs of the server's TLS test,
-    which takes either since. One test of `tls.rs` holds the turn and shows both ends.
+    `CloseWrite` and `Close` do, and not at all while a write is under way; that write is ended by the
+    closing of the connection, as in Go. The HTTP server allows the notice one second where Go allows five.
+    **The wire server waits for nothing:** its notice is written if the connection has room for it at that
+    moment, and otherwise not at all, where Go would wait up to five seconds for room; a connection without
+    room for some thirty bytes has a client that is not reading. It is not written while a reply is under
+    way, which here is from the first byte the session took of it until its last has left, nor before the
+    session is agreed, as Go's `Close` sends none then. A server that is closing cuts each connection and
+    writes nothing (`Sock::cut`), as Go's wire server closes the accepted connection and not the session.
+    The HTTP server does the same to the connections it ends at a shutdown, where Go's closes their
+    sessions. A connection that ends without its session being closed is an ended connection to the server,
+    as it is without TLS. A caller that closes its session right after a reply reads either the server's
+    closing or the end of the connection without it, and the server's TLS test takes either: with a thread
+    for the writer that was seen on Linux in 3 of 11 runs, and on the loop it has not been counted. Tests of
+    `tls.rs` show both ends in both forms.
 132. **A certificate and a key are read as Go's `LoadX509KeyPair` reads them**: every certificate of the first
     file, the first of them the server's own, and the first key of the second, in PKCS#8, PKCS#1 or SEC1 form.
     Three refusals have Go's words: no certificate, no key, and a key that is not the certificate's. A file

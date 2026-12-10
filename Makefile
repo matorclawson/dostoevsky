@@ -158,7 +158,14 @@ CARGO ?= cargo
 RUST_DRIVER = .dev/rust-target/release/dost-conform
 
 .PHONY: rust-check rust-driver conformance-rust differential tools-compare server-compare server-load gateway-compare gateway-clients
-.PHONY: rust-install rust-install-test
+.PHONY: rust-install rust-install-test rust-build rust-gateway
+rust-build: ## Build the Rust gateway and server into .dev/bin
+	@mkdir -p .dev/bin
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/cargo_built.py --cargo "$(CARGO)" --into .dev/bin dostoevsky-gateway dostoevsky-server
+
+rust-gateway: rust-build ## Run the Rust gateway on loopback (needs DOSTOEVSKY_TOKEN; make one with: .dev/bin/dostoevsky-gateway-rust -gen-token)
+	@exec .dev/bin/dostoevsky-gateway-rust
+
 SHA256 = $$(command -v sha256sum >/dev/null && echo sha256sum || echo shasum -a 256)
 # The new files are prepared in a private directory inside DESTDIR, under a lock, and only then renamed into place.
 rust-install: ## Build the Rust dostoevsky command (or take BINARY=FILE) and install it into DESTDIR (macOS, Linux)

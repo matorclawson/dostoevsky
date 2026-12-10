@@ -306,10 +306,7 @@ fn tls_frame_of_more_records_than_a_session_keeps() {
     crate::testing::limit();
     let made = crate::tls::tests::made();
     let run = start("tls-records", |c| c.tls = Some(made.tls()));
-    for (topic, versions) in [
-        ("jobs", rustls::ALL_VERSIONS),
-        ("more", &[&rustls::version::TLS12][..]),
-    ] {
+    for (topic, versions) in [("jobs", rustls::ALL_VERSIONS), ("more", &[&rustls::version::TLS12][..])] {
         let (near, far) = UnixStream::pair().unwrap();
         near.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         near.set_write_timeout(Some(Duration::from_secs(20))).unwrap();

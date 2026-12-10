@@ -58,6 +58,31 @@ const MARK_SIGNATURE: &[u8; 8] = b"DOSTMARK";
 /// and the largest write that may begin just below it. Tests lower it.
 pub static FULL_TAIL: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(13 << 20);
 
+/// How many bytes of frames the active segment of a version 4 log holds before its successor's file is made
+/// ahead, by a thread of its own. Tests lower it.
+pub static SPARE_AFTER: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(4 << 20);
+/// How much larger than the present one the start checkpoint of the next segment may be for the file made ahead
+/// still to do.
+const SPARE_SLACK: i64 = 1 << 20;
+
+/// A file of zeros, synced, made ahead to become segment `id`.
+#[derive(Debug)]
+struct Spare {
+    id: u64,
+    file: File,
+    path: PathBuf,
+    size: i64,
+}
+
+/// What the log and the thread that makes a segment ahead share.
+#[derive(Debug, Default)]
+struct Ahead {
+    /// The segment whose file is being made or is ready; zero for none. A thread that finishes a file nobody
+    /// wants any more removes it.
+    wanted: u64,
+    ready: Option<Spare>,
+}
+
 /// When a full-length segment's mark is moved past a write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MarkWhen {
@@ -179,6 +204,13 @@ pub fn seg_name(id: u64) -> String {
 
 pub fn seg_tmp_name(id: u64) -> String {
     format!("seg-{id:016x}.tmp")
+}
+
+/// The name of a segment's file while it is made ahead of its roll: zeros only. It is a temporary name of the
+/// log like [`seg_tmp_name`], so opening removes one that was left, and it is not that name, so a roll that
+/// does not use the file can make its own.
+pub fn seg_spare_name(id: u64) -> String {
+    format!("seg-{id:016x}.spare.tmp")
 }
 
 /// The ID in a segment's file name: `seg-`, sixteen lowercase hex digits, `.log`, and not zero.
@@ -496,6 +528,87 @@ pub(crate) fn create_segment(
         last_pos,
         last_crc,
     })
+}
+
+/// Makes a file of `size` zeros under the name of segment `id`'s spare, synced, and leaves it in `ahead` if the
+/// log still wants it.
+fn make_spare(dir: &Path, id: u64, size: i64, ahead: &std::sync::Mutex<Ahead>) {
+    let path = join(dir, seg_spare_name(id));
+    let made = create_new(&path).and_then(|file| {
+        write_zeros(&file, 0, size)?;
+        sync_file(&file, &path)?;
+        Ok(file)
+    });
+    let mut ahead = ahead.lock().unwrap_or_else(|e| e.into_inner());
+    match made {
+        Ok(file) if ahead.wanted == id => ahead.ready = Some(Spare { id, file, path, size }),
+        _ => {
+            let _ = crate::journal::remove(&path);
+        }
+    }
+}
+
+/// Makes segment `id` of a version 4 log out of a file made ahead: the header, the start checkpoint and the
+/// first mark overwrite its zeros, and one sync, with no new size to commit, makes it whole before it is renamed
+/// into place. `None`, with the file removed, when the file has less than `room` bytes for frames after this
+/// checkpoint.
+fn adopt_spare(
+    dir: &Path,
+    spare: Spare,
+    cp: &Checkpoint3,
+    room: i64,
+    when: MarkWhen,
+) -> Result<Option<Segment>> {
+    let Spare { id, file, path, size } = spare;
+    let mut cp = cp.clone();
+    cp.segment = id;
+    let mut data = seg_header_of(SEG_VERSION_FULL);
+    append_checkpoint3(&mut data, &cp).map_err(SegError::Checkpoint)?;
+    let (last_pos, last_crc) =
+        last_frame_of(&data[SEG_HEADER_SIZE..], SEG_HEADER_SIZE as i64).map_err(SegError::Frame)?;
+    let full = Full {
+        limit: size - MARK_AREA,
+        seq: 1,
+        marked: data.len() as i64,
+        when,
+    };
+    if full.limit - full.marked < room {
+        drop(file);
+        let _ = crate::journal::remove(&path);
+        return Ok(None);
+    }
+    let mark = Mark {
+        seq: full.seq,
+        end: full.marked,
+        last_crc,
+    };
+    let final_path = join(dir, seg_name(id));
+    let written = file
+        .write_all_at(&data, 0)
+        .and_then(|()| file.write_all_at(&mark.encode(), Mark::slot(mark.seq, full.limit)))
+        .map_err(|e| named("write", &path, e))
+        .and_then(|()| sync_file(&file, &path))
+        .and_then(|()| std::fs::rename(&path, &final_path).map_err(|e| renamed(&path, &final_path, e)));
+    if let Err(e) = written {
+        drop(file);
+        let _ = crate::journal::remove(&path);
+        return Err(e.into());
+    }
+    if let Err(e) = sync_directory(dir) {
+        return Err(SegError::Uncertain(e.to_string()));
+    }
+    Ok(Some(Segment {
+        version: SEG_VERSION_FULL,
+        full: Some(full),
+        data_start: data.len() as i64,
+        torn: Truncation::default(),
+        file,
+        path,
+        id,
+        end: data.len() as i64,
+        last_pos,
+        last_crc,
+    }))
 }
 
 impl Segment {
@@ -1089,6 +1202,8 @@ pub struct SegLog {
     pub(crate) full_length: Option<MarkWhen>,
     /// The room the next segment needs at least, for a write that the active one cannot take. The roll takes it.
     pub(crate) next_room: i64,
+    /// The file made ahead for the next segment of a version 4 log, and the thread's word about it.
+    ahead: Arc<std::sync::Mutex<Ahead>>,
 }
 
 fn id_table_bytes(x: &SegIndex) -> usize {
@@ -1163,6 +1278,7 @@ pub(crate) fn open_seg_log_as(dir: &Path, new_full: bool, when: MarkWhen) -> Res
         idx_err: None,
         full_length: new_full.then_some(when),
         next_room: 0,
+        ahead: Arc::default(),
     };
     let Some(top) = ids.pop() else {
         return Ok(log);
@@ -1323,7 +1439,67 @@ impl SegLog {
         let Some(active) = self.active.as_mut() else {
             return Err(SegError::NotStarted);
         };
-        active.append(frames).map_err(|e| self.fail(e))
+        active.append(frames).map_err(|e| self.fail(e))?;
+        self.make_ahead();
+        Ok(())
+    }
+
+    /// Has the next segment's file made ahead, once, when the active segment of a version 4 log holds enough
+    /// for a roll to be near. A thread of its own writes the zeros, so that the roll does not. If the thread
+    /// cannot be started, or is not done when the roll comes, the roll makes the segment itself.
+    fn make_ahead(&mut self) {
+        let Some(active) = self.active.as_ref().filter(|_| self.full_length.is_some()) else {
+            return;
+        };
+        if active.end - active.data_start < SPARE_AFTER.load(Ordering::Relaxed) {
+            return;
+        }
+        let next = active.id + 1;
+        let mut ahead = self.ahead.lock().unwrap_or_else(|e| e.into_inner());
+        if ahead.wanted == next {
+            return;
+        }
+        ahead.wanted = next;
+        let room = active.data_start + FULL_TAIL.load(Ordering::Relaxed) + SPARE_SLACK;
+        let size = (room + MARK_BLOCK - 1) / MARK_BLOCK * MARK_BLOCK + MARK_AREA;
+        let (dir, shared) = (self.dir.clone(), self.ahead.clone());
+        let started = std::thread::Builder::new()
+            .name("dostoevsky-segment-ahead".into())
+            .spawn(move || make_spare(&dir, next, size, &shared));
+        if started.is_err() {
+            ahead.wanted = 0;
+        }
+    }
+
+    /// The file made ahead for segment `id`, if it is ready. Whatever was being made is given up either way: a
+    /// thread that is still writing removes its file when it is done.
+    fn take_spare(&mut self, id: u64) -> Option<Spare> {
+        let mut ahead = self.ahead.lock().unwrap_or_else(|e| e.into_inner());
+        ahead.wanted = 0;
+        let spare = ahead.ready.take()?;
+        if spare.id == id {
+            return Some(spare);
+        }
+        let _ = crate::journal::remove(&spare.path);
+        None
+    }
+
+    /// Whether the file made ahead for the next segment is ready. For tests, which wait for it.
+    #[cfg(test)]
+    pub(crate) fn spare_ready(&self) -> bool {
+        self.ahead.lock().unwrap().ready.is_some()
+    }
+
+    /// Makes the segment that follows the active one: out of the file made ahead when there is one with room
+    /// enough, and from nothing otherwise.
+    fn next_segment(&mut self, id: u64, cp: &Checkpoint3) -> Result<Segment> {
+        let room = self.room();
+        if let (Some((room, when)), Some(spare)) = (room, self.take_spare(id)) {
+            if let Some(segment) = adopt_spare(&self.dir, spare, cp, room, when)? {
+                return Ok(segment);
+            }
+        }
+        create_segment(&self.dir, id, cp, room)
     }
 
     /// Seals the active segment and starts the next one with `cp` as its start checkpoint. The sealed segment's
@@ -1336,8 +1512,7 @@ impl SegLog {
         };
         let mut st = LogState::new();
         st.load(cp)?;
-        let room = self.room();
-        let segment = create_segment(&self.dir, old_id + 1, cp, room).map_err(|e| self.fail(e))?;
+        let segment = self.next_segment(old_id + 1, cp).map_err(|e| self.fail(e))?;
         let mut old = self.active.replace(segment).expect("checked above");
         if old.is_full_length() {
             // The successor is in place and durable: now the old segment is cut to its data. A process that

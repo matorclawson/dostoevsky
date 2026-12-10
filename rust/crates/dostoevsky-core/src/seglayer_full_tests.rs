@@ -6,7 +6,8 @@
 use crate::logstate::{LogState, Partition};
 use crate::seam;
 use crate::seglayer::{
-    check_seg_header, open_seg_log_as, seg_name, Mark, MarkWhen, SegError, SegLog, FULL_TAIL, MARK_AREA,
+    check_seg_header, open_seg_log_as, seg_name, seg_spare_name, Mark, MarkWhen, SegError, SegLog, FULL_TAIL,
+    MARK_AREA, SPARE_AFTER,
 };
 use dostoevsky_format::frame3::{append_record3, Record3};
 use std::os::unix::process::ExitStatusExt;
@@ -385,6 +386,63 @@ fn a_write_that_has_no_room_is_refused_before_anything_is_written() {
     drop(log);
     let log = opened(&dir, MarkWhen::Before);
     assert_eq!((held(&log), cut_off(&log)), (0, 0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Waits for the thread that makes the next segment's file.
+fn spare_made(log: &SegLog) {
+    let begun = std::time::Instant::now();
+    while !log.spare_ready() {
+        assert!(begun.elapsed() < std::time::Duration::from_secs(60), "no file was made ahead");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_roll_takes_the_file_that_was_made_ahead_and_does_without_one_that_is_not_ready() {
+    let _turn = seam::test_turn();
+    let (dir, mut log) = started("ahead", MarkWhen::Before);
+    let per = records(0, 1).len() as i64;
+    let mut st = state();
+    let mut next = 0u64;
+    let mut append = |log: &mut SegLog, st: &mut crate::logstate::LogState, n: u64| {
+        log.append(&records(next, next + n)).unwrap();
+        for offset in next..next + n {
+            st.apply_record(0, offset).unwrap();
+        }
+        next += n;
+    };
+    // Below the threshold nothing is made ahead, and the roll makes the segment itself.
+    SPARE_AFTER.store(4 * per, Ordering::Relaxed);
+    append(&mut log, &mut st, 3);
+    assert!(!dir.join(seg_spare_name(2)).exists() && !log.spare_ready());
+    log.roll(&st.snapshot(2, 0)).unwrap();
+    assert!(log.active().unwrap().is_full_length());
+    let made_now = std::fs::metadata(dir.join(seg_name(2))).unwrap().len();
+
+    // Past it the file is made by a thread, and the roll takes it: larger by the slack it was made with.
+    append(&mut log, &mut st, 5);
+    spare_made(&log);
+    let spare = std::fs::metadata(dir.join(seg_spare_name(3))).unwrap().len();
+    assert!(spare > made_now, "{spare} bytes made ahead, {made_now} made at the roll");
+    log.roll(&st.snapshot(2, 0)).unwrap();
+    assert!(!dir.join(seg_spare_name(3)).exists() && !log.spare_ready());
+    assert_eq!(std::fs::metadata(dir.join(seg_name(3))).unwrap().len(), spare);
+    assert_eq!(log.ids(), [1, 2]);
+    let image = std::fs::read(dir.join(seg_name(3))).unwrap();
+    assert_eq!(newest(&image).1.end, log.active().unwrap().data_start());
+    append(&mut log, &mut st, 5);
+    spare_made(&log);
+    // A log that stops with a file made ahead leaves it, and opening removes it.
+    drop(log);
+    assert!(dir.join(seg_spare_name(4)).exists());
+    let mut log = opened(&dir, MarkWhen::Before);
+    assert!(!dir.join(seg_spare_name(4)).exists());
+    assert_eq!((log.ids(), held(&log), cut_off(&log)), (&[1, 2][..], 13, 0));
+    for offset in 0..13 {
+        assert_eq!(log.read_record(0, offset).unwrap().offset, offset);
+    }
+    SPARE_AFTER.store(4 << 20, Ordering::Relaxed);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -89,13 +89,104 @@ impl Tls {
         let conn = ServerConnection::new(self.0.clone()).map_err(|e| format!("tls: {e}"))?;
         Ok(Sock::Tls(Box::new(Secure {
             raw,
-            conn: Mutex::new(conn),
+            conn: Mutex::new(Session {
+                conn,
+                plain: Vec::new(),
+                read: 0,
+            }),
             reading: Mutex::new(vec![0; 16 << 10]),
             writing: Mutex::new(()),
             never_waits: AtomicBool::new(false),
             unsent: Mutex::new(Vec::new()),
             under_way: AtomicBool::new(false),
         })))
+    }
+}
+
+/// A session with what it has read. `rustls` holds at most 16 KiB of bytes that were deciphered and not yet read,
+/// and refuses to be given more of what arrived while it holds that much ("received plaintext buffer full"). What
+/// arrives is not cut where the reader's turns are: one piece of it can end a full record and begin the next ones.
+/// So the deciphered bytes are taken out of the session each time it has been given something, and are kept here
+/// until they are read; the session is then always empty when it is given more.
+struct Session {
+    conn: ServerConnection,
+    /// Deciphered and not yet read: the bytes from `read` on.
+    plain: Vec<u8>,
+    read: usize,
+}
+
+impl std::ops::Deref for Session {
+    type Target = ServerConnection;
+    fn deref(&self) -> &ServerConnection {
+        &self.conn
+    }
+}
+
+impl std::ops::DerefMut for Session {
+    fn deref_mut(&mut self) -> &mut ServerConnection {
+        &mut self.conn
+    }
+}
+
+impl Session {
+    /// Gives the session bytes that arrived on the connection, all of them, and takes out what it deciphered.
+    /// An error is the session's refusal of them: it is broken, and what it has to say about that is its to send.
+    fn feed(&mut self, mut arrived: &[u8]) -> io::Result<()> {
+        while !arrived.is_empty() {
+            if self.conn.read_tls(&mut arrived)? == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "tls: the session takes no more",
+                ));
+            }
+            self.conn.process_new_packets().map_err(broken)?;
+            self.take_plain()?;
+        }
+        Ok(())
+    }
+
+    /// Moves what the session has deciphered behind what is kept for the reader.
+    fn take_plain(&mut self) -> io::Result<()> {
+        if self.read == self.plain.len() {
+            self.plain.clear();
+            self.read = 0;
+        }
+        loop {
+            let held = self.plain.len();
+            self.plain.resize(held + (16 << 10), 0);
+            match self.conn.reader().read(&mut self.plain[held..]) {
+                Ok(n) => {
+                    self.plain.truncate(held + n);
+                    if n == 0 {
+                        return Ok(());
+                    }
+                }
+                Err(e) => {
+                    self.plain.truncate(held);
+                    // Nothing more now, or the end without the session's closing: the next read finds either.
+                    return match e.kind() {
+                        io::ErrorKind::WouldBlock | io::ErrorKind::UnexpectedEof => Ok(()),
+                        _ => Err(e),
+                    };
+                }
+            }
+        }
+    }
+
+    /// The reader's bytes: what is kept first, in the order it came, and then what the session says of itself:
+    /// that it has nothing now, that the other side closed it, or that the connection ended without that.
+    fn read_plain(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.read < self.plain.len() {
+            let n = buf.len().min(self.plain.len() - self.read);
+            buf[..n].copy_from_slice(&self.plain[self.read..self.read + n]);
+            self.read += n;
+            return Ok(n);
+        }
+        self.conn.reader().read(buf)
+    }
+
+    fn holds_plain(&self) -> bool {
+        self.read < self.plain.len()
     }
 }
 
@@ -111,7 +202,7 @@ const GOODBYE: Duration = Duration::from_secs(1);
 /// side and the connection had no room for is kept in `unsent`, and the loop writes it when there is room.
 pub struct Secure {
     raw: Sock,
-    conn: Mutex<ServerConnection>,
+    conn: Mutex<Session>,
     /// Held for the whole of a read, so that what arrives reaches the session in its order. It keeps the bytes
     /// as they came from the connection.
     reading: Mutex<Vec<u8>>,
@@ -211,7 +302,7 @@ impl Secure {
         }
         let mut arrived = self.reading.lock().unwrap();
         loop {
-            match self.conn.lock().unwrap().reader().read(buf) {
+            match self.conn.lock().unwrap().read_plain(buf) {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                 // As in `read_within`: a connection closed without the session's closing has ended.
                 Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(0),
@@ -221,22 +312,7 @@ impl Secure {
             if n == 0 {
                 return Ok(0);
             }
-            let fault = {
-                let mut conn = self.conn.lock().unwrap();
-                let mut rest = &arrived[..n];
-                let mut fault = None;
-                while !rest.is_empty() && fault.is_none() {
-                    if conn.read_tls(&mut rest)? == 0 {
-                        fault = Some(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "tls: the session takes no more",
-                        ));
-                    } else if let Err(e) = conn.process_new_packets() {
-                        fault = Some(broken(e));
-                    }
-                }
-                fault
-            };
+            let fault = self.conn.lock().unwrap().feed(&arrived[..n]).err();
             // The session's answer, and after a fault its last word. What has no room now is written in a
             // later turn.
             let sent = self.flush_now();
@@ -269,7 +345,7 @@ impl Secure {
         let by = Instant::now() + wait;
         let mut arrived = self.reading.lock().unwrap();
         loop {
-            match self.conn.lock().unwrap().reader().read(buf) {
+            match self.conn.lock().unwrap().read_plain(buf) {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                 // The other side closed the connection without closing the session. To the server that is a
                 // connection that has ended, as it is without TLS.
@@ -284,18 +360,7 @@ impl Secure {
             }
             let (fault, answer) = {
                 let mut conn = self.conn.lock().unwrap();
-                let mut rest = &arrived[..n];
-                let mut fault = None;
-                while !rest.is_empty() && fault.is_none() {
-                    if conn.read_tls(&mut rest)? == 0 {
-                        fault = Some(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "tls: the session takes no more",
-                        ));
-                    } else if let Err(e) = conn.process_new_packets() {
-                        fault = Some(broken(e));
-                    }
-                }
+                let fault = conn.feed(&arrived[..n]).err();
                 (fault, conn.wants_write())
             };
             if answer {
@@ -336,16 +401,10 @@ impl Secure {
             Err(e) if crate::sock::timed_out(&e) => return Pending::Nothing,
             Err(_) => return Pending::End,
         };
-        {
-            let mut conn = self.conn.lock().unwrap();
-            // Everything taken from the socket is given to the session before this returns: a byte left
-            // behind here would be lost to the next read.
-            let mut rest = &arrived[..n];
-            while !rest.is_empty() {
-                if !matches!(conn.read_tls(&mut rest), Ok(taken) if taken > 0) || conn.process_new_packets().is_err() {
-                    return Pending::End;
-                }
-            }
+        // Everything taken from the socket is given to the session before this returns: a byte left behind
+        // here would be lost to the next read.
+        if self.conn.lock().unwrap().feed(&arrived[..n]).is_err() {
+            return Pending::End;
         }
         self.held().unwrap_or(Pending::Nothing)
     }
@@ -353,7 +412,11 @@ impl Secure {
     /// What the session itself knows without the connection: bytes it holds for the next read, or, with none,
     /// that the other side has closed the session or broken it. `None` when it knows neither.
     pub(crate) fn held(&self) -> Option<Pending> {
-        match self.conn.lock().unwrap().process_new_packets() {
+        let mut conn = self.conn.lock().unwrap();
+        if conn.holds_plain() {
+            return Some(Pending::Bytes);
+        }
+        match conn.process_new_packets() {
             Err(_) => Some(Pending::End),
             Ok(state) if state.plaintext_bytes_to_read() > 0 => Some(Pending::Bytes),
             Ok(state) if state.peer_has_closed() => Some(Pending::End),

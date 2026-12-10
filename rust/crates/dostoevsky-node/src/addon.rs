@@ -4,6 +4,7 @@
 
 use crate::napi::{self, CallbackInfo, Env, Value};
 use crate::plain;
+use crate::stores;
 use dostoevsky_core::errors::Error;
 use dostoevsky_core::node::{self as engine, Context, Node, Partition, Record};
 use std::ffi::{c_void, CStr};
@@ -132,6 +133,10 @@ unsafe fn bytes(env: Env, v: Value) -> Call<Option<Vec<u8>>> {
 
 /// The store behind a value `open` made. The caller gets a share of the store and no reference into the box Node
 /// holds, so nothing here rests on how long Node keeps that box.
+///
+/// Node gives out the address in a value of this kind whoever made the value, this addon or another one in the
+/// process. The address is read through only if `stores` has it: then it is a box `open` made and `release` has
+/// not freed. Anything else, a null address included, is refused as not a store.
 unsafe fn node(env: Env, v: Value) -> Call<Arc<Node>> {
     let mut data: *mut c_void = null_mut();
     check(
@@ -139,12 +144,11 @@ unsafe fn node(env: Env, v: Value) -> Call<Arc<Node>> {
         unsafe { napi::napi_get_value_external(env, v, &mut data) },
         "a store was expected",
     )?;
-    if data.is_null() {
-        return Err(Failure::other("dostoevsky: a store was expected"));
-    }
-    // Safety: the only values of this kind the addon makes hold a `Handle` (`open`), and the value keeps it alive
-    // for this call, in which the share is taken.
-    Ok(Arc::clone(unsafe { &(*data.cast::<Handle>()).node }))
+    // SAFETY: `held` runs this only for an address on the list, and holds the list while it runs. `open` puts a
+    // box's address there before Node has it, and `release` takes it off before it frees the box, so the address
+    // is that of a `Handle` that is alive until this returns.
+    stores::held(data.addr(), || Arc::clone(unsafe { &(*data.cast::<Handle>()).node }))
+        .ok_or_else(|| Failure::other("dostoevsky: a store was expected"))
 }
 
 // ----- making values -----
@@ -237,10 +241,12 @@ unsafe fn record(env: Env, r: &Record) -> Call<Value> {
 // ----- the calls -----
 
 unsafe extern "C" fn release(_env: Env, data: *mut c_void, _hint: *mut c_void) {
-    if data.is_null() {
+    // Off the list first: from here on no call reads through this address.
+    if !stores::dismiss(data.addr()) {
         return;
     }
-    // Safety: `data` is the box `open` gave to Node, and Node calls this once.
+    // Safety: the address was on the list, so `data` is the box `open` gave to Node, and it is freed here only:
+    // an address is taken off the list once.
     let handle = unsafe { Box::from_raw(data.cast::<Handle>()) };
     // Closing a closed store is no error, and nobody is left to tell of another one.
     let _ = catch_unwind(AssertUnwindSafe(|| handle.node.close()));
@@ -262,10 +268,13 @@ unsafe fn open(env: Env, info: CallbackInfo) -> Call<Value> {
         };
         let cut = opened.truncated();
         let handle = Box::into_raw(Box::new(Handle { node: opened }));
+        // On the list before Node has the address, so that every value Node later hands back is known.
+        stores::admit(handle.addr());
         let mut store = null_mut();
         let status = napi::napi_create_external(env, handle.cast(), Some(release), null_mut(), &mut store);
         if status != napi::OK {
             // Node did not take the box.
+            stores::dismiss(handle.addr());
             let handle = Box::from_raw(handle);
             let _ = handle.node.close();
             check(status, "a store could not be made")?;

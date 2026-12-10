@@ -260,6 +260,26 @@ test('a string with half of a surrogate pair never reaches the engine', (t) => {
   assert.equal(store.publish('events', { id: 'id-\ud83d\ude01', value: '\ud83d\ude00' }).offset, 1);
 });
 
+test('the library takes nothing but a store it opened for a store', (t) => {
+  // The functions of the library itself, which index.js keeps to itself: a program can still load the file.
+  const native = require(process.env.DOSTOEVSKY_NODE_ADDON || path.join(__dirname, '..', 'dostoevsky.node'));
+  const notAStore = (e) => e instanceof Error && e.code === 'other' && /a store was expected/.test(e.message);
+  const dir = path.join(scratch(t), 'store');
+  const opened = native.open(dir, false, JSON.stringify({ Node: 'a', Nodes: ['a'], Topics: TOPICS }));
+  t.after(() => native.close(opened.store));
+
+  for (const other of [undefined, null, 0, 'store', {}, [], Buffer.alloc(8), () => {}, opened]) {
+    assert.throws(() => native.publish(other, 'events', '', Buffer.from('v'), ''), notAStore);
+    assert.throws(() => native.read(other, 'events', 0, 0), notAStore);
+    assert.throws(() => native.position(other, 'events', 0, 'g'), notAStore);
+    assert.throws(() => native.commit(other, 'events', 0, 'g', 0, 1, null), notAStore);
+    assert.throws(() => native.close(other), notAStore);
+  }
+  // None of it reached the store, which still answers.
+  assert.throws(() => native.read(opened.store, 'events', 0, 0), refused('empty'));
+  assert.equal(native.publish(opened.store, 'events', '', Buffer.from('v'), '').offset, 0);
+});
+
 test('with the inputs fixed, two stores given the same calls hold the same bytes', { skip: !dostoevsky.testSeam && 'the library was built without the test seam' }, (t) => {
   for (const segmented of [false, true]) {
     const trees = [];

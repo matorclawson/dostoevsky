@@ -1168,6 +1168,14 @@ engine through its conformance driver. `rust/crates/dostoevsky-node/README.md` h
   engine's read without waiting.
 - **A panic does not unwind into Node.** Each call runs under `catch_unwind`, and a panic is thrown to JavaScript
   as an error with the code `other`.
+- **The library reads through an address only if it is one of its own open stores.** Node hands a store back as
+  an address inside a value, and hands on such a value whoever made it, another addon in the process included.
+  `src/stores.rs` lists the boxes `open` made and `release` has not freed; a call looks its address up there, under
+  the list's lock, before it reads the box, and takes its own share of the store (`Arc::clone`) instead of a
+  reference into it. An address that is not listed is refused with `other`, "a store was expected". Node-API's
+  type tag (version 8) would say who made a value; the list needs nothing beyond version 6 and also says that the
+  box is still there. Not tested, because it takes a second addon to make one: a value of another addon's making.
+  Tested: every other kind of value in a store's place, and the list by itself.
 - **A store the program forgot is closed by the collector** when it lets go of the store's value. A store is
   otherwise closed by `close`, and closing twice is no error, as in the engine.
 - **Errors carry the driver's codes.** An engine error is thrown as an `Error` whose `code` is `Error::code()`,

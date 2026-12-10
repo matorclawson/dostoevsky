@@ -17,3 +17,4 @@ mod addon;
 mod napi;
 
 mod plain;
+mod stores;

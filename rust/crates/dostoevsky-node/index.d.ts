@@ -77,6 +77,10 @@ export class Store {
   close(): void;
 }
 
+/**
+ * A string with half of a surrogate pair is refused with a `TypeError` in every argument, here and in the
+ * methods of `Store`: it has no UTF-8 form.
+ */
 export function open(dir: string, options?: Options): Store;
 
 /** Only in a library built with the `test-seam` feature. */

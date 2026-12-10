@@ -5,18 +5,32 @@
 // Every call is synchronous and runs on the JavaScript thread. publish returns when its record is durable.
 // An engine refusal is thrown as an Error whose `code` is the engine's name for it: 'invalid', 'closed',
 // 'conflict', 'empty', 'expired', 'limit', 'owner', ... and 'other' for a failure without a name.
-// An argument of the wrong type is a TypeError and never reaches the engine.
+// An argument of the wrong type is a TypeError and never reaches the engine, and so is a string that holds half
+// of a surrogate pair.
 
 const path = require('node:path');
 
 // The compiled library. DOSTOEVSKY_NODE_ADDON names it when it is not beside this file.
 const native = require(process.env.DOSTOEVSKY_NODE_ADDON || path.join(__dirname, 'dostoevsky.node'));
 
+// Half of a surrogate pair with no other half beside it. Such a string has no UTF-8 form: an encoder writes
+// U+FFFD in its place, and two strings that differ only there become the same bytes.
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+
+// A string the engine can hold as it is. One with half of a surrogate pair is refused here: stored, it would
+// be another string, and two IDs that differ only in that half would be taken for one.
+function wellFormed(name, v) {
+  if (LONE_SURROGATE.test(v)) {
+    throw new TypeError(`dostoevsky: ${name} holds half of a surrogate pair, which no UTF-8 text can hold`);
+  }
+  return v;
+}
+
 function text(name, v) {
   if (typeof v !== 'string') {
     throw new TypeError(`dostoevsky: ${name} must be a string`);
   }
-  return v;
+  return wellFormed(name, v);
 }
 
 function whole(name, v) {
@@ -33,7 +47,7 @@ function bytes(name, v) {
     return null;
   }
   if (typeof v === 'string') {
-    return Buffer.from(v, 'utf8');
+    return Buffer.from(wellFormed(name, v), 'utf8');
   }
   if (Buffer.isBuffer(v)) {
     return v;
@@ -62,7 +76,7 @@ function config(options) {
     }
     c.Topics = {};
     for (const [topic, count] of Object.entries(options.topics)) {
-      c.Topics[topic] = whole(`the partition count of ${topic}`, count);
+      c.Topics[text('a topic', topic)] = whole(`the partition count of ${topic}`, count);
     }
   }
   return JSON.stringify(c);

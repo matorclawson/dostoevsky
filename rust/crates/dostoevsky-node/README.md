@@ -33,7 +33,10 @@ a `BigInt`. `index.d.ts` has the types.
 **Errors.** What the engine refuses is thrown as an `Error` whose `code` is the engine's name for it, the same
 names the conformance driver reports: `invalid`, `closed`, `conflict`, `empty`, `expired`, `limit`, `owner`,
 `journal_full`, `corrupt_log`, `upgrade_required`, `segmented_journal` and the rest, and `other` for a failure
-without a name. An argument of the wrong type is a `TypeError` and never reaches the engine.
+without a name. An argument of the wrong type is a `TypeError` and never reaches the engine. So is a string that
+holds half of a surrogate pair, wherever a string is taken (a directory, a name, a topic, a key, an ID, a group, a
+value or a state given as a string): it has no UTF-8 form, and stored with U+FFFD in its place it would be another
+string, so that two IDs differing only there would be taken for one.
 
 **Every call is synchronous** and runs on the JavaScript thread: `publish` returns when its record is on disk, and
 nothing else in the program runs until then.
@@ -69,7 +72,7 @@ the same bytes; a library built without the feature does not have them.
 - Reads that wait for a record, batches (`publish_batch`, `read_batch`), retention, backup, migration,
   verification, inspection, repair and upgrade, the workflow store, the server and the peers.
 - Keys and IDs that are not valid UTF-8, which both engines refuse in a publish anyway. A JavaScript string that
-  holds half of a surrogate pair reaches the engine with U+FFFD in its place.
+  holds half of a surrogate pair is refused with a `TypeError`.
 - Offsets beyond 2^53 - 1: an offset is a JavaScript number.
 - Asynchronous calls. Nothing here returns a promise.
 - Windows: the engine is not built there, and the library is linked as Linux and macOS link one.

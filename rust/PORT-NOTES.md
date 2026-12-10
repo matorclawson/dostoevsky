@@ -1179,6 +1179,12 @@ engine through its conformance driver. `rust/crates/dostoevsky-node/README.md` h
   Go driver's bytes, writing JSON as Go's encoder does. `scripts/differential.py` runs it beside the Go driver and
   the Rust driver on `traces/binding-surface.json`, in both formats. `test/cross.test.js` has each engine open the
   other's store. `make node-binding-test` runs both and the tests of the interface itself.
+- **A string with half of a surrogate pair is refused before the engine sees it.** JavaScript strings are
+  UTF-16 and may hold one half of a pair alone; Node writes U+FFFD for it when it gives the string out as UTF-8, so
+  two IDs that differ only in such a half would reach the engine as one ID and the second publish would be answered
+  as a repeat of the first. `index.js` throws a `TypeError` for such a string in every argument that takes one, a
+  value or a state given as a string included. The check is in `index.js`, not in the library: the native
+  functions are not an interface, and called directly they still get Node's U+FFFD.
 - **What the tests found in both engines, and now state:** an ID given again with other content is refused with
   `conflict`, and a segmented store reads a record published without a value back as an empty one, where the
   legacy journal keeps the two apart. The Go driver answers the same in each case.

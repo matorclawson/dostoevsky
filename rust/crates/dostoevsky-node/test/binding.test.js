@@ -220,6 +220,46 @@ test('an argument of the wrong type never reaches the engine', (t) => {
   assert.throws(() => store.read('events', 0, 0), refused('empty'));
 });
 
+test('a string with half of a surrogate pair never reaches the engine', (t) => {
+  const store = opened(t, path.join(scratch(t), 'store'), false);
+  const halves = ['order-\ud800', 'order-\udc00', '\ud800order', 'a\udfffb', '\udc00\ud800'];
+  const illFormed = (e) => e instanceof TypeError && /half of a surrogate pair/.test(e.message);
+
+  for (const half of halves) {
+    assert.throws(() => dostoevsky.open(half), illFormed);
+    assert.throws(() => dostoevsky.open('x', { node: half }), illFormed);
+    assert.throws(() => dostoevsky.open('x', { nodes: [half] }), illFormed);
+    assert.throws(() => dostoevsky.open('x', { topics: { [half]: 1 } }), illFormed);
+    assert.throws(() => store.publish(half), illFormed);
+    assert.throws(() => store.publish('events', { key: half }), illFormed);
+    assert.throws(() => store.publish('events', { id: half }), illFormed);
+    assert.throws(() => store.publish('events', { value: half }), illFormed);
+    assert.throws(() => store.read(half, 0, 0), illFormed);
+    assert.throws(() => store.position(half, 0, 'g'), illFormed);
+    assert.throws(() => store.position('events', 0, half), illFormed);
+    assert.throws(() => store.commit(half, 0, 'g', 0), illFormed);
+    assert.throws(() => store.commit('events', 0, half, 0), illFormed);
+    assert.throws(() => store.commit('events', 0, 'g', 0, half), illFormed);
+  }
+  // Nothing of it was stored, and no directory was made for the stores that were refused.
+  assert.throws(() => store.read('events', 0, 0), refused('empty'));
+  assert.equal(fs.existsSync('x'), false);
+
+  // Two IDs that differ only in such a half were once taken for one. Neither is stored now.
+  assert.throws(() => store.publish('events', { id: 'order-\ud800', value: 'v' }), illFormed);
+  assert.throws(() => store.publish('events', { id: 'order-\ud801', value: 'v' }), illFormed);
+
+  // A whole pair is a character like any other, in every place a half is refused.
+  const whole = store.publish('events', { key: 'k-\ud83d\ude00', id: 'id-\ud83d\ude00', value: '\ud83d\ude00' });
+  assert.equal(whole.offset, 0);
+  assert.equal(whole.key, 'k-\u{1f600}');
+  assert.equal(whole.id, 'id-\u{1f600}');
+  assert.deepEqual(whole.value, Buffer.from([0xf0, 0x9f, 0x98, 0x80]));
+  assert.deepEqual(store.read('events', 0, 0), whole);
+  // An ID that differs from it in a whole character is another ID.
+  assert.equal(store.publish('events', { id: 'id-\ud83d\ude01', value: '\ud83d\ude00' }).offset, 1);
+});
+
 test('with the inputs fixed, two stores given the same calls hold the same bytes', { skip: !dostoevsky.testSeam && 'the library was built without the test seam' }, (t) => {
   for (const segmented of [false, true]) {
     const trees = [];

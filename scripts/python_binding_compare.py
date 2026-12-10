@@ -144,7 +144,7 @@ def main():
         taken = filtered_traces(traces)
         for name, (out, of) in taken.items():
             receipt["taken_out"][name] = {"requests": of, "taken_out": out, "ops": list(LEFT_OUT)}
-            print("trace %s: %d of its %d requests taken out for both engines (%s)" % (name, out, of, ", ".join(LEFT_OUT)))
+            print("trace %s: %d of its %d requests taken out for both engines (%s)" % (name, out, of, ", ".join(LEFT_OUT)), flush=True)
         counts = os.path.join(traces, "receipt")
         runner = subprocess.run([sys.executable, os.path.join(HERE, "differential.py"), "--traces", traces, "--receipt", counts,
                                  "--deadline", str(args.deadline)] + [a for name, binary in engines for a in ("--engine", "%s=%s" % (name, binary))])

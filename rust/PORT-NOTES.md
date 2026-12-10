@@ -1192,8 +1192,8 @@ What follows from it:
     Python tests against each, and compares with Go using the build that has it. The named points (`arm`,
     `disarm`) and `advance` are not exposed: the traces that kill or fail a process at a point are the Rust
     driver's.
-134. **The module is built with a profile of its own, `python`:** the release profile without the strip of the
-    finished library. Cargo strips a release build after it is linked, and on macOS 27.2 with Xcode's tools of
+134. **The module is built with the profile `addon`,** which the Node addon shares: the release profile
+    without the strip of the finished library. Cargo strips a release build after it is linked, and on macOS 27.2 with Xcode's tools of
     that release the loader then refuses the library: `mis-aligned LINKEDIT string pool`. Measured on one
     machine: the library loaded from a debug build and from a release build with `strip = "none"`, and was
     refused from a release build as it stands, with `strip = "symbols"`, and without link-time optimization.

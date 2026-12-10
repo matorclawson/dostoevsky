@@ -50,6 +50,17 @@ fn work(flags: &FlagSet) -> Result<(), Vec<u8>> {
         Path::new(flags.get("dest")),
     );
     let empty = |path: &Path| path.as_os_str().is_empty();
+    if mode == "migrate-format" {
+        // Not in Go's tool, which has no version 4: makes a segmented store a version 4 store where it lies. It
+        // opens no node, so it wants no -config; it says nothing when it is done or finds nothing to do.
+        if empty(data) || !empty(dest) || !flags.rest().is_empty() {
+            return Err(b"supply -mode migrate-format and -data, and no -dest".to_vec());
+        }
+        return match dostoevsky_core::segmented_node::migrate_format(data) {
+            Ok(_) => Ok(()),
+            Err(e) => Err(e.to_string().into_bytes()),
+        };
+    }
     let inspection = mode == "verify" || mode == "prepare-ids";
     if empty(data)
         || empty(config)

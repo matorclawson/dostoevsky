@@ -155,10 +155,11 @@ contracts: rust-driver ## Run the contracts/v1 cases of every area against both 
 
 # The Rust engine (rust/README.md). Its build output goes to .dev/rust-target.
 CARGO ?= cargo
+PYTHON ?= python3
 RUST_DRIVER = .dev/rust-target/release/dost-conform
 
 .PHONY: rust-check rust-driver conformance-rust differential tools-compare server-compare server-load gateway-compare gateway-clients
-.PHONY: rust-install rust-install-test
+.PHONY: rust-install rust-install-test python-binding-test
 SHA256 = $$(command -v sha256sum >/dev/null && echo sha256sum || echo shasum -a 256)
 # The new files are prepared in a private directory inside DESTDIR, under a lock, and only then renamed into place.
 rust-install: ## Build the Rust dostoevsky command (or take BINARY=FILE) and install it into DESTDIR (macOS, Linux)
@@ -210,6 +211,9 @@ differential: rust-driver ## Compare the bytes both engines write for the same r
 	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dost-conform ./cmd/dost-conform
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/differential_selftest.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/differential.py --engine go=.dev/bin/dost-conform --engine rust=$(RUST_DRIVER)
+
+python-binding-test: ## Build the Python binding of the Rust engine, run its tests (Python 3.10+), and on Linux compare it with the Go engine
+	@PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" scripts/python_binding_test.py --cargo "$(CARGO)" --go "$(GO)"
 
 tools-compare: ## Compare dost-repair and dost-storage of both engines: status, output and files, case by case
 	@mkdir -p .dev/bin

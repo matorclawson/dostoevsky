@@ -413,7 +413,10 @@ fn a_write_that_has_no_room_is_refused_before_anything_is_written() {
 fn spare_made(log: &SegLog) {
     let begun = std::time::Instant::now();
     while !log.spare_ready() {
-        assert!(begun.elapsed() < std::time::Duration::from_secs(60), "no file was made ahead");
+        assert!(
+            begun.elapsed() < std::time::Duration::from_secs(60),
+            "no file was made ahead"
+        );
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
@@ -444,7 +447,10 @@ fn a_roll_takes_the_file_that_was_made_ahead_and_does_without_one_that_is_not_re
     append(&mut log, &mut st, 5);
     spare_made(&log);
     let spare = std::fs::metadata(dir.join(seg_spare_name(3))).unwrap().len();
-    assert!(spare > made_now, "{spare} bytes made ahead, {made_now} made at the roll");
+    assert!(
+        spare > made_now,
+        "{spare} bytes made ahead, {made_now} made at the roll"
+    );
     log.roll(&st.snapshot(2, 0)).unwrap();
     assert!(!dir.join(seg_spare_name(3)).exists() && !log.spare_ready());
     assert_eq!(std::fs::metadata(dir.join(seg_name(3))).unwrap().len(), spare);

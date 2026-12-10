@@ -547,13 +547,7 @@ fn make_spare(dir: &Path, id: u64, size: i64, ahead: &std::sync::Mutex<Ahead>) {
 /// first mark overwrite its zeros, and one sync, with no new size to commit, makes it whole before it is renamed
 /// into place. `None`, with the file removed, when the file has less than `room` bytes for frames after this
 /// checkpoint.
-fn adopt_spare(
-    dir: &Path,
-    spare: Spare,
-    cp: &Checkpoint3,
-    room: i64,
-    when: MarkWhen,
-) -> Result<Option<Segment>> {
+fn adopt_spare(dir: &Path, spare: Spare, cp: &Checkpoint3, room: i64, when: MarkWhen) -> Result<Option<Segment>> {
     let Spare { id, file, path, size } = spare;
     let mut cp = cp.clone();
     cp.segment = id;

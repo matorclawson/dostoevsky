@@ -5,7 +5,9 @@
 
 Node loads an addon from a file whose name ends in .node; Cargo names the library for the system it builds on.
 Where Cargo puts it is its configuration's business, so this asks Cargo, with --message-format=json, and takes
-the library it names. Exit status: 0 the addon was built and copied, 1 otherwise.
+the library it names. The build uses the profile `addon` of rust/Cargo.toml: a release build whose library is not
+stripped, because the loader of macOS 27 refuses a stripped one. Exit status: 0 the addon was built and copied,
+1 otherwise.
 """
 import argparse
 import json
@@ -23,7 +25,7 @@ def main():
     parser.add_argument("--into", required=True)
     parser.add_argument("--features", help="features of the addon's crate, as cargo takes them")
     args = parser.parse_args()
-    command = [args.cargo, "build", "--release", "--message-format=json", "--package", "dostoevsky-node"]
+    command = [args.cargo, "build", "--profile", "addon", "--message-format=json", "--package", "dostoevsky-node"]
     if args.features:
         command += ["--features", args.features]
     done = subprocess.run(command, cwd=os.path.join(ROOT, "rust"), stdout=subprocess.PIPE)

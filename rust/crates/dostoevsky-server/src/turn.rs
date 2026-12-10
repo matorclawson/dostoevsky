@@ -151,3 +151,49 @@ pub(crate) fn run(s: &Arc<Server>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Everyone who tells the loop is heard: threads tell while another listens as the loop does, and the
+    /// listener gets every one of them without ever waiting long. With the flag lowered before the byte was
+    /// read, one who told between the two was read away with it, the flag stayed up, and those after it wrote
+    /// no byte: a run of the server's tests waited without end for a reply that was ready, once in three.
+    #[test]
+    fn everyone_who_tells_is_heard() {
+        crate::testing::limit();
+        const TELLERS: u64 = 4;
+        const EACH: u64 = 50_000;
+        let turns = Arc::new(Turns::new().unwrap());
+        let tellers: Vec<_> = (0..TELLERS)
+            .map(|teller| {
+                let turns = turns.clone();
+                std::thread::spawn(move || {
+                    for n in 0..EACH {
+                        turns.tell(teller * EACH + n);
+                        if n % 64 == 0 {
+                            std::thread::yield_now();
+                        }
+                    }
+                })
+            })
+            .collect();
+        let mut heard = 0;
+        while heard < TELLERS * EACH {
+            let mut asked = [Asked::new(turns.far.as_raw_fd(), true, false)];
+            wait_for_many(&mut asked, Some(Duration::from_secs(10))).unwrap();
+            let told = turns.told(asked[0].has());
+            assert!(
+                asked[0].has() || !told.is_empty(),
+                "nobody was heard for ten seconds, after {heard} of {}",
+                TELLERS * EACH
+            );
+            heard += told.len() as u64;
+        }
+        for teller in tellers {
+            teller.join().unwrap();
+        }
+        assert!(turns.due.lock().unwrap().is_empty());
+    }
+}

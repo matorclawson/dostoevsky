@@ -328,6 +328,67 @@ fn a_closing_that_came_with_the_request_ends_it() {
     assert!(srv.shutdown(Duration::from_secs(5)));
 }
 
+/// Reads all of a body and answers with its length and a sum that depends on the order of its bytes.
+struct Whole;
+
+fn sum_in_order(bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .fold(0, |sum: u64, b| sum.wrapping_mul(31).wrapping_add(u64::from(*b)))
+}
+
+impl Handler for Whole {
+    fn serve(&self, r: &mut dyn Request) -> Response {
+        let mut w = Response::new(200);
+        w.body = match r.body(1 << 20) {
+            Ok(b) => format!("{} {}", b.len(), sum_in_order(&b)).into_bytes(),
+            Err(e) => format!("{e:?}").into_bytes(),
+        };
+        w
+    }
+}
+
+/// A request that arrives as one full record of the session and sixty small ones, in one write: more than a
+/// session keeps deciphered is there before the server has read the body. It is answered as it is without TLS.
+#[test]
+fn a_request_of_more_records_than_a_session_keeps_is_read_whole() {
+    crate::testing::limit();
+    let made = crate::tls::tests::made();
+    let srv = HttpServer::new_tls(Arc::new(Whole), TIMES, Context::background(), &made.tls());
+    let start = "POST /all HTTP/1.1\r\nHost: h\r\nContent-Length: ";
+    let len = 16384 + 60 * 200 - start.len() - 5 - 4;
+    let mut request = format!("{start}{len}\r\n\r\n").into_bytes();
+    let body: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+    request.extend_from_slice(&body);
+    assert_eq!(request.len(), 16384 + 60 * 200);
+    let answer = format!("{len} {}", sum_in_order(&body));
+    for versions in [rustls::ALL_VERSIONS, &[&rustls::version::TLS12][..]] {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        ours.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        ours.set_write_timeout(Some(Duration::from_secs(20))).unwrap();
+        srv.accept(Sock::Unix(theirs));
+        let mut c = made.client_for(ours, versions, &[]);
+        // The session is made first, so that the records are cut as they are written here.
+        c.write_all(b"POST /first HTTP/1.1\r\nHost: h\r\nContent-Length: 0\r\n\r\n")
+            .unwrap();
+        assert_eq!(text(&response(&mut c)), format!("0 {}", sum_in_order(b"")));
+        // Twice: the second finds the session as the first left it.
+        for _ in 0..2 {
+            crate::tls::tests::write_in_records(&mut c, &request);
+            let got = response(&mut c);
+            assert_eq!(got.status, "HTTP/1.1 200 OK");
+            assert_eq!(text(&got), answer);
+        }
+    }
+    // Without TLS the same bytes have the same answer.
+    let plain = server(Arc::new(Whole), TIMES);
+    let mut c = connect(&plain);
+    c.write_all(&request).unwrap();
+    assert_eq!(text(&response(&mut c)), answer);
+    assert!(srv.shutdown(Duration::from_secs(5)));
+    assert!(plain.shutdown(Duration::from_secs(5)));
+}
+
 #[test]
 fn the_order_of_a_response_s_lines_is_go_s() {
     crate::testing::limit();

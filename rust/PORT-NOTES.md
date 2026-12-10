@@ -1354,3 +1354,7 @@ difference a caller or a certificate can meet, accepted by ruling, not an open q
 - **A request without TLS to a gateway with a certificate** ends with the connection. Go answers it `400 Bad
   Request`.
 - **The closing message of a session is given one second,** where Go gives five.
+- **The server agrees every TLS session on its one loop thread,** the signature with the certificate's key
+  included. Go agrees each on the connection's own goroutine. Connections that only begin sessions, which need no
+  token, therefore delay every other connection of the server while each is agreed, most with an RSA key. How
+  much has not been measured. The gateway gives each connection a thread and is as Go is.

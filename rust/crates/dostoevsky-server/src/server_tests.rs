@@ -298,6 +298,45 @@ fn tls_reply_larger_than_the_connection_takes_at_once() {
     assert!(p.typ == Type::PING_OK && p.request_id == 3, "{:?}", p.typ);
 }
 
+/// A publish over TLS whose frame leaves as one full record of the session and small ones after it, in one
+/// write: more than a session keeps deciphered has arrived before the loop reads the frame. The loop takes it
+/// whole, twice over one session, and the value read back is the one sent.
+#[test]
+fn tls_frame_of_more_records_than_a_session_keeps() {
+    crate::testing::limit();
+    let made = crate::tls::tests::made();
+    let run = start("tls-records", |c| c.tls = Some(made.tls()));
+    for (topic, versions) in [
+        ("jobs", rustls::ALL_VERSIONS),
+        ("more", &[&rustls::version::TLS12][..]),
+    ] {
+        let (near, far) = UnixStream::pair().unwrap();
+        near.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        near.set_write_timeout(Some(Duration::from_secs(20))).unwrap();
+        run.srv.accept(Sock::Unix(far));
+        let mut nc = made.client_for(near, versions, &[]);
+        assert_eq!(hello_over(&mut nc, 1, TOKEN).unwrap().status, Code::OK);
+        // The frame is 16384 bytes and sixty times 200, whatever its head takes of them.
+        let head = frame_of(&publish(1, topic, "", b"")).len();
+        let value: Vec<u8> = (0..16384 + 60 * 200 - head).map(|i| (i % 251) as u8).collect();
+        for id in [1, 2] {
+            crate::tls::tests::write_in_records(&mut nc, &frame_of(&publish(id, topic, "", &value)));
+            let p = receive_over(&mut nc).unwrap();
+            assert!(p.typ == Type::PUBLISH_OK && p.request_id == id, "{p:?}");
+        }
+        for offset in [0, 1] {
+            nc.write_all(&frame_of(&read(3, topic, offset, 0))).unwrap();
+            let p = receive_over(&mut nc).unwrap();
+            assert!(
+                p.typ == Type::READ_OK && p.found && p.value == value,
+                "{:?} {}",
+                p.typ,
+                p.value.len()
+            );
+        }
+    }
+}
+
 #[test]
 fn round_trip() {
     crate::testing::limit();

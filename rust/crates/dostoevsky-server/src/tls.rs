@@ -971,4 +971,97 @@ pub(crate) mod tests {
         let read = c.read(&mut [0u8; 1]);
         assert!(wrote.is_err() || read.is_err(), "{wrote:?} {read:?}");
     }
+
+    /// The session's form of `bytes` as one writer can leave them: a first record of 16384 bytes, the most a
+    /// record holds, and the rest in records of 200. The session is agreed already.
+    fn in_records(conn: &mut ClientConnection, bytes: &[u8]) -> Vec<u8> {
+        let (first, rest) = bytes.split_at(16384);
+        let mut wire = Vec::new();
+        for piece in std::iter::once(first).chain(rest.chunks(200)) {
+            conn.writer().write_all(piece).unwrap();
+            while conn.wants_write() {
+                conn.write_tls(&mut wire).unwrap();
+            }
+        }
+        wire
+    }
+
+    /// Sends `bytes` in those records, and all of them in one write of the connection: more than the 16 KiB a
+    /// session holds deciphered can then have arrived before the server reads any of it.
+    pub(crate) fn write_in_records(c: &mut StreamOwned<ClientConnection, UnixStream>, bytes: &[u8]) {
+        let wire = in_records(&mut c.conn, bytes);
+        c.sock.write_all(&wire).unwrap();
+    }
+
+    /// No connection, so the same on every system: a full record and sixty small ones are given to the session
+    /// in pieces of 16 KiB, as a read of the connection gives them. The second piece ends the full record and
+    /// holds the small ones, which is more than a session keeps deciphered; all of it is read, in its order.
+    #[test]
+    fn more_than_a_session_keeps_is_taken_from_it_and_read_in_order() {
+        crate::testing::limit();
+        let made = made();
+        for versions in [&[&rustls::version::TLS13][..], &[&rustls::version::TLS12][..]] {
+            let name = ServerName::try_from("localhost").unwrap();
+            let mut client = ClientConnection::new(Arc::new(made.config(versions)), name).unwrap();
+            let mut session = Session {
+                conn: ServerConnection::new(made.tls().0).unwrap(),
+                plain: Vec::new(),
+                read: 0,
+            };
+            let mut turns = 0;
+            while client.is_handshaking() || session.is_handshaking() {
+                turns += 1;
+                assert!(turns < 10, "the session is not agreed");
+                let mut wire = Vec::new();
+                while client.wants_write() {
+                    client.write_tls(&mut wire).unwrap();
+                }
+                session.feed(&wire).unwrap();
+                wire.clear();
+                while session.wants_write() {
+                    session.write_tls(&mut wire).unwrap();
+                }
+                let mut answer = &wire[..];
+                while !answer.is_empty() {
+                    client.read_tls(&mut answer).unwrap();
+                    client.process_new_packets().unwrap();
+                }
+            }
+            assert!(!session.holds_plain());
+
+            let sent: Vec<u8> = (0..16384 + 60 * 200).map(|i| (i % 251) as u8).collect();
+            let wire = in_records(&mut client, &sent);
+            for piece in wire.chunks(16 << 10) {
+                session.feed(piece).unwrap();
+            }
+            assert!(session.holds_plain());
+            let mut got = Vec::new();
+            let mut some = [0u8; 1000];
+            loop {
+                match session.read_plain(&mut some) {
+                    Ok(n) => got.extend_from_slice(&some[..n]),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) => panic!("{e}"),
+                }
+            }
+            assert_eq!(got.len(), sent.len());
+            assert!(got == sent, "the bytes are not in their order");
+            assert!(!session.holds_plain());
+
+            // What comes after is read as before, and the closing after it.
+            let mut wire = in_records(&mut client, &sent);
+            client.send_close_notify();
+            while client.wants_write() {
+                client.write_tls(&mut wire).unwrap();
+            }
+            session.feed(&wire).unwrap();
+            let mut again = vec![0u8; sent.len()];
+            let mut have = 0;
+            while have < again.len() {
+                have += session.read_plain(&mut again[have..]).unwrap();
+            }
+            assert!(again == sent, "the bytes are not in their order");
+            assert_eq!(session.read_plain(&mut some).unwrap(), 0);
+        }
+    }
 }

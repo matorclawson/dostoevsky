@@ -1,0 +1,372 @@
+//! Segments written to their full length (segment format version 4): what the file looks like, what opening makes
+//! of a write that was torn sector by sector, what it refuses, and what a roll that stopped half-way leaves.
+
+#![cfg(unix)]
+
+use crate::logstate::{LogState, Partition};
+use crate::seam;
+use crate::seglayer::{
+    check_seg_header, open_seg_log_as, seg_name, Mark, MarkWhen, SegError, SegLog, FULL_TAIL, MARK_AREA,
+};
+use dostoevsky_format::frame3::{append_record3, Record3};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+
+/// The room for frames the segments of these tests are made with.
+const ROOM: i64 = 64 << 10;
+const BLOCK: i64 = 4096;
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("dostoevsky-seglayer-full-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+fn state() -> LogState {
+    let mut st = LogState::new();
+    st.ensure(Partition {
+        topic: b"events".to_vec(),
+        number: 0,
+    })
+    .unwrap();
+    st
+}
+
+/// The frames of records `from..to` of partition ID 0, each with a value of 300 bytes, none of them zero.
+fn records(from: u64, to: u64) -> Vec<u8> {
+    let value = [b'v'; 300];
+    let mut frames = Vec::new();
+    for offset in from..to {
+        let record = Record3 {
+            partition: 0,
+            offset,
+            time: 1,
+            key: b"k",
+            id: b"",
+            value: &value,
+        };
+        append_record3(&mut frames, &record).unwrap();
+    }
+    frames
+}
+
+fn opened(dir: &Path, when: MarkWhen) -> SegLog {
+    FULL_TAIL.store(ROOM, Ordering::Relaxed);
+    open_seg_log_as(dir, true, when).unwrap()
+}
+
+fn refused(dir: &Path) -> String {
+    FULL_TAIL.store(ROOM, Ordering::Relaxed);
+    match open_seg_log_as(dir, true, MarkWhen::Before) {
+        Err(SegError::Corrupt(e)) => e.reason,
+        other => panic!("the log was not refused as corrupt: {other:?}"),
+    }
+}
+
+/// A new version 4 log in a directory of its own, with its first segment.
+fn started(name: &str, when: MarkWhen) -> (PathBuf, SegLog) {
+    let dir = scratch(name);
+    let mut log = opened(&dir, when);
+    log.start(&state().snapshot(1, 0)).unwrap();
+    (dir, log)
+}
+
+/// How many records of partition ID 0 the log holds.
+fn held(log: &SegLog) -> i64 {
+    log.state().part(0).unwrap().next
+}
+
+fn end(log: &SegLog) -> i64 {
+    log.active().unwrap().end()
+}
+
+fn cut_off(log: &SegLog) -> i64 {
+    log.active().unwrap().torn().bytes
+}
+
+/// The two mark slots of a full-length segment's image: where each lies and what it holds.
+fn slots(image: &[u8]) -> [(usize, Option<Mark>); 2] {
+    let limit = image.len() - MARK_AREA as usize;
+    [limit, limit + BLOCK as usize].map(|at| (at, Mark::decode(&image[at..at + 32])))
+}
+
+fn newest(image: &[u8]) -> (usize, Mark) {
+    slots(image)
+        .into_iter()
+        .filter_map(|(at, mark)| Some((at, mark?)))
+        .max_by_key(|(_, mark)| mark.seq)
+        .unwrap()
+}
+
+#[test]
+fn a_full_length_segment_never_changes_its_size_and_keeps_what_was_appended() {
+    let _turn = seam::test_turn();
+    let (dir, mut log) = started("plain", MarkWhen::Before);
+    let path = dir.join(seg_name(1));
+    let size = std::fs::metadata(&path).unwrap().len() as i64;
+    let data_start = log.active().unwrap().data_start();
+    assert!(log.active().unwrap().is_full_length());
+    assert_eq!(size, (data_start + ROOM + BLOCK - 1) / BLOCK * BLOCK + MARK_AREA);
+    assert_eq!(newest(&std::fs::read(&path).unwrap()).1.end, data_start);
+    log.append(&records(0, 3)).unwrap();
+    log.append(&records(3, 5)).unwrap();
+    let at = end(&log);
+    assert_eq!(at, data_start + records(0, 5).len() as i64);
+    log.close();
+    let image = std::fs::read(&path).unwrap();
+    assert_eq!(image.len() as i64, size, "appending overwrites zeros and adds nothing");
+    assert_eq!(newest(&image).1.end, at, "the mark is at the end of what was appended");
+    assert!(image[at as usize..(size - MARK_AREA) as usize].iter().all(|b| *b == 0));
+    // Version 3 code refuses the segment by the number in its header.
+    assert_eq!(
+        check_seg_header(&image[..16]),
+        Err("segment format version 4, expected 3".to_string())
+    );
+    let mut log = opened(&dir, MarkWhen::Before);
+    assert_eq!((held(&log), cut_off(&log), end(&log)), (5, 0, at));
+    assert_eq!(log.read_record(0, 4).unwrap().offset, 4);
+    // It goes on where it stopped.
+    log.append(&records(5, 6)).unwrap();
+    drop(log);
+    let log = opened(&dir, MarkWhen::Before);
+    assert_eq!((held(&log), cut_off(&log)), (6, 0));
+    assert_eq!(std::fs::metadata(&path).unwrap().len() as i64, size);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A kill does not tear a write; a device does, sector by sector and in any order. Every subset of the sectors of
+/// a write that was never reported is put on the disk, for writes of one, two and five frames.
+#[test]
+fn a_write_torn_in_any_of_its_sectors_opens_to_the_whole_frames_before_the_first_gap() {
+    let _turn = seam::test_turn();
+    for when in [MarkWhen::Before, MarkWhen::Trailing] {
+        for frames in [1u64, 2, 5] {
+            let (dir, mut log) = started(&format!("sectors-{when:?}-{frames}"), when);
+            let path = dir.join(seg_name(1));
+            log.append(&records(0, 3)).unwrap();
+            log.append(&records(3, 6)).unwrap();
+            let at = end(&log) as usize;
+            // Not closed: a mark that trails stays one write behind, as it is when a process is killed.
+            drop(log);
+            let base = std::fs::read(&path).unwrap();
+            let limit = base.len() - MARK_AREA as usize;
+            let write = records(6, 6 + frames);
+            let one = write.len() / frames as usize;
+            let (first, last) = (at / 512, (at + write.len() - 1) / 512);
+            let sectors = last - first + 1;
+            assert!(sectors <= 6, "{sectors} sectors are too many subsets");
+            for subset in 0u32..(1 << sectors) {
+                let mut image = base.clone();
+                for i in (0..sectors).filter(|i| (subset >> i) & 1 == 1) {
+                    let from = at.max((first + i) * 512);
+                    let to = (at + write.len()).min((first + i + 1) * 512);
+                    image[from..to].copy_from_slice(&write[from - at..to - at]);
+                }
+                let whole = (0..frames as usize)
+                    .take_while(|k| image[at + k * one..at + (k + 1) * one] == write[k * one..(k + 1) * one])
+                    .count();
+                let remains = image[at + whole * one..limit].iter().rposition(|b| *b != 0);
+                std::fs::write(&path, &image).unwrap();
+                let what = format!("{when:?}, {frames} frames, sectors {subset:#b}");
+                let log = opened(&dir, when);
+                assert_eq!(held(&log), 6 + whole as i64, "{what}");
+                assert_eq!(end(&log) as usize, at + whole * one, "{what}");
+                assert_eq!(cut_off(&log), remains.map_or(0, |last| last as i64 + 1), "{what}");
+                drop(log);
+                // Opened a second time there is nothing left to cut, and beyond the end there are zeros only.
+                let log = opened(&dir, when);
+                assert_eq!((held(&log), cut_off(&log)), (6 + whole as i64, 0), "{what}");
+                drop(log);
+                let after = std::fs::read(&path).unwrap();
+                assert_eq!(after.len(), base.len(), "{what}");
+                assert!(after[at + whole * one..limit].iter().all(|b| *b == 0), "{what}");
+                assert_eq!(newest(&after).1.end as usize, at + whole * one, "{what}");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+#[test]
+fn what_was_reported_as_written_and_is_not_there_is_refused() {
+    let _turn = seam::test_turn();
+    let (dir, mut log) = started("refusals", MarkWhen::Before);
+    let path = dir.join(seg_name(1));
+    log.append(&records(0, 3)).unwrap();
+    let first = end(&log) as usize;
+    log.append(&records(3, 6)).unwrap();
+    let at = end(&log) as usize;
+    drop(log);
+    let base = std::fs::read(&path).unwrap();
+    let (newest_at, mark) = newest(&base);
+    assert_eq!(mark.end as usize, at);
+    let missing = format!("data that was reported as written, up to {at}, is missing or damaged");
+
+    // The device lost the last write: zeros where its records should be.
+    let mut image = base.clone();
+    image[first..at].fill(0);
+    std::fs::write(&path, &image).unwrap();
+    assert_eq!(refused(&dir), missing);
+
+    // Zeros over the end of the last frame only.
+    let mut image = base.clone();
+    image[at - 8..at].fill(0);
+    std::fs::write(&path, &image).unwrap();
+    assert_eq!(refused(&dir), missing);
+
+    // One bit, in the first write.
+    let mut image = base.clone();
+    image[first - 40] ^= 0x10;
+    std::fs::write(&path, &image).unwrap();
+    assert_eq!(refused(&dir), missing);
+
+    // Both marks gone: nothing says how far the data reached, and nothing is guessed.
+    let mut image = base.clone();
+    for (slot, _) in slots(&base) {
+        image[slot..slot + 32].fill(0);
+    }
+    std::fs::write(&path, &image).unwrap();
+    refused(&dir);
+
+    // The newest mark torn: the other one names the end of the write before, and the frames beyond it are whole.
+    let mut image = base.clone();
+    image[newest_at + 20] ^= 1;
+    std::fs::write(&path, &image).unwrap();
+    let log = opened(&dir, MarkWhen::Before);
+    assert_eq!((held(&log), cut_off(&log), end(&log) as usize), (6, 0, at));
+    drop(log);
+    assert_eq!(newest(&std::fs::read(&path).unwrap()).1.end as usize, at);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a trailing mark costs, said as a test so that nobody finds it out later: the last write that was reported
+/// lies beyond the mark until another write follows it or the idle mark is written, and its loss looks like the
+/// end of the data.
+#[test]
+fn a_trailing_mark_is_one_write_behind_until_it_is_moved() {
+    let _turn = seam::test_turn();
+    let (dir, mut log) = started("trailing", MarkWhen::Trailing);
+    let path = dir.join(seg_name(1));
+    log.append(&records(0, 3)).unwrap();
+    let first = end(&log) as usize;
+    log.append(&records(3, 6)).unwrap();
+    let at = end(&log) as usize;
+    let behind = std::fs::read(&path).unwrap();
+    assert_eq!(newest(&behind).1.end as usize, first);
+    log.mark_now().unwrap();
+    let moved = std::fs::read(&path).unwrap();
+    assert_eq!(newest(&moved).1.end as usize, at);
+    drop(log);
+
+    // Lost while the mark was behind: not seen.
+    let mut image = behind.clone();
+    image[first..at].fill(0);
+    std::fs::write(&path, &image).unwrap();
+    let log = opened(&dir, MarkWhen::Trailing);
+    assert_eq!((held(&log), cut_off(&log)), (3, 0));
+    drop(log);
+
+    // Lost after the mark was moved: refused.
+    let mut image = moved.clone();
+    image[first..at].fill(0);
+    std::fs::write(&path, &image).unwrap();
+    assert_eq!(
+        refused(&dir),
+        format!("data that was reported as written, up to {at}, is missing or damaged")
+    );
+
+    // Opening moves the mark to the end of the whole frames it finds, and closing leaves it there.
+    std::fs::write(&path, &behind).unwrap();
+    let log = opened(&dir, MarkWhen::Trailing);
+    assert_eq!(held(&log), 6);
+    log.close();
+    assert_eq!(newest(&std::fs::read(&path).unwrap()).1.end as usize, at);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_write_that_stops_between_its_sync_and_its_mark_is_kept() {
+    let _turn = seam::test_turn();
+    for (point, skip, kept) in [
+        // The frames never reached the file.
+        ("segment.write", 0, 3),
+        // They did, and were not synced: whole frames, kept as version 3 keeps them.
+        ("segment.sync", 0, 6),
+        // Synced, and the mark was not written.
+        ("segment.write", 1, 6),
+        // The mark was written and not synced.
+        ("segment.sync", 1, 6),
+    ] {
+        let (dir, mut log) = started(&format!("stops-{point}-{skip}"), MarkWhen::Before);
+        log.append(&records(0, 3)).unwrap();
+        seam::arm(point, false, skip).unwrap();
+        let failed = log.append(&records(3, 6)).unwrap_err();
+        assert!(seam::disarm(), "{point} {skip}");
+        assert!(matches!(failed.root(), SegError::Injected(_)), "{point} {skip}: {failed}");
+        assert!(log.append(&records(3, 6)).is_err(), "a log that failed takes nothing more");
+        drop(log);
+        let log = opened(&dir, MarkWhen::Before);
+        assert_eq!((held(&log), cut_off(&log)), (kept, 0), "{point} {skip}");
+        let at = end(&log);
+        drop(log);
+        let image = std::fs::read(dir.join(seg_name(1))).unwrap();
+        assert_eq!(newest(&image).1.end, at, "{point} {skip}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_roll_cuts_the_old_segment_to_its_data_and_opening_finishes_a_cut_that_stopped() {
+    let _turn = seam::test_turn();
+    let (dir, mut log) = started("roll", MarkWhen::Before);
+    let (one, two) = (dir.join(seg_name(1)), dir.join(seg_name(2)));
+    let mut st = state();
+    log.append(&records(0, 3)).unwrap();
+    for offset in 0..3 {
+        st.apply_record(0, offset).unwrap();
+    }
+    let at = end(&log);
+    let full = std::fs::metadata(&one).unwrap().len() as i64;
+    log.roll(&st.snapshot(2, 0)).unwrap();
+    assert_eq!(std::fs::metadata(&one).unwrap().len() as i64, at, "sealed: cut to its data");
+    assert!(log.active().unwrap().is_full_length() && log.idx_err().is_none());
+    assert_eq!(log.ids(), [1]);
+    log.append(&records(3, 4)).unwrap();
+    st.apply_record(0, 3).unwrap();
+    assert_eq!(log.read_record(0, 1).unwrap().offset, 1);
+    assert_eq!(log.read_record(0, 3).unwrap().offset, 3);
+
+    // The next roll stops after the new segment is in place and before the old one is cut.
+    let at = end(&log);
+    seam::arm("segment.sync", false, 0).unwrap();
+    let failed = log.roll(&st.snapshot(2, 0)).unwrap_err();
+    assert!(seam::disarm());
+    assert!(matches!(failed.root(), SegError::Injected(_)), "{failed}");
+    assert_eq!(std::fs::metadata(&two).unwrap().len() as i64, full, "not cut yet");
+    drop(log);
+    let mut log = opened(&dir, MarkWhen::Before);
+    assert_eq!(std::fs::metadata(&two).unwrap().len() as i64, at, "opening cut it");
+    assert_eq!((log.ids(), held(&log), cut_off(&log)), (&[1, 2][..], 4, 0));
+    for offset in 0..4 {
+        assert_eq!(log.read_record(0, offset).unwrap().offset, offset);
+    }
+    let (_, loads, rebuilds) = log.counters();
+    assert!(loads >= 2 && rebuilds >= 1, "segment 2 had no index file: {loads} loads, {rebuilds} rebuilt");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_write_that_has_no_room_is_refused_before_anything_is_written() {
+    let _turn = seam::test_turn();
+    let (dir, mut log) = started("room", MarkWhen::Before);
+    let per = records(0, 1).len() as i64;
+    let fit = (ROOM / per) as u64;
+    assert!(log.active().unwrap().fits((fit as i64 * per) as usize));
+    assert!(!log.active().unwrap().fits((ROOM + BLOCK) as usize));
+    let failed = log.append(&records(0, fit + 13)).unwrap_err();
+    assert!(failed.to_string().contains("the segment has no room for the frames"), "{failed}");
+    drop(log);
+    let log = opened(&dir, MarkWhen::Before);
+    assert_eq!((held(&log), cut_off(&log)), (0, 0));
+    let _ = std::fs::remove_dir_all(&dir);
+}

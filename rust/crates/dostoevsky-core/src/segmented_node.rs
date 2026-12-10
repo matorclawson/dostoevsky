@@ -15,8 +15,8 @@ use crate::node::{
 use crate::publish_batch::Publication;
 use crate::seam;
 use crate::seglayer::{
-    corrupt, corrupt_log, open_seg_log, read_full_at, scan_segment_core, seg_name, seg_tmp_name, FrameReader,
-    OwnedRecord, Result, SegError, SegLog, SEG_HEADER_SIZE,
+    corrupt, corrupt_log, open_seg_log, open_seg_log_as, read_full_at, scan_segment_core, seg_name, seg_tmp_name,
+    FrameReader, MarkWhen, OwnedRecord, Result, SegError, SegLog, SEG_HEADER_SIZE,
 };
 use crate::sync::{sync_dir, SyncDirError};
 use dostoevsky_format::checkpoint3::append_checkpoint3;
@@ -187,7 +187,8 @@ pub fn abandoned_first_init(path: &Path) -> Result<bool> {
         return Ok(false);
     };
     let size = std::fs::metadata(join(path, seg_name(1)))?.len() as i64;
-    Ok(segment.end == segment.data_start && size == segment.end && state.partition_count() == 0)
+    let whole = size == segment.end || segment.is_full_length();
+    Ok(segment.end == segment.data_start && whole && state.partition_count() == 0)
 }
 
 // ----- the node's half -----
@@ -325,7 +326,12 @@ impl Inner {
         if marked {
             check_segment_range(&path).map_err(from_seg)?;
         }
-        let mut log = open_seg_log(&path).map_err(from_seg)?;
+        // A workflow store reads its segments by their size and stays version 3 whatever the environment says.
+        let mut log = match workflow {
+            true => open_seg_log_as(&path, false, MarkWhen::default()),
+            false => open_seg_log(&path),
+        }
+        .map_err(from_seg)?;
         if marked {
             let Some(active) = log.active.as_ref().map(|a| a.id) else {
                 return Err(Error::other("segmented store has no active segment"));
@@ -462,7 +468,10 @@ impl Inner {
         log.check_failed().map_err(from_seg)?;
         let active = log.active.as_ref().expect("an open store has an active segment");
         // A catalog checkpoint may exceed the segment target. Count only the appended tail.
-        if active.end - active.data_start >= self.roll_bytes {
+        // A full-length segment that has no room left for the frames is rolled as well, and its successor is made
+        // with room for them.
+        let fits = active.fits(frames.len());
+        if active.end - active.data_start >= self.roll_bytes || !fits {
             let id = active.id + 1;
             let cp = log.state.snapshot(id, id);
             if ceiling > 0 {
@@ -471,6 +480,9 @@ impl Inner {
                 if (encoded.len() + SEG_HEADER_SIZE + frames.len()) as i64 > ceiling - log.bytes {
                     return Err(journal_full());
                 }
+            }
+            if !fits {
+                log.next_room = frames.len() as i64;
             }
             Self::segment_roll(log, &cp)?;
         }

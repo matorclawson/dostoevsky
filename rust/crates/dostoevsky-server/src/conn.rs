@@ -700,6 +700,18 @@ impl Conn {
 
     /// Queues the reply to an admitted request. It never blocks.
     pub(crate) fn answer(&self, p: &Reply, size: usize, budget: bool) {
+        self.reply(p, size, budget, false);
+    }
+
+    /// [`Conn::answer`] for the thread that applies the writes, when the reply is the only one it has: the reply
+    /// is written here, if the loop is not giving the connection its turn, and not after the loop has woken up
+    /// for it. A lone producer waits for one sleeping thread less on every publish. The loop is told as for any
+    /// reply: what a written reply frees, and the wait between frames it starts, are the loop's to see.
+    pub(crate) fn answer_here(&self, p: &Reply, size: usize) {
+        self.reply(p, size, false, true);
+    }
+
+    fn reply(&self, p: &Reply, size: usize, budget: bool, here: bool) {
         let mut frame = Vec::new();
         if wire::append_reply(&mut frame, p).is_err() {
             // A stored record the protocol cannot carry.
@@ -725,6 +737,11 @@ impl Conn {
                 });
                 drop(shared);
                 if !self.told.swap(true, Ordering::SeqCst) {
+                    // No turn is running and none is due for a reply: nobody else writes until the loop has
+                    // been told, which is below.
+                    if here {
+                        self.write_here();
+                    }
                     self.s.turns.tell(self.id);
                 }
                 return;
@@ -732,6 +749,21 @@ impl Conn {
         }
         if budget {
             self.unreserve();
+        }
+    }
+
+    /// The writer's steps outside a turn, for [`Conn::answer_here`]. The caller has raised `told`, so no other
+    /// reply tells the loop, and tells it itself afterwards; a turn that has begun meanwhile holds `mine`, and
+    /// then the reply is left to it.
+    fn write_here(&self) {
+        let Ok(mut mine) = self.mine.try_lock() else {
+            return;
+        };
+        let m = &mut *mine;
+        for _ in 0..STEPS {
+            if m.ended || self.closed() || self.write(m) == Step::Waits {
+                break;
+            }
         }
     }
 

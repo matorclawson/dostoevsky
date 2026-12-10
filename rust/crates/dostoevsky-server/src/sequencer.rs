@@ -143,7 +143,7 @@ fn apply(store: &dyn Store, group: Vec<Write>) {
             request_id: q.request_id,
             ..Default::default()
         };
-        first.finish(&ok, gave.err());
+        first.finish(&ok, gave.err(), true);
         return;
     }
     if group.len() > 1 {
@@ -154,26 +154,29 @@ fn apply(store: &dyn Store, group: Vec<Write>) {
             Err(e) if alone(&e) => {}
             Err(e) => {
                 for w in &group {
-                    w.published(Err(e.clone()));
+                    w.published(Err(e.clone()), false);
                 }
                 return;
             }
             Ok(records) => {
                 for (w, rec) in group.iter().zip(records) {
-                    w.published(Ok(rec));
+                    w.published(Ok(rec), false);
                 }
                 return;
             }
         }
     }
+    // The reply of a write that went alone is written from here (`Conn::answer_here`). Those of a group are
+    // left to the loop, which writes them while this thread is at the next group.
+    let alone = group.len() == 1;
     for w in &group {
         let item = publication(&w.r);
-        w.published(store.publish(&ctx, &item.topic, item.message));
+        w.published(store.publish(&ctx, &item.topic, item.message), alone);
     }
 }
 
 impl Write {
-    fn published(&self, gave: Result<Record, Error>) {
+    fn published(&self, gave: Result<Record, Error>, here: bool) {
         let (rec, err) = match gave {
             Ok(rec) => (rec, None),
             Err(e) => (Record::default(), Some(e)),
@@ -185,14 +188,15 @@ impl Write {
             offset: rec.offset as u64,
             ..Default::default()
         };
-        self.finish(&ok, err);
+        self.finish(&ok, err, here);
     }
 
-    /// Gives back the frame's bytes and queues the reply.
-    fn finish(&self, ok: &Reply, err: Option<Error>) {
+    /// Gives back the frame's bytes and queues the reply, or writes it (`here`).
+    fn finish(&self, ok: &Reply, err: Option<Error>, here: bool) {
         self.c.server().requests.give(self.r.size);
         match err {
             Some(e) => self.c.refuse(&self.r, &e),
+            None if here => self.c.answer_here(ok, self.r.size),
             None => self.c.answer(ok, self.r.size, false),
         }
     }

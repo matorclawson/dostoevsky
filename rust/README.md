@@ -39,6 +39,7 @@ make rust-check          # cargo fmt --check, cargo clippy -D warnings, cargo te
 make conformance-rust    # every case, each engine opening the other's stores
 make differential        # the same requests to both engines; the stores and replies must be equal
 make tools-compare       # dost-repair and dost-storage of both engines on the same command lines
+make python-binding-test # the Python module: built, its tests, and on Linux the same requests as the Go engine
 ```
 
 The toolchain is pinned in `rust-toolchain.toml`. Build output goes to `.dev/rust-target`.

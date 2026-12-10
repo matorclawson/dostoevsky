@@ -23,7 +23,8 @@ Go behavior the port keeps on purpose, each it changes, and what is not yet know
 | 12 | The mesh of peers, the HTTP API for clients, and the gateway command, without TLS | Done (notes 119 to 125) |
 | 13 | The sketches | Done (notes 126 to 128) |
 | 11a | The wire server on one loop: no thread for a connection or for a read that waits | Done (notes 112, 113 and 115) |
-| 14 | The bindings | Not started |
+| 14a | The Python binding | Done (notes 129 to 133) |
+| 14b | The Node addon and the WebAssembly builds | Not started |
 
 Every request of the driver works, the `wf_` requests among them. All 176 conformance pairings pass
 (`rust/receipts/row-11a/conformance.txt`). The differential agrees with Go at every comparison, 42 of them, and every
@@ -97,7 +98,8 @@ says so in its first line and names its row.
 | 11 | `cmd/dostoevsky-server` | `dostoevsky-cli` | binary of the same name (`server_tool`) | ported, without TLS (notes 116, 117) |
 | 12 | Go's `net/http` as the handlers, the mesh and the gateway use it | `dostoevsky-core`, `dostoevsky-server` | `gohttp`, `http` | ported (notes 119, 120) |
 | 12 | `cmd/dostoevsky-gateway` | `dostoevsky-cli` | binary of the same name (`gateway_tool`) | ported, without TLS (note 124) |
-| 14 | (none) | `dostoevsky-py`, `dostoevsky-node` | | empty |
+| 14a | (none: no Go binding; the reference is `cmd/dost-conform`) | `dostoevsky-py` | the Python module `dostoevsky` | written (notes 129 to 133) |
+| 14b | (none) | `dostoevsky-node` | | empty |
 
 `peers` and the `sketch` package are in `dostoevsky-core`. `clienthttp` is in `dostoevsky-server`, and the gateway
 binary in `dostoevsky-cli`, beside the server's. Not ported in phase 1: `cmd/plots`, `cmd/sketchreport`, `examples/`, `benchmarks/`, the existing
@@ -1150,6 +1152,46 @@ What follows from it:
     **A topic's name is UTF-8 here** (`&str`), where Go takes any bytes as a `string`. A name that is not
     UTF-8 cannot be given to the Rust sketch at all. Lengths and the order of equal scores are by bytes in
     both, as the rows above check. The engine's own topic names are ASCII letters, digits, `_` and `-`.
+
+## The Python binding
+
+129. **There is no Go binding, so the reference is the Go engine.** `dostoevsky-py` is the node of
+    `dostoevsky-core` as the Python module `dostoevsky`, built on `pyo3` for Python's stable ABI: one file,
+    `dostoevsky.abi3.so`, for every CPython from 3.10 on. Its calls are in the crate's `README.md`. To compare it
+    with Go, `rust/crates/dostoevsky-py/tests/driver.py` is the conformance driver written over the module: it
+    reads the driver's request lines, makes each request through `import dostoevsky`, and writes the reply as
+    Go's `encoding/json` writes it (the order of a struct's members, a map's keys in order, base64 for bytes,
+    Go's escapes for a string). The checks come in the Go driver's order. `scripts/python_binding_compare.py`
+    (`make python-binding-test`, Linux) then compares the two drivers, in the legacy and in the segmented format:
+    - `scripts/differential.py`, unchanged, on the stock traces `publish-read-commit` and `node-edges`, with the
+      five `retain` requests of `node-edges` taken out for both engines, since the module has no retention.
+      Every reply must be the same bytes but for the text of an error's message, and the trees the same bytes;
+    - three rounds in which both write a store from the same requests, each then opens the store the other wrote,
+      reads all of it, finds the committed positions and states and writes more, and each then opens its own
+      again. After each round the replies and the two trees must be the same bytes.
+130. **What the module exposes, and what it does not.** Exposed: `Open` and `OpenSegmented`, `Publish` with a key
+    and an ID, `PublishBatch`, `Read` and `ReadBatch` without waiting, `Position`, `Commit`, `CommitBatch`,
+    `VerifySegments`, `Truncated`, `Close`. **Not exposed:** retention (`Retain`); `Backup` and
+    `MigrateSegmented`; `InspectJournal`, `RepairJournal` and `UpgradeJournal`; a read that waits, `WaitFor`,
+    `AtEnd` and `OnChange`; `read_by_id`, which Go has not either; a deadline or a cancellation for a call (every
+    call runs with Go's `context.Background()`); the size cap (`SetJournalCap`); the workflow store; the server, the peers and the
+    gateway; the sketches. A value and a state must be `bytes`: a `bytearray` or a `memoryview` is refused.
+131. **An error keeps its code.** The engine's `Error` becomes `dostoevsky.Error`, whose `code` is
+    `errors::Error::code`, the name the conformance driver reports, and whose text is the engine's message. The
+    module has one exception class and no class for each code: a Go error can wrap several sentinels (note 8),
+    and the code is the one answer both drivers give. An argument of the wrong type never reaches the engine:
+    it is Python's `TypeError`, `ValueError` or `OverflowError`. A topic, a key, an ID or a group that is not
+    valid Unicode (a lone surrogate) is refused there too; Go would be given its bytes.
+132. **The interpreter is released around every call into the engine,** so other Python threads run while a
+    publish waits for its sync, and publishes made from several threads share a write as they do in the engine. A
+    value is copied once on its way in and a record's value once on its way out. `Node` and `Record` are frozen
+    classes: the node's own locks are the only ones.
+133. **The seam is a feature of the build.** Go's `internal/seam` cannot be reached from outside the module, and the
+    Go driver reaches it for the tests. Here the cargo feature `seam` adds `dostoevsky._seam` with `fix` and
+    `restore`; it is off unless asked for, and `make python-binding-test` builds the module both ways, runs the
+    Python tests against each, and compares with Go using the build that has it. The named points (`arm`,
+    `disarm`) and `advance` are not exposed: the traces that kill or fail a process at a point are the Rust
+    driver's.
 
 ## Not yet known
 

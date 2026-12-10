@@ -435,14 +435,10 @@ fn sync_directory(dir: &Path) -> io::Result<()> {
 
 /// Makes segment `id` with `cp` as its start checkpoint: written under a temporary name, synced, renamed into
 /// place, and the directory synced. Go's `createSegment`.
-pub(crate) fn create_segment(dir: &Path, id: u64, cp: &Checkpoint3) -> Result<Segment> {
-    create_segment_as(dir, id, cp, None)
-}
-
-/// [`create_segment`], and with `room` a segment of version 4 at its full length: zeros for `room` bytes of frames
+/// With `room`, a segment of version 4 at its full length: zeros for `room` bytes of frames
 /// after the start checkpoint, then the two mark blocks with the first mark, which names the end of the
 /// checkpoint. All of it is written and synced under the temporary name, so the segment is whole when it appears.
-pub(crate) fn create_segment_as(
+pub(crate) fn create_segment(
     dir: &Path,
     id: u64,
     cp: &Checkpoint3,
@@ -555,7 +551,8 @@ impl Segment {
             end: self.end,
             last_crc: self.last_crc,
         };
-        self.file.write_all_at(&mark.encode(), Mark::slot(mark.seq, full.limit))?;
+        self.file
+            .write_all_at(&mark.encode(), Mark::slot(mark.seq, full.limit))?;
         (full.seq, full.marked) = (mark.seq, mark.end);
         Ok(())
     }
@@ -598,7 +595,10 @@ impl Segment {
             let full = io::Error::other("the segment has no room for the frames");
             return Err(write(named("write", &self.path, full).into()));
         }
-        if self.full.is_some_and(|full| full.when == MarkWhen::Trailing && full.marked != self.end) {
+        if self
+            .full
+            .is_some_and(|full| full.when == MarkWhen::Trailing && full.marked != self.end)
+        {
             self.write_mark().map_err(|e| write(e.into()))?;
         }
         if seam::due("workflow.mid_append") {
@@ -875,7 +875,11 @@ pub(crate) fn scan_segment_core(
             if remains > 0 || mark.end != at {
                 if !may_truncate {
                     if remains > 0 {
-                        return corrupt(id, at, "a full-length segment has the remains of a write after its frames");
+                        return corrupt(
+                            id,
+                            at,
+                            "a full-length segment has the remains of a write after its frames",
+                        );
                     }
                 } else {
                     let moved = Mark {
@@ -1282,7 +1286,7 @@ impl SegLog {
         let mut st = LogState::new();
         st.load(cp)?;
         let room = self.room();
-        let segment = create_segment_as(&self.dir, 1, cp, room).map_err(|e| self.fail(e))?;
+        let segment = create_segment(&self.dir, 1, cp, room).map_err(|e| self.fail(e))?;
         self.idx = Some(start_index(&st));
         (self.active, self.state) = (Some(segment), st);
         Ok(())
@@ -1333,7 +1337,7 @@ impl SegLog {
         let mut st = LogState::new();
         st.load(cp)?;
         let room = self.room();
-        let segment = create_segment_as(&self.dir, old_id + 1, cp, room).map_err(|e| self.fail(e))?;
+        let segment = create_segment(&self.dir, old_id + 1, cp, room).map_err(|e| self.fail(e))?;
         let mut old = self.active.replace(segment).expect("checked above");
         if old.is_full_length() {
             // The successor is in place and durable: now the old segment is cut to its data. A process that

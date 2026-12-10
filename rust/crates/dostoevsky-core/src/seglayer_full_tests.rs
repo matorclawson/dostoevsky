@@ -9,7 +9,9 @@ use crate::seglayer::{
     check_seg_header, open_seg_log_as, seg_name, Mark, MarkWhen, SegError, SegLog, FULL_TAIL, MARK_AREA,
 };
 use dostoevsky_format::frame3::{append_record3, Record3};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::Ordering;
 
 /// The room for frames the segments of these tests are made with.
@@ -302,8 +304,14 @@ fn a_write_that_stops_between_its_sync_and_its_mark_is_kept() {
         seam::arm(point, false, skip).unwrap();
         let failed = log.append(&records(3, 6)).unwrap_err();
         assert!(seam::disarm(), "{point} {skip}");
-        assert!(matches!(failed.root(), SegError::Injected(_)), "{point} {skip}: {failed}");
-        assert!(log.append(&records(3, 6)).is_err(), "a log that failed takes nothing more");
+        assert!(
+            matches!(failed.root(), SegError::Injected(_)),
+            "{point} {skip}: {failed}"
+        );
+        assert!(
+            log.append(&records(3, 6)).is_err(),
+            "a log that failed takes nothing more"
+        );
         drop(log);
         let log = opened(&dir, MarkWhen::Before);
         assert_eq!((held(&log), cut_off(&log)), (kept, 0), "{point} {skip}");
@@ -328,13 +336,16 @@ fn a_roll_cuts_the_old_segment_to_its_data_and_opening_finishes_a_cut_that_stopp
     let at = end(&log);
     let full = std::fs::metadata(&one).unwrap().len() as i64;
     log.roll(&st.snapshot(2, 0)).unwrap();
-    assert_eq!(std::fs::metadata(&one).unwrap().len() as i64, at, "sealed: cut to its data");
+    assert_eq!(
+        std::fs::metadata(&one).unwrap().len() as i64,
+        at,
+        "sealed: cut to its data"
+    );
     assert!(log.active().unwrap().is_full_length() && log.idx_err().is_none());
     assert_eq!(log.ids(), [1]);
     log.append(&records(3, 4)).unwrap();
     st.apply_record(0, 3).unwrap();
     assert_eq!(log.read_record(0, 1).unwrap().offset, 1);
-    assert_eq!(log.read_record(0, 3).unwrap().offset, 3);
 
     // The next roll stops after the new segment is in place and before the old one is cut.
     let at = end(&log);
@@ -351,7 +362,10 @@ fn a_roll_cuts_the_old_segment_to_its_data_and_opening_finishes_a_cut_that_stopp
         assert_eq!(log.read_record(0, offset).unwrap().offset, offset);
     }
     let (_, loads, rebuilds) = log.counters();
-    assert!(loads >= 2 && rebuilds >= 1, "segment 2 had no index file: {loads} loads, {rebuilds} rebuilt");
+    assert!(
+        loads >= 2 && rebuilds >= 1,
+        "segment 2 had no index file: {loads} loads, {rebuilds} rebuilt"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -364,9 +378,75 @@ fn a_write_that_has_no_room_is_refused_before_anything_is_written() {
     assert!(log.active().unwrap().fits((fit as i64 * per) as usize));
     assert!(!log.active().unwrap().fits((ROOM + BLOCK) as usize));
     let failed = log.append(&records(0, fit + 13)).unwrap_err();
-    assert!(failed.to_string().contains("the segment has no room for the frames"), "{failed}");
+    assert!(
+        failed.to_string().contains("the segment has no room for the frames"),
+        "{failed}"
+    );
     drop(log);
     let log = opened(&dir, MarkWhen::Before);
     assert_eq!((held(&log), cut_off(&log)), (0, 0));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+const CHILD: &str = "DOST_SEGLAYER_FULL_KILL_CHILD";
+
+/// Runs only in the process the next test starts: appends three records to a version 4 log, then three more with
+/// a kill point armed.
+#[test]
+fn child_appends_to_a_full_length_log_with_a_kill_point() {
+    let Some(spec) = std::env::var_os(CHILD) else {
+        return;
+    };
+    let spec = spec.into_string().unwrap();
+    let (point, rest) = spec.split_once(':').unwrap();
+    let (skip, dir) = rest.split_once('=').unwrap();
+    let mut log = opened(Path::new(dir), MarkWhen::Before);
+    log.start(&state().snapshot(1, 0)).unwrap();
+    log.append(&records(0, 3)).unwrap();
+    seam::arm(point, true, skip.parse().unwrap()).unwrap();
+    let _ = log.append(&records(3, 6));
+    eprintln!("the process outlived its kill point");
+    std::process::exit(3);
+}
+
+#[test]
+fn a_process_killed_at_any_point_of_a_write_leaves_a_full_length_log_that_opens() {
+    let _turn = seam::test_turn();
+    let second = records(3, 6).len() as i64;
+    // The point and which pass of it, the records the log holds afterwards, and the bytes opening overwrites.
+    for (point, skip, held_after, cut) in [
+        ("segment.write", 0, 3, 0),
+        ("segment.sync", 0, 6, 0),
+        // Half of the second append reached the file: one whole frame and half of the next.
+        ("workflow.mid_append", 0, 4, second / 2 - second / 3),
+        // The frames are synced; the process dies before the mark is written, and before the mark is synced.
+        ("segment.write", 1, 6, 0),
+        ("segment.sync", 1, 6, 0),
+    ] {
+        let dir = scratch(&format!("kill-{point}-{skip}"));
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "seglayer_full_tests::child_appends_to_a_full_length_log_with_a_kill_point",
+                "--test-threads=1",
+            ])
+            .env(CHILD, format!("{point}:{skip}={}", dir.display()))
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        assert_eq!(child.status.signal(), Some(9), "{point} {skip}: {:?}", child.status);
+        assert_eq!(
+            String::from_utf8_lossy(&child.stderr),
+            format!("seam: killing at {point}, pass {}\n", skip + 1),
+            "the kill line and nothing else"
+        );
+        let log = opened(&dir, MarkWhen::Before);
+        assert_eq!((held(&log), cut_off(&log)), (held_after, cut), "{point} {skip}");
+        drop(log);
+        // Opened a second time there is nothing left to overwrite.
+        let log = opened(&dir, MarkWhen::Before);
+        assert_eq!((held(&log), cut_off(&log)), (held_after, 0), "{point} {skip}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

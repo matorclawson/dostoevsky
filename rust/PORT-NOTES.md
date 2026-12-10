@@ -24,7 +24,7 @@ Go behavior the port keeps on purpose, each it changes, and what is not yet know
 | 13 | The sketches | Done (notes 126 to 128) |
 | 11a | The wire server on one loop: no thread for a connection or for a read that waits | Done (notes 112, 113 and 115) |
 | 14 | The bindings | Not started |
-| 14b | The Node addon | Done, without WebAssembly (see "The Node addon") |
+| 14b | The Node addon and the WebAssembly module | Done (see "The Node addon") |
 
 Every request of the driver works, the `wf_` requests among them. All 176 conformance pairings pass
 (`rust/receipts/row-11a/conformance.txt`). The differential agrees with Go at every comparison, 42 of them, and every
@@ -1182,7 +1182,14 @@ engine through its conformance driver. `rust/crates/dostoevsky-node/README.md` h
 - **Not exposed:** reads that wait, batches, retention, backup, migration, verification, inspection, repair,
   upgrade, the workflow store, the server and the peers; offsets beyond 2^53 - 1 (an offset is a JavaScript
   number); asynchronous calls; Windows.
-- **WebAssembly is not built.** Plain exports of the two crates without I/O are the next part of this row.
+- **WebAssembly: plain exports, no generated glue.** `dostoevsky-wasm` builds the two crates without I/O for
+  `wasm32-unknown-unknown` as one module that imports nothing. A caller passes bytes through room the module
+  gives (`dost_alloc`, `dost_free`) and reads an answer from one result buffer. Exported: CRC-32C, base64, a
+  frame written and read, and the wire codec's verdict on a header, a request and a reply, with an accepted frame
+  encoded again. `wasm-bindgen`, expected in `DEPS.md`, was not added. `make wasm-test` replays the Go-written
+  rows of `crc32c-go.txt`, `base64-go.txt`, `frame3-go.txt` (A and R) and `wire-go.txt` (H, Q and P) through the
+  module in Node. The decoded fields of records, commits, checkpoints and wire frames are not exported one by
+  one, and nothing that needs a file is in the module.
 
 ## Not yet known
 

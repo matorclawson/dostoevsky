@@ -29,6 +29,7 @@ HTTP gateway and the sketches are ported too. Not yet ported: TLS, and the Pytho
 | `dostoevsky-server` | the wire server; `clienthttp` and HTTP/1.1 for the gateway |
 | `dostoevsky-cli` | the command-line tools and the conformance driver |
 | `dostoevsky-py`, `dostoevsky-node` | the bindings |
+| `dostoevsky-wasm` | the frame format and the wire codec as a WebAssembly module with plain exports |
 
 ## Gates
 

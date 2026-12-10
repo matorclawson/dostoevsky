@@ -18,7 +18,7 @@ store.close();
 | Call | Does |
 | --- | --- |
 | `open(dir, { segmented, node, nodes, topics })` | opens the store in `dir`, creating it when there is none; `store.truncated` is what recovery cut off |
-| `store.publish(topic, { key, value, id })` | stores one record and returns it once it is durable; a repeated `id` returns the record stored the first time |
+| `store.publish(topic, { key, value, id })` | stores one record and returns it once it is durable; an `id` given again with the same key and value returns the record stored the first time, and with other content is refused with `conflict` |
 | `store.read(topic, partition, offset)` | the record at an offset |
 | `store.position(topic, partition, group)` | the group's next offset and its state |
 | `store.commit(topic, partition, group, offset, state)` | moves the group past one record and replaces its state |
@@ -26,7 +26,8 @@ store.close();
 | `store.close()` | closes the store; every later call is refused with `closed` |
 
 A value or a state is a `Buffer`, a `Uint8Array`, a string (stored as UTF-8) or `null`; it comes back as a `Buffer`
-or `null`, and no value is kept apart from an empty one. A record's `time` is nanoseconds since the Unix epoch, as
+or `null`. The legacy journal keeps no value apart from an empty one; a segmented store reads both back as
+empty, as the Go engine does. A record's `time` is nanoseconds since the Unix epoch, as
 a `BigInt`. `index.d.ts` has the types.
 
 **Errors.** What the engine refuses is thrown as an `Error` whose `code` is the engine's name for it, the same

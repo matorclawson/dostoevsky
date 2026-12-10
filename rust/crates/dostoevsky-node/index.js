@@ -26,7 +26,8 @@ function whole(name, v) {
   return v;
 }
 
-// Bytes for the engine: a Buffer, or null for no bytes at all, which a record keeps apart from an empty value.
+// Bytes for the engine: a Buffer, or null for no bytes at all, which the legacy journal keeps apart from an
+// empty value.
 function bytes(name, v) {
   if (v === undefined || v === null) {
     return null;
@@ -77,7 +78,8 @@ class Store {
   }
 
   // Publishes one record and returns it. `message` is { key, value, id }, each optional: the key chooses the
-  // partition, and an id makes a retry return the record stored the first time.
+  // partition, and an id makes a retry return the record stored the first time; the same id with other
+  // content is refused with 'conflict'.
   publish(topic, message = {}) {
     if (message === null || typeof message !== 'object') {
       throw new TypeError('dostoevsky: a message must be an object');

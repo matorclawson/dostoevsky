@@ -78,9 +78,11 @@ for (const segmented of [false, true]) {
     assert.equal(store.publish('events', { value: null }).value, null);
     assert.deepEqual(store.publish('events', { value: Buffer.alloc(0) }).value, Buffer.alloc(0));
 
+    // The legacy journal keeps no value apart from an empty one; a segmented store reads both back as empty.
+    const none = segmented ? Buffer.alloc(0) : null;
     assert.deepEqual(store.read('events', 0, 0).value, every);
-    assert.equal(store.read('events', 0, 4).value, null);
-    assert.equal(store.read('events', 0, 5).value, null);
+    assert.deepEqual(store.read('events', 0, 4).value, none);
+    assert.deepEqual(store.read('events', 0, 5).value, none);
     assert.deepEqual(store.read('events', 0, 6).value, Buffer.alloc(0));
 
     const named = store.publish('events', { key: 'ключ <&> "q" \\ \t', value: 'v', id: 'идентификатор' });
@@ -89,11 +91,11 @@ for (const segmented of [false, true]) {
     assert.deepEqual(store.read('events', 0, named.offset), named);
   });
 
-  test(`${format}: a repeated ID returns the first record`, (t) => {
+  test(`${format}: a repeated ID returns the first record, and is refused with other content`, (t) => {
     const store = opened(t, path.join(scratch(t), 'store'), segmented);
-    const first = store.publish('events', { value: 'one', id: 'same' });
-    const again = store.publish('events', { value: 'another', id: 'same' });
-    assert.deepEqual(again, first);
+    const first = store.publish('events', { key: 'k', value: 'one', id: 'same' });
+    assert.deepEqual(store.publish('events', { key: 'k', value: 'one', id: 'same' }), first);
+    assert.throws(() => store.publish('events', { key: 'k', value: 'another', id: 'same' }), refused('conflict'));
     assert.equal(store.publish('events', { value: 'next' }).offset, 1);
   });
 
@@ -177,7 +179,8 @@ for (const segmented of [false, true]) {
       assert.deepEqual(store.read('events', 0, r.offset), r);
     }
     assert.deepEqual(store.position('events', 0, 'g'), { next: 7, state: Buffer.from('seven') });
-    assert.deepEqual(store.publish('events', { value: 'changed', id: 'id-3' }), written[3]);
+    assert.deepEqual(store.publish('events', { key: 'k3', value: 'value 3', id: 'id-3' }), written[3]);
+    assert.throws(() => store.publish('events', { key: 'k3', value: 'changed', id: 'id-3' }), refused('conflict'));
     assert.equal(store.publish('events', { value: 'new' }).offset, 20);
   });
 

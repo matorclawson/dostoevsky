@@ -68,6 +68,10 @@ for (const segmented of [false, true]) {
     ];
     const order = store.publish('orders', { key: 'customer-7', value: 'order', id: 'order-1' });
     store.commitBatch('events', 0, 'g', 0, 3, 'three');
+    // What the store holds is what a read gives: a segmented store reads a record without a value as an empty one.
+    for (let i = 0; i < written.length; i++) {
+      written[i] = store.read('events', 0, i);
+    }
     store.close();
 
     const replies = go([
@@ -79,7 +83,7 @@ for (const segmented of [false, true]) {
       { op: 'read', topic: 'events', partition: 0, offset: 4 },
       { op: 'read', topic: 'orders', partition: order.partition, offset: 0 },
       { op: 'position', topic: 'events', partition: 0, group: 'g' },
-      { op: 'publish', topic: 'events', key: 'k1', value: base64('changed'), id: 'id-1' },
+      { op: 'publish', topic: 'events', key: 'k1', value: base64('first'), id: 'id-1' },
       { op: 'publish', topic: 'events', key: 'from go', value: base64('written by go'), id: 'go-1' },
       { op: 'commit_batch', topic: 'events', partition: 0, group: 'g', offset: 3, next: 5, state: base64('five') },
       { op: 'close' },
@@ -110,7 +114,8 @@ for (const segmented of [false, true]) {
     assert.equal(fromGo.value.toString(), 'written by go');
     assert.deepEqual(store.position('events', 0, 'g'), { next: 5, state: Buffer.from('five') });
     // The ID the Go engine stored is known to the addon.
-    assert.deepEqual(store.publish('events', { key: 'from go', value: 'changed', id: 'go-1' }), fromGo);
+    assert.deepEqual(store.publish('events', { key: 'from go', value: 'written by go', id: 'go-1' }), fromGo);
+    assert.throws(() => store.publish('events', { key: 'from go', value: 'changed', id: 'go-1' }), (e) => e.code === 'conflict');
     assert.equal(store.publish('events', { value: 'sixth' }).offset, 5);
   });
 
@@ -131,15 +136,17 @@ for (const segmented of [false, true]) {
 
     const store = dostoevsky.open(dir, options);
     assert.deepEqual(store.truncated, { at: 0, bytes: 0 });
+    // A publish answers with the record as it was given; a segmented store reads one without a value as empty.
+    const stored = (r) => (segmented && r.value === null ? { ...r, value: '' } : r);
     for (let i = 0; i < 3; i++) {
-      assert.deepEqual(asReply(store.read('events', 0, i)), first[1 + i].result);
+      assert.deepEqual(asReply(store.read('events', 0, i)), stored(first[1 + i].result));
     }
-    assert.equal(store.read('events', 0, 2).value, null);
+    assert.deepEqual(store.read('events', 0, 2).value, segmented ? Buffer.alloc(0) : null);
     const order = first[4].result;
     assert.deepEqual(asReply(store.read('orders', order.partition, 0)), order);
     assert.deepEqual(store.read('orders', order.partition, 0).value, Buffer.alloc(0));
     assert.deepEqual(store.position('events', 0, 'g'), { next: 2, state: Buffer.from('two') });
-    assert.deepEqual(asReply(store.publish('events', { key: 'k1', value: 'changed', id: 'id-1' })), first[1].result);
+    assert.deepEqual(asReply(store.publish('events', { key: 'k1', value: 'first', id: 'id-1' })), first[1].result);
     const added = store.publish('events', { key: 'from node', value: 'written by the addon', id: 'node-1' });
     assert.equal(added.offset, 3);
     store.commit('events', 0, 'g', 2, 'three');
@@ -150,7 +157,7 @@ for (const segmented of [false, true]) {
       { op: 'read', topic: 'events', partition: 0, offset: 0 },
       { op: 'read', topic: 'events', partition: 0, offset: 3 },
       { op: 'position', topic: 'events', partition: 0, group: 'g' },
-      { op: 'publish', topic: 'events', key: 'from node', value: base64('changed'), id: 'node-1' },
+      { op: 'publish', topic: 'events', key: 'from node', value: base64('written by the addon'), id: 'node-1' },
       { op: 'close' },
     ]);
     assert.deepEqual(again[0], { ok: true, result: { truncated_at: 0, truncated_bytes: 0 } });

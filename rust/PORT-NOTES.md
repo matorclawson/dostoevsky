@@ -1179,6 +1179,9 @@ engine through its conformance driver. `rust/crates/dostoevsky-node/README.md` h
   Go driver's bytes, writing JSON as Go's encoder does. `scripts/differential.py` runs it beside the Go driver and
   the Rust driver on `traces/binding-surface.json`, in both formats. `test/cross.test.js` has each engine open the
   other's store. `make node-binding-test` runs both and the tests of the interface itself.
+- **What the tests found in both engines, and now state:** an ID given again with other content is refused with
+  `conflict`, and a segmented store reads a record published without a value back as an empty one, where the
+  legacy journal keeps the two apart. The Go driver answers the same in each case.
 - **Not exposed:** reads that wait, batches, retention, backup, migration, verification, inspection, repair,
   upgrade, the workflow store, the server and the peers; offsets beyond 2^53 - 1 (an offset is a JavaScript
   number); asynchronous calls; Windows.

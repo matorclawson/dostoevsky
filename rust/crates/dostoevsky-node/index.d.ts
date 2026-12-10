@@ -36,9 +36,9 @@ export interface Options {
 export interface Message {
   /** Chooses the partition. */
   key?: string;
-  /** A string is stored as its UTF-8 bytes; null is no value, kept apart from an empty one. */
+  /** A string is stored as its UTF-8 bytes; null is no value, which the legacy journal keeps apart from an empty one. */
   value?: Buffer | Uint8Array | string | null;
-  /** Makes a retry return the record stored the first time. */
+  /** Makes a retry return the record stored the first time; with other content it is refused with `conflict`. */
   id?: string;
 }
 

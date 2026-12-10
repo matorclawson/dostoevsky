@@ -842,6 +842,18 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     the time-out did not end the read is not known. A write still has only the socket's time-out; no write
     has been seen to outlast it, and none was asked. The wire server's own reads and writes never wait, so
     neither time-out is theirs.
+    **Four things a review of the loop found, repaired after it:** a store that panicked under a read or
+    position task took the task's thread with it, one of four, and left the task among what a close waits
+    for: now the task ends whatever its call into the store does, its connection is closed, and the thread
+    goes on (in Go, and in the command, a panic ends the process; a caller of the library keeps its server);
+    a test has the store panic more often than there are threads. A wake-up byte that could not be written
+    for any reason but a full pair left the loop's flag up, and nobody was heard after it until a
+    connection had something of its own: the flag goes down again then. A HELLO was read through the
+    reader's buffer, which takes what the connection has, up to 4096 bytes a time, so more than the 4106
+    bytes of the longest HELLO could be taken from a client that had not authenticated: it is read from the
+    connection itself now, byte for byte what the HELLO needs. And on a system other than Linux and macOS the
+    wait for many connections refused, so the loop served nobody: there every connection that asks is given
+    its turn after 5 ms and finds out by reading or writing; that is still not compiled (note 114).
 114. **A listener is not closed to end `accept`** (`sock`). Go closes the listener from another goroutine and
     `Accept` returns. A thread that waits in the system's `accept` is not woken by a close on every system. The
     listener is set not to block, and `serve` waits with `poll` for a connection or for the end of a pair of

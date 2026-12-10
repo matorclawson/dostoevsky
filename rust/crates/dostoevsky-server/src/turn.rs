@@ -47,8 +47,21 @@ impl Turns {
 
     fn wake(&self) {
         if !self.woken.swap(true, Ordering::SeqCst) {
-            // The byte is not needed if it cannot be written: then others are there, unread.
-            let _ = (&self.near).write(&[1]);
+            loop {
+                match (&self.near).write(&[1]) {
+                    Ok(n) if n > 0 => break,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    // No room: then bytes are there, unread, and the byte is not needed.
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    // Not written, and none may be there. The flag goes down again, so that the next one
+                    // who tells writes a byte; left up, nobody would be heard until a connection had
+                    // something of its own or a deadline came.
+                    _ => {
+                        self.woken.store(false, Ordering::SeqCst);
+                        break;
+                    }
+                }
+            }
         }
     }
 

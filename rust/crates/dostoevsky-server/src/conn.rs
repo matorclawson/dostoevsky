@@ -447,7 +447,20 @@ impl Conn {
                 if got.len() < *need {
                     let mut filled = got.len();
                     got.resize(*need, 0);
-                    let gave = m.held.fill(&self.sock, &mut got[..], &mut filled);
+                    // From the connection itself and not through the reader's buffer, which takes what there
+                    // is: before a client has authenticated no byte beyond its HELLO is taken, as Go's
+                    // `ReadHello` takes none.
+                    let gave = loop {
+                        if filled == got.len() {
+                            break Ok(true);
+                        }
+                        match self.sock.read_now(&mut got[filled..]) {
+                            Ok(0) => break Err(()),
+                            Ok(n) => filled += n,
+                            Err(e) if would_wait(&e) => break Ok(false),
+                            Err(_) => break Err(()),
+                        }
+                    };
                     got.truncate(filled);
                     match gave {
                         Ok(true) => {}

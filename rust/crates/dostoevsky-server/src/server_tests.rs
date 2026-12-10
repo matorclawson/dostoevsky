@@ -1031,6 +1031,72 @@ impl Store for Memory {
     }
 }
 
+/// A store that panics when the position of the group `boom` is asked for, and is `Memory` otherwise.
+struct Panics;
+
+impl Publisher for Panics {
+    fn publish(&self, ctx: &Context, topic: &str, m: Message) -> StoreResult<Record> {
+        Memory.publish(ctx, topic, m)
+    }
+}
+
+impl Reader for Panics {
+    fn read(&self, ctx: &Context, p: &Partition, offset: i64, wait: bool) -> StoreResult<Record> {
+        Memory.read(ctx, p, offset, wait)
+    }
+}
+
+impl Checkpointer for Panics {
+    fn position(&self, ctx: &Context, p: &Partition, group: &str) -> StoreResult<Position> {
+        assert!(group != "boom", "the store of this test panics here");
+        Memory.position(ctx, p, group)
+    }
+    fn commit(&self, ctx: &Context, p: &Partition, group: &str, next: i64, state: Option<&[u8]>) -> StoreResult<()> {
+        Memory.commit(ctx, p, group, next, state)
+    }
+}
+
+impl Store for Panics {
+    fn publish_batch(&self, ctx: &Context, items: &[Publication]) -> StoreResult<Vec<Record>> {
+        Memory.publish_batch(ctx, items)
+    }
+    fn at_end(&self, p: &Partition, offset: i64) -> StoreResult<bool> {
+        Memory.at_end(p, offset)
+    }
+    fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) -> Box<dyn std::any::Any + Send + Sync> {
+        Memory.on_change(tell)
+    }
+}
+
+fn position_of<'a>(id: u32, group: &'a str) -> Request<'a> {
+    Request {
+        typ: Type::POSITION,
+        request_id: id,
+        topic: b"jobs",
+        group: group.as_bytes(),
+        ..Default::default()
+    }
+}
+
+/// A store that panics under a task ends that task's connection and nothing else. It panics more often than
+/// there are threads for the tasks: each of those connections ends, the next request of another connection is
+/// answered each time, so no thread was lost, and the server's close returns, so every task that panicked gave
+/// back its place among what a close waits for.
+#[test]
+fn a_store_that_panics_under_a_task_costs_its_connection_and_no_thread() {
+    crate::testing::limit();
+    let run = start_with(Arc::new(Panics), None, |_| {});
+    let steady = run.dial();
+    for round in 0..(crate::reads::READERS as u32 + 2) {
+        let c = run.dial();
+        c.send(&position_of(1, "boom"));
+        c.ended();
+        let p = steady.call(&position_of(round + 1, "g"));
+        assert!(p.typ == Type::POSITION_OK, "{p:?}");
+    }
+    run.srv.close();
+}
+
 /// Whether this process may listen at all: a sandbox may refuse it, and then the tests through a listener have
 /// nothing to say.
 fn loopback() -> Option<TcpListener> {

@@ -640,21 +640,24 @@ mod sys {
 
     pub(super) fn linger_zero(_fd: RawFd) {}
 
-    /// Nothing is waited for here.
-    pub(crate) struct Asked;
+    /// The system is not asked here: whoever asked for something is said to have it after a short sleep, and
+    /// finds out by reading or writing, which do not wait.
+    pub(crate) struct Asked(bool);
 
     impl Asked {
-        pub(crate) fn new(_fd: RawFd, _read: bool, _write: bool) -> Asked {
-            Asked
+        pub(crate) fn new(_fd: RawFd, read: bool, write: bool) -> Asked {
+            Asked(read || write)
         }
 
         pub(crate) fn has(&self) -> bool {
-            false
+            self.0
         }
     }
 
-    pub(super) fn wait_for_many(_asked: &mut [Asked], _wait: Option<std::time::Duration>) -> io::Result<()> {
-        Err(io::ErrorKind::Unsupported.into())
+    pub(super) fn wait_for_many(_asked: &mut [Asked], wait: Option<std::time::Duration>) -> io::Result<()> {
+        let nap = std::time::Duration::from_millis(5);
+        std::thread::sleep(wait.map_or(nap, |wait| wait.min(nap)));
+        Ok(())
     }
 
     /// Nobody is seen to leave here.

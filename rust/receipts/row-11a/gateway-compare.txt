@@ -1,6 +1,6 @@
 $ python3 scripts/gateway_compare.py --selftest && python3 scripts/gateway_compare.py --go .dev/bin/dostoevsky-gateway --rust .dev/bin/dostoevsky-gateway-rust
-commit: 6fe5598e5a92ea91d67713b0a743f299afbeb9cc
-tree: 53ef4bacec9227be64e2cc33de91572eeeba012f
+commit: 445fd8fafb3fbbc8b8505be894f74b30521110b0
+tree: 3c16dc9abbe9723ae4e71792e02b105f73326275
 gateway_compare selftest: 0 faults
 same       the protocol (41)
 same       the protocol, two partitions (55)

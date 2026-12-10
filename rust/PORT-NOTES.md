@@ -26,11 +26,11 @@ Go behavior the port keeps on purpose, each it changes, and what is not yet know
 | 14 | The bindings | Not started |
 
 Every request of the driver works, the `wf_` requests among them. All 176 conformance pairings pass
-(`rust/receipts/row-12/conformance.txt`). The differential agrees with Go at every comparison, 42 of them, and every
+(`rust/receipts/row-11a/conformance.txt`). The differential agrees with Go at every comparison, 42 of them, and every
 reply in it is the same bytes in both engines. The two tools agree with Go's on each of 275 command lines
-(`rust/receipts/row-12/tools-compare.txt`). The two servers give the same answers in each of the 40 cases of
-`scripts/server_compare.py` (`rust/receipts/row-12/server-compare.txt`), and the two gateways in each of
-the 75 cases of `scripts/gateway_compare.py` (`rust/receipts/row-12/gateway-compare.txt`).
+(`rust/receipts/row-11a/tools-compare.txt`). The two servers give the same answers in each of the 40 cases of
+`scripts/server_compare.py` (`rust/receipts/row-11a/server-compare.txt`), and the two gateways in each of
+the 75 cases of `scripts/gateway_compare.py` (`rust/receipts/row-11a/gateway-compare.txt`).
 
 ## Map from Go to Rust
 

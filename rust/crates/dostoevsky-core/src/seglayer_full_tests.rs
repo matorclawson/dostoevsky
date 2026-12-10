@@ -53,6 +53,25 @@ fn records(from: u64, to: u64) -> Vec<u8> {
     frames
 }
 
+/// Appends records `from..to` in one write and tells the active segment's index of each, as the node does.
+fn appended(log: &mut SegLog, from: u64, to: u64) {
+    let mut at = end(log);
+    log.append(&records(from, to)).unwrap();
+    let value = [b'v'; 300];
+    for offset in from..to {
+        let record = Record3 {
+            partition: 0,
+            offset,
+            time: 1,
+            key: b"k",
+            id: b"",
+            value: &value,
+        };
+        log.observe(&record, at);
+        at += records(offset, offset + 1).len() as i64;
+    }
+}
+
 fn opened(dir: &Path, when: MarkWhen) -> SegLog {
     FULL_TAIL.store(ROOM, Ordering::Relaxed);
     open_seg_log_as(dir, true, when).unwrap()
@@ -330,7 +349,7 @@ fn a_roll_cuts_the_old_segment_to_its_data_and_opening_finishes_a_cut_that_stopp
     let (dir, mut log) = started("roll", MarkWhen::Before);
     let (one, two) = (dir.join(seg_name(1)), dir.join(seg_name(2)));
     let mut st = state();
-    log.append(&records(0, 3)).unwrap();
+    appended(&mut log, 0, 3);
     for offset in 0..3 {
         st.apply_record(0, offset).unwrap();
     }
@@ -344,9 +363,10 @@ fn a_roll_cuts_the_old_segment_to_its_data_and_opening_finishes_a_cut_that_stopp
     );
     assert!(log.active().unwrap().is_full_length() && log.idx_err().is_none());
     assert_eq!(log.ids(), [1]);
-    log.append(&records(3, 4)).unwrap();
+    appended(&mut log, 3, 4);
     st.apply_record(0, 3).unwrap();
     assert_eq!(log.read_record(0, 1).unwrap().offset, 1);
+    assert_eq!(log.read_record(0, 3).unwrap().offset, 3);
 
     // The next roll stops after the new segment is in place and before the old one is cut.
     let at = end(&log);
@@ -406,7 +426,7 @@ fn a_roll_takes_the_file_that_was_made_ahead_and_does_without_one_that_is_not_re
     let mut st = state();
     let mut next = 0u64;
     let mut append = |log: &mut SegLog, st: &mut crate::logstate::LogState, n: u64| {
-        log.append(&records(next, next + n)).unwrap();
+        appended(log, next, next + n);
         for offset in next..next + n {
             st.apply_record(0, offset).unwrap();
         }

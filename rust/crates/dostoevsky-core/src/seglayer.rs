@@ -470,12 +470,7 @@ fn sync_directory(dir: &Path) -> io::Result<()> {
 /// With `room`, a segment of version 4 at its full length: zeros for `room` bytes of frames
 /// after the start checkpoint, then the two mark blocks with the first mark, which names the end of the
 /// checkpoint. All of it is written and synced under the temporary name, so the segment is whole when it appears.
-pub(crate) fn create_segment(
-    dir: &Path,
-    id: u64,
-    cp: &Checkpoint3,
-    room: Option<(i64, MarkWhen)>,
-) -> Result<Segment> {
+pub(crate) fn create_segment(dir: &Path, id: u64, cp: &Checkpoint3, room: Option<(i64, MarkWhen)>) -> Result<Segment> {
     let mut cp = cp.clone();
     cp.segment = id;
     let version = if room.is_some() { SEG_VERSION_FULL } else { SEG_VERSION };

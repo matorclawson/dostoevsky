@@ -98,6 +98,12 @@ fn the_histogram_matches_the_shared_vector() {
 fn a_record_is_512_bytes_starting_with_its_index() {
     let p = payload(258);
     assert_eq!((p.len(), &p[..8]), (512, &[0u8, 0, 0, 0, 0, 0, 1, 2][..]));
+    // The filler is fixed by the index (values computed apart from this code) and differs from record to record.
+    assert_eq!((&p[8..16], &p[504..]), (&[0xf5u8, 0xbb, 0xd6, 0xf4, 0xf1, 0x4a, 0x54, 0x9f][..], &[0x7cu8, 0x02, 0xe4, 0xab, 0xb1, 0xa2, 0x19, 0x58][..]));
+    let zero = payload(0);
+    assert_eq!((&zero[..8], &zero[8..16], &zero[504..]), (&[0u8; 8][..], &[0x1au8, 0xc0, 0x46, 0xdd, 0xa8, 0xe8, 0x6e, 0x2a][..], &[0xf7u8, 0xd6, 0x5a, 0x62, 0xaa, 0x36, 0xf6, 0xcd][..]));
+    assert_eq!(payload(258), p);
+    assert!(payload(259)[8..] != p[8..] && !p[8..].iter().all(|b| *b == 0));
 }
 
 #[test]

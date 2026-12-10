@@ -1,6 +1,6 @@
 //! The workload, histogram, receipt line and command line shared by every engine adapter of the Rust worker.
 //! It follows benchmarks/embedded/internal/run and the Python, JavaScript and Java workers: 512-byte records
-//! whose first eight bytes are the big-endian message index, concurrent synchronous publishes acknowledged only
+//! whose first eight bytes are the big-endian message index (the rest is fixed, incompressible filler here, zeros there), concurrent synchronous publishes acknowledged only
 //! after the engine's durable acknowledgment, no retries, every acknowledged record read back, and the stop
 //! reasons reached / window / failed / verification-failed. Standard library only, so it is tested offline and
 //! without any client library.
@@ -77,9 +77,22 @@ impl Hist {
     }
 }
 
+/// Record `i`: its index in the first eight bytes, then 504 bytes that look random and are fixed by the index
+/// (splitmix64 seeded with the index), so every engine is handed the same bytes, no two records are alike, and
+/// nothing in a record can be compressed or deduplicated. The other language workers fill theirs with zeros.
 pub fn payload(i: u64) -> Vec<u8> {
     let mut b = vec![0u8; RECORD_BYTES];
     b[..8].copy_from_slice(&i.to_be_bytes());
+    let mut x = i ^ 0x6A09_E667_F3BC_C908;
+    for chunk in b[8..].chunks_mut(8) {
+        x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = x;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        let n = chunk.len();
+        chunk.copy_from_slice(&z.to_be_bytes()[..n]);
+    }
     b
 }
 

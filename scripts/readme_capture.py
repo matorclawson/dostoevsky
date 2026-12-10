@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Run the README quick start for real and draw what the terminal showed.
 
-Run from the root of a fresh clone on Linux or macOS (Go, make and Python 3.10+ on
-PATH):
+Run from the root of a fresh clone on Linux or macOS (Rust through rustup, make
+and Python 3.10+ on PATH):
 
     python3 scripts/readme_capture.py docs/img/quickstart.svg
 
-It starts the gateway with `make dev-gateway`, runs the client commands of the
+It builds the Rust gateway with `make rust-build`, starts it with `make
+rust-gateway`, runs the client commands of the
 README, kills the gateway with SIGKILL, starts it again and repeats the publish.
 Every output line in the picture is what the command printed. The script fails,
 and writes nothing, if a command fails, if the duplicate publish gets a new offset,
@@ -27,7 +28,9 @@ from xml.sax.saxutils import escape
 PORT = 8787
 WIDTH = 92  # terminal columns; longer lines wrap as a terminal would
 
-TOKEN_CMD = "export DOSTOEVSKY_TOKEN=$(go run ./cmd/dostoevsky-gateway -gen-token)"
+BUILD_CMD = "make rust-build"
+GEN_TOKEN = ".dev/bin/dostoevsky-gateway-rust -gen-token"
+TOKEN_CMD = "export DOSTOEVSKY_TOKEN=$(%s)" % GEN_TOKEN
 SETUP = [
     "export PYTHONPATH=clients/python",
     "PY='import os; from dostoevsky_client import Client; "
@@ -48,7 +51,7 @@ class Gateway:
     def __init__(self, env):
         self.log = tempfile.TemporaryFile("w+")
         self.proc = subprocess.Popen(
-            ["make", "dev-gateway"], env=env, stdout=self.log,
+            ["make", "rust-gateway"], env=env, stdout=self.log,
             stderr=subprocess.STDOUT, start_new_session=True,
         )
         deadline = time.monotonic() + 180
@@ -61,7 +64,7 @@ class Gateway:
             time.sleep(0.2)
 
     def kill(self):
-        """SIGKILL the whole group: make, go run and the gateway itself."""
+        """SIGKILL the whole group: make and the gateway itself."""
         try:
             os.killpg(self.proc.pid, signal.SIGKILL)
         except ProcessLookupError:
@@ -93,13 +96,14 @@ def capture():
     env = {k: v for k, v in os.environ.items() if not k.startswith("DOSTOEVSKY_")}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["MAKEFLAGS"] = "--no-print-directory"
-    token = run("go run ./cmd/dostoevsky-gateway -gen-token", env)[-1]
+    run(BUILD_CMD, env)
+    token = run(GEN_TOKEN, env)[-1]
     env["DOSTOEVSKY_TOKEN"] = token
     env["PYTHONPATH"] = "clients/python"
     py = SETUP[1][len("PY='"):-1]
     env["PY"] = py
 
-    lines = [("cmd", TOKEN_CMD)] + [("cmd", c) for c in SETUP]
+    lines = [("cmd", BUILD_CMD), ("cmd", TOKEN_CMD)] + [("cmd", c) for c in SETUP]
 
     def step(command):
         out = run(command, env)
@@ -109,7 +113,7 @@ def capture():
 
     gateway = Gateway(env)
     try:
-        lines.append(("note", "# `make dev-gateway &` is running in the background (started by the capture script)"))
+        lines.append(("note", "# `make rust-gateway &` is running in the background (started by the capture script)"))
         step(WORKER)
         first = step(PUBLISH)
         gateway.kill()

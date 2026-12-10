@@ -144,7 +144,16 @@ pub(crate) fn run(s: &Arc<Server>) {
                     slots.len() - 1
                 }
             };
-            match slots[at].conn.turn() {
+            // A turn that panics must not end the loop, which is the only one: the connection is closed and
+            // let go as one that has ended, and what its reading held of the pools is not given back. In Go a
+            // panic in a goroutine ends the process, and the command has it end this one.
+            let conn = slots[at].conn.clone();
+            let turned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| conn.turn()));
+            let turned = turned.unwrap_or_else(|_| {
+                conn.close();
+                None
+            });
+            match turned {
                 Some(wants) => {
                     if wants.again {
                         again.push(id);

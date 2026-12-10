@@ -846,7 +846,9 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     position task took the task's thread with it, one of four, and left the task among what a close waits
     for: now the task ends whatever its call into the store does, its connection is closed, and the thread
     goes on (in Go, and in the command, a panic ends the process; a caller of the library keeps its server);
-    a test has the store panic more often than there are threads. A wake-up byte that could not be written
+    a test has the store panic more often than there are threads. A turn of a connection that panics is
+    caught too and costs that connection, not the loop; nothing is known that makes one panic, and no test
+    does. A wake-up byte that could not be written
     for any reason but a full pair left the loop's flag up, and nobody was heard after it until a
     connection had something of its own: the flag goes down again then. A HELLO was read through the
     reader's buffer, which takes what the connection has, up to 4096 bytes a time, so more than the 4106

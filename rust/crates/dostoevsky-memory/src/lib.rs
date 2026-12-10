@@ -5,6 +5,7 @@ use dostoevsky_format::{gobind::Slice, sha256};
 use std::{collections::BTreeMap, fs::File, io::Read, path::Path, sync::Arc};
 
 pub mod catalog;
+pub mod index;
 pub mod reconcile;
 
 const TOPIC: &str = "memory";
@@ -306,13 +307,13 @@ fn visit(
 }
 
 #[derive(Default)]
-struct Snapshot {
-    count: u64,
-    chain: [u8; 32],
+pub(crate) struct Snapshot {
+    pub(crate) count: u64,
+    pub(crate) chain: [u8; 32],
 }
 
 impl Snapshot {
-    fn apply(&mut self, offset: u64, key: &str, producer: &str, value: &[u8]) {
+    pub(crate) fn apply(&mut self, offset: u64, key: &str, producer: &str, value: &[u8]) {
         let mut hash = sha256::Hasher::new();
         hash.write(&self.chain);
         hash.write(&offset.to_be_bytes());
@@ -331,8 +332,8 @@ impl Snapshot {
 
 /// A requested catalog version. Parse before opening the store.
 pub struct SnapshotPin<'a> {
-    count: u64,
-    hash: &'a str,
+    pub(crate) count: u64,
+    pub(crate) hash: &'a str,
 }
 
 impl<'a> SnapshotPin<'a> {

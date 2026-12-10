@@ -17,7 +17,18 @@ The dedicated memory topic keeps every version indefinitely. The memory commands
 
 A key has three components with the same character rules as a put ID, for example `project/stream/PLAN-1` or `mail/agent/abc123`. `mem chain KEY` lists revisions by numeric order and then ID bytes. Each row includes the ID, order, SHA-256 and repository path. `mem current KEY` prints the highest-order row. When several records share that order it prints their rows in ID order and exits 6. Both commands exit 2 for malformed keys and 5 for unknown keys.
 
-`mem keys --prefix project/stream` lists keys in byte order with their highest order and version count. The prefix matches whole components. Chain, current and keys each open the store and make one full pass to build their in-memory lists. Step 4 adds persistent indexes.
+`mem keys --prefix project/stream` lists keys in byte order with their highest order and version count. The prefix matches whole components. Chain, current and keys each open the store and make one full pass to build their in-memory lists.
+
+## Search and index
+
+```text
+dostoevsky mem search TERM... [--snapshot N:H] [--key-prefix P] [--limit K] [--format json|text]
+dostoevsky mem reindex
+```
+
+`mem search` searches the current version of each key at the requested snapshot (or the latest record when `--snapshot` is omitted). Content after the repository path and NUL separator—including front matter—is split on every ASCII byte outside `[A-Za-z0-9_]`, U+00A0 (`C2 A0`), and U+2000 through U+206F (`E2 80 80` through `E2 81 AF`). ASCII uppercase letters are folded to lowercase; non-ASCII bytes are kept as-is. Terms are 1 to 64 bytes; longer runs in documents are skipped without truncation, and empty or over-long query terms exit 2. A document matches when it contains every query term (AND). Results are sorted by key bytes and filtered by `--key-prefix` at component boundaries. JSON output returns `{snapshot, terms, total, results, warnings}` with at most `--limit` results (default 100, range 1 through 10,000); `--format text` prints each key and replayable `dostoevsky mem get <revision_id>/<order>` command on its own line.
+
+Persistent index files live under `<store>/.dostoevsky-memory/index/` with a `MANIFEST` listing `format 1`, `snapshot N:H`, and the SHA-256 of every other file in the directory. Indexes and per-segment Bloom sidecars (`<store>/.dostoevsky-memory/filters/seg-<16 hex>.keys.bloom` and `seg-<16 hex>.terms.bloom`) are rebuildable hints derived from the authoritative log; deleting them never changes an answer. When the index is behind, `search`, `lookup`, `findings`, and `resume` catch it up incrementally; when missing, foreign, or damaged, they rebuild it. If `index/` cannot be written, `search` and `resume` fall back to a full scan with exit 0 and warnings `full-scan` and `index-not-written`. `mem reindex` drops and rebuilds the index and prints `{snapshot, documents, terms, bytes, ms}` (exit 3 if the store is held or unwritable).
 
 `mem snapshot` scans the initialized store in offset order and prints `N:H`. N counts stored events. H starts at 32 zero bytes and chains SHA-256 over the previous hash, the eight-byte big-endian offset, then the key, producer ID and stored value, each prefixed by its four-byte big-endian length. Redelivering the same revision preserves the token.
 

@@ -130,7 +130,9 @@ unsafe fn bytes(env: Env, v: Value) -> Call<Option<Vec<u8>>> {
     Ok(Some(held.to_vec()))
 }
 
-unsafe fn node<'a>(env: Env, v: Value) -> Call<&'a Arc<Node>> {
+/// The store behind a value `open` made. The caller gets a share of the store and no reference into the box Node
+/// holds, so nothing here rests on how long Node keeps that box.
+unsafe fn node(env: Env, v: Value) -> Call<Arc<Node>> {
     let mut data: *mut c_void = null_mut();
     check(
         // SAFETY: `env` and the values are the running call's (this function's contract); the pointers are to locals.
@@ -140,8 +142,9 @@ unsafe fn node<'a>(env: Env, v: Value) -> Call<&'a Arc<Node>> {
     if data.is_null() {
         return Err(Failure::other("dostoevsky: a store was expected"));
     }
-    // Safety: the only values of this kind the addon makes hold a `Handle` (`open`), and the value keeps it alive.
-    Ok(unsafe { &(*data.cast::<Handle>()).node })
+    // Safety: the only values of this kind the addon makes hold a `Handle` (`open`), and the value keeps it alive
+    // for this call, in which the share is taken.
+    Ok(Arc::clone(unsafe { &(*data.cast::<Handle>()).node }))
 }
 
 // ----- making values -----

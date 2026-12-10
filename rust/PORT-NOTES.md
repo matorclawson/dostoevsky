@@ -779,29 +779,67 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
 
 ## The wire server
 
-112. **Where Go has a goroutine, the server has a thread, and no crate was added.** One thread applies the
-    writes (`sequencer`); each connection has a reader and a writer (`conn`); each READ and POSITION request has
-    a thread of its own until it is answered, as Go has a goroutine for each. `DEPS.md` had expected `tokio`
-    here. The core is blocking calls already, the modules stay Go's files one for one, and nothing outside the
-    workspace is needed. The cost is threads: at the default limits a server may have 1024 connections with
-    two threads each and 4608 read tasks, about 6,700 threads. A thread the system refuses is answered as over
-    the limit: a connection is closed at once, a read request gets `limit`. Go cannot run out of goroutines
-    that way. How many threads and how much memory the server holds under load, beside Go's, is under
-    "Not yet known" below: 6148 threads where Go has 8.
-113. **Go's deadlines are made from the system's time-outs** (`sock`). Go sets an instant on a connection and
-    may move it from another goroutine while a read waits. The system has a time-out for each call, which a
-    read that already waits does not see changed. So a read or a write is given its deadline and asks for what
-    is left; and the reader, between frames, keeps the instant it must end by in the connection's state, where
-    the writer moves it when the last reply has been written. While a request is unanswered there is no such
-    instant, and the reader looks again every 200 ms. An idle connection is therefore closed up to 200 ms
-    later than Go closes it, when its last reply was written while it waited. **A read waits in `poll` first,**
+112. **The server has seven threads, whatever its connections, and no crate was added.** Go has two goroutines
+    for each connection and one for each READ and POSITION request until it is answered, and its runtime
+    parks each until its connection can be read or written. The first form of this server had a thread
+    wherever Go has a goroutine: at the default limits 1024 connections with two threads each and 4608 read
+    tasks, about 6,700 threads, and 6148 were counted under load where Go has 8. Now one thread waits for
+    every connection at once, with the system's `poll`, and gives each its turn (`turn`). A connection is no
+    thread but a record of where Go's reader would stand, a `Phase`: in the HELLO, between frames, in a
+    header, waiting for the window or for bytes of the request pool, in a body; and what Go's writer does is
+    the other half of the same turn (`conn`). One thread applies the writes (`sequencer`). Four run the READ
+    and POSITION requests, each of which is a task that remembers where it stands, and one looks after every
+    read that waits for a record (`reads`). The thread that calls `serve` serves its listener, as before.
+    `DEPS.md` had expected `tokio` here; nothing outside the workspace is used.
+
+    **Nothing in a turn waits.** A connection's socket does not block. Where Go's reader would block, the
+    turn ends and the loop waits for that connection among the others: for bytes, for room to write, or for
+    nothing of the socket at all while the frame waits for the window or the pool. A connection that waits
+    for nothing of its socket is not named to `poll`: the system reports the end of any descriptor it is
+    given, asked or not, and would report such a connection without end. The pools do not wait either: one
+    who cannot have the bytes takes a place in the queue, in arrival order as in Go, and is told when they
+    have been taken for it (`Pool::take_or_wait`); a frame whose time is up, or a task whose connection has
+    closed, gives the place up. Another thread that has something for a connection (a reply, bytes of a
+    pool, a close) tells the loop through a pair of sockets, with one byte at most unread.
+
+    **A read that waits holds no thread and does not sleep in the store.** The store tells of every change
+    (`Node::on_change`), and after a change the one waiting thread asks it, for each partition somebody waits
+    on, whether the lowest offset waited for is there (`Node::at_end`); a higher offset cannot be there before
+    a lower one, so a change costs one question for each such partition and one more for each read it ends.
+    The reads are kept by their deadlines as well, and the thread sleeps until the earliest. A read comes to
+    wait after it has asked the store itself, and the thread asks again for its partition when it has been
+    put among the others, so a record that came between the two is not missed. A connection that closes
+    takes its reads out of the wait at once. When nobody waits, a change costs the server one look at a
+    counter.
+
+    **What differs from Go in time, and from nothing in the protocol.** The requests that read the store, of
+    all connections, are run by four threads: a fifth that Go would run at once waits here until one of the
+    four has its answer from the store. A task holds a thread only while it asks the store or reads from it,
+    not while it waits for a record or for the reply pools. One loop reads and writes for every connection,
+    so a connection waits its turn behind what the others have to read and write; a turn is 256 steps at
+    most, about 64 frames, and then the others have theirs. Each wait of the loop names every connection to
+    the system, which is the price of `poll`: the two systems share that call, and each has a cheaper one of
+    its own that is not used. **Four and 256 are chosen numbers, not measured ones.** The HTTP server of the
+    gateway and the mesh (`http`) is not on a loop: it still has a thread for each connection, 1,024 at most
+    (note 120).
+113. **Go's deadlines are instants a phase holds; for the HTTP server they are made from the system's
+    time-outs** (`conn`, `sock`). Go sets an instant on a connection and may move it from another goroutine
+    while a read waits. On the wire server each phase of a connection holds the instant it must end by: the
+    authentication's, the frame's, the idle time's, the second a reused id is given, the reply's. The loop
+    waits no longer than the earliest of all connections and gives the connection its turn then. An idle
+    connection is closed when Go closes it; the first form looked every 200 ms and could be that much late.
+
+    The HTTP server and the client (`http`), which have a thread for each connection, read and write with a
+    deadline through `Sock::read_within` and the writes beside it: a read or a write is given its deadline
+    and asks the system for what is left. **Such a read waits in `poll` first,**
     on Linux and macOS, for no longer than it may, and reads only when there are bytes, the end or an error to
     find; the socket's time-out stays set as a second limit. The reason is a measurement on macOS: a read
     with a time-out of two seconds, of a socket that another holder shut down meanwhile, had not ended after
     thirty, twice in three runs of the crate's tests beside each other and never when run alone or on Linux.
-    The server ends its own connections with that call, so a read whose limit does not hold would keep a
-    connection's thread. `poll` keeps its time by itself. Why the time-out did not end the read is not known.
-    A write still has only the socket's time-out; no write has been seen to outlast it, and none was asked.
+    A read whose limit does not hold would keep a connection's thread. `poll` keeps its time by itself. Why
+    the time-out did not end the read is not known. A write still has only the socket's time-out; no write
+    has been seen to outlast it, and none was asked. The wire server's own reads and writes never wait, so
+    neither time-out is theirs.
 114. **A listener is not closed to end `accept`** (`sock`). Go closes the listener from another goroutine and
     `Accept` returns. A thread that waits in the system's `accept` is not woken by a close on every system. The
     listener is set not to block, and `serve` waits with `poll` for a connection or for the end of a pair of
@@ -809,26 +847,22 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     (`SO_LINGER`, Go's `SetLinger(0)`) are called directly, with their numbers written down for Linux and
     macOS. On any other system the listener is asked every 5 ms and unsent output is left to the system; that
     was not compiled.
-115. **A context that ends is two things here** (`done`). The store is given the core's `Context`, which now
-    can have a deadline beside its cancellation (`Context::until`). What waits inside the server, for bytes of
-    a pool or for the window, waits on a `Done`, which wakes its waiters when it is closed. A waiter in the
-    core sleeps on the node's condition, and a context that can be cancelled keeps the conditions its
-    sleepers sleep on and wakes them when it is cancelled: a waiter is woken by a change, by its deadline or
-    by the cancellation, and by nothing else, as Go's waits on the stream's signal and on the context. No
-    waiter looks at its context on a timer: at the limit of 4096 waiting reads a look every 2 ms would be two
-    million wakes a second with nothing to do. Each sleeper has a condition of its own, all of them
-    with the one lock of the node's count of changes. A cancellation wakes the sleepers of its own context
-    and no other, as Go's does: a connection that ends with reads waiting wakes those reads, and not every
-    sleeper of the node, 4096 at the limit, each to look and sleep again. A test has
-    32 sleepers and one cancellation and requires that the others do not wake, and `server_load.py` measures
-    closes on both engines with the others waiting. The price is paid by a change: it announces itself to
-    each sleeper's condition in turn, with the count locked, where it used to wake one shared condition. With
-    no sleeper that is nothing; with 4096 it is 4096 announcements for each publish, **and what that costs a
-    publish has not been measured.** Each of those sleepers wakes and takes the node's lock either way. A
-    sleeper is kept under a number of its own in both lists, the node's and its context's, and one that
-    leaves by its deadline or a cancellation takes itself out by that number without a search. (Go
-    wakes only the waiters of the partition that changed, where a change here wakes the node's.) A store error is told from a context's end by its text,
-    `context deadline exceeded` or `context canceled`, which is how the core makes them.
+115. **A context that ends is the core's `Context`, and nothing in the server waits on one.** The store is
+    given the core's `Context`, which can have a deadline beside its cancellation (`Context::until`), and a
+    connection that ends cancels its own. A waiter in the core sleeps on the node's condition, and a context
+    that can be cancelled keeps the conditions its sleepers sleep on and wakes them when it is cancelled: a
+    waiter is woken by a change, by its deadline or by the cancellation, and by nothing else, as Go's waits
+    on the stream's signal and on the context. No waiter looks at its context on a timer. Each sleeper has a
+    condition of its own, all of them with the one lock of the node's count of changes; a cancellation wakes
+    the sleepers of its own context and no other, as Go's does, and a test has 32 sleepers and one
+    cancellation and requires that the others do not wake. A change announces itself to each sleeper's
+    condition in turn. **The server no longer has sleepers there:** its waiting reads are kept by the server
+    (note 112), so the 4096 announcements for each publish that its first form cost are gone, and what a
+    sleeper in the core costs a publish matters to a caller of `Node::read` that waits, of which the server
+    is none. (Go wakes only the waiters of the partition that changed; the server asks the store about each
+    partition somebody waits on.) A store error is told from a context's end by its text, `context deadline
+    exceeded` or `context canceled`, which is how the core makes them. `done` holds what is left of the
+    first form: the wake-up the waiting thread sleeps on, and the names of the two ends.
 116. **No TLS.** Go's server takes a certificate and a key and then serves any address. The Rust server serves
     listeners whose address stays on this machine, loopback and unix sockets, and refuses any other, which is
     what Go's does without TLS. The command refuses `-tls-cert` and `-tls-key` with an error of its own. TLS
@@ -847,11 +881,12 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     bound at the first that binds, where Go chooses by its own rules. The texts of errors from listening
     differ from Go's.
 118. **A time-out that the system refuses is not an error** (`sock`). macOS refuses to set a time-out on a
-    connection whose other side has gone (`EINVAL`). The server sets one before every read, so a client that
+    connection whose other side has gone (`EINVAL`). A read with a deadline sets one first, so a client that
     sent its requests and left at once was never read: the connection ended on the refusal. Go's poller has no
-    such call and reads what was sent. The refusal is now passed over, and the read that follows returns at
-    once with what is left and then the end. Linux does not refuse. A test sends twenty publishes, closes, and
-    reads the last from the node.
+    such call and reads what was sent. The refusal is passed over, and the read that follows returns at
+    once with what is left and then the end. Linux does not refuse. The wire server set a time-out before
+    every read in its first form and sets none on its loop; its test still sends twenty publishes, closes, and
+    reads the last from the node. The HTTP server and the client read with a deadline as before.
 
 **The tests that can wait have a limit of time** (`dostoevsky-core/src/testing.rs`, compiled into the tests of
 the server and command crates by its path). Rust's test harness has none, where `go test` ends a run after ten
@@ -913,10 +948,11 @@ What follows from it:
   product relies on: that a reader which was not told is told when it asks again, or at the latest by the close,
   and that a read with a limit ends by its limit (30 s are allowed for a limit of 2 s). This form has run on
   macOS since, beside the crate's other tests, and passed (below).
-- Every read the server and the client make has a limit of time (`read_within`), so a connection that is not
-  told ends late and not never, provided the limit holds. On macOS the socket's time-out did not hold it, so
-  the read waits in `poll` (note 113), and the second test asks whether that holds. It has run on macOS
-  since and passed (below).
+- Every read the HTTP server and the client make has a limit of time (`read_within`), so a connection that
+  is not told ends late and not never, provided the limit holds. On macOS the socket's time-out did not hold
+  it, so the read waits in `poll` (note 113), and the second test asks whether that holds. It has run on
+  macOS since and passed (below). The wire server on its loop has no read that waits: a connection it shuts
+  down is closed in the same step, by the thread that would have read it, and its turn lets it go.
 - A caller at the other end of a unix socket that the server has cut may learn of it only at its next read or
   when the server's last holder of the connection lets go.
 - **Linux was asked and shows none:** on Linux 7.0.0, aarch64, three runs of the two tests alone found 0 late

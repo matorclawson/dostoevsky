@@ -672,11 +672,14 @@ fn many_waiting_reads_end_by_their_record_or_their_time() {
     let writer = run.dial();
     let readers: Vec<Client> = (0..3).map(|_| run.dial()).collect();
     const EACH: u32 = 40;
+    // Long enough that a slow run has both records read before the first wait ends.
+    const WAIT_MS: u16 = 5000;
+    let early = Duration::from_millis(u64::from(WAIT_MS) - 1000);
     for c in &readers {
         for id in 1..=EACH {
             // Offsets 0 and 1 of the topic that is written to, and offset 0 of one that is not.
-            c.send(&read(id, "busy", u64::from(id % 2), 1500));
-            c.send(&read(EACH + id, "quiet", 0, 1500));
+            c.send(&read(id, "busy", u64::from(id % 2), WAIT_MS));
+            c.send(&read(EACH + id, "quiet", 0, WAIT_MS));
         }
         // Answered by the loop: every read before it has been taken from the connection.
         c.send(&ping(9000));
@@ -691,7 +694,7 @@ fn many_waiting_reads_end_by_their_record_or_their_time() {
             assert!(first && p.request_id <= EACH, "{p:?}");
         }
     }
-    assert!(begun.elapsed() < Duration::from_millis(1400), "{:?}", begun.elapsed());
+    assert!(begun.elapsed() < early, "{:?}", begun.elapsed());
     assert_eq!(writer.call(&publish(2, "busy", "", b"second")).offset, 1);
     for c in &readers {
         for _ in 0..EACH / 2 {
@@ -700,14 +703,15 @@ fn many_waiting_reads_end_by_their_record_or_their_time() {
             assert!(second && p.request_id <= EACH, "{p:?}");
         }
     }
-    assert!(begun.elapsed() < Duration::from_millis(1400), "{:?}", begun.elapsed());
+    assert!(begun.elapsed() < early, "{:?}", begun.elapsed());
     for c in &readers {
         for _ in 0..EACH {
             let p = c.reply();
             assert!(p.typ == Type::READ_OK && !p.found && p.request_id > EACH, "{p:?}");
         }
     }
-    assert!(begun.elapsed() >= Duration::from_millis(1400), "{:?}", begun.elapsed());
+    // Their waits began before the clock here did, by no more than the time the sends above took.
+    assert!(begun.elapsed() >= Duration::from_millis(2000), "{:?}", begun.elapsed());
 }
 
 /// A connection that goes takes its waiting reads with it: their waits are free for others at once, long before

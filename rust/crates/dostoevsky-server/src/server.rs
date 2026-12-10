@@ -3,21 +3,27 @@
 //!
 //! Go's server takes a TLS configuration. This one has none yet: it serves loopback and unix listeners only, and
 //! refuses any other, as Go's does without TLS.
+//!
+//! Go has goroutines where this has a fixed number of threads, whatever the connections: one loop that waits
+//! for every connection (`turn`), one that applies the writes (`sequencer`), one that looks after the reads
+//! that wait and a few that run reads (`reads`), and the caller's own for each listener.
 
 use crate::conn::Conn;
 use crate::pool::Pool;
+use crate::reads::{Work, READERS};
 use crate::sequencer::Sequencer;
 use crate::sock::{Accepted, Listener, Sock};
+use crate::turn::Turns;
 use dostoevsky_core::errors::Result as StoreResult;
 use dostoevsky_core::node::{Context, Node, Partition, Record};
 use dostoevsky_core::publish_batch::Publication;
-use dostoevsky_wire::wire::{self, Code, Welcome};
+use dostoevsky_wire::wire;
+use std::any::Any;
 use std::collections::HashMap;
-use std::io::Read;
-use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// The largest frame, header included.
@@ -26,16 +32,23 @@ pub const MAX_FRAME: usize = wire::MAX_BODY + wire::HEADER_SIZE;
 /// What the server needs from a node. `Arc<Node>` implements it.
 pub trait Store: dostoevsky_core::stream::Store + Send + Sync + 'static {
     fn publish_batch(&self, ctx: &Context, items: &[Publication]) -> StoreResult<Vec<Record>>;
-    /// Go's `Await`.
-    fn wait_for(&self, ctx: &Context, p: &Partition, offset: i64) -> StoreResult<()>;
+    /// Whether a read of the offset would find the end of the log now, or why the partition cannot be read
+    /// here. It is what Go's `Await` waits on, asked once: the server does not wait in the store.
+    fn at_end(&self, p: &Partition, offset: i64) -> StoreResult<bool>;
+    /// Has `tell` called after every change that could end such a wait, for as long as what is returned lives.
+    /// `tell` may be called with locks of the store held: it does not call the store and does not wait.
+    fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) -> Box<dyn Any + Send + Sync>;
 }
 
 impl Store for Arc<Node> {
     fn publish_batch(&self, ctx: &Context, items: &[Publication]) -> StoreResult<Vec<Record>> {
         Node::publish_batch(self, ctx, items)
     }
-    fn wait_for(&self, ctx: &Context, p: &Partition, offset: i64) -> StoreResult<()> {
-        Node::wait_for(self, ctx, p, offset)
+    fn at_end(&self, p: &Partition, offset: i64) -> StoreResult<bool> {
+        Node::at_end(self, p, offset)
+    }
+    fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) -> Box<dyn Any + Send + Sync> {
+        Box::new(Node::on_change(self, tell))
     }
 }
 
@@ -193,18 +206,13 @@ impl WaitGroup {
     }
 }
 
-/// An accepted connection: its socket, and what runs it once it has authenticated.
-struct Accepting {
-    sock: Arc<Sock>,
-    conn: Option<Arc<Conn>>,
-}
-
 #[derive(Default)]
 struct State {
     closed: bool,
     /// One for each `serve` that runs: dropping it ends that `serve`.
     listeners: Vec<UnixStream>,
-    conns: HashMap<u64, Accepting>,
+    /// The connections, from their acceptance until the loop has let them go.
+    conns: HashMap<u64, Arc<Conn>>,
     next: u64,
     unauth: usize,
 }
@@ -221,34 +229,23 @@ pub struct Server {
     pub(crate) waits: Slots,
     /// Connections and their requests.
     pub(crate) wg: WaitGroup,
+    /// What the loop is told.
+    pub(crate) turns: Arc<Turns>,
+    /// The read and position tasks.
+    pub(crate) work: Arc<Work>,
     state: Mutex<State>,
-}
-
-/// Reads from a socket until a deadline.
-struct By<'a>(&'a Sock, Instant);
-
-impl Read for By<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.0
-            .read_within(buf, self.1.saturating_duration_since(Instant::now()))
-    }
-}
-
-/// Takes a connection out of the server's books when its thread ends, however it ends.
-struct Leaving<'a>(&'a Server, u64);
-
-impl Drop for Leaving<'_> {
-    fn drop(&mut self) {
-        self.0.state.lock().unwrap().conns.remove(&self.1);
-        self.0.wg.done();
-    }
+    /// The loop and the threads of the tasks, until the close has waited for them.
+    threads: Mutex<Vec<JoinHandle<()>>>,
+    /// Keeps the store telling of its changes.
+    telling: Mutex<Option<Box<dyn Any + Send + Sync>>>,
 }
 
 impl Server {
     /// Checks the configuration and starts the writer. Call `close` before closing the store.
     pub fn new(store: Arc<dyn Store>, mut c: Config) -> Result<Arc<Server>, Error> {
         c.complete()?;
-        Ok(Arc::new(Server {
+        let turns = Arc::new(Turns::new().map_err(Error::Io)?);
+        let s = Arc::new(Server {
             writes: Sequencer::start(store.clone()).map_err(Error::Io)?,
             store,
             requests: Pool::new(c.request_pool),
@@ -256,9 +253,38 @@ impl Server {
             read_tasks: Slots::new(c.max_read_tasks),
             waits: Slots::new(c.max_waits),
             wg: WaitGroup::default(),
+            turns,
+            work: Arc::new(Work::default()),
             state: Mutex::new(State::default()),
+            threads: Mutex::new(Vec::new()),
+            telling: Mutex::new(None),
             cfg: c,
-        }))
+        });
+        if let Err(e) = s.start() {
+            // The system has no thread to give. Those that were started are ended.
+            s.close();
+            return Err(Error::Io(e));
+        }
+        Ok(s)
+    }
+
+    /// Starts the loop and the threads of the tasks, and has the store tell of its changes.
+    fn start(self: &Arc<Server>) -> std::io::Result<()> {
+        let start = |name: &str, run: fn(&Arc<Server>)| -> std::io::Result<()> {
+            let s = self.clone();
+            let thread = std::thread::Builder::new().name(name.into()).spawn(move || run(&s))?;
+            self.threads.lock().unwrap().push(thread);
+            Ok(())
+        };
+        start("dostoevsky-loop", crate::turn::run)?;
+        start("dostoevsky-waits", crate::reads::wait)?;
+        for _ in 0..READERS {
+            start("dostoevsky-read", crate::reads::work)?;
+        }
+        let work = self.work.clone();
+        let telling = self.store.on_change(Arc::new(move || work.changed()));
+        *self.telling.lock().unwrap() = Some(telling);
+        Ok(())
     }
 
     /// Accepts connections until `close`, and says why it stopped. A listener whose address does not stay on
@@ -304,76 +330,45 @@ impl Server {
         }
     }
 
-    /// Takes a slot for a new connection, or closes it at once.
+    /// Takes a slot for a new connection and has the loop serve it, or closes it at once.
     pub(crate) fn accept(self: &Arc<Server>, raw: Sock) {
-        let mut state = self.state.lock().unwrap();
-        if state.closed || state.conns.len() >= self.cfg.max_connections || state.unauth >= self.cfg.max_unauthenticated
-        {
+        if raw.set_nonblocking().is_err() {
             return;
         }
-        let (id, sock) = (state.next, Arc::new(raw));
-        state.next += 1;
-        state.conns.insert(
-            id,
-            Accepting {
-                sock: sock.clone(),
-                conn: None,
-            },
-        );
-        state.unauth += 1;
-        self.wg.add();
-        let (s, accepted) = (self.clone(), Instant::now());
-        let started = std::thread::Builder::new()
-            .name("dostoevsky-conn".into())
-            .spawn(move || s.serve_conn(id, sock, accepted));
-        if started.is_err() {
-            // The system has no thread to give: the connection is closed at once, as one over the limit is.
-            state.conns.remove(&id);
-            state.unauth -= 1;
-            self.wg.done();
-        }
-    }
-
-    /// Authenticates one connection and then runs it.
-    fn serve_conn(self: &Arc<Server>, id: u64, sock: Arc<Sock>, accepted: Instant) {
-        let _leaving = Leaving(self, id);
-        let ok = self.handshake(&sock, accepted + self.cfg.auth_timeout);
-        let conn = {
+        let id = {
             let mut state = self.state.lock().unwrap();
-            state.unauth -= 1;
-            // After a close the socket has been shut already, and nothing may be added to what the close ends.
-            if ok && !state.closed {
-                let conn = Conn::new(self.clone(), sock.clone());
-                if let Some(accepting) = state.conns.get_mut(&id) {
-                    accepting.conn = Some(conn.clone());
-                }
-                Some(conn)
-            } else {
-                None
+            if state.closed
+                || state.conns.len() >= self.cfg.max_connections
+                || state.unauth >= self.cfg.max_unauthenticated
+            {
+                return;
             }
+            let id = state.next;
+            state.next += 1;
+            let conn = Conn::new(self.clone(), id, raw, Instant::now() + self.cfg.auth_timeout);
+            state.conns.insert(id, conn);
+            state.unauth += 1;
+            self.wg.add();
+            id
         };
-        if let Some(conn) = conn {
-            conn.run();
-        }
+        self.turns.tell(id);
     }
 
-    fn handshake(&self, sock: &Sock, deadline: Instant) -> bool {
-        let Ok(h) = wire::read_hello(&mut By(sock, deadline)) else {
-            return false;
-        };
-        let mut w = Welcome {
-            status: wire::authenticate(&h, &self.cfg.token),
-            ..Default::default()
-        };
-        if w.status == Code::OK {
-            w.version = wire::VERSION;
-            w.max_body = wire::MAX_BODY as u32;
-            w.window = self.cfg.window as u16;
-            w.window_bytes = self.cfg.window_bytes as u32;
-        }
-        let mut welcome = Vec::new();
-        wire::append_welcome(&mut welcome, &w);
-        sock.write_all_by(&welcome, deadline).is_ok() && w.status == Code::OK
+    /// The connection of that number, while the server has it.
+    pub(crate) fn conn(&self, id: u64) -> Option<Arc<Conn>> {
+        self.state.lock().unwrap().conns.get(&id).cloned()
+    }
+
+    /// A connection has authenticated, or has ended before it did.
+    pub(crate) fn greeted(&self) {
+        self.state.lock().unwrap().unauth -= 1;
+    }
+
+    /// The loop has let a connection go: it is taken out of the server's books.
+    pub(crate) fn left(&self, id: u64) {
+        let gone = self.state.lock().unwrap().conns.remove(&id);
+        drop(gone);
+        self.wg.done();
     }
 
     /// Stops accepting, closes every connection and waits. Writes already admitted run to completion.
@@ -385,17 +380,24 @@ impl Server {
             } else {
                 state.closed = true;
                 state.listeners.clear();
-                for accepting in state.conns.values() {
-                    let _ = accepting.sock.shutdown(Shutdown::Both);
-                }
-                state.conns.values().filter_map(|a| a.conn.clone()).collect()
+                state.conns.values().cloned().collect()
             }
         };
         for conn in running {
             conn.close();
         }
+        // The loop lets each connection go, and each task of a connection ends.
         self.wg.wait();
         self.writes.close();
+        // Nothing is left for the threads to do. A write that ended above may have told the loop or a task
+        // of a connection that is gone; that is told to nobody.
+        drop(self.telling.lock().unwrap().take());
+        self.turns.stop();
+        self.work.stop();
+        let threads = std::mem::take(&mut *self.threads.lock().unwrap());
+        for thread in threads {
+            let _ = thread.join();
+        }
     }
 }
 

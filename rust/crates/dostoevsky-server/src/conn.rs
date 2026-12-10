@@ -1,20 +1,28 @@
-//! Mirrors `wireserver/conn.go`. Row 11 of the port.
+//! Mirrors `wireserver/conn.go`. Row 11 of the port; since the row of the server's loop, without a thread.
 //!
 //! Go runs a connection in two goroutines, one that reads frames and one that writes replies, and a goroutine
-//! for each read or position request. Here each is a thread. Go sets deadlines on the connection from either
-//! goroutine; here the reader keeps the instant its read must end by in the connection's state, where the writer
-//! can move it, and looks at it again every [`LOOK`] while no instant is set.
+//! for each read or position request. Here a connection has no thread. What Go's reader does between two points
+//! at which it may have to wait is a step of [`Conn::turn`], and where Go's reader waits, the connection's
+//! [`Phase`] says what for; the server's one loop (`turn`) waits for all connections at once and gives each its
+//! turn when it has something to read, room to write, a reply to send, or a deadline that has come. The writer
+//! is the other half of the same turn. A read or position request is a task of `reads`.
+//!
+//! Go sets deadlines on the connection; here each phase holds the instant it must end by, and the loop waits no
+//! longer than the earliest of all of them.
 
-use crate::done::{Done, Ended, Signal};
-use crate::pool::Pool;
-use crate::sequencer::{partition, Write};
+use crate::done::Ended;
+use crate::pool::{Pool, Tell, Waiting};
+use crate::reads::Task;
+use crate::sequencer::Write;
 use crate::server::{Server, MAX_FRAME};
-use crate::sock::{timed_out, Sock};
+use crate::sock::{would_wait, Sock};
 use dostoevsky_core::errors::{Error, Kind};
 use dostoevsky_core::node::{Cancel, Context};
-use dostoevsky_wire::wire::{self, Code, Reply, Type};
+use dostoevsky_wire::wire::{self, Code, Reply, Type, Welcome};
 use std::collections::{HashMap, VecDeque};
 use std::net::Shutdown;
+use std::os::fd::RawFd;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,8 +30,11 @@ use std::time::{Duration, Instant};
 /// the whole reply may reuse the id before the server's write has returned; one that cannot have it yet may not.
 pub(crate) const REUSE_GRACE: Duration = Duration::from_secs(1);
 
-/// How often a reader with no instant to end by looks whether the writer has set one.
-const LOOK: Duration = Duration::from_millis(200);
+/// The fixed part of a HELLO, whose last two bytes are the token's length.
+const HELLO_FIXED: usize = 10;
+
+/// How many steps one connection takes before the others have their turn again.
+const STEPS: usize = 256;
 
 /// What a connection holds for one admitted frame until its reply is written: Go's `request`, with the decoded
 /// frame's fields as its own copies.
@@ -79,89 +90,189 @@ struct Outgoing {
     ready: Instant,
 }
 
+/// What other threads change: the replies that are ready, and whether the connection is over.
 #[derive(Default)]
-struct State {
+struct Shared {
     closed: bool,
     /// A connection error is queued; nothing may follow it.
     failed: bool,
-    /// Part of a frame has arrived.
-    in_frame: bool,
+    queue: VecDeque<Outgoing>,
+}
+
+/// Where the reading of the connection stands: what Go's reader is doing, or waiting for.
+enum Phase {
+    /// The HELLO is being read: `need` bytes of it are known to come.
+    Hello { got: Vec<u8>, need: usize, by: Instant },
+    /// The WELCOME is being written.
+    Welcome {
+        frame: Vec<u8>,
+        sent: usize,
+        ok: bool,
+        by: Instant,
+    },
+    /// Between frames. The instant to end by is the connection's `read_by`.
+    Idle,
+    Header {
+        header: [u8; wire::HEADER_SIZE],
+        got: usize,
+        by: Instant,
+    },
+    /// The frame waits until it fits the window, or until the reply that has its id has been written.
+    Admit {
+        h: wire::Header,
+        size: usize,
+        by: Instant,
+        grace: Option<Instant>,
+    },
+    /// The frame waits for its bytes of the request pool.
+    Pool {
+        h: wire::Header,
+        size: usize,
+        by: Instant,
+        place: Waiting,
+    },
+    /// The frame holds `size` bytes of the request pool and its body is being read.
+    Body {
+        h: wire::Header,
+        size: usize,
+        body: Vec<u8>,
+        got: usize,
+        by: Instant,
+    },
+    /// A connection error is queued or being written; nothing more is read.
+    Failed,
+    /// The connection error has been written; what the client still sends is read and thrown away.
+    Linger { by: Instant, left: usize },
+}
+
+/// The reader's buffer. Go's `bufio.Reader` of 4096 bytes.
+struct Held {
+    buf: Box<[u8; 4096]>,
+    at: usize,
+    end: usize,
+}
+
+impl Held {
+    fn is_empty(&self) -> bool {
+        self.at == self.end
+    }
+
+    /// Reads what the connection has now into the buffer, which is empty.
+    fn more(&mut self, sock: &Sock) -> std::io::Result<usize> {
+        let n = sock.read_now(&mut self.buf[..])?;
+        (self.at, self.end) = (0, n);
+        Ok(n)
+    }
+
+    /// Gives `into` what is held, or what the connection has now. As Go's reader does, what is missing of
+    /// something large is read straight into its place. Nothing given means the other side has closed.
+    fn pull(&mut self, sock: &Sock, into: &mut [u8]) -> std::io::Result<usize> {
+        if self.is_empty() {
+            if into.len() >= self.buf.len() {
+                return sock.read_now(into);
+            }
+            if self.more(sock)? == 0 {
+                return Ok(0);
+            }
+        }
+        let held = (self.end - self.at).min(into.len());
+        into[..held].copy_from_slice(&self.buf[self.at..self.at + held]);
+        self.at += held;
+        Ok(held)
+    }
+
+    /// Fills `into` from `got` on. False when the connection has no more now.
+    fn fill(&mut self, sock: &Sock, into: &mut [u8], got: &mut usize) -> std::io::Result<bool> {
+        while *got < into.len() {
+            match self.pull(sock, &mut into[*got..]) {
+                Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+                Ok(n) => *got += n,
+                Err(e) if would_wait(&e) => return Ok(false),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// What only the loop's thread reads and changes.
+struct Mine {
+    phase: Phase,
+    held: Held,
     /// Unanswered requests.
     count: usize,
     /// Their frame bytes.
     bytes: usize,
     /// Unanswered ids; true while the reply is being written.
     ids: HashMap<u32, bool>,
-    queue: VecDeque<Outgoing>,
-    /// When the read between frames must end; none while a request is unanswered. Go's read deadline.
+    /// The reply that is being written, and how much of it has been.
+    writing: Option<(Outgoing, usize)>,
+    /// When the wait between frames must end; none while a request is unanswered. Go's read deadline.
     read_by: Option<Instant>,
+    /// What the connection held when it ended has been given back.
+    ended: bool,
+}
+
+/// The read and position tasks of a connection that have not ended, each under a number of its own.
+#[derive(Default)]
+struct Tasks {
+    next: u64,
+    running: HashMap<u64, Arc<Task>>,
 }
 
 pub(crate) struct Conn {
     s: Arc<Server>,
-    sock: Arc<Sock>,
+    id: u64,
+    sock: Sock,
     /// Go's `ctx`, for the store.
     ctx: Context,
     cancel: Cancel,
-    /// Go's `ctx.Done()`, for those who wait here.
-    done: Done,
     /// This connection's share of the reply pool.
     replies: Pool,
-    /// A reply was queued.
-    wake: Arc<Signal>,
-    /// Window was given back.
-    freed: Arc<Signal>,
-    state: Mutex<State>,
+    shared: Mutex<Shared>,
+    /// The loop has been told of a reply, or is giving the connection its turn: it need not be told again.
+    told: AtomicBool,
+    /// Counted among the server's connections that have not authenticated.
+    unauthenticated: AtomicBool,
+    tasks: Mutex<Tasks>,
+    mine: Mutex<Mine>,
 }
 
-/// Why reading ended.
-enum End {
+/// What a connection waits for after a turn.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Wants {
+    /// Something to read.
+    pub(crate) read: bool,
+    /// Room to write.
+    pub(crate) write: bool,
+    /// The instant at which it must have its turn whatever happens.
+    pub(crate) by: Option<Instant>,
+    /// Nothing: it gave way to the others and has more to do.
+    pub(crate) again: bool,
+}
+
+/// What a step did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// Nothing: it cannot go on until something happens.
+    Waits,
+    Went,
+}
+
+/// How the reading moved in one step.
+enum Moved {
+    Waits,
+    To(Phase),
     /// The connection ends after an ERROR with request_id 0. Go's `connError`.
     Fatal(Code),
     /// The connection is over, or its time was up.
     Over,
 }
 
-impl From<std::io::Error> for End {
-    fn from(_: std::io::Error) -> End {
-        End::Over
-    }
-}
-
-/// The reader's buffer. Go's `bufio.Reader` of 4096 bytes.
-struct Buffered<'a> {
-    sock: &'a Sock,
-    buf: Box<[u8; 4096]>,
-    at: usize,
-    end: usize,
-}
-
-impl Buffered<'_> {
-    /// Waits for the first byte of a frame. `read_by` gives the instant the wait must end by, as it stands now.
-    fn peek(&mut self, read_by: impl Fn() -> Option<Instant>) -> std::io::Result<()> {
-        while self.at == self.end {
-            let by = read_by();
-            let wait = match by {
-                Some(by) => by.saturating_duration_since(Instant::now()),
-                None => LOOK,
-            };
-            match self.sock.read_within(&mut self.buf[..], wait) {
-                Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
-                Ok(n) => (self.at, self.end) = (0, n),
-                // The instant may have been moved while this waited, or there was none.
-                Err(e) if timed_out(&e) && read_by().is_none_or(|by| Instant::now() < by) => {}
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(())
-    }
-
-    fn read_full(&mut self, into: &mut [u8], deadline: Instant) -> std::io::Result<()> {
-        let held = (self.end - self.at).min(into.len());
-        into[..held].copy_from_slice(&self.buf[self.at..self.at + held]);
-        self.at += held;
-        // As Go's reader does, what is still missing is read straight into its place.
-        self.sock.read_full_by(&mut into[held..], deadline)
+fn earlier(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
     }
 }
 
@@ -196,167 +307,339 @@ fn ended(e: &Error) -> Option<Ended> {
 }
 
 impl Conn {
-    pub(crate) fn new(s: Arc<Server>, sock: Arc<Sock>) -> Arc<Conn> {
+    /// A connection that has been accepted and must have authenticated by `by`.
+    pub(crate) fn new(s: Arc<Server>, id: u64, sock: Sock, by: Instant) -> Arc<Conn> {
         let (ctx, cancel) = Context::with_cancel();
-        let c = Conn {
+        Arc::new(Conn {
             replies: Pool::new(s.cfg.connection_replies),
             s,
+            id,
             sock,
             ctx,
             cancel,
-            done: Done::new(),
-            wake: Signal::new(),
-            freed: Signal::new(),
-            state: Mutex::new(State::default()),
-        };
-        // Both waits end when the connection does.
-        c.done.watch(&c.wake);
-        c.done.watch(&c.freed);
-        Arc::new(c)
+            shared: Mutex::new(Shared::default()),
+            told: AtomicBool::new(false),
+            unauthenticated: AtomicBool::new(true),
+            tasks: Mutex::new(Tasks::default()),
+            mine: Mutex::new(Mine {
+                phase: Phase::Hello {
+                    got: Vec::new(),
+                    need: HELLO_FIXED,
+                    by,
+                },
+                held: Held {
+                    buf: Box::new([0; 4096]),
+                    at: 0,
+                    end: 0,
+                },
+                count: 0,
+                bytes: 0,
+                ids: HashMap::new(),
+                writing: None,
+                read_by: None,
+                ended: false,
+            }),
+        })
     }
 
     pub(crate) fn server(&self) -> &Server {
         &self.s
     }
 
-    /// Reads frames until the connection ends, and returns once its writer has stopped.
-    pub(crate) fn run(self: &Arc<Conn>) {
-        let writer = {
-            let c = self.clone();
-            std::thread::Builder::new()
-                .name("dostoevsky-replies".into())
-                .spawn(move || c.write())
-        };
-        let Ok(writer) = writer else {
-            self.close();
-            return;
-        };
-        match self.read() {
-            End::Fatal(reason) => self.fail(reason),
-            End::Over => self.close(),
-        }
-        let _ = writer.join();
-        self.close();
+    pub(crate) fn context(&self) -> &Context {
+        &self.ctx
     }
 
-    /// Arms the read between frames. It is called with the state held.
-    fn idle(&self, state: &mut State) {
-        if state.in_frame || state.closed {
-            return;
-        }
-        state.read_by = (state.count == 0).then(|| Instant::now() + self.s.cfg.idle_timeout);
+    /// This connection's share of the reply pool.
+    pub(crate) fn share(&self) -> &Pool {
+        &self.replies
     }
 
-    fn read(self: &Arc<Conn>) -> End {
-        let mut br = Buffered {
-            sock: &self.sock,
-            buf: Box::new([0; 4096]),
-            at: 0,
-            end: 0,
-        };
-        let mut header = [0u8; wire::HEADER_SIZE];
-        loop {
-            {
-                let mut state = self.state.lock().unwrap();
-                state.in_frame = false;
-                self.idle(&mut state);
-            }
-            if br.peek(|| self.state.lock().unwrap().read_by).is_err() {
-                return End::Over;
-            }
-            let deadline = Instant::now() + self.s.cfg.frame_timeout;
-            self.state.lock().unwrap().in_frame = true;
-            if br.read_full(&mut header, deadline).is_err() {
-                return End::Over;
-            }
-            if let Err(end) = self.frame(&mut br, &header, deadline) {
-                return end;
-            }
+    pub(crate) fn descriptor(&self) -> RawFd {
+        self.sock.descriptor()
+    }
+
+    pub(crate) fn closed(&self) -> bool {
+        self.shared.lock().unwrap().closed
+    }
+
+    /// What a pool calls to have the loop give this connection its turn.
+    fn telling(&self) -> Tell {
+        let (turns, id) = (self.s.turns.clone(), self.id);
+        Arc::new(move || turns.tell(id))
+    }
+
+    /// The connection has authenticated, or has ended without: it is no longer counted among those that have
+    /// not.
+    fn greeted(&self) {
+        if self.unauthenticated.swap(false, Ordering::SeqCst) {
+            self.s.greeted();
         }
     }
 
-    /// Admits, reads and dispatches the frame whose header is given. Everything the header can show to be wrong
-    /// is refused before anything is taken or allocated for the body.
-    fn frame(self: &Arc<Conn>, br: &mut Buffered, header: &[u8], deadline: Instant) -> Result<(), End> {
+    /// Does what the connection can do now, reading and writing, and says what it waits for then. `None` when
+    /// the connection has ended and holds nothing any more. Only the loop calls it.
+    pub(crate) fn turn(self: &Arc<Conn>) -> Option<Wants> {
+        let mut mine = self.mine.lock().unwrap();
+        let m = &mut *mine;
+        // A reply that is queued while the turn runs is written in it, or seen at its end.
+        self.told.store(true, Ordering::SeqCst);
+        let mut steps = 0;
+        let mut again = loop {
+            if self.closed() {
+                self.ended(m);
+                return None;
+            }
+            let wrote = self.write(m);
+            let read = self.read(m);
+            if wrote == Step::Waits && read == Step::Waits {
+                break false;
+            }
+            steps += 1;
+            if steps >= STEPS {
+                break true;
+            }
+        };
+        self.told.store(false, Ordering::SeqCst);
+        // One that was queued after the last look, and before the line above, told nobody.
+        again |= m.writing.is_none() && !self.shared.lock().unwrap().queue.is_empty();
+        Some(self.wants(m, again))
+    }
+
+    fn wants(&self, m: &Mine, again: bool) -> Wants {
+        let (read, by) = match &m.phase {
+            Phase::Hello { by, .. } | Phase::Header { by, .. } | Phase::Body { by, .. } | Phase::Linger { by, .. } => {
+                (true, Some(*by))
+            }
+            Phase::Idle => (true, m.read_by),
+            Phase::Welcome { by, .. } | Phase::Pool { by, .. } => (false, Some(*by)),
+            Phase::Admit { by, grace, .. } => (false, earlier(Some(*by), *grace)),
+            Phase::Failed => (false, None),
+        };
+        let reply_by = m.writing.as_ref().map(|(o, _)| o.ready + self.s.cfg.reply_timeout);
+        Wants {
+            read,
+            write: m.writing.is_some() || matches!(m.phase, Phase::Welcome { .. }),
+            by: earlier(by, reply_by),
+            again,
+        }
+    }
+
+    /// Arms the wait between frames.
+    fn idle(&self, m: &mut Mine) {
+        if matches!(m.phase, Phase::Idle) {
+            m.read_by = (m.count == 0).then(|| Instant::now() + self.s.cfg.idle_timeout);
+        }
+    }
+
+    /// One step of the reader.
+    fn read(self: &Arc<Conn>, m: &mut Mine) -> Step {
+        let now = Instant::now();
+        let moved = match &mut m.phase {
+            Phase::Hello { by, .. } | Phase::Welcome { by, .. } if now >= *by => Moved::Over,
+            Phase::Header { by, .. } | Phase::Body { by, .. } | Phase::Linger { by, .. } if now >= *by => Moved::Over,
+            Phase::Hello { got, need, by } => loop {
+                if got.len() < *need {
+                    let mut filled = got.len();
+                    got.resize(*need, 0);
+                    let gave = m.held.fill(&self.sock, &mut got[..], &mut filled);
+                    got.truncate(filled);
+                    match gave {
+                        Ok(true) => {}
+                        Ok(false) => break Moved::Waits,
+                        Err(_) => break Moved::Over,
+                    }
+                }
+                match wire::read_hello(&mut &got[..]) {
+                    Ok(h) => break Moved::To(self.welcome(&h, *by)),
+                    // The fixed part is good and names a token that has not been read yet.
+                    Err(wire::HelloError::Eof | wire::HelloError::UnexpectedEof) if *need == HELLO_FIXED => {
+                        *need = HELLO_FIXED + usize::from(u16::from_le_bytes([got[8], got[9]]));
+                    }
+                    // Go's server closes without a reply.
+                    Err(_) => break Moved::Over,
+                }
+            },
+            Phase::Welcome { frame, sent, ok, .. } => loop {
+                if *sent == frame.len() {
+                    self.greeted();
+                    break if *ok { Moved::To(Phase::Idle) } else { Moved::Over };
+                }
+                match self.sock.write_now(&frame[*sent..]) {
+                    Ok(0) => break Moved::Over,
+                    Ok(n) => *sent += n,
+                    Err(e) if would_wait(&e) => break Moved::Waits,
+                    Err(_) => break Moved::Over,
+                }
+            },
+            Phase::Idle => {
+                let first = if !m.held.is_empty() {
+                    Ok(1)
+                } else if m.read_by.is_some_and(|by| now >= by) {
+                    Ok(0)
+                } else {
+                    m.held.more(&self.sock)
+                };
+                match first {
+                    Ok(0) => Moved::Over,
+                    Ok(_) => Moved::To(Phase::Header {
+                        header: [0; wire::HEADER_SIZE],
+                        got: 0,
+                        by: now + self.s.cfg.frame_timeout,
+                    }),
+                    Err(e) if would_wait(&e) => Moved::Waits,
+                    Err(_) => Moved::Over,
+                }
+            }
+            Phase::Header { header, got, by } => match m.held.fill(&self.sock, &mut header[..], got) {
+                Ok(true) => Self::framed(&header[..], *by),
+                Ok(false) => Moved::Waits,
+                Err(_) => Moved::Over,
+            },
+            Phase::Admit { h, size, by, grace } => {
+                let writing = m.ids.get(&h.request_id).copied();
+                let fits = m.count < self.s.cfg.window && m.bytes + *size <= self.s.cfg.window_bytes;
+                if writing.is_some() && grace.is_none() {
+                    *grace = Some(now + REUSE_GRACE);
+                } else if writing.is_none() {
+                    *grace = None;
+                }
+                if writing == Some(false) || grace.is_some_and(|by| now >= by) {
+                    // The id is unanswered, or its reply was still being written when the grace ran out.
+                    Moved::Fatal(Code::PROTOCOL)
+                } else if writing.is_none() && fits {
+                    // An id stays taken until its reply has been written.
+                    m.ids.insert(h.request_id, false);
+                    m.count += 1;
+                    m.bytes += *size;
+                    match self.s.requests.take_or_wait(*size, || self.telling()) {
+                        None => Moved::To(Phase::Body {
+                            h: *h,
+                            size: *size,
+                            body: vec![0; h.length as usize],
+                            got: 0,
+                            by: *by,
+                        }),
+                        Some(place) => Moved::To(Phase::Pool {
+                            h: *h,
+                            size: *size,
+                            by: *by,
+                            place,
+                        }),
+                    }
+                } else if now >= *by {
+                    Moved::Over
+                } else {
+                    Moved::Waits
+                }
+            }
+            Phase::Pool { h, size, by, place } => {
+                if self.s.requests.granted(place) {
+                    Moved::To(Phase::Body {
+                        h: *h,
+                        size: *size,
+                        body: vec![0; h.length as usize],
+                        got: 0,
+                        by: *by,
+                    })
+                } else if now >= *by {
+                    Moved::Over
+                } else {
+                    Moved::Waits
+                }
+            }
+            Phase::Body { h, size, body, got, .. } => match m.held.fill(&self.sock, &mut body[..], got) {
+                Ok(false) => Moved::Waits,
+                Err(_) => Moved::Over,
+                Ok(true) => {
+                    let (h, size) = (*h, *size);
+                    let (q, verdict) = wire::decode_request(h, &body[..]);
+                    match verdict {
+                        Err(wire::Error::Request(refused)) => {
+                            self.s.requests.give(size);
+                            let reply = Reply {
+                                typ: Type::ERROR,
+                                request_id: h.request_id,
+                                code: refused,
+                                ..Default::default()
+                            };
+                            self.answer(&reply, size, false);
+                            Moved::To(Phase::Idle)
+                        }
+                        Err(_) => {
+                            self.s.requests.give(size);
+                            Moved::Fatal(Code::PROTOCOL)
+                        }
+                        Ok(()) => {
+                            self.dispatch(Request::of(&q, size));
+                            Moved::To(Phase::Idle)
+                        }
+                    }
+                }
+            },
+            Phase::Failed => Moved::Waits,
+            Phase::Linger { left, .. } => loop {
+                let want = (*left).min(m.held.buf.len());
+                match self.sock.read_now(&mut m.held.buf[..want]) {
+                    Ok(n) if n > 0 && n < *left => *left -= n,
+                    Err(e) if would_wait(&e) => break Moved::Waits,
+                    _ => break Moved::Over,
+                }
+            },
+        };
+        match moved {
+            Moved::Waits => return Step::Waits,
+            Moved::To(phase) => {
+                m.phase = phase;
+                self.idle(m);
+            }
+            Moved::Fatal(reason) => {
+                // What the phase held has been given back by the step that found the fault.
+                m.phase = Phase::Failed;
+                self.fail(reason);
+            }
+            Moved::Over => self.close(),
+        }
+        Step::Went
+    }
+
+    /// Looks at a header. Everything the header can show to be wrong is refused before anything is taken or
+    /// allocated for the body.
+    fn framed(header: &[u8], by: Instant) -> Moved {
         let (h, verdict) = wire::parse_header(header);
         if verdict == Err(wire::Error::TooLong) {
-            return Err(End::Fatal(Code::LIMIT));
+            return Moved::Fatal(Code::LIMIT);
         }
         if verdict.is_err() || h.request_id == 0 || h.typ.0 < Type::PUBLISH.0 || h.typ.0 > Type::PING.0 {
-            return Err(End::Fatal(Code::PROTOCOL));
+            return Moved::Fatal(Code::PROTOCOL);
         }
-        let size = h.length as usize + wire::HEADER_SIZE;
-        let ctx = self.done.until(deadline);
-        self.admit(&ctx, h.request_id, size)?;
-        if !self.s.requests.take(size, Some(&ctx)) {
-            return Err(End::Over);
-        }
-        let mut body = vec![0u8; h.length as usize];
-        if br.read_full(&mut body, deadline).is_err() {
-            self.s.requests.give(size);
-            return Err(End::Over);
-        }
-        let (q, verdict) = wire::decode_request(h, &body);
-        match verdict {
-            Err(wire::Error::Request(refused)) => {
-                self.s.requests.give(size);
-                let reply = Reply {
-                    typ: Type::ERROR,
-                    request_id: h.request_id,
-                    code: refused,
-                    ..Default::default()
-                };
-                self.answer(&reply, size, false);
-            }
-            Err(_) => {
-                self.s.requests.give(size);
-                return Err(End::Fatal(Code::PROTOCOL));
-            }
-            Ok(()) => self.dispatch(Request::of(&q, size)),
-        }
-        Ok(())
+        Moved::To(Phase::Admit {
+            h,
+            size: h.length as usize + wire::HEADER_SIZE,
+            by,
+            grace: None,
+        })
     }
 
-    /// Waits until the frame fits the window. An id stays taken until its reply has been written.
-    fn admit(&self, ctx: &Done, id: u32, size: usize) -> Result<(), End> {
-        let mut grace: Option<Instant> = None;
-        loop {
-            let used = {
-                let mut state = self.state.lock().unwrap();
-                let writing = state.ids.get(&id).copied();
-                if writing == Some(false) {
-                    return Err(End::Fatal(Code::PROTOCOL));
-                }
-                if writing.is_none() && state.count < self.s.cfg.window && state.bytes + size <= self.s.cfg.window_bytes
-                {
-                    state.ids.insert(id, false);
-                    state.count += 1;
-                    state.bytes += size;
-                    return Ok(());
-                }
-                writing.is_some()
-            };
-            if !used {
-                grace = None;
-            } else if grace.is_none() {
-                grace = Some(Instant::now() + REUSE_GRACE);
-            }
-            // The grace has run out. The write may have returned as it did: the id is looked at again, now,
-            // and not as it was before the time was read.
-            if grace.is_some_and(|by| Instant::now() >= by) {
-                if self.state.lock().unwrap().ids.contains_key(&id) {
-                    return Err(End::Fatal(Code::PROTOCOL));
-                }
-                continue;
-            }
-            if ctx.ended().is_some() {
-                return Err(End::Over);
-            }
-            let by = match (grace, ctx.deadline()) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
-            self.freed.wait(by);
+    /// Answers a HELLO.
+    fn welcome(&self, h: &wire::Hello, by: Instant) -> Phase {
+        let mut w = Welcome {
+            status: wire::authenticate(h, &self.s.cfg.token),
+            ..Default::default()
+        };
+        if w.status == Code::OK {
+            w.version = wire::VERSION;
+            w.max_body = wire::MAX_BODY as u32;
+            w.window = self.s.cfg.window as u16;
+            w.window_bytes = self.s.cfg.window_bytes as u32;
+        }
+        let mut frame = Vec::new();
+        wire::append_welcome(&mut frame, &w);
+        Phase::Welcome {
+            frame,
+            sent: 0,
+            ok: w.status == Code::OK,
+            by,
         }
     }
 
@@ -381,41 +664,26 @@ impl Conn {
                     return;
                 }
                 self.s.wg.add();
-                let c = self.clone();
-                let task = r.clone();
-                let started = std::thread::Builder::new()
-                    .name("dostoevsky-read".into())
-                    .spawn(move || {
-                        // Given back in this order when the task ends, however it ends.
-                        let _counted = Counted(&c.s);
-                        if task.typ == Type::READ {
-                            c.serve_read(&task);
-                        } else {
-                            c.serve_position(&task);
-                        }
-                    });
-                if started.is_err() {
-                    // The system has no thread to give: the request is over the server's limits.
-                    drop(Counted(&self.s));
-                    self.refuse(&r, &dostoevsky_core::node::limit());
-                }
+                let task = {
+                    let mut tasks = self.tasks.lock().unwrap();
+                    tasks.next += 1;
+                    let number = tasks.next;
+                    let task = Task::new(self.clone(), r, number);
+                    tasks.running.insert(number, task.clone());
+                    task
+                };
+                self.s.work.push(task);
             }
         }
     }
 
-    /// Takes a whole maximum frame, from this connection's share and then from the server's pool.
-    fn reserve(&self) -> bool {
-        if !self.replies.take(MAX_FRAME, Some(&self.done)) {
-            return false;
-        }
-        if !self.s.replies.take(MAX_FRAME, Some(&self.done)) {
-            self.replies.give(MAX_FRAME);
-            return false;
-        }
-        true
+    /// A task of this connection has ended.
+    pub(crate) fn forget(&self, task: u64) {
+        self.tasks.lock().unwrap().running.remove(&task);
     }
 
-    fn unreserve(&self) {
+    /// Gives back a whole maximum frame of the server's pool and of this connection's share.
+    pub(crate) fn unreserve(&self) {
         self.s.replies.give(MAX_FRAME);
         self.replies.give(MAX_FRAME);
     }
@@ -428,96 +696,6 @@ impl Conn {
             ..Default::default()
         };
         self.answer(&reply, r.size, false);
-    }
-
-    fn serve_read(&self, r: &Request) {
-        let (p, offset) = (partition(r), r.offset as i64);
-        let empty = Reply {
-            typ: Type::READ_OK,
-            request_id: r.request_id,
-            ..Default::default()
-        };
-        let mut full = false; // no slot to wait in
-        if r.wait_ms > 0 {
-            if self.s.waits.try_take() {
-                // Wait without holding any reply budget.
-                let ctx = self
-                    .ctx
-                    .until(Instant::now() + Duration::from_millis(u64::from(r.wait_ms)));
-                let waited = self.s.store.wait_for(&ctx, &p, offset);
-                self.s.waits.give();
-                match waited {
-                    Err(e) if ended(&e) == Some(Ended::DeadlineExceeded) => {
-                        self.answer(&empty, r.size, false);
-                        return;
-                    }
-                    Err(e) => {
-                        self.refuse(r, &e);
-                        return;
-                    }
-                    Ok(()) => {}
-                }
-            } else {
-                full = true; // a record that is already there is still served
-            }
-        }
-        if !self.reserve() {
-            return; // the connection is closing
-        }
-        let rec = match self.s.store.read(&self.ctx, &p, offset, false) {
-            Ok(rec) => rec,
-            Err(e) => {
-                self.unreserve();
-                if e.is(Kind::Empty) && full {
-                    self.refuse(r, &dostoevsky_core::node::limit());
-                } else if e.is(Kind::Empty) {
-                    self.answer(&empty, r.size, false);
-                } else {
-                    self.refuse(r, &e);
-                }
-                return;
-            }
-        };
-        let reply = Reply {
-            typ: Type::READ_OK,
-            request_id: r.request_id,
-            found: true,
-            partition: rec.number as u16,
-            offset: rec.offset as u64,
-            // Go's `UnixNano`, whose arithmetic wraps for a time it cannot hold.
-            time: rec
-                .time
-                .seconds
-                .wrapping_mul(1_000_000_000)
-                .wrapping_add(i64::from(rec.time.nanoseconds)),
-            key: rec.key.as_bytes(),
-            message_id: rec.id.as_bytes(),
-            value: rec.value.get().unwrap_or_default(),
-            ..Default::default()
-        };
-        self.answer(&reply, r.size, true);
-    }
-
-    fn serve_position(&self, r: &Request) {
-        if !self.reserve() {
-            return;
-        }
-        let pos = match self.s.store.position(&self.ctx, &partition(r), &r.group) {
-            Ok(pos) => pos,
-            Err(e) => {
-                self.unreserve();
-                self.refuse(r, &e);
-                return;
-            }
-        };
-        let reply = Reply {
-            typ: Type::POSITION_OK,
-            request_id: r.request_id,
-            offset: pos.next as u64,
-            value: pos.state.as_deref().unwrap_or_default(),
-            ..Default::default()
-        };
-        self.answer(&reply, r.size, true);
     }
 
     /// Queues the reply to an admitted request. It never blocks.
@@ -535,9 +713,9 @@ impl Conn {
             let _ = wire::append_reply(&mut frame, &failure);
         }
         {
-            let mut state = self.state.lock().unwrap();
-            if !state.closed && !state.failed {
-                state.queue.push_back(Outgoing {
+            let mut shared = self.shared.lock().unwrap();
+            if !shared.closed && !shared.failed {
+                shared.queue.push_back(Outgoing {
                     frame,
                     id: p.request_id,
                     size,
@@ -545,8 +723,10 @@ impl Conn {
                     fatal: false,
                     ready: Instant::now(),
                 });
-                drop(state);
-                self.wake.poke();
+                drop(shared);
+                if !self.told.swap(true, Ordering::SeqCst) {
+                    self.s.turns.tell(self.id);
+                }
                 return;
             }
         }
@@ -555,7 +735,7 @@ impl Conn {
         }
     }
 
-    /// Queues the connection error behind the replies already waiting.
+    /// Queues the connection error behind the replies already waiting. The loop calls it, in a turn.
     fn fail(&self, reason: Code) {
         let mut frame = Vec::new();
         let error = Reply {
@@ -564,132 +744,146 @@ impl Conn {
             ..Default::default()
         };
         let _ = wire::append_reply(&mut frame, &error);
-        {
-            let mut state = self.state.lock().unwrap();
-            if !state.closed {
-                state.failed = true;
-                state.queue.push_back(Outgoing {
-                    frame,
-                    id: 0,
-                    size: 0,
-                    budget: false,
-                    fatal: true,
-                    ready: Instant::now(),
-                });
-            }
+        let mut shared = self.shared.lock().unwrap();
+        if !shared.closed {
+            shared.failed = true;
+            shared.queue.push_back(Outgoing {
+                frame,
+                id: 0,
+                size: 0,
+                budget: false,
+                fatal: true,
+                ready: Instant::now(),
+            });
         }
-        self.wake.poke();
     }
 
-    /// Sends replies in the order they became ready.
-    fn write(&self) {
-        loop {
-            let next = {
-                let mut state = self.state.lock().unwrap();
-                if state.closed {
-                    return;
-                }
-                let next = state.queue.pop_front();
-                if let Some(o) = &next {
-                    if o.size > 0 {
-                        state.ids.insert(o.id, true);
-                    }
-                }
-                next
-            };
+    /// One step of the writer: sends replies in the order they became ready.
+    fn write(&self, m: &mut Mine) -> Step {
+        if m.writing.is_none() {
+            let next = self.shared.lock().unwrap().queue.pop_front();
             let Some(o) = next else {
-                if self.done.ended().is_some() {
-                    self.close();
-                } else {
-                    self.wake.wait(None);
-                }
-                continue;
+                return Step::Waits;
             };
-            let wrote = self.sock.write_all_by(&o.frame, o.ready + self.s.cfg.reply_timeout);
-            if wrote.is_err() {
-                // The reply cannot be delivered: keep no unsent output for the connection.
-                self.sock.discard_unsent();
+            if o.size > 0 {
+                m.ids.insert(o.id, true);
             }
-            self.written(&o);
-            if wrote.is_ok() && o.fatal {
-                self.linger();
-            }
-            if wrote.is_err() || o.fatal {
-                self.close();
-                return;
-            }
+            m.writing = Some((o, 0));
         }
+        let Some((o, sent)) = m.writing.as_mut() else {
+            return Step::Waits;
+        };
+        let wrote = if Instant::now() >= o.ready + self.s.cfg.reply_timeout {
+            Err(std::io::ErrorKind::TimedOut.into())
+        } else {
+            self.sock.write_now(&o.frame[*sent..])
+        };
+        let whole = match wrote {
+            Ok(n) if n > 0 => {
+                *sent += n;
+                if *sent < o.frame.len() {
+                    return Step::Went;
+                }
+                true
+            }
+            Err(e) if would_wait(&e) => return Step::Waits,
+            _ => false,
+        };
+        let Some((o, _)) = m.writing.take() else {
+            return Step::Waits;
+        };
+        if !whole {
+            // The reply cannot be delivered: keep no unsent output for the connection.
+            self.sock.discard_unsent();
+        }
+        self.written(m, &o);
+        if whole && o.fatal {
+            self.linger(m);
+        } else if !whole || o.fatal {
+            self.close();
+        }
+        Step::Went
     }
 
     /// Gives back what a reply held.
-    fn written(&self, o: &Outgoing) {
+    fn written(&self, m: &mut Mine, o: &Outgoing) {
         if o.budget {
             self.unreserve();
         }
         if o.size == 0 {
             return;
         }
-        {
-            let mut state = self.state.lock().unwrap();
-            state.ids.remove(&o.id);
-            state.count -= 1;
-            state.bytes -= o.size;
-            if state.count == 0 {
-                self.idle(&mut state);
-            }
+        m.ids.remove(&o.id);
+        m.count -= 1;
+        m.bytes -= o.size;
+        if m.count == 0 {
+            self.idle(m);
         }
-        self.freed.poke();
     }
 
     /// Lets a connection error reach the client: closing with unread input can reset the connection and lose it.
-    fn linger(&self) {
+    fn linger(&self, m: &mut Mine) {
         if self.sock.shutdown(Shutdown::Write).is_err() {
+            self.close();
             return;
         }
-        let by = Instant::now() + Duration::from_secs(1);
-        let mut unread = vec![0u8; 16 << 10];
-        let mut left = MAX_FRAME;
-        while left > 0 {
-            let want = left.min(unread.len());
-            match self
-                .sock
-                .read_within(&mut unread[..want], by.saturating_duration_since(Instant::now()))
-            {
-                Ok(n) if n > 0 => left -= n,
-                _ => return,
-            }
-        }
+        (m.held.at, m.held.end) = (0, 0);
+        m.phase = Phase::Linger {
+            by: Instant::now() + Duration::from_secs(1),
+            left: MAX_FRAME,
+        };
     }
 
-    /// Ends the connection once: waiting reads stop and unsent replies are dropped.
+    /// Ends the connection once: waiting reads stop and unsent replies are dropped. Any thread may call it; the
+    /// loop then gives back what the reading held and lets the connection go.
     pub(crate) fn close(&self) {
         let dropped = {
-            let mut state = self.state.lock().unwrap();
-            if state.closed {
+            let mut shared = self.shared.lock().unwrap();
+            if shared.closed {
                 return;
             }
-            state.closed = true;
-            std::mem::take(&mut state.queue)
+            shared.closed = true;
+            std::mem::take(&mut shared.queue)
         };
         self.cancel.cancel();
-        self.done.close();
         for o in dropped {
             if o.budget {
                 self.unreserve();
             }
         }
         let _ = self.sock.shutdown(Shutdown::Both);
+        // Each task of the connection, wherever it waits, is looked at again and finds the connection closed.
+        let tasks: Vec<Arc<Task>> = self
+            .tasks
+            .lock()
+            .unwrap()
+            .running
+            .drain()
+            .map(|(_, task)| task)
+            .collect();
+        for task in tasks {
+            self.s.work.push(task);
+        }
+        self.s.turns.tell(self.id);
     }
-}
 
-/// A read or position task that the server counts: its slot and its place among what a close waits for are given
-/// back when this is dropped.
-struct Counted<'a>(&'a Server);
-
-impl Drop for Counted<'_> {
-    fn drop(&mut self) {
-        self.0.read_tasks.give();
-        self.0.wg.done();
+    /// Gives back what the reading and the writing held when the connection closed. The loop calls it, once.
+    fn ended(&self, m: &mut Mine) {
+        if m.ended {
+            return;
+        }
+        m.ended = true;
+        match std::mem::replace(&mut m.phase, Phase::Failed) {
+            Phase::Pool { place, .. } => self.s.requests.give_up(place),
+            Phase::Body { size, .. } => self.s.requests.give(size),
+            _ => {}
+        }
+        if let Some((o, _)) = m.writing.take() {
+            if o.budget {
+                self.unreserve();
+            }
+        }
+        self.greeted();
     }
 }
 

@@ -565,8 +565,32 @@ pub(crate) struct Inner {
 struct Changed {
     count: Mutex<u64>,
     sleepers: Mutex<Keyed<Arc<Condvar>>>,
+    /// Those who are told of every change and do not sleep here (`Node::on_change`).
+    told: Mutex<Keyed<Told>>,
     /// How often a sleeper has woken, for whatever reason. A test reads it.
     woken: std::sync::atomic::AtomicU64,
+}
+
+/// What is called at a change.
+struct Told(Arc<dyn Fn() + Send + Sync>);
+
+impl std::fmt::Debug for Told {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Told")
+    }
+}
+
+/// Keeps a call of [`Node::on_change`] in force; dropping it ends the calls.
+#[derive(Debug)]
+pub struct Telling {
+    changed: Arc<Changed>,
+    key: u64,
+}
+
+impl Drop for Telling {
+    fn drop(&mut self) {
+        held(self.changed.told.lock()).take(self.key);
+    }
 }
 
 fn held<T>(r: std::result::Result<T, std::sync::PoisonError<T>>) -> T {
@@ -595,6 +619,9 @@ impl Inner {
         // itself in it.
         for own in held(self.changed.sleepers.lock()).take_all().into_values() {
             own.notify_all();
+        }
+        for told in held(self.changed.told.lock()).of.values() {
+            (told.0)();
         }
     }
 
@@ -1061,6 +1088,33 @@ impl Node {
         self.changed.woken.load(Ordering::Relaxed)
     }
 
+    /// Whether a read of the offset would find the end of the log now: what [`Node::wait_for`] waits on, asked
+    /// once and not waited for. A caller that waits for many offsets with one thread asks this after each
+    /// change it is told of ([`Node::on_change`]).
+    pub fn at_end(&self, p: &Partition, offset: i64) -> Result<bool> {
+        if offset < 0 {
+            return Err(invalid());
+        }
+        let n = self.read_lock();
+        if n.closed {
+            return Err(closed());
+        }
+        if n.owner(p)? != n.cfg.node {
+            return Err(not_owner());
+        }
+        Ok(offset >= n.stream_bounds(p).1)
+    }
+
+    /// Has `tell` called after every change of the node, which is when a sleeper of [`Node::wait_for`] would be
+    /// woken, for as long as what is returned lives. `tell` is called by the thread that made the change, with
+    /// locks of the node held: it may set a flag or wake a thread, and must not call the node or wait.
+    pub fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) -> Telling {
+        Telling {
+            key: held(self.changed.told.lock()).put(Told(tell)),
+            changed: self.changed.clone(),
+        }
+    }
+
     /// Returns once a read of the offset would no longer find the end of the log: the record exists, or
     /// retention has passed it. It reads nothing. Go's `Await`.
     pub fn wait_for(&self, ctx: &Context, p: &Partition, offset: i64) -> Result<()> {
@@ -1453,6 +1507,40 @@ mod tests {
             drop(node);
             std::fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    /// What one who waits for many offsets with one thread is given: whether an offset is at the end of the log,
+    /// asked and not waited for, with the refusals of `wait_for`; and a call at every change, until what
+    /// `on_change` gave is dropped.
+    #[test]
+    fn the_end_of_the_log_is_asked_and_a_change_is_told() {
+        crate::testing::limit();
+        let (node, dir) = open("at-end");
+        let ctx = Context::background();
+        let p = Partition::new("jobs", 0);
+        assert!(node.at_end(&p, 0).unwrap());
+        assert!(node.at_end(&p, -1).unwrap_err().is(Kind::Invalid));
+        let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let telling = {
+            let told = told.clone();
+            node.on_change(Arc::new(move || {
+                told.fetch_add(1, Ordering::SeqCst);
+            }))
+        };
+        node.publish(&ctx, "jobs", message("one", "")).unwrap();
+        let after_one = told.load(Ordering::SeqCst);
+        assert!(after_one >= 1);
+        assert!(!node.at_end(&p, 0).unwrap() && node.at_end(&p, 1).unwrap());
+        // It agrees with the wait: what is not at the end is not waited for.
+        node.wait_for(&ctx, &p, 0).unwrap();
+        drop(telling);
+        node.publish(&ctx, "jobs", message("two", "")).unwrap();
+        assert_eq!(told.load(Ordering::SeqCst), after_one);
+        assert!(!node.at_end(&p, 1).unwrap());
+        node.close().unwrap();
+        assert!(node.at_end(&p, 5).unwrap_err().is(Kind::Closed));
+        drop(node);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Readers that wait with a context that can be cancelled sleep until something happens: they are not woken

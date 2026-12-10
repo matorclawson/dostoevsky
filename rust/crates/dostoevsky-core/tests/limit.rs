@@ -2,8 +2,22 @@
 //! end is named although the harness keeps what tests print, the run ends with 124, and a child the test
 //! supervises does not outlive it. And a handle whose child was waited for does nothing to a later child.
 
-#[path = "../src/testing.rs"]
-mod testing;
+mod testing {
+    include!("../src/testing.rs");
+
+    impl Supervised {
+        /// For the test of a handle kept after its child was waited for: a handle with this one's registration
+        /// and `other`'s number, as this one would be if the system had given its child's number to `other`'s
+        /// child, which the system cannot be made to do. It is here and not in the file every crate's tests
+        /// compile: no other test may make a handle.
+        pub(crate) fn with_the_number_of(&self, other: &Supervised) -> Supervised {
+            Supervised {
+                registration: self.registration,
+                number: other.number,
+            }
+        }
+    }
+}
 
 use std::process::{Command, Stdio};
 use std::time::Duration;

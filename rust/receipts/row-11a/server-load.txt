@@ -1,0 +1,67 @@
+$ python3 scripts/server_load.py --go .dev/bin/dostoevsky-server --rust .dev/bin/dostoevsky-server-rust (three times)
+commit: 445fd8fafb3fbbc8b8505be894f74b30521110b0
+tree: 3c16dc9abbe9723ae4e71792e02b105f73326275
+run 1 of 3
+load: 1024 connections, each 16 publishes of 256 bytes, then 4 reads waiting 30000 ms; 3 s at rest, 64 closes, 1 s to settle
+go   at rest: 6 threads, 6360 kB resident
+go   after the publishes: peak 8 threads, 50908 kB resident
+go   whole load: peak 8 threads, 61312 kB resident (605 looks)
+go   seconds: connect 0.18, publish 0.26, reads taken 0.04, wait 30.08
+go   processor seconds: connect and publish 0.43, the whole wait 0.16
+go   at rest: all 4096 waits were held before the window and after it, and 4096 of 4096 reads were seen to wait through it; 0.000 processor seconds in 3.00 seconds, 0.0% of one processor
+go   cancellation: 64 connections closed with 256 reads waiting and nothing else sent; 0.010 processor seconds in 1.00 seconds, of which 0.000 is what the same time costs at rest; 0.156 ms for each close
+go   after the settling time, the same time again with nothing sent: 0.010 processor seconds in 1.00 seconds, where rest costs 0.000: the closes were finished within the settling time
+go   reconnection: 64 connections and 256 reads in their places, none tried again, and all 4096 waits held after it; 0.010 processor seconds in 0.21 seconds
+rust at rest: 10 threads, 21104 kB resident
+rust after the publishes: peak 10 threads, 28140 kB resident
+rust whole load: peak 10 threads, 28176 kB resident (603 looks)
+rust seconds: connect 0.25, publish 0.15, reads taken 0.04, wait 30.04
+rust processor seconds: connect and publish 0.39, the whole wait 0.16
+rust at rest: all 4096 waits were held before the window and after it, and 4096 of 4096 reads were seen to wait through it; 0.000 processor seconds in 3.00 seconds, 0.0% of one processor
+rust cancellation: 64 connections closed with 256 reads waiting and nothing else sent; 0.010 processor seconds in 1.00 seconds, of which 0.000 is what the same time costs at rest; 0.156 ms for each close
+rust after the settling time, the same time again with nothing sent: 0.000 processor seconds in 1.00 seconds, where rest costs 0.000: the closes were finished within the settling time
+rust reconnection: 64 connections and 256 reads in their places, none tried again, and all 4096 waits held after it; 0.030 processor seconds in 0.24 seconds
+exit status 0
+run 2 of 3
+load: 1024 connections, each 16 publishes of 256 bytes, then 4 reads waiting 30000 ms; 3 s at rest, 64 closes, 1 s to settle
+go   at rest: 6 threads, 6268 kB resident
+go   after the publishes: peak 8 threads, 52364 kB resident
+go   whole load: peak 8 threads, 63464 kB resident (606 looks)
+go   seconds: connect 0.21, publish 0.28, reads taken 0.04, wait 30.07
+go   processor seconds: connect and publish 0.45, the whole wait 0.15
+go   at rest: all 4096 waits were held before the window and after it, and 4096 of 4096 reads were seen to wait through it; 0.000 processor seconds in 3.00 seconds, 0.0% of one processor
+go   cancellation: 64 connections closed with 256 reads waiting and nothing else sent; 0.000 processor seconds in 1.00 seconds, of which 0.000 is what the same time costs at rest; 0.000 ms for each close
+go   after the settling time, the same time again with nothing sent: 0.010 processor seconds in 1.00 seconds, where rest costs 0.000: the closes were finished within the settling time
+go   reconnection: 64 connections and 256 reads in their places, none tried again, and all 4096 waits held after it; 0.010 processor seconds in 0.21 seconds
+rust at rest: 10 threads, 21104 kB resident
+rust after the publishes: peak 10 threads, 28428 kB resident
+rust whole load: peak 10 threads, 28464 kB resident (603 looks)
+rust seconds: connect 0.25, publish 0.15, reads taken 0.02, wait 30.03
+rust processor seconds: connect and publish 0.41, the whole wait 0.09
+rust at rest: all 4096 waits were held before the window and after it, and 4096 of 4096 reads were seen to wait through it; 0.000 processor seconds in 3.00 seconds, 0.0% of one processor
+rust cancellation: 64 connections closed with 256 reads waiting and nothing else sent; 0.000 processor seconds in 1.00 seconds, of which 0.000 is what the same time costs at rest; 0.000 ms for each close
+rust after the settling time, the same time again with nothing sent: 0.000 processor seconds in 1.00 seconds, where rest costs 0.000: the closes were finished within the settling time
+rust reconnection: 64 connections and 256 reads in their places, none tried again, and all 4096 waits held after it; 0.030 processor seconds in 0.22 seconds
+exit status 0
+run 3 of 3
+load: 1024 connections, each 16 publishes of 256 bytes, then 4 reads waiting 30000 ms; 3 s at rest, 64 closes, 1 s to settle
+go   at rest: 7 threads, 6296 kB resident
+go   after the publishes: peak 8 threads, 50276 kB resident
+go   whole load: peak 8 threads, 59664 kB resident (606 looks)
+go   seconds: connect 0.19, publish 0.31, reads taken 0.04, wait 30.05
+go   processor seconds: connect and publish 0.45, the whole wait 0.16
+go   at rest: all 4096 waits were held before the window and after it, and 4096 of 4096 reads were seen to wait through it; 0.000 processor seconds in 3.00 seconds, 0.0% of one processor
+go   cancellation: 64 connections closed with 256 reads waiting and nothing else sent; 0.010 processor seconds in 1.00 seconds, of which 0.000 is what the same time costs at rest; 0.156 ms for each close
+go   after the settling time, the same time again with nothing sent: 0.000 processor seconds in 1.00 seconds, where rest costs 0.000: the closes were finished within the settling time
+go   reconnection: 64 connections and 256 reads in their places, none tried again, and all 4096 waits held after it; 0.030 processor seconds in 0.23 seconds
+rust at rest: 10 threads, 21104 kB resident
+rust after the publishes: peak 10 threads, 25524 kB resident
+rust whole load: peak 10 threads, 25544 kB resident (603 looks)
+rust seconds: connect 0.25, publish 0.14, reads taken 0.04, wait 30.04
+rust processor seconds: connect and publish 0.38, the whole wait 0.13
+rust at rest: all 4096 waits were held before the window and after it, and 4096 of 4096 reads were seen to wait through it; 0.000 processor seconds in 3.00 seconds, 0.0% of one processor
+rust cancellation: 64 connections closed with 256 reads waiting and nothing else sent; 0.000 processor seconds in 1.00 seconds, of which 0.000 is what the same time costs at rest; 0.000 ms for each close
+rust after the settling time, the same time again with nothing sent: 0.000 processor seconds in 1.00 seconds, where rest costs 0.000: the closes were finished within the settling time
+rust reconnection: 64 connections and 256 reads in their places, none tried again, and all 4096 waits held after it; 0.030 processor seconds in 0.22 seconds
+exit status 0
+end of server-load.txt

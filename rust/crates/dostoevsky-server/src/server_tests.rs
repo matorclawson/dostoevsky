@@ -340,9 +340,12 @@ impl Store for Hooked {
         (self.at_batch)(items.len());
         self.node.publish_batch(ctx, items)
     }
-    fn wait_for(&self, ctx: &Context, p: &Partition, offset: i64) -> StoreResult<()> {
+    fn at_end(&self, p: &Partition, offset: i64) -> StoreResult<bool> {
         (self.before_wait)();
-        self.node.wait_for(ctx, p, offset)
+        self.node.at_end(p, offset)
+    }
+    fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) -> Box<dyn std::any::Any + Send + Sync> {
+        Box::new(self.node.on_change(tell))
     }
 }
 
@@ -589,13 +592,16 @@ fn a_waiting_read_holds_no_reply_budget() {
     assert_eq!(waiter.call(&ping(2)).typ, Type::PING_OK);
 }
 
-/// A server whose store reports each wait that reaches it. Go's `awaiting`.
+/// A server whose store reports each time it is asked whether a read must wait, the first of which is when
+/// the read has taken its wait. Go's `awaiting`. It is asked again at each change, and after the test has ended.
 fn awaiting(stem: &str, set: impl FnOnce(&mut Config)) -> (Running, mpsc::Receiver<()>) {
     let opened = open_node(stem);
     let (entered, waits) = mpsc::channel();
     let entered = Mutex::new(entered);
     let mut store = hooked(&opened.node);
-    store.before_wait = Box::new(move || entered.lock().unwrap().send(()).unwrap());
+    store.before_wait = Box::new(move || {
+        let _ = entered.lock().unwrap().send(());
+    });
     (start_with(Arc::new(store), Some(opened), set), waits)
 }
 
@@ -655,6 +661,128 @@ fn waiting_reads_are_bounded() {
     // The slot is free again.
     let p = second.call(&read(6, "quiet", 1, 50));
     assert!(p.typ == Type::READ_OK && !p.found, "{p:?}");
+}
+
+/// Many reads wait at once, on two partitions and at several offsets, with no thread each. A change ends those
+/// whose record it brought and no other; the rest end at their own times, with nothing found.
+#[test]
+fn many_waiting_reads_end_by_their_record_or_their_time() {
+    crate::testing::limit();
+    let run = start("many-waits", |_| {});
+    let writer = run.dial();
+    let readers: Vec<Client> = (0..3).map(|_| run.dial()).collect();
+    const EACH: u32 = 40;
+    // Long enough that a slow run has both records read before the first wait ends.
+    const WAIT_MS: u16 = 5000;
+    let early = Duration::from_millis(u64::from(WAIT_MS) - 1000);
+    for c in &readers {
+        for id in 1..=EACH {
+            // Offsets 0 and 1 of the topic that is written to, and offset 0 of one that is not.
+            c.send(&read(id, "busy", u64::from(id % 2), WAIT_MS));
+            c.send(&read(EACH + id, "quiet", 0, WAIT_MS));
+        }
+        // Answered by the loop: every read before it has been taken from the connection.
+        c.send(&ping(9000));
+        assert_eq!(c.reply().typ, Type::PING_OK);
+    }
+    let begun = Instant::now();
+    assert_eq!(writer.call(&publish(1, "busy", "", b"first")).offset, 0);
+    for c in &readers {
+        for _ in 0..EACH / 2 {
+            let p = c.reply();
+            let first = p.typ == Type::READ_OK && p.found && p.offset == 0 && p.request_id % 2 == 0;
+            assert!(first && p.request_id <= EACH, "{p:?}");
+        }
+    }
+    assert!(begun.elapsed() < early, "{:?}", begun.elapsed());
+    assert_eq!(writer.call(&publish(2, "busy", "", b"second")).offset, 1);
+    for c in &readers {
+        for _ in 0..EACH / 2 {
+            let p = c.reply();
+            let second = p.typ == Type::READ_OK && p.found && p.offset == 1 && p.request_id % 2 == 1;
+            assert!(second && p.request_id <= EACH, "{p:?}");
+        }
+    }
+    assert!(begun.elapsed() < early, "{:?}", begun.elapsed());
+    for c in &readers {
+        for _ in 0..EACH {
+            let p = c.reply();
+            assert!(p.typ == Type::READ_OK && !p.found && p.request_id > EACH, "{p:?}");
+        }
+    }
+    // Their waits began before the clock here did, by no more than the time the sends above took.
+    assert!(begun.elapsed() >= Duration::from_millis(2000), "{:?}", begun.elapsed());
+}
+
+/// A connection that goes takes its waiting reads with it: their waits are free for others at once, long before
+/// the reads' own time.
+#[test]
+fn a_connection_that_goes_gives_its_waits_back() {
+    crate::testing::limit();
+    let run = start("waits-back", |c| c.max_waits = 2);
+    let (gone, other) = (run.dial(), run.dial());
+    gone.send(&read(1, "quiet", 0, 30000));
+    gone.send(&read(2, "quiet", 0, 30000));
+    gone.send(&ping(3));
+    assert_eq!(gone.reply().typ, Type::PING_OK);
+    // A read is given to a thread when it is taken from the connection, and takes its wait there.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let p = other.call(&read(1, "quiet", 0, 1));
+        if p.typ == Type::ERROR {
+            assert_eq!(p.code, Code::LIMIT);
+            break;
+        }
+        assert!(p.typ == Type::READ_OK && !p.found && Instant::now() < deadline, "{p:?}");
+    }
+    drop(gone);
+    loop {
+        let p = other.call(&read(2, "quiet", 0, 1));
+        if p.typ == Type::READ_OK {
+            assert!(!p.found, "{p:?}");
+            break;
+        }
+        assert!(p.code == Code::LIMIT && Instant::now() < deadline, "{p:?}");
+    }
+    // Both are free: two more wait at once.
+    other.send(&read(3, "quiet", 0, 300));
+    other.send(&read(4, "quiet", 0, 300));
+    for _ in 0..2 {
+        let p = other.reply();
+        assert!(p.typ == Type::READ_OK && !p.found, "{p:?}");
+    }
+}
+
+/// The server's threads do not depend on its connections. With a store in which nothing ever comes, 200
+/// connections have 8 reads each that wait, and a ping on each is answered while all 1,600 wait. Where the
+/// system says how many threads the process has, they are counted before and after: a thread for each
+/// connection or each waiting read would be 200 or 1,600 more. Other tests run beside this one and start
+/// servers and threads of their own, a few each, so the bound is not the server's own number.
+#[test]
+fn connections_and_waiting_reads_take_no_thread_each() {
+    crate::testing::limit();
+    let run = start_with(Arc::new(Memory), None, |_| {});
+    let before = threads();
+    let clients: Vec<Client> = (0..200).map(|_| run.dial()).collect();
+    for c in &clients {
+        for id in 1..=8 {
+            c.send(&read(id, "jobs", 0, 30000));
+        }
+    }
+    for c in &clients {
+        assert_eq!(c.call(&ping(100)).typ, Type::PING_OK);
+    }
+    match (before, threads()) {
+        (Some(before), Some(after)) => assert!(after < before + 150, "{before} threads, then {after}"),
+        _ => eprintln!("the threads of the process cannot be counted here"),
+    }
+}
+
+/// How many threads this process has; `None` where the system does not say (it does on Linux).
+fn threads() -> Option<usize> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|line| line.starts_with("Threads:"))?;
+    line.split_whitespace().nth(1)?.parse().ok()
 }
 
 #[test]
@@ -829,11 +957,12 @@ impl Store for Memory {
     fn publish_batch(&self, _: &Context, items: &[Publication]) -> StoreResult<Vec<Record>> {
         Ok(vec![Record::default(); items.len()])
     }
-    fn wait_for(&self, ctx: &Context, _: &Partition, _: i64) -> StoreResult<()> {
-        loop {
-            ctx.err()?;
-            std::thread::sleep(Duration::from_millis(1));
-        }
+    /// Nothing is ever there, and nothing changes.
+    fn at_end(&self, _: &Partition, _: i64) -> StoreResult<bool> {
+        Ok(true)
+    }
+    fn on_change(&self, _: Arc<dyn Fn() + Send + Sync>) -> Box<dyn std::any::Any + Send + Sync> {
+        Box::new(())
     }
 }
 

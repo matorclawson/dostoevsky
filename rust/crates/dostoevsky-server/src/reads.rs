@@ -171,12 +171,12 @@ impl Task {
                     // the task's mind held, so that nobody waits behind a read of the disk to learn that.
                     let full = mind.full;
                     drop(mind);
+                    let _ending = Ending(self);
                     if self.r.typ == Type::READ {
                         self.read(full);
                     } else {
                         self.position();
                     }
-                    self.finish();
                     return;
                 }
             }
@@ -309,6 +309,21 @@ impl Task {
             ..Default::default()
         };
         c.answer(&reply, r.size, true);
+    }
+}
+
+/// Ends a task that holds both reserves and asks the store, however the store's call ends. A store that
+/// panics has answered nothing: the two frames the task held go back, its connection is closed, and the task
+/// gives back its slot and its place among what a close waits for, so that a close of the server returns.
+struct Ending<'a>(&'a Task);
+
+impl Drop for Ending<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.c.unreserve();
+            self.0.c.close();
+        }
+        self.0.finish();
     }
 }
 
@@ -460,7 +475,10 @@ impl Work {
 /// Runs tasks until [`Work::stop`]. Each of the [`READERS`] threads runs it.
 pub(crate) fn work(s: &Arc<Server>) {
     while let Some(task) = s.work.next() {
-        task.go();
+        // A store that panics under a task must not take this thread with it: there are [`READERS`] of them
+        // and no more are started. The task has ended by then (`Ending`). In Go a panic in a goroutine ends
+        // the process, and the command has it end this one too; a caller of the library keeps its server.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task.go()));
     }
 }
 

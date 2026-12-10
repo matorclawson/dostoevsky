@@ -2,8 +2,8 @@
 //! port.
 //!
 //! The bearer token grants access to the whole store, so the gateway listens on loopback by default and refuses
-//! any other address. Go's gateway serves other addresses with TLS; this one has no TLS yet, and refuses
-//! `-tls-cert` and `-tls-key`. A token is made with `-gen-token`.
+//! any other address unless it is given a certificate and its key with `-tls-cert` and `-tls-key`. A token is
+//! made with `-gen-token`.
 
 use crate::goflag::{FlagSet, Stopped};
 use crate::server_tool::{listen_tcp, sys};
@@ -13,6 +13,7 @@ use dostoevsky_format::goquote::quote_bytes;
 use dostoevsky_server::clienthttp;
 use dostoevsky_server::http::{HttpServer, Served, Times};
 use dostoevsky_server::sock::{Bound, Listener};
+use dostoevsky_server::tls::Tls;
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::net::{IpAddr, SocketAddr, TcpListener};
@@ -214,11 +215,6 @@ fn work(flags: &FlagSet, out: &mut dyn Write, err: &mut dyn Write) -> Result<(),
     if !(0..=MAX_CAP_MIB).contains(&cap_mib) {
         return Err(format!("-max-journal-mib must be between 0 and {MAX_CAP_MIB}"));
     }
-    if use_tls {
-        return Err(
-            "this gateway has no TLS yet: -tls-cert and -tls-key are refused, and it serves loopback only".into(),
-        );
-    }
     let parts = flags.get_int("partitions");
     let config =
         config_from_json(format!(r#"{{"Node":"local","Nodes":["local"],"Topics":{{"*":{parts}}}}}"#).as_bytes())
@@ -227,6 +223,7 @@ fn work(flags: &FlagSet, out: &mut dyn Write, err: &mut dyn Write) -> Result<(),
     // Go's deferred close: the node is closed however this returns.
     let served = serve(
         &String::from_utf8_lossy(addr.as_bytes()),
+        use_tls.then_some((Path::new(cert), Path::new(key))),
         &token,
         cap_mib,
         &node,
@@ -240,6 +237,7 @@ fn work(flags: &FlagSet, out: &mut dyn Write, err: &mut dyn Write) -> Result<(),
 /// The part of Go's `run` after the node is open.
 fn serve(
     addr: &str,
+    pair: Option<(&Path, &Path)>,
     token: &[u8],
     cap_mib: i64,
     node: &Arc<Node>,
@@ -260,8 +258,14 @@ fn serve(
     }
     node.set_journal_cap(cap_mib << 20).map_err(|e| e.to_string())?;
     let api = clienthttp::new(Box::new(node.clone()), token).map_err(|e| e.to_string())?;
-    let ln = listen(addr, false)?;
+    let ln = listen(addr, pair.is_some())?;
     let bound = ln.local_addr().map_or_else(|_| addr.to_string(), |a| a.to_string());
+
+    // Go reads the pair after it listens, and a pair it cannot read ends the command with the address bound.
+    let tls = match pair {
+        Some((cert, key)) => Some(Tls::load(cert, key)?),
+        None => None,
+    };
 
     // Go's `signal.NotifyContext`: the context of every request ends when a signal comes.
     let (ctx, cancel) = Context::with_cancel();
@@ -280,14 +284,17 @@ fn serve(
             }
         });
     }
-    let srv = HttpServer::new(Arc::new(api), TIMES, ctx);
+    let srv = match &tls {
+        Some(tls) => HttpServer::new_tls(Arc::new(api), TIMES, ctx, tls),
+        None => HttpServer::new(Arc::new(api), TIMES, ctx),
+    };
     {
         let srv = srv.clone();
         std::thread::spawn(move || {
             let _ = ended.send(Some(srv.serve(Listener::Tcp(ln))));
         });
     }
-    let _ = out.write_all(format!("listening {bound} (tls=false)\n").as_bytes());
+    let _ = out.write_all(format!("listening {bound} (tls={})\n", tls.is_some()).as_bytes());
     let _ = out.flush();
     match wait.recv() {
         Ok(Some(Served::Io(e))) => Err(go_io_text(&e)),

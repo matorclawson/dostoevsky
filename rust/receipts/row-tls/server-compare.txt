@@ -1,8 +1,12 @@
 $ python3 scripts/server_compare.py --go .dev/bin/dostoevsky-server --rust .dev/bin/dostoevsky-server-rust
-commit: 445fd8fafb3fbbc8b8505be894f74b30521110b0
-tree: 3c16dc9abbe9723ae4e71792e02b105f73326275
+commit: b14078ca62649619e34ff9ad66509cd7c29872a8
+tree: 5003039e6031513baf8924604f58a391a0ddd153
 same       round trip (16)
 same       round trip, segmented (16)
+same       round trip over TLS (18); negotiated TLSv1.3 on 1 connections
+same       round trip over TLS 1.3 and no other (18); negotiated TLSv1.3 on 1 connections
+same       round trip over TLS 1.2 and no other (18); negotiated TLSv1.2 on 1 connections
+same       round trip over TLS 1.2, with an RSA key (18); negotiated TLSv1.2 on 1 connections
 same       round trip, two partitions (20)
 same       handshake: wrong token (3)
 same       handshake: short token (3)
@@ -41,6 +45,6 @@ same       refused: help (3)
 same       refused: no partitions (3)
 same       refused: a socket path with no directory of its own (3)
 same       refused: an address that is not this machine's (3)
-server_compare: 40 cases, 0 different or failed
+server_compare: 44 cases, 0 different or failed
 exit status 0
 end of server-compare.txt

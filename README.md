@@ -101,7 +101,7 @@ Both engines follow this design and read each other's files. More: [how it works
 
 Next for the Rust engine, in order: **TLS**, **Python and Node bindings**, then a head-to-head performance run against Go before Rust becomes the default.
 
-**Performance:** every published number was measured on the Go engine, including the runs where it loses to Redis. See [benchmarks](docs/benchmarks.md).
+**Performance:** every benchmark in [docs/benchmarks.md](docs/benchmarks.md) was measured on the Go engine, including the runs where it loses to Redis.
 
 **Choose something else if** you need replication or automatic failover (each partition has one durable copy), or a proven throughput lead over Redis Streams.
 
@@ -167,8 +167,9 @@ Use a dedicated segmented directory for durable sequential activities. The [work
 Contributions are welcome, and having two engines makes them unusually safe to try: if your Rust change behaves differently from Go, a command tells you.
 
 ```sh
-make rust-check     # format, lints as errors, tests
-make verify         # the repository's full check, both engines (needs Go and Rust)
+make rust-check     # Rust format, lints as errors, tests
+make rust-verify    # the above, and every comparison with Go (needs Go; the differential runs on Linux)
+make verify         # all of it, the Go tests included
 ```
 
 Good places to start:

@@ -16,7 +16,13 @@ VERSION := $(shell cat VERSION)
 help: ## List development, release and deployment commands
 	@awk 'BEGIN {FS=":.*## "} /^[a-z][a-z-]*:.*## / {printf "  %-18s %s\n", $$1, $$2}' Makefile
 
-verify: dev terms rust-install-test contracts ## Run every check (format, vet, tests, race, build, retired terms, contracts)
+# The differential test runs on Linux only (rust/differential/README.md).
+RUST_DIFFERENTIAL = $(if $(filter Linux,$(shell uname -s)),differential)
+
+verify: dev terms rust-install-test contracts rust-verify ## Run every check, Go and Rust (needs Go, cargo and Python 3)
+
+.PHONY: rust-verify
+rust-verify: rust-check conformance-rust tools-compare server-compare gateway-compare $(RUST_DIFFERENTIAL) ## Rust tests and every comparison with Go (the differential on Linux)
 
 terms: ## Fail on retired names in user documentation (Python 3)
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/retired_terms.py

@@ -32,8 +32,10 @@ It builds the module twice into `.dev/python/plain` and `.dev/python/seam`, each
 `tests/test_binding.py` against both, and on Linux compares the binding with the Go engine. To use the module, put
 `.dev/python/plain` on `PYTHONPATH`, or copy the file from it. No wheel is built or published.
 
-By hand: `cd rust && cargo build --release -p dostoevsky-py`, then copy `libdostoevsky_py.so` (on macOS
-`libdostoevsky_py.dylib`) from the target directory to `dostoevsky.abi3.so`.
+By hand: `cd rust && cargo build --profile python -p dostoevsky-py`, then copy `libdostoevsky_py.so` (on macOS
+`libdostoevsky_py.dylib`) from `.dev/rust-target/python/` to `dostoevsky.abi3.so`. The profile `python` is the
+release profile without the strip of the finished library: the loader of macOS 27 refuses a library that a release
+build stripped ("mis-aligned LINKEDIT string pool").
 
 ## Calls
 

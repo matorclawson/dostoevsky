@@ -298,30 +298,34 @@ impl PyNode {
     }
 }
 
+/// The engine's test seam. Built only with the `seam` feature, for tests that compare bytes.
+#[cfg(feature = "seam")]
+#[pymodule(name = "_seam", submodule)]
+mod seam {
+    use dostoevsky_core::seam as engine;
+    use pyo3::prelude::*;
+
+    /// Fixes the clock and the random source: the k-th reading of the clock is `start + k * step` nanoseconds,
+    /// and random bytes follow from `seed`. Call it before anything is opened.
+    #[pyfunction]
+    fn fix(start: i64, step: i64, seed: u64) {
+        engine::fix(start, step, seed);
+    }
+
+    /// Gives the clock and the random source back to the system.
+    #[pyfunction]
+    fn restore() {
+        engine::restore();
+    }
+}
+
 /// The Rust engine of Dostoevsky: open a store, publish, read, commit.
 #[pymodule(name = "dostoevsky")]
 mod binding {
     #[pymodule_export]
     use super::{open, Error, PyNode, PyRecord};
 
-    /// The engine's test seam. Built only with the `seam` feature, for tests that compare bytes.
     #[cfg(feature = "seam")]
-    #[pymodule(name = "_seam")]
-    mod seam {
-        use dostoevsky_core::seam as engine;
-        use pyo3::prelude::*;
-
-        /// Fixes the clock and the random source: the k-th reading of the clock is `start + k * step`
-        /// nanoseconds, and random bytes follow from `seed`. Call it before anything is opened.
-        #[pyfunction]
-        fn fix(start: i64, step: i64, seed: u64) {
-            engine::fix(start, step, seed);
-        }
-
-        /// Gives the clock and the random source back to the system.
-        #[pyfunction]
-        fn restore() {
-            engine::restore();
-        }
-    }
+    #[pymodule_export]
+    use super::seam;
 }

@@ -29,3 +29,9 @@ unsafe_op_in_unsafe_fn = "deny"
 opt-level = 3
 lto = true
 codegen-units = 1
+
+# The Python module (crates/dostoevsky-py) is built with this one. A release build strips the library after it is
+# linked, and the loader of macOS 27 refuses a library that was: "mis-aligned LINKEDIT string pool".
+[profile.python]
+inherits = "release"
+strip = "none"

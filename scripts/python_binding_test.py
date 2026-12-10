@@ -8,6 +8,9 @@ feature that lets a test fix the engine's clock and random source. The tests (ru
 against each. The comparison with the Go engine (scripts/python_binding_compare.py) uses the second, and runs on
 Linux only, as scripts/differential.py does; elsewhere a line that begins NOT RUN says so.
 
+The build uses the profile `python` of rust/Cargo.toml: a release build whose library is not stripped, because the
+loader of macOS 27 refuses the library a release build strips.
+
 The interpreter that runs this script is the one that runs the tests: Python 3.10 or later.
 Exit status: 0 everything that ran passed, 1 otherwise.
 """
@@ -26,7 +29,7 @@ MODULE = "dostoevsky.abi3.so"
 
 def build(cargo, features, into):
     """Builds the library and copies it, from the path Cargo reports for it, to `into` under the module's name."""
-    command = [cargo, "build", "--release", "--message-format=json", "-p", "dostoevsky-py"]
+    command = [cargo, "build", "--profile", "python", "--message-format=json", "-p", "dostoevsky-py"]
     if features:
         command += ["--features", features]
     done = subprocess.run(command, cwd=os.path.join(ROOT, "rust"), stdout=subprocess.PIPE)

@@ -23,7 +23,7 @@ Go behavior the port keeps on purpose, each it changes, and what is not yet know
 | 12 | The mesh of peers, the HTTP API for clients, and the gateway command, without TLS | Done (notes 119 to 125) |
 | 13 | The sketches | Done (notes 126 to 128) |
 | 11a | The wire server on one loop: no thread for a connection or for a read that waits | Done (notes 112, 113 and 115) |
-| 14a | The Python binding | Done (notes 129 to 133) |
+| 14a | The Python binding | Done (notes 129 to 134) |
 | 14b | The Node addon and the WebAssembly builds | Not started |
 
 Every request of the driver works, the `wf_` requests among them. All 176 conformance pairings pass
@@ -98,7 +98,7 @@ says so in its first line and names its row.
 | 11 | `cmd/dostoevsky-server` | `dostoevsky-cli` | binary of the same name (`server_tool`) | ported, without TLS (notes 116, 117) |
 | 12 | Go's `net/http` as the handlers, the mesh and the gateway use it | `dostoevsky-core`, `dostoevsky-server` | `gohttp`, `http` | ported (notes 119, 120) |
 | 12 | `cmd/dostoevsky-gateway` | `dostoevsky-cli` | binary of the same name (`gateway_tool`) | ported, without TLS (note 124) |
-| 14a | (none: no Go binding; the reference is `cmd/dost-conform`) | `dostoevsky-py` | the Python module `dostoevsky` | written (notes 129 to 133) |
+| 14a | (none: no Go binding; the reference is `cmd/dost-conform`) | `dostoevsky-py` | the Python module `dostoevsky` | written (notes 129 to 134) |
 | 14b | (none) | `dostoevsky-node` | | empty |
 
 `peers` and the `sketch` package are in `dostoevsky-core`. `clienthttp` is in `dostoevsky-server`, and the gateway
@@ -1192,6 +1192,12 @@ What follows from it:
     Python tests against each, and compares with Go using the build that has it. The named points (`arm`,
     `disarm`) and `advance` are not exposed: the traces that kill or fail a process at a point are the Rust
     driver's.
+134. **The module is built with a profile of its own, `python`:** the release profile without the strip of the
+    finished library. Cargo strips a release build after it is linked, and on macOS 27.2 with Xcode's tools of
+    that release the loader then refuses the library: `mis-aligned LINKEDIT string pool`. Measured on one
+    machine: the library loaded from a debug build and from a release build with `strip = "none"`, and was
+    refused from a release build as it stands, with `strip = "symbols"`, and without link-time optimization.
+    The workspace's commands are release builds and are not touched: a command is not loaded by `dlopen`.
 
 ## Not yet known
 

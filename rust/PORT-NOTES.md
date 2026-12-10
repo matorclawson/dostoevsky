@@ -22,6 +22,7 @@ Go behavior the port keeps on purpose, each it changes, and what is not yet know
 | 11 | The wire server and the server command, without TLS | Done (notes 112 to 118) |
 | 12 | The mesh of peers, the HTTP API for clients, and the gateway command, without TLS | Done (notes 119 to 125) |
 | 13 | The sketches | Done (notes 126 to 128) |
+| 11a | The wire server on one loop: no thread for a connection or for a read that waits | Done (notes 112, 113 and 115) |
 | 14 | The bindings | Not started |
 
 Every request of the driver works, the `wf_` requests among them. All 176 conformance pairings pass
@@ -1207,15 +1208,19 @@ What follows from it:
 - **Wire bytes of a server.** `scripts/server_compare.py` (`make server-compare`) sends both servers the same
   bytes and compares the replies, where a connection is closed, the exit status, and what the other engine's
   server reads back from the directory. It needs to bind unix sockets.
-- **The server under load.** Measured once on a Linux machine of two cores (ARM64), at
-  `1ef728ac`, with `scripts/server_load.py` as described below, Go beside Rust: the most threads 8 and 6148;
-  the most resident memory 62 MB and 96 MB; processor time over the 30 s in which the reads wait 0.16 s and
-  5.27 s; at rest with the waits held 0.0% and 14.3% of one processor. The threads are note 112's, to the
-  unit: two for each of 1024 connections, one for each of 4096 waiting reads, and four more. Most of the
-  processor at rest is the look every 200 ms of a connection's reader while a request is unanswered (note
-  113): with the look at 1 s, three runs each, the median at rest fell from 17.3% to 6.7%; what the rest is
-  has not been found. Records a second have not been measured. Neither figure is acceptable for a server
-  that is to take Go's place, and a row after the sketches puts the server on one loop of `poll`.
+- **The server under load.** Measured three times on a Linux machine (ARM64) at `bdbc71d1`, with
+  `scripts/server_load.py` as described below, Go beside Rust: the most threads 8 and 10 in every run; the
+  most resident memory 63 to 67 MB and 25 to 28 MB; processor time over the 30 s in which the reads wait 0.12
+  to 0.14 s and 0.10 to 0.15 s; at rest with the waits held 0.0% and 0.0% of one processor, no processor
+  time in three seconds on either side. The ten threads are the seven of note 112, the command's own, the
+  one that serves the listener and the one that waits for a signal. The first form of the server, a thread
+  for each connection and each read, measured once at `1ef728ac` on a machine of two cores: 6148 threads,
+  96 MB, 5.27 s of processor in the wait, 14.3% at rest. **What these runs do not say:** records a second
+  have not been measured on either engine, nor what a publish costs while thousands of reads wait on its
+  partition, nor the four threads under reads that go to the disk; the load's reads all wait on the offset
+  after the last record of their own connection's topic. The Rust server's first look, before any
+  connection, had 17 to 19 MB resident in these runs and 2.7 MB in a run at the row's first commit; why
+  they differ was not looked for.
   `scripts/server_load.py` (`make server-load`) gives both servers 1024 connections and 4096 reads that wait at
   once, at the default limits, and reports the largest count of threads and the largest resident memory of each.
   It also reports the processor time each server uses while its reads wait and nothing happens, over a window

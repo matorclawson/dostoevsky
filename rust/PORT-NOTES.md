@@ -24,6 +24,7 @@ Go behavior the port keeps on purpose, each it changes, and what is not yet know
 | 13 | The sketches | Done (notes 126 to 128) |
 | 11a | The wire server on one loop: no thread for a connection or for a read that waits | Done (notes 112, 113 and 115) |
 | 14 | The bindings | Not started |
+| 14b | The Node addon | Done, without WebAssembly (see "The Node addon") |
 
 Every request of the driver works, the `wf_` requests among them. All 176 conformance pairings pass
 (`rust/receipts/row-11a/conformance.txt`). The differential agrees with Go at every comparison, 42 of them, and every
@@ -98,6 +99,7 @@ says so in its first line and names its row.
 | 12 | Go's `net/http` as the handlers, the mesh and the gateway use it | `dostoevsky-core`, `dostoevsky-server` | `gohttp`, `http` | ported (notes 119, 120) |
 | 12 | `cmd/dostoevsky-gateway` | `dostoevsky-cli` | binary of the same name (`gateway_tool`) | ported, without TLS (note 124) |
 | 14 | (none) | `dostoevsky-py`, `dostoevsky-node` | | empty |
+| 14b | (none: the Go engine through `cmd/dost-conform`) | `dostoevsky-node` | `addon`, `napi`; `index.js` | written (see "The Node addon") |
 
 `peers` and the `sketch` package are in `dostoevsky-core`. `clienthttp` is in `dostoevsky-server`, and the gateway
 binary in `dostoevsky-cli`, beside the server's. Not ported in phase 1: `cmd/plots`, `cmd/sketchreport`, `examples/`, `benchmarks/`, the existing
@@ -1150,6 +1152,37 @@ What follows from it:
     **A topic's name is UTF-8 here** (`&str`), where Go takes any bytes as a `string`. A name that is not
     UTF-8 cannot be given to the Rust sketch at all. Lengths and the order of equal scores are by bytes in
     both, as the rows above check. The engine's own topic names are ASCII letters, digits, `_` and `-`.
+
+## The Node addon
+
+Row 14b. `dostoevsky-node` is a library Node loads; there is no Go binding to mirror, so the reference is the Go
+engine through its conformance driver. `rust/crates/dostoevsky-node/README.md` has the interface.
+
+- **No outside crate.** Node-API is a C interface whose functions do not change once added. The 22 the addon
+  calls are declared in `src/napi.rs`, all of version 6 of the interface or older, and nothing is linked: the
+  symbols are the Node process's, found when it loads the library. On macOS the linker is told so (`build.rs`,
+  `-undefined dynamic_lookup`); on Linux a shared library may name symbols it does not hold. `napi` and
+  `napi-derive`, expected in `DEPS.md`, were not added.
+- **Every call runs on the JavaScript thread and returns when the engine has answered.** A publish returns once
+  its record is durable, as `Node::publish` does. No call waits for a record that is not there: `read` is the
+  engine's read without waiting.
+- **A panic does not unwind into Node.** Each call runs under `catch_unwind`, and a panic is thrown to JavaScript
+  as an error with the code `other`.
+- **A store the program forgot is closed by the collector** when it lets go of the store's value. A store is
+  otherwise closed by `close`, and closing twice is no error, as in the engine.
+- **Errors carry the driver's codes.** An engine error is thrown as an `Error` whose `code` is `Error::code()`,
+  the name the conformance driver reports, and whose message is the engine's text.
+- **The clock and the random source can be fixed only in a library built with the `test-seam` feature**
+  (`fixInputs`, `advance`). Without it the two functions are not in the library at all.
+- **How it is compared with Go.** `test/driver.js` is a conformance driver written over the JavaScript interface:
+  it answers `open`, `close`, `publish`, `read`, `position`, `commit_batch`, `fix_inputs` and `advance` with the
+  Go driver's bytes, writing JSON as Go's encoder does. `scripts/differential.py` runs it beside the Go driver and
+  the Rust driver on `traces/binding-surface.json`, in both formats. `test/cross.test.js` has each engine open the
+  other's store. `make node-binding-test` runs both and the tests of the interface itself.
+- **Not exposed:** reads that wait, batches, retention, backup, migration, verification, inspection, repair,
+  upgrade, the workflow store, the server and the peers; offsets beyond 2^53 - 1 (an offset is a JavaScript
+  number); asynchronous calls; Windows.
+- **WebAssembly is not built.** Plain exports of the two crates without I/O are the next part of this row.
 
 ## Not yet known
 

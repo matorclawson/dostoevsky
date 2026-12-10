@@ -516,6 +516,126 @@ pub(crate) fn write_format(dir: &Path, format: StoreFormat) -> Result<()> {
     Ok(sync_directory(dir)?)
 }
 
+/// The steps of [`migrate_to_full`], each durable before the next begins. A test stops after one of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MigrationStep {
+    /// `FORMAT` says a migration was begun.
+    Begun,
+    /// The active segment has its zeros and its mark, under a version 3 header.
+    Filled,
+    /// The active segment's header says version 4.
+    Headed,
+}
+
+/// Where the whole frames of a segment stop, by their checks alone.
+fn end_of_frames(file: &File, size: i64) -> io::Result<i64> {
+    let mut reader = FrameReader::new(file, size, 0);
+    let mut at = SEG_HEADER_SIZE as i64;
+    while at < size {
+        match reader.next(at) {
+            Ok((_, _, n)) => at += n as i64,
+            Err(NextError::Io(e)) => return Err(e),
+            Err(NextError::Frame(_)) => break,
+        }
+    }
+    Ok(at)
+}
+
+/// Makes the version 3 log in the segment directory `dir` a version 4 log, and says whether there was anything
+/// to do. The caller holds the store's lock. No frame is copied or moved, and sealed segments are not touched:
+/// they keep their version 3 headers and are read as such.
+///
+/// 1. `FORMAT` is written saying that a migration was begun. From here opening refuses the store, and running
+///    this again goes on where it stopped.
+/// 2. The active segment gets zeros from its end to its full length, and the mark blocks with a mark at that
+///    end; one sync, the only one in the file's life in which its size changes.
+/// 3. The header is overwritten with one that says version 4, and synced.
+/// 4. `FORMAT` is written saying version 4.
+///
+/// A run that finds step 2 begun under a version 3 header cuts the zeros off again and does the step afresh: what
+/// lay after the frames before step 1 was cut by the scan that precedes it, so zeros there are this function's.
+pub(crate) fn migrate_to_full(dir: &Path, stop_after: Option<MigrationStep>) -> Result<bool> {
+    let format = read_format(dir)?;
+    if format == Some(StoreFormat::Full) {
+        return Ok(false);
+    }
+    let mut top = 0u64;
+    for entry in crate::goos::read_dir(dir).map_err(io::Error::from)? {
+        top = top.max(entry.name.to_str().and_then(parse_seg_name).unwrap_or(0));
+    }
+    if top == 0 {
+        return Err(SegError::NotStarted);
+    }
+    let path = join(dir, seg_name(top));
+    if format.is_none() {
+        // The scan every opening does: it cuts a torn tail and refuses what version 3 refuses.
+        let (segment, _) = scan_segment_core(dir, top, true, None, None)?;
+        if segment.version != SEG_VERSION {
+            let why = "the newest segment is version 4 and the store has no FORMAT that says so";
+            return corrupt(top, 0, why);
+        }
+        drop(segment);
+        write_format(dir, StoreFormat::Migrating)?;
+        if stop_after == Some(MigrationStep::Begun) {
+            return Ok(true);
+        }
+    }
+    let file = OpenOptions::new().read(true).write(true).open(&path)?;
+    let mut header = [0u8; SEG_HEADER_SIZE];
+    file.read_exact_at(&mut header, 0)?;
+    let version = match seg_header_version(&header) {
+        Ok(version) => version,
+        Err(why) => return corrupt(top, 0, why),
+    };
+    if version == SEG_VERSION {
+        let size = file.metadata()?.len() as i64;
+        let at = end_of_frames(&file, size)?;
+        // The last two blocks may hold a mark already; before them the step wrote nothing but zeros.
+        let mut marks = size;
+        if size - at >= MARK_AREA {
+            marks -= MARK_AREA;
+        }
+        if size > at && end_of_remains(&file, at, marks)? == at {
+            file.set_len(at as u64).map_err(|e| named("truncate", &path, e))?;
+            sync_file(&file, &path)?;
+        }
+        drop(file);
+        let (segment, _) = scan_segment_core(dir, top, true, None, None)?;
+        let room = segment.data_start + FULL_TAIL.load(Ordering::Relaxed);
+        let limit = (segment.end.max(room) + MARK_BLOCK - 1) / MARK_BLOCK * MARK_BLOCK;
+        let mark = Mark {
+            seq: 1,
+            end: segment.end,
+            last_crc: segment.last_crc,
+        };
+        write_zeros(&segment.file, segment.end, limit + MARK_AREA)
+            .and_then(|()| segment.file.write_all_at(&mark.encode(), Mark::slot(mark.seq, limit)))
+            .map_err(|e| named("write", &path, e))?;
+        sync_file(&segment.file, &path)?;
+        if stop_after == Some(MigrationStep::Filled) {
+            return Ok(true);
+        }
+        segment
+            .file
+            .write_all_at(&seg_header_of(SEG_VERSION_FULL), 0)
+            .map_err(|e| named("write", &path, e))?;
+        sync_file(&segment.file, &path)?;
+        if stop_after == Some(MigrationStep::Headed) {
+            return Ok(true);
+        }
+    } else {
+        drop(file);
+    }
+    // The store says 4 only once its active segment opens as a full-length one.
+    let (segment, _) = scan_segment_core(dir, top, true, None, None)?;
+    if !segment.is_full_length() {
+        return corrupt(top, 0, "the newest segment was cut to its data and nothing follows it");
+    }
+    drop(segment);
+    write_format(dir, StoreFormat::Full)?;
+    Ok(true)
+}
+
 fn create_new(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .read(true)

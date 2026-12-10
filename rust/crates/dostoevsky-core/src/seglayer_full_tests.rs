@@ -6,8 +6,8 @@
 use crate::logstate::{LogState, Partition};
 use crate::seam;
 use crate::seglayer::{
-    check_seg_header, format_bytes, open_seg_log_as, seg_name, seg_spare_name, write_format, Mark, MarkWhen,
-    SegError, SegLog, StoreFormat, FULL_TAIL, MARK_AREA, SPARE_AFTER,
+    check_seg_header, format_bytes, migrate_to_full, open_seg_log_as, seg_name, seg_spare_name, write_format, Mark,
+    MarkWhen, MigrationStep, SegError, SegLog, StoreFormat, FULL_TAIL, MARK_AREA, SPARE_AFTER,
 };
 use crate::segmented_node::abandoned_first_init;
 use dostoevsky_format::frame3::{append_record3, Record3};
@@ -618,4 +618,79 @@ fn a_store_says_its_format_in_a_file_and_opening_goes_by_it() {
     for dir in [dir, old, empty] {
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// A version 3 log is made a version 4 log where it lies: the active segment gets its zeros, its mark and its
+/// header, the sealed one is not touched, and a migration that stopped after any of its steps is refused by
+/// opening and finished by running it again.
+#[test]
+fn a_version_3_log_is_migrated_where_it_lies_and_a_migration_that_stopped_goes_on() {
+    let _turn = seam::test_turn();
+    FULL_TAIL.store(ROOM, Ordering::Relaxed);
+    let stops = [
+        None,
+        Some(MigrationStep::Begun),
+        Some(MigrationStep::Filled),
+        Some(MigrationStep::Headed),
+    ];
+    for (number, stop) in stops.into_iter().enumerate() {
+        let dir = scratch(&format!("migrate-{number}"));
+        let (one, two) = (dir.join(seg_name(1)), dir.join(seg_name(2)));
+        let mut log = open_seg_log_as(&dir, false, MarkWhen::Before).unwrap();
+        log.start(&state().snapshot(1, 0)).unwrap();
+        let mut st = state();
+        appended(&mut log, 0, 3);
+        for offset in 0..3 {
+            st.apply_record(0, offset).unwrap();
+        }
+        log.roll(&st.snapshot(2, 0)).unwrap();
+        appended(&mut log, 3, 5);
+        let data_start = log.active().unwrap().data_start();
+        log.close();
+        let (sealed, before) = (std::fs::read(&one).unwrap(), std::fs::read(&two).unwrap());
+        let at = before.len();
+        assert!(!dir.join("FORMAT").exists() && check_seg_header(&before[..16]).is_ok());
+
+        if stop.is_some() {
+            assert!(migrate_to_full(&dir, stop).unwrap(), "{stop:?}");
+            let refusal = open_seg_log_as(&dir, true, MarkWhen::Before).unwrap_err().to_string();
+            assert!(refusal.contains("was begun and not finished"), "{refusal}");
+            let stopped = std::fs::read(&two).unwrap();
+            assert!(stopped[16..at] == before[16..], "{stop:?}: the frames lie where they lay");
+        }
+        assert!(migrate_to_full(&dir, None).unwrap(), "{stop:?}");
+        assert!(!migrate_to_full(&dir, None).unwrap(), "{stop:?}: nothing is left to do");
+
+        let image = std::fs::read(&two).unwrap();
+        assert!(std::fs::read(&one).unwrap() == sealed, "{stop:?}: the sealed segment");
+        assert_eq!(
+            check_seg_header(&image[..16]),
+            Err("segment format version 4, expected 3".to_string())
+        );
+        assert!(image[16..at] == before[16..], "{stop:?}: no frame was moved");
+        let size = (data_start + ROOM + BLOCK - 1) / BLOCK * BLOCK + MARK_AREA;
+        assert_eq!(image.len() as i64, size, "{stop:?}");
+        assert!(image[at..(size - MARK_AREA) as usize].iter().all(|b| *b == 0));
+        assert_eq!(newest(&image).1.end, at as i64, "{stop:?}: the mark");
+        assert_eq!(std::fs::read(dir.join("FORMAT")).unwrap(), format_bytes(StoreFormat::Full));
+
+        // It opens as any version 4 log, reads what the version 3 segment holds, and goes on.
+        let mut log = open_seg_log_as(&dir, false, MarkWhen::Before).unwrap();
+        assert!(log.is_full_length() && log.active().unwrap().is_full_length());
+        assert_eq!((held(&log), cut_off(&log), end(&log)), (5, 0, at as i64), "{stop:?}");
+        assert_eq!(log.read_record(0, 1).unwrap().offset, 1);
+        assert_eq!(log.read_record(0, 4).unwrap().offset, 4);
+        appended(&mut log, 5, 6);
+        log.close();
+        let log = opened(&dir, MarkWhen::Before);
+        assert_eq!((held(&log), cut_off(&log)), (6, 0), "{stop:?}");
+        assert_eq!(std::fs::metadata(&two).unwrap().len() as i64, size);
+        drop(log);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    // A directory with no segment has nothing to migrate.
+    let empty = scratch("migrate-empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    assert!(matches!(migrate_to_full(&empty, None), Err(SegError::NotStarted)));
+    let _ = std::fs::remove_dir_all(&empty);
 }

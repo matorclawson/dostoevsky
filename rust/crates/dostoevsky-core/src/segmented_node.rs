@@ -193,6 +193,33 @@ pub fn abandoned_first_init(path: &Path) -> Result<bool> {
     Ok(segment.end == segment.data_start && whole && state.partition_count() == 0)
 }
 
+/// Makes the segmented store in `dir` a version 4 store, whose active segment is written to its full length, and
+/// says whether there was anything to do. The directory must not be open: the locks opening takes are held
+/// throughout. No record is copied or moved, sealed segments stay as they are, and there is no way back but a
+/// backup taken before. A migration that was interrupted is finished by running this again; until then nothing
+/// else opens the store. A workflow store is refused: it stays version 3.
+pub fn migrate_format(dir: &Path) -> NodeResult<bool> {
+    let journal = join(dir, "journal.v1");
+    if let Err(e) = std::fs::metadata(&journal) {
+        let why = crate::node::path_error("stat", &journal, &e);
+        return Err(Error::other(format!("no store to migrate: {}", why.message())));
+    }
+    let j = crate::journal::open_journal(dir).map_err(crate::node::from_journal)?;
+    let mut b = [0u8; SEGMENT_MARKER.len() + 1];
+    let k = read_full_at(j.file(), &mut b, 0).map_err(from_io)?;
+    if b[..k].starts_with(WORKFLOW_MAGIC) {
+        return Err(workflow_store());
+    }
+    if b[..k] != *SEGMENT_MARKER.as_bytes() {
+        return Err(Error::other("not a segmented store: only a segmented store has a format to migrate"));
+    }
+    let path = join(dir, "segments");
+    check_segment_range(&path).map_err(from_seg)?;
+    let migrated = crate::seglayer::migrate_to_full(&path, None).map_err(from_seg)?;
+    drop(j);
+    Ok(migrated)
+}
+
 // ----- the node's half -----
 
 type NodeResult<T> = crate::errors::Result<T>;

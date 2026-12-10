@@ -1,5 +1,5 @@
 //! Mirrors `segmented_node.go`: the `RANGE` file, which names the first and last segment a store needs, the
-//! checks for a first initialisation that was abandoned part of the way, and the node's half of a segmented
+//! checks for a first initialization that was abandoned part of the way, and the node's half of a segmented
 //! store: opening, publishing, committing, retention and reading a page.
 
 use crate::batch::{Limits, Page};
@@ -136,7 +136,7 @@ pub fn partial_marker(dir: &Path, b: &[u8]) -> bool {
     std::fs::symlink_metadata(join(dir, "segments")).is_ok()
 }
 
-/// Undoes a first initialisation that was abandoned: empties the marker, then removes the segment directory
+/// Undoes a first initialization that was abandoned: empties the marker, then removes the segment directory
 /// `path` inside `dir`, syncing at each step so that a crash in the middle leaves a state this can undo again.
 /// Go's `clearAbandonedInit`.
 pub(crate) fn clear_abandoned_init(marker: &File, dir: &Path, path: &Path) -> Result<()> {
@@ -157,7 +157,7 @@ pub(crate) fn clear_abandoned_init(marker: &File, dir: &Path, path: &Path) -> Re
     sync(&sync_path(dir))
 }
 
-/// Whether the segment directory `path` holds nothing but a first initialisation that never completed: at most
+/// Whether the segment directory `path` holds nothing but a first initialization that never completed: at most
 /// segment 1, `RANGE` and their temporary files, all regular files; a `RANGE` only together with segment 1 and
 /// naming exactly it; and a segment 1 that is a whole start checkpoint of an empty state and nothing after it.
 /// Go's `abandonedFirstInit`.

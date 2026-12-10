@@ -124,7 +124,7 @@ def capture():
     finally:
         gateway.kill()
     if first != again:
-        sys.exit("the duplicate publish was not recognised: %r then %r" % (first, again))
+        sys.exit("the duplicate publish was not recognized: %r then %r" % (first, again))
     if value != ["b'paid'"]:
         sys.exit("unexpected read after restart: %r" % value)
 

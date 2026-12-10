@@ -1,5 +1,5 @@
 {
- "about": "A store whose process is killed at a named point, opened again and used again: an append between its write and its sync and before its write, a commit, a batch, a segmented store's first initialisation, and segmented retention before its range file is replaced and before the directory sync after it.",
+ "about": "A store whose process is killed at a named point, opened again and used again: an append between its write and its sync and before its write, a commit, a batch, a segmented store's first initialization, and segmented retention before its range file is replaced and before the directory sync after it.",
  "formats": [
   "legacy",
   "segmented"

@@ -22,6 +22,11 @@ pub fn timed_out(e: &io::Error) -> bool {
     matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
 }
 
+/// Whether a read or a write of a connection that does not block found nothing to do now.
+pub(crate) fn would_wait(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::WouldBlock
+}
+
 /// What setting a time-out gave, where a refusal that the system gives for a connection whose other side has
 /// gone is no error: macOS refuses the option then (`EINVAL`), and a read or a write of such a connection
 /// returns at once, with what is still to be read, the end, or the refusal of the write.
@@ -69,6 +74,36 @@ impl Sock {
         match self {
             Sock::Tcp(s) => (&*s).write(buf),
             Sock::Unix(s) => (&*s).write(buf),
+        }
+    }
+
+    /// Has every read and write of the connection return at once, with an error for which [`would_wait`] holds
+    /// when it would have had to wait. The server's loop reads and writes so; [`Sock::read_within`] and the
+    /// writes with a deadline are for a connection that was not set so.
+    pub(crate) fn set_nonblocking(&self) -> io::Result<()> {
+        match self {
+            Sock::Tcp(s) => s.set_nonblocking(true),
+            Sock::Unix(s) => s.set_nonblocking(true),
+        }
+    }
+
+    /// Reads what is there now. Nothing read means the other side has closed.
+    pub(crate) fn read_now(&self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match self.read_some(buf) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                gave => return gave,
+            }
+        }
+    }
+
+    /// Writes what there is room for now, and says how much.
+    pub(crate) fn write_now(&self, buf: &[u8]) -> io::Result<usize> {
+        loop {
+            match self.write_some(buf) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                gave => return gave,
+            }
         }
     }
 
@@ -187,6 +222,14 @@ pub(crate) fn wait_for_any(socks: &[RawFd], stop: RawFd) -> io::Result<(Vec<bool
     sys::wait_for_any(socks, stop)
 }
 
+pub(crate) use sys::Asked;
+
+/// Waits until one of `asked` has what it was asked for, has ended or has a fault, or until `wait` has passed;
+/// with no `wait`, until one has. What each has is read from it afterwards. A signal ends the wait early.
+pub(crate) fn wait_for_many(asked: &mut [Asked], wait: Option<Duration>) -> io::Result<()> {
+    sys::wait_for_many(asked, wait)
+}
+
 /// What a listener is bound to.
 #[derive(Debug, Clone)]
 pub enum Bound {
@@ -295,6 +338,56 @@ mod sys {
         revents: c_short,
     }
     const POLLIN: c_short = 1;
+    const POLLOUT: c_short = 4;
+
+    /// One descriptor of a wait for many, and after the wait what it has.
+    #[repr(transparent)]
+    pub(crate) struct Asked(PollFd);
+
+    impl Asked {
+        /// Asks whether `fd` can be read, written, both or neither. One that is asked neither is not looked at
+        /// at all: the system reports an end or a fault of any descriptor it is given, asked or not, and a
+        /// connection that waits for something else would be reported without end.
+        pub(crate) fn new(fd: RawFd, read: bool, write: bool) -> Asked {
+            let events = if read { POLLIN } else { 0 } | if write { POLLOUT } else { 0 };
+            Asked(PollFd {
+                fd: if events == 0 { -1 } else { fd },
+                events,
+                revents: 0,
+            })
+        }
+
+        /// Whether the descriptor has anything: what was asked, the end or a fault.
+        pub(crate) fn has(&self) -> bool {
+            self.0.revents != 0
+        }
+    }
+
+    pub(super) fn wait_for_many(asked: &mut [Asked], wait: Option<std::time::Duration>) -> io::Result<()> {
+        let ms = match wait {
+            None => -1,
+            Some(wait) => {
+                // Rounded up, so that the wait is never shorter than asked.
+                let ms = wait.as_millis() + u128::from(!wait.subsec_nanos().is_multiple_of(1_000_000));
+                c_int::try_from(ms).unwrap_or(c_int::MAX)
+            }
+        };
+        // SAFETY: `Asked` is the system's structure and nothing else, so the slice is `asked.len()` of them; it
+        // lives across the call. A descriptor that was closed meanwhile is reported as a fault of its entry.
+        let ready = unsafe { poll(asked.as_mut_ptr().cast(), asked.len() as Count, ms) };
+        if ready >= 0 {
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() == io::ErrorKind::Interrupted {
+            // What the entries hold after an interrupted wait is not said: nothing is reported.
+            for one in asked.iter_mut() {
+                one.0.revents = 0;
+            }
+            return Ok(());
+        }
+        Err(e)
+    }
     const MSG_PEEK: c_int = 2;
     #[cfg(target_os = "linux")]
     const MSG_DONTWAIT: c_int = 0x40;
@@ -469,6 +562,23 @@ mod sys {
 
     pub(super) fn linger_zero(_fd: RawFd) {}
 
+    /// Nothing is waited for here.
+    pub(crate) struct Asked;
+
+    impl Asked {
+        pub(crate) fn new(_fd: RawFd, _read: bool, _write: bool) -> Asked {
+            Asked
+        }
+
+        pub(crate) fn has(&self) -> bool {
+            false
+        }
+    }
+
+    pub(super) fn wait_for_many(_asked: &mut [Asked], _wait: Option<std::time::Duration>) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     /// Nobody is seen to leave here.
     pub(super) fn pending(_fd: RawFd) -> super::Pending {
         super::Pending::Nothing
@@ -641,6 +751,50 @@ pub(crate) mod tests {
             "SHUTDOWN same socket: {} reads were not told within {TOLD_WITHIN:?}, rounds {lost:?} of at most {ROUNDS}",
             lost.len()
         );
+    }
+
+    /// The wait for many says who has something, leaves one that was asked nothing alone though its other side
+    /// has gone, and ends at its time.
+    #[test]
+    fn a_wait_for_many_says_who_has_something_and_ends_at_its_time() {
+        crate::testing::limit();
+        let ((a, b), (c, d), (e, f)) = (pair(), pair(), pair());
+        for sock in [&a, &c, &e] {
+            sock.set_nonblocking().unwrap();
+        }
+        assert!(would_wait(&a.read_now(&mut [0; 4]).unwrap_err()));
+        let ask = |read, write| {
+            [
+                Asked::new(a.descriptor(), read, write),
+                Asked::new(c.descriptor(), read, write),
+                Asked::new(e.descriptor(), false, false),
+            ]
+        };
+        let mut asked = ask(true, false);
+        let begun = Instant::now();
+        wait_for_many(&mut asked, Some(Duration::from_millis(40))).unwrap();
+        assert!(begun.elapsed() >= Duration::from_millis(40));
+        assert!(asked.iter().all(|one| !one.has()));
+        d.write_all_by(b"x", Instant::now() + Duration::from_secs(5)).unwrap();
+        drop(f);
+        let mut asked = ask(true, false);
+        wait_for_many(&mut asked, None).unwrap();
+        assert!(!asked[0].has() && asked[1].has() && !asked[2].has());
+        let mut got = [0; 4];
+        assert_eq!(c.read_now(&mut got).unwrap(), 1);
+        // There is room to write to both, at once.
+        let mut asked = ask(false, true);
+        wait_for_many(&mut asked, None).unwrap();
+        assert!(asked[0].has() && asked[1].has() && !asked[2].has());
+        assert_eq!(a.write_now(b"y").unwrap(), 1);
+        b.read_full_by(&mut got[..1], Instant::now() + Duration::from_secs(5))
+            .unwrap();
+        // The end of the other side is something to read.
+        drop(b);
+        let mut asked = ask(true, false);
+        wait_for_many(&mut asked, None).unwrap();
+        assert!(asked[0].has() && !asked[1].has());
+        assert_eq!(a.read_now(&mut got).unwrap(), 0);
     }
 
     #[test]

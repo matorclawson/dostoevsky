@@ -7,8 +7,8 @@
 
 use crate::seam;
 use crate::seglayer::{
-    check_seg_header, last_frame_of, open_seg_log_as, parse_seg_name, scan_segment_core, seg_name, MarkWhen,
-    SegError, SegLog, REPLAY_CHUNK,
+    check_seg_header, last_frame_of, open_seg_log_as, parse_seg_name, scan_segment_core, seg_name, MarkWhen, SegError,
+    SegLog, REPLAY_CHUNK,
 };
 use crate::segmented_node::{abandoned_first_init, check_segment_range, partial_marker, range_bytes, SEGMENT_MARKER};
 use dostoevsky_format::checkpoint3::read_checkpoint3;
@@ -66,8 +66,8 @@ struct Life {
 
 impl Life {
     fn open(&mut self) -> Result<(), SegError> {
-        self.log = None; // the old log's descriptors close first
         // Go writes version 3, and the files are compared byte for byte: never the environment's choice.
+        self.log = None; // the old log's descriptors close first
         let mut log = open_seg_log_as(&self.dir, false, MarkWhen::default())?;
         if self.filters {
             log.enable_id_filters();

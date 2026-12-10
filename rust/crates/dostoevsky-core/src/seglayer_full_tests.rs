@@ -557,7 +557,10 @@ fn a_store_says_its_format_in_a_file_and_opening_goes_by_it() {
     let log = open_seg_log_as(&dir, false, MarkWhen::Before).unwrap();
     assert!(log.is_full_length() && log.active().unwrap().is_full_length());
     assert_eq!(held(&log), 2);
-    assert!(!dir.join("FORMAT.tmp").exists(), "what a write of the file left is removed");
+    assert!(
+        !dir.join("FORMAT.tmp").exists(),
+        "what a write of the file left is removed"
+    );
     drop(log);
 
     // A version 4 segment in a store that does not say 4 is refused.
@@ -584,7 +587,10 @@ fn a_store_says_its_format_in_a_file_and_opening_goes_by_it() {
         let refusal = open_seg_log_as(&dir, true, MarkWhen::Before).unwrap_err().to_string();
         assert!(refusal.contains(why), "{refusal}");
     }
-    assert!(std::fs::read(&path).unwrap() == image, "a refusal changes nothing in the segment");
+    assert!(
+        std::fs::read(&path).unwrap() == image,
+        "a refusal changes nothing in the segment"
+    );
     write_format(&dir, StoreFormat::Full).unwrap();
     assert_eq!(std::fs::read(&format).unwrap(), said);
     assert_eq!(held(&opened(&dir, MarkWhen::Before)), 2);
@@ -614,7 +620,10 @@ fn a_store_says_its_format_in_a_file_and_opening_goes_by_it() {
     log.start(&LogState::new().snapshot(1, 0)).unwrap();
     assert!(log.active().unwrap().is_full_length());
     log.close();
-    assert!(abandoned_first_init(&empty).unwrap(), "a first segment that holds nothing");
+    assert!(
+        abandoned_first_init(&empty).unwrap(),
+        "a first segment that holds nothing"
+    );
     for dir in [dir, old, empty] {
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -656,7 +665,10 @@ fn a_version_3_log_is_migrated_where_it_lies_and_a_migration_that_stopped_goes_o
             let refusal = open_seg_log_as(&dir, true, MarkWhen::Before).unwrap_err().to_string();
             assert!(refusal.contains("was begun and not finished"), "{refusal}");
             let stopped = std::fs::read(&two).unwrap();
-            assert!(stopped[16..at] == before[16..], "{stop:?}: the frames lie where they lay");
+            assert!(
+                stopped[16..at] == before[16..],
+                "{stop:?}: the frames lie where they lay"
+            );
         }
         assert!(migrate_to_full(&dir, None).unwrap(), "{stop:?}");
         assert!(!migrate_to_full(&dir, None).unwrap(), "{stop:?}: nothing is left to do");
@@ -672,7 +684,10 @@ fn a_version_3_log_is_migrated_where_it_lies_and_a_migration_that_stopped_goes_o
         assert_eq!(image.len() as i64, size, "{stop:?}");
         assert!(image[at..(size - MARK_AREA) as usize].iter().all(|b| *b == 0));
         assert_eq!(newest(&image).1.end, at as i64, "{stop:?}: the mark");
-        assert_eq!(std::fs::read(dir.join("FORMAT")).unwrap(), format_bytes(StoreFormat::Full));
+        assert_eq!(
+            std::fs::read(dir.join("FORMAT")).unwrap(),
+            format_bytes(StoreFormat::Full)
+        );
 
         // It opens as any version 4 log, reads what the version 3 segment holds, and goes on.
         let mut log = open_seg_log_as(&dir, false, MarkWhen::Before).unwrap();

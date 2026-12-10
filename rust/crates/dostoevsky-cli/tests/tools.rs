@@ -66,7 +66,10 @@ fn the_storage_tool_makes_a_segmented_store_a_version_4_store() {
         (status, String::from_utf8(err).unwrap())
     };
     let (status, said) = run(&["-mode", "migrate-format", "-data", data]);
-    assert!(status == 1 && said.starts_with("no store to migrate: stat "), "{status} {said}");
+    assert!(
+        status == 1 && said.starts_with("no store to migrate: stat "),
+        "{status} {said}"
+    );
     assert!(!top.exists(), "a directory that holds no store is not made");
     assert_eq!(
         run(&["-mode", "migrate-format", "-data", data, "-dest", "x"]),

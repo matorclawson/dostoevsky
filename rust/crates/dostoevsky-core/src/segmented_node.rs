@@ -211,7 +211,9 @@ pub fn migrate_format(dir: &Path) -> NodeResult<bool> {
         return Err(workflow_store());
     }
     if b[..k] != *SEGMENT_MARKER.as_bytes() {
-        return Err(Error::other("not a segmented store: only a segmented store has a format to migrate"));
+        return Err(Error::other(
+            "not a segmented store: only a segmented store has a format to migrate",
+        ));
     }
     let path = join(dir, "segments");
     check_segment_range(&path).map_err(from_seg)?;

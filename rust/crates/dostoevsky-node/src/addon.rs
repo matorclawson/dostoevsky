@@ -59,6 +59,7 @@ fn check(status: napi::Status, what: &str) -> Call<()> {
 unsafe fn arguments<const N: usize>(env: Env, info: CallbackInfo) -> Call<[Value; N]> {
     let mut count = N;
     let mut values = [null_mut(); N];
+    // SAFETY: `env` and the values are the running call's (this function's contract); the pointers are to locals.
     let status = unsafe { napi::napi_get_cb_info(env, info, &mut count, values.as_mut_ptr(), null_mut(), null_mut()) };
     check(status, "the arguments could not be read")?;
     if count < N {
@@ -71,12 +72,14 @@ unsafe fn arguments<const N: usize>(env: Env, info: CallbackInfo) -> Call<[Value
 
 unsafe fn string(env: Env, v: Value) -> Call<String> {
     let mut length = 0usize;
+    // SAFETY: `env` and the values are the running call's (this function's contract); the pointers are to locals.
     let status = unsafe { napi::napi_get_value_string_utf8(env, v, null_mut(), 0, &mut length) };
     check(status, "a string was expected")?;
     // Node writes a zero after the text and counts it in the size it is given.
     let mut bytes = vec![0u8; length + 1];
     let mut written = 0usize;
     let status =
+        // SAFETY: `env` and the values are the running call's (this function's contract); the pointers are to locals.
         unsafe { napi::napi_get_value_string_utf8(env, v, bytes.as_mut_ptr().cast(), bytes.len(), &mut written) };
     check(status, "a string could not be read")?;
     bytes.truncate(written);
@@ -86,6 +89,7 @@ unsafe fn string(env: Env, v: Value) -> Call<String> {
 unsafe fn integer(env: Env, v: Value) -> Call<i64> {
     let mut n = 0i64;
     check(
+        // SAFETY: `env` and the values are the running call's (this function's contract); the pointers are to locals.
         unsafe { napi::napi_get_value_int64(env, v, &mut n) },
         "a number was expected",
     )?;
@@ -95,6 +99,7 @@ unsafe fn integer(env: Env, v: Value) -> Call<i64> {
 unsafe fn boolean(env: Env, v: Value) -> Call<bool> {
     let mut b = false;
     check(
+        // SAFETY: `env` and the values are the running call's (this function's contract); the pointers are to locals.
         unsafe { napi::napi_get_value_bool(env, v, &mut b) },
         "a boolean was expected",
     )?;
@@ -105,6 +110,7 @@ unsafe fn boolean(env: Env, v: Value) -> Call<bool> {
 unsafe fn bytes(env: Env, v: Value) -> Call<Option<Vec<u8>>> {
     let mut kind = napi::TYPE_UNDEFINED;
     check(
+        // SAFETY: `env` and the values are the running call's (this function's contract); the pointers are to locals.
         unsafe { napi::napi_typeof(env, v, &mut kind) },
         "a value could not be read",
     )?;
@@ -113,6 +119,7 @@ unsafe fn bytes(env: Env, v: Value) -> Call<Option<Vec<u8>>> {
     }
     let mut data: *mut c_void = null_mut();
     let mut length = 0usize;
+    // SAFETY: `env` and the values are the running call's (this function's contract); the pointers are to locals.
     let status = unsafe { napi::napi_get_buffer_info(env, v, &mut data, &mut length) };
     check(status, "a Buffer was expected")?;
     if length == 0 || data.is_null() {
@@ -126,6 +133,7 @@ unsafe fn bytes(env: Env, v: Value) -> Call<Option<Vec<u8>>> {
 unsafe fn node<'a>(env: Env, v: Value) -> Call<&'a Arc<Node>> {
     let mut data: *mut c_void = null_mut();
     check(
+        // SAFETY: `env` and the values are the running call's (this function's contract); the pointers are to locals.
         unsafe { napi::napi_get_value_external(env, v, &mut data) },
         "a store was expected",
     )?;
@@ -140,6 +148,7 @@ unsafe fn node<'a>(env: Env, v: Value) -> Call<&'a Arc<Node>> {
 
 unsafe fn text(env: Env, s: &str) -> Call<Value> {
     let mut v = null_mut();
+    // SAFETY: `env` and the values are the running call's (this function's contract); the pointers are to locals.
     let status = unsafe { napi::napi_create_string_utf8(env, s.as_ptr().cast(), s.len(), &mut v) };
     check(status, "a string could not be made")?;
     Ok(v)
@@ -148,6 +157,7 @@ unsafe fn text(env: Env, s: &str) -> Call<Value> {
 unsafe fn number(env: Env, n: i64) -> Call<Value> {
     let mut v = null_mut();
     check(
+        // SAFETY: `env` and the values are the running call's (this function's contract); the pointers are to locals.
         unsafe { napi::napi_create_int64(env, n, &mut v) },
         "a number could not be made",
     )?;
@@ -157,6 +167,7 @@ unsafe fn number(env: Env, n: i64) -> Call<Value> {
 unsafe fn big(env: Env, n: i64) -> Call<Value> {
     let mut v = null_mut();
     check(
+        // SAFETY: `env` and the values are the running call's (this function's contract); the pointers are to locals.
         unsafe { napi::napi_create_bigint_int64(env, n, &mut v) },
         "a BigInt could not be made",
     )?;
@@ -166,6 +177,7 @@ unsafe fn big(env: Env, n: i64) -> Call<Value> {
 unsafe fn undefined(env: Env) -> Call<Value> {
     let mut v = null_mut();
     check(
+        // SAFETY: `env` and the values are the running call's (this function's contract); the pointers are to locals.
         unsafe { napi::napi_get_undefined(env, &mut v) },
         "undefined could not be made",
     )?;
@@ -175,6 +187,7 @@ unsafe fn undefined(env: Env) -> Call<Value> {
 unsafe fn buffer(env: Env, b: Option<&[u8]>) -> Call<Value> {
     let mut v = null_mut();
     match b {
+        // SAFETY: `env` and the values are the running call's (this function's contract); the pointers are to locals.
         None => check(unsafe { napi::napi_get_null(env, &mut v) }, "null could not be made")?,
         Some(b) => {
             let status = unsafe { napi::napi_create_buffer_copy(env, b.len(), b.as_ptr().cast(), null_mut(), &mut v) };
@@ -187,10 +200,12 @@ unsafe fn buffer(env: Env, b: Option<&[u8]>) -> Call<Value> {
 unsafe fn object(env: Env, members: &[(&CStr, Value)]) -> Call<Value> {
     let mut o = null_mut();
     check(
+        // SAFETY: `env` and the values are the running call's (this function's contract); the pointers are to locals.
         unsafe { napi::napi_create_object(env, &mut o) },
         "an object could not be made",
     )?;
     for (name, value) in members {
+        // SAFETY: `env` and the values are the running call's (this function's contract); the pointers are to locals.
         let status = unsafe { napi::napi_set_named_property(env, o, name.as_ptr(), *value) };
         check(status, "a property could not be set")?;
     }
@@ -198,6 +213,7 @@ unsafe fn object(env: Env, members: &[(&CStr, Value)]) -> Call<Value> {
 }
 
 unsafe fn record(env: Env, r: &Record) -> Call<Value> {
+    // SAFETY: `env` and every value are the running call's, by this function's contract; each helper gets only those.
     unsafe {
         object(
             env,
@@ -228,6 +244,7 @@ unsafe extern "C" fn release(_env: Env, data: *mut c_void, _hint: *mut c_void) {
 
 /// `open(dir, segmented, config)`: `config` is the JSON of Go's `Config`.
 unsafe fn open(env: Env, info: CallbackInfo) -> Call<Value> {
+    // SAFETY: `env` and every value are the running call's, by this function's contract; each helper gets only those.
     unsafe {
         let [dir, segmented, config] = arguments(env, info)?;
         let dir = string(env, dir)?;
@@ -261,6 +278,7 @@ unsafe fn open(env: Env, info: CallbackInfo) -> Call<Value> {
 
 /// `close(store)`.
 unsafe fn close(env: Env, info: CallbackInfo) -> Call<Value> {
+    // SAFETY: `env` and every value are the running call's, by this function's contract; each helper gets only those.
     unsafe {
         let [store] = arguments(env, info)?;
         node(env, store)?.close()?;
@@ -270,6 +288,7 @@ unsafe fn close(env: Env, info: CallbackInfo) -> Call<Value> {
 
 /// `publish(store, topic, key, value, id)`.
 unsafe fn publish(env: Env, info: CallbackInfo) -> Call<Value> {
+    // SAFETY: `env` and every value are the running call's, by this function's contract; each helper gets only those.
     unsafe {
         let [store, topic, key, value, id] = arguments(env, info)?;
         let n = node(env, store)?;
@@ -286,6 +305,7 @@ unsafe fn publish(env: Env, info: CallbackInfo) -> Call<Value> {
 
 /// `read(store, topic, partition, offset)`.
 unsafe fn read(env: Env, info: CallbackInfo) -> Call<Value> {
+    // SAFETY: `env` and every value are the running call's, by this function's contract; each helper gets only those.
     unsafe {
         let [store, topic, partition, offset] = arguments(env, info)?;
         let n = node(env, store)?;
@@ -297,6 +317,7 @@ unsafe fn read(env: Env, info: CallbackInfo) -> Call<Value> {
 
 /// `position(store, topic, partition, group)`.
 unsafe fn position(env: Env, info: CallbackInfo) -> Call<Value> {
+    // SAFETY: `env` and every value are the running call's, by this function's contract; each helper gets only those.
     unsafe {
         let [store, topic, partition, group] = arguments(env, info)?;
         let n = node(env, store)?;
@@ -314,6 +335,7 @@ unsafe fn position(env: Env, info: CallbackInfo) -> Call<Value> {
 
 /// `commit(store, topic, partition, group, offset, next, state)`.
 unsafe fn commit(env: Env, info: CallbackInfo) -> Call<Value> {
+    // SAFETY: `env` and every value are the running call's, by this function's contract; each helper gets only those.
     unsafe {
         let [store, topic, partition, group, offset, next, state] = arguments(env, info)?;
         let n = node(env, store)?;
@@ -339,6 +361,7 @@ mod seam {
 
     unsafe fn signed(env: Env, v: Value) -> Call<i64> {
         let (mut n, mut exact) = (0i64, false);
+        // SAFETY: `env` and the values are the running call's (this function's contract); the pointers are to locals.
         let status = unsafe { napi::napi_get_value_bigint_int64(env, v, &mut n, &mut exact) };
         check(status, "a BigInt was expected")?;
         if !exact {
@@ -349,6 +372,7 @@ mod seam {
 
     unsafe fn unsigned(env: Env, v: Value) -> Call<u64> {
         let (mut n, mut exact) = (0u64, false);
+        // SAFETY: `env` and the values are the running call's (this function's contract); the pointers are to locals.
         let status = unsafe { napi::napi_get_value_bigint_uint64(env, v, &mut n, &mut exact) };
         check(status, "a BigInt was expected")?;
         if !exact {
@@ -359,6 +383,7 @@ mod seam {
 
     /// `fixInputs(start, step, seed)`: the engine's clock and random source, for this process.
     pub(super) unsafe fn fix_inputs(env: Env, info: CallbackInfo) -> Call<Value> {
+        // SAFETY: `env` and every value are the running call's, by this function's contract; each helper gets only those.
         unsafe {
             let [start, step, seed] = arguments(env, info)?;
             seam::fix(signed(env, start)?, signed(env, step)?, unsigned(env, seed)?);
@@ -368,6 +393,7 @@ mod seam {
 
     /// `advance(nanoseconds)`.
     pub(super) unsafe fn advance(env: Env, info: CallbackInfo) -> Call<Value> {
+        // SAFETY: `env` and every value are the running call's, by this function's contract; each helper gets only those.
         unsafe {
             let [nanoseconds] = arguments(env, info)?;
             seam::advance(signed(env, nanoseconds)?);
@@ -379,6 +405,7 @@ mod seam {
 // ----- from Node to the calls -----
 
 unsafe fn throw(env: Env, f: &Failure) {
+    // SAFETY: `env` and every value are the running call's, by this function's contract; each helper gets only those.
     unsafe {
         let mut pending = false;
         if napi::napi_is_exception_pending(env, &mut pending) == napi::OK && pending {
@@ -397,12 +424,14 @@ unsafe fn throw(env: Env, f: &Failure) {
 
 /// Runs one call. Nothing unwinds into Node: a panic is thrown to JavaScript as an error.
 unsafe fn run(env: Env, info: CallbackInfo, call: unsafe fn(Env, CallbackInfo) -> Call<Value>) -> Value {
+    // SAFETY: `env` and `info` are the running call's, passed on unchanged.
     let outcome = catch_unwind(AssertUnwindSafe(|| unsafe { call(env, info) }));
     let failure = match outcome {
         Ok(Ok(v)) => return v,
         Ok(Err(f)) => f,
         Err(_) => Failure::other("dostoevsky: the engine panicked"),
     };
+    // SAFETY: `env` is the running call's.
     unsafe { throw(env, &failure) };
     null_mut()
 }
@@ -410,6 +439,7 @@ unsafe fn run(env: Env, info: CallbackInfo, call: unsafe fn(Env, CallbackInfo) -
 macro_rules! entry {
     ($name:ident, $call:path) => {
         unsafe extern "C" fn $name(env: Env, info: CallbackInfo) -> Value {
+            // SAFETY: Node calls this with the environment and the arguments of the call it is making.
             unsafe { run(env, info, $call) }
         }
     };

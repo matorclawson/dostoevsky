@@ -52,6 +52,8 @@ It builds the library with the `test-seam` feature into `.dev/node/dostoevsky.no
 - `test/binding.test.js`: every call and every refusal, in both storage formats;
 - `test/cross.test.js`: the Go engine (through `cmd/dost-conform`) opens a store the addon wrote and the addon
   opens it again, and the other way around, with records, IDs and group state compared at each step;
+- `test/example.test.js`: the example of [the users' page](../../../docs/node.md) runs, prints what the page says,
+  and is shown there as it is in the file;
 - on Linux, `scripts/differential.py` with `test/driver.js`, a conformance driver written over this interface,
   beside the Go driver and the Rust driver on `traces/binding-surface.json`: the bytes of every reply and of
   every file the three write must be the same.

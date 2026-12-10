@@ -24,14 +24,14 @@ Go behavior the port keeps on purpose, each it changes, and what is not yet know
 | 13 | The sketches | Done (notes 126 to 128) |
 | 11a | The wire server on one loop: no thread for a connection or for a read that waits | Done (notes 112, 113 and 115) |
 | 14 | The bindings | Not started |
-| 15 | TLS in the server, the gateway and their commands | Written (notes 129 to 134); compared with Go by no run yet |
+| 15 | TLS in the server, on its loop, the gateway and their commands | Done (notes 129 to 134) |
 
 Every request of the driver works, the `wf_` requests among them. All 176 conformance pairings pass
-(`rust/receipts/row-11a/conformance.txt`). The differential agrees with Go at every comparison, 42 of them, and every
+(`rust/receipts/row-tls/conformance.txt`). The differential agrees with Go at every comparison, 42 of them, and every
 reply in it is the same bytes in both engines. The two tools agree with Go's on each of 275 command lines
-(`rust/receipts/row-11a/tools-compare.txt`). The two servers give the same answers in each of the 40 cases of
-`scripts/server_compare.py` (`rust/receipts/row-11a/server-compare.txt`), and the two gateways in each of
-the 75 cases of `scripts/gateway_compare.py` (`rust/receipts/row-11a/gateway-compare.txt`).
+(`rust/receipts/row-tls/tools-compare.txt`). The two servers give the same answers in each of the 44 cases of
+`scripts/server_compare.py` (`rust/receipts/row-tls/server-compare.txt`), and the two gateways in each of
+the 79 cases of `scripts/gateway_compare.py` (`rust/receipts/row-tls/gateway-compare.txt`).
 
 ## Map from Go to Rust
 
@@ -1233,7 +1233,8 @@ What follows from it:
     other, with TLS 1.2 and no other, and an RSA key with TLS 1.2. The certificate is made with the `openssl`
     command as the contract's runner makes its own (the curve by its name, which Go requires) and trusted by
     Python's client, and the version each connection agreed on is compared and printed. They need a listener
-    and have not run. Go's client has not been run against the Rust server over TLS. The tests make a P-256 key and sign a certificate for it with `ring`, which is a
+    and ran in the row's receipts, four cases for the servers and four for the gateways, none different, with the
+    contract's two TLS cases beside them. Go's client has not been run against the Rust server over TLS. The tests make a P-256 key and sign a certificate for it with `ring`, which is a
     dependency of the server crate's tests for that; no key is kept in the repository. Loading an RSA key is
     run by no test of the crate, only by that case of the scripts.
 

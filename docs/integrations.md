@@ -30,7 +30,7 @@ Run the same library in each application and mount its peer handler on your own 
 
 ## A durable task queue
 
-[`examples/taskqueue`](../examples/taskqueue/main.go) is a producer, one worker goroutine per partition, retries with a bounded attempt count, and a dead-letter topic, with a restart test (`go test ./examples/taskqueue`). The job ID routes every retry to the same partition, and stable producer IDs deduplicate repeated publications. A worker publishes the result, retry or dead letter first and then acknowledges the job by committing its offset, so after an interruption a handler may run again: use an idempotency key at any external destination. It has no worker leases or scheduled delivery. The [README section](../README.md#use-a-topic-as-a-background-task-queue) walks through it with `make` targets.
+[`examples/taskqueue`](../examples/taskqueue/main.go) is a producer, one worker goroutine per partition, retries with a bounded attempt count, and a dead-letter topic, with a restart test (`go test ./examples/taskqueue`). The job ID routes every retry to the same partition, and stable producer IDs deduplicate repeated publications. A worker publishes the result, retry or dead letter first and then acknowledges the job by committing its offset, so after an interruption a handler may run again: use an idempotency key at any external destination. It has no worker leases or scheduled delivery.
 
 ## Coming from NATS JetStream
 

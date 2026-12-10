@@ -14,6 +14,7 @@ use crate::pool::Pool;
 use crate::reads::{Work, READERS};
 use crate::sequencer::Sequencer;
 use crate::sock::{Accepted, Listener, Sock};
+use crate::tls::Tls;
 use crate::turn::Turns;
 use dostoevsky_core::errors::Result as StoreResult;
 use dostoevsky_core::node::{Context, Node, Partition, Record};
@@ -112,6 +113,10 @@ pub struct Config {
     pub reply_timeout: Duration,
     /// Nothing unanswered to the next frame, 60 s.
     pub idle_timeout: Duration,
+
+    /// When set, required of every connection. Without it `serve` accepts only listeners whose address stays
+    /// on this machine. Go's `TLS`.
+    pub tls: Option<Tls>,
 }
 
 fn fill<T: Default + PartialEq>(v: &mut T, default: T) {
@@ -292,7 +297,7 @@ impl Server {
     /// this machine is refused.
     pub fn serve(self: &Arc<Server>, ln: Listener) -> Error {
         match ln.bound() {
-            Ok(bound) if bound.stays_here() => {}
+            Ok(bound) if self.cfg.tls.is_some() || bound.stays_here() => {}
             Ok(_) => return Error::Plaintext,
             Err(e) => return Error::Io(e),
         }
@@ -333,6 +338,14 @@ impl Server {
 
     /// Takes a slot for a new connection and has the loop serve it, or closes it at once.
     pub(crate) fn accept(self: &Arc<Server>, raw: Sock) {
+        // Go's `tls.Server`: nothing is read or written until the connection is first read, in its turn.
+        let raw = match &self.cfg.tls {
+            Some(tls) => match tls.over(raw) {
+                Ok(secure) => secure,
+                Err(_) => return,
+            },
+            None => raw,
+        };
         if raw.set_nonblocking().is_err() {
             return;
         }
@@ -381,6 +394,10 @@ impl Server {
             } else {
                 state.closed = true;
                 state.listeners.clear();
+                // Go closes the accepted connection and not the session over it: nothing is written.
+                for conn in state.conns.values() {
+                    conn.cut();
+                }
                 state.conns.values().cloned().collect()
             }
         };

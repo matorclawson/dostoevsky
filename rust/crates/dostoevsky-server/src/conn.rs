@@ -359,6 +359,11 @@ impl Conn {
         self.sock.descriptor()
     }
 
+    /// Closes both sides of the connection and writes nothing, whatever is over it.
+    pub(crate) fn cut(&self) {
+        self.sock.cut();
+    }
+
     pub(crate) fn closed(&self) -> bool {
         self.shared.lock().unwrap().closed
     }
@@ -426,7 +431,7 @@ impl Conn {
         let reply_by = m.writing.as_ref().map(|(o, _)| o.ready + self.s.cfg.reply_timeout);
         Wants {
             read,
-            write: m.writing.is_some() || matches!(m.phase, Phase::Welcome { .. }),
+            write: m.writing.is_some() || matches!(m.phase, Phase::Welcome { .. }) || self.sock.unsent(),
             by: earlier(by, reply_by),
             again,
         }
@@ -449,7 +454,20 @@ impl Conn {
                 if got.len() < *need {
                     let mut filled = got.len();
                     got.resize(*need, 0);
-                    let gave = m.held.fill(&self.sock, &mut got[..], &mut filled);
+                    // From the connection itself and not through the reader's buffer, which takes what there
+                    // is: before a client has authenticated no byte beyond its HELLO is taken, as Go's
+                    // `ReadHello` takes none.
+                    let gave = loop {
+                        if filled == got.len() {
+                            break Ok(true);
+                        }
+                        match self.sock.read_now(&mut got[filled..]) {
+                            Ok(0) => break Err(()),
+                            Ok(n) => filled += n,
+                            Err(e) if would_wait(&e) => break Ok(false),
+                            Err(_) => break Err(()),
+                        }
+                    };
                     got.truncate(filled);
                     match gave {
                         Ok(true) => {}
@@ -469,6 +487,12 @@ impl Conn {
             },
             Phase::Welcome { frame, sent, ok, .. } => loop {
                 if *sent == frame.len() {
+                    // Over TLS the session has it all; it is written when the session's bytes have left.
+                    match self.sock.flush_now() {
+                        Ok(true) => {}
+                        Ok(false) => break Moved::Waits,
+                        Err(_) => break Moved::Over,
+                    }
                     self.greeted();
                     break if *ok { Moved::To(Phase::Idle) } else { Moved::Over };
                 }
@@ -770,8 +794,8 @@ impl Conn {
     /// reply tells the loop, and tells it itself afterwards; a turn that has begun meanwhile holds `mine`, and
     /// then the reply is left to it. True when the loop need not be told: everything queued was written whole,
     /// and the connection is between frames, with nothing read ahead, so a turn now would find nothing to do.
-    /// In any other state (a frame that waits for the room a reply frees, a reply half written, an end) the
-    /// loop has something to see.
+    /// In any other state (a frame that waits for the room a reply frees, a reply half written, something a
+    /// session still owes the other side, an end) the loop has something to see.
     fn write_here(&self) -> bool {
         let Ok(mut mine) = self.mine.try_lock() else {
             return false;
@@ -784,6 +808,7 @@ impl Conn {
         }
         !m.ended
             && m.writing.is_none()
+            && !self.sock.unsent()
             && matches!(m.phase, Phase::Idle)
             && m.held.is_empty()
             && !self.closed()
@@ -815,6 +840,11 @@ impl Conn {
 
     /// One step of the writer: sends replies in the order they became ready.
     fn write(&self, m: &mut Mine) -> Step {
+        if m.writing.is_none() && self.sock.unsent() && self.sock.flush_now().is_err() {
+            // What a session owed the other side outside any reply, its part of the agreement, cannot leave.
+            self.close();
+            return Step::Went;
+        }
         if m.writing.is_none() {
             let next = self.shared.lock().unwrap().queue.pop_front();
             let Some(o) = next else {
@@ -828,21 +858,27 @@ impl Conn {
         let Some((o, sent)) = m.writing.as_mut() else {
             return Step::Waits;
         };
-        let wrote = if Instant::now() >= o.ready + self.s.cfg.reply_timeout {
-            Err(std::io::ErrorKind::TimedOut.into())
-        } else {
-            self.sock.write_now(&o.frame[*sent..])
-        };
-        let whole = match wrote {
-            Ok(n) if n > 0 => {
-                *sent += n;
-                if *sent < o.frame.len() {
+        // A reply is written when the connection has all of it. Over TLS the session takes it first, and it is
+        // written when the session's bytes have left: until then it is under way, as Go's `Write` has not
+        // returned, and holds its place in the window.
+        let whole = if Instant::now() >= o.ready + self.s.cfg.reply_timeout {
+            false
+        } else if *sent < o.frame.len() {
+            self.sock.under_way(true);
+            match self.sock.write_now(&o.frame[*sent..]) {
+                Ok(n) if n > 0 => {
+                    *sent += n;
                     return Step::Went;
                 }
-                true
+                Err(e) if would_wait(&e) => return Step::Waits,
+                _ => false,
             }
-            Err(e) if would_wait(&e) => return Step::Waits,
-            _ => false,
+        } else {
+            match self.sock.flush_now() {
+                Ok(true) => true,
+                Ok(false) => return Step::Waits,
+                Err(_) => false,
+            }
         };
         let Some((o, _)) = m.writing.take() else {
             return Step::Waits;
@@ -852,6 +888,9 @@ impl Conn {
             self.sock.discard_unsent();
         }
         self.written(m, &o);
+        if whole {
+            self.sock.under_way(false);
+        }
         if whole && o.fatal {
             self.linger(m);
         } else if !whole || o.fatal {

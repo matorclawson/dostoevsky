@@ -233,6 +233,107 @@ fn frame(typ: u8, flags: u8, id: u32, body: &[u8]) -> Vec<u8> {
     b
 }
 
+/// Go's `TestTLS`, over a pair of sockets where Go's dials a listener.
+#[test]
+fn tls() {
+    crate::testing::limit();
+    let made = crate::tls::tests::made();
+    let run = start("tls", |c| c.tls = Some(made.tls()));
+    let (near, far) = UnixStream::pair().unwrap();
+    near.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    near.set_write_timeout(Some(Duration::from_secs(20))).unwrap();
+    run.srv.accept(Sock::Unix(far));
+    let mut nc = made.client(near);
+    let w = hello_over(&mut nc, 1, TOKEN).unwrap();
+    assert_eq!(w.status, Code::OK);
+    nc.write_all(&frame_of(&publish(1, "jobs", "", b"v"))).unwrap();
+    assert_eq!(receive_over(&mut nc).unwrap().typ, Type::PUBLISH_OK);
+    // A read that waits, and the session's end from this side: the server ends the connection.
+    nc.write_all(&frame_of(&read(2, "jobs", 0, 0))).unwrap();
+    let p = receive_over(&mut nc).unwrap();
+    assert!(p.typ == Type::READ_OK && p.found && p.value == b"v", "{p:?}");
+    nc.conn.send_close_notify();
+    nc.flush().unwrap();
+    // The server ends the connection. It closes the session too, unless its writer still has its turn from the
+    // reply before: Go's `Close` sends no alert while a `Write` is under way, and neither does this. Both are
+    // the end.
+    match nc.read(&mut [0u8; 1]) {
+        Ok(0) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {}
+        other => panic!("{other:?}"),
+    }
+    // A plaintext client gets no WELCOME.
+    assert!(run.connect().hello(1, TOKEN).is_err());
+}
+
+/// A reply over TLS that the connection has no room for at once. The client asks for a megabyte and reads
+/// none of it for a while: the loop gives the session what it takes and writes the rest as room comes, and the
+/// reply arrives whole. The request after it is answered, so the reply left the window when it was written.
+#[test]
+fn tls_reply_larger_than_the_connection_takes_at_once() {
+    crate::testing::limit();
+    let made = crate::tls::tests::made();
+    let run = start("tls-large", |c| c.tls = Some(made.tls()));
+    let (near, far) = UnixStream::pair().unwrap();
+    near.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    near.set_write_timeout(Some(Duration::from_secs(20))).unwrap();
+    run.srv.accept(Sock::Unix(far));
+    let mut nc = made.client(near);
+    assert_eq!(hello_over(&mut nc, 1, TOKEN).unwrap().status, Code::OK);
+    let value = vec![b'x'; 1 << 20];
+    nc.write_all(&frame_of(&publish(1, "jobs", "", &value))).unwrap();
+    assert_eq!(receive_over(&mut nc).unwrap().typ, Type::PUBLISH_OK);
+    nc.write_all(&frame_of(&read(2, "jobs", 0, 0))).unwrap();
+    nc.flush().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let p = receive_over(&mut nc).unwrap();
+    assert!(
+        p.typ == Type::READ_OK && p.found && p.value == value,
+        "{:?} {}",
+        p.typ,
+        p.value.len()
+    );
+    nc.write_all(&frame_of(&ping(3))).unwrap();
+    let p = receive_over(&mut nc).unwrap();
+    assert!(p.typ == Type::PING_OK && p.request_id == 3, "{:?}", p.typ);
+}
+
+/// A publish over TLS whose frame leaves as one full record of the session and small ones after it, in one
+/// write: more than a session keeps deciphered has arrived before the loop reads the frame. The loop takes it
+/// whole, twice over one session, and the value read back is the one sent.
+#[test]
+fn tls_frame_of_more_records_than_a_session_keeps() {
+    crate::testing::limit();
+    let made = crate::tls::tests::made();
+    let run = start("tls-records", |c| c.tls = Some(made.tls()));
+    for (topic, versions) in [("jobs", rustls::ALL_VERSIONS), ("more", &[&rustls::version::TLS12][..])] {
+        let (near, far) = UnixStream::pair().unwrap();
+        near.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        near.set_write_timeout(Some(Duration::from_secs(20))).unwrap();
+        run.srv.accept(Sock::Unix(far));
+        let mut nc = made.client_for(near, versions, &[]);
+        assert_eq!(hello_over(&mut nc, 1, TOKEN).unwrap().status, Code::OK);
+        // The frame is 16384 bytes and sixty times 200, whatever its head takes of them.
+        let head = frame_of(&publish(1, topic, "", b"")).len();
+        let value: Vec<u8> = (0..16384 + 60 * 200 - head).map(|i| (i % 251) as u8).collect();
+        for id in [1, 2] {
+            crate::tls::tests::write_in_records(&mut nc, &frame_of(&publish(id, topic, "", &value)));
+            let p = receive_over(&mut nc).unwrap();
+            assert!(p.typ == Type::PUBLISH_OK && p.request_id == id, "{p:?}");
+        }
+        for offset in [0, 1] {
+            nc.write_all(&frame_of(&read(3, topic, offset, 0))).unwrap();
+            let p = receive_over(&mut nc).unwrap();
+            assert!(
+                p.typ == Type::READ_OK && p.found && p.value == value,
+                "{:?} {}",
+                p.typ,
+                p.value.len()
+            );
+        }
+    }
+}
+
 #[test]
 fn round_trip() {
     crate::testing::limit();
@@ -974,6 +1075,72 @@ impl Store for Memory {
     fn on_change(&self, _: Arc<dyn Fn() + Send + Sync>) -> Box<dyn std::any::Any + Send + Sync> {
         Box::new(())
     }
+}
+
+/// A store that panics when the position of the group `boom` is asked for, and is `Memory` otherwise.
+struct Panics;
+
+impl Publisher for Panics {
+    fn publish(&self, ctx: &Context, topic: &str, m: Message) -> StoreResult<Record> {
+        Memory.publish(ctx, topic, m)
+    }
+}
+
+impl Reader for Panics {
+    fn read(&self, ctx: &Context, p: &Partition, offset: i64, wait: bool) -> StoreResult<Record> {
+        Memory.read(ctx, p, offset, wait)
+    }
+}
+
+impl Checkpointer for Panics {
+    fn position(&self, ctx: &Context, p: &Partition, group: &str) -> StoreResult<Position> {
+        assert!(group != "boom", "the store of this test panics here");
+        Memory.position(ctx, p, group)
+    }
+    fn commit(&self, ctx: &Context, p: &Partition, group: &str, next: i64, state: Option<&[u8]>) -> StoreResult<()> {
+        Memory.commit(ctx, p, group, next, state)
+    }
+}
+
+impl Store for Panics {
+    fn publish_batch(&self, ctx: &Context, items: &[Publication]) -> StoreResult<Vec<Record>> {
+        Memory.publish_batch(ctx, items)
+    }
+    fn at_end(&self, p: &Partition, offset: i64) -> StoreResult<bool> {
+        Memory.at_end(p, offset)
+    }
+    fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) -> Box<dyn std::any::Any + Send + Sync> {
+        Memory.on_change(tell)
+    }
+}
+
+fn position_of<'a>(id: u32, group: &'a str) -> Request<'a> {
+    Request {
+        typ: Type::POSITION,
+        request_id: id,
+        topic: b"jobs",
+        group: group.as_bytes(),
+        ..Default::default()
+    }
+}
+
+/// A store that panics under a task ends that task's connection and nothing else. It panics more often than
+/// there are threads for the tasks: each of those connections ends, the next request of another connection is
+/// answered each time, so no thread was lost, and the server's close returns, so every task that panicked gave
+/// back its place among what a close waits for.
+#[test]
+fn a_store_that_panics_under_a_task_costs_its_connection_and_no_thread() {
+    crate::testing::limit();
+    let run = start_with(Arc::new(Panics), None, |_| {});
+    let steady = run.dial();
+    for round in 0..(crate::reads::READERS as u32 + 2) {
+        let c = run.dial();
+        c.send(&position_of(1, "boom"));
+        c.ended();
+        let p = steady.call(&position_of(round + 1, "g"));
+        assert!(p.typ == Type::POSITION_OK, "{p:?}");
+    }
+    run.srv.close();
 }
 
 /// Whether this process may listen at all: a sandbox may refuse it, and then the tests through a listener have

@@ -1077,11 +1077,13 @@ impl Store for Memory {
     }
 }
 
-/// A store that panics when the position of the group `boom` is asked for, and is `Memory` otherwise.
+/// A store that panics when the position of the group `boom` is asked for or the topic `boom` is published
+/// to, and is `Memory` otherwise.
 struct Panics;
 
 impl Publisher for Panics {
     fn publish(&self, ctx: &Context, topic: &str, m: Message) -> StoreResult<Record> {
+        assert!(topic != "boom", "the store of this test panics here");
         Memory.publish(ctx, topic, m)
     }
 }
@@ -1139,6 +1141,25 @@ fn a_store_that_panics_under_a_task_costs_its_connection_and_no_thread() {
         c.ended();
         let p = steady.call(&position_of(round + 1, "g"));
         assert!(p.typ == Type::POSITION_OK, "{p:?}");
+    }
+    run.srv.close();
+}
+
+/// A store that panics under a publish ends that publish's connection and nothing else, whichever thread was
+/// applying it: the loop's own, for a write that came alone, or the one that takes the groups. The next publish
+/// of another connection is answered each time, so no thread was lost and no later write waits for the one
+/// that never ended, and the server's close returns.
+#[test]
+fn a_store_that_panics_under_a_publish_costs_its_connection_and_no_thread() {
+    crate::testing::limit();
+    let run = start_with(Arc::new(Panics), None, |_| {});
+    let steady = run.dial();
+    for round in 0..4u32 {
+        let c = run.dial();
+        c.send(&publish(1, "boom", "", b"v"));
+        c.ended();
+        let p = steady.call(&publish(round + 1, "jobs", "", b"v"));
+        assert!(p.typ == Type::PUBLISH_OK, "{p:?}");
     }
     run.srv.close();
 }

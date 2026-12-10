@@ -61,7 +61,7 @@ impl Sequencer {
                 .name("dostoevsky-writes".into())
                 .spawn(move || {
                     while let Some(group) = queue.take() {
-                        apply(&*store, group);
+                        apply_or_close(&*store, group);
                     }
                 })?
         };
@@ -103,7 +103,7 @@ impl Sequencer {
 
     /// Applies the write `settle` gave back, on the caller's thread, and lets the queue go on.
     pub(crate) fn apply_kept(&self, w: Write) {
-        apply(&*self.store, vec![w]);
+        apply_or_close(&*self.store, vec![w]);
         let mut pending = self.queue.pending.lock().unwrap();
         pending.kept = false;
         let tell = pending.waiting || pending.stop;
@@ -213,6 +213,20 @@ fn alone(e: &Error) -> bool {
 }
 
 /// Writes a group. The writes run to completion even if their connections have closed.
+/// Applies a group, and if the store panics under it, closes the connections of its writes and goes on. A
+/// write that is applied outside a turn must cost no more than a turn that panics does: its connection, and
+/// not the thread, which is the loop or the only one that applies groups; a thread lost here would leave every
+/// later write waiting for one that never ends. In Go a panic in a goroutine ends the process, and the command
+/// has it end this one.
+fn apply_or_close(store: &dyn Store, group: Vec<Write>) {
+    let conns: Vec<Arc<Conn>> = group.iter().map(|w| w.c.clone()).collect();
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| apply(store, group))).is_err() {
+        for c in conns {
+            c.close();
+        }
+    }
+}
+
 fn apply(store: &dyn Store, group: Vec<Write>) {
     let ctx = Context::background();
     let first = &group[0];

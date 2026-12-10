@@ -830,6 +830,16 @@ fn deadlines() {
     // The time is counted from the reply, though the reader had begun to wait without an end before it.
     assert!(answered.elapsed() < Duration::from_secs(5));
 
+    // A publish that comes alone is answered by the thread that applied it, and the loop is not told of the
+    // reply: the wait between frames that the reply starts still ends the connection.
+    let run = start("idle-after-publish", |c| c.idle_timeout = Duration::from_millis(200));
+    let c = run.dial();
+    let p = c.call(&publish(1, "jobs", "", b"value"));
+    assert!(p.typ == Type::PUBLISH_OK, "{p:?}");
+    let answered = Instant::now();
+    c.ended();
+    assert!(answered.elapsed() < Duration::from_secs(5));
+
     let run = start("frame-deadline", |c| c.frame_timeout = Duration::from_millis(200));
     let c = run.dial();
     c.write(&[1, 0, 0]);

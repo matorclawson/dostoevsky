@@ -451,6 +451,71 @@ pub fn last_frame_of(frames: &[u8], base: i64) -> std::result::Result<(i64, u32)
     Ok((pos, crc))
 }
 
+/// What a store's `FORMAT` file says of it. A store without the file is version 3, as every store was before the
+/// file existed, and Go and older Rust never see one beside segments they can read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StoreFormat {
+    /// Version 4: the active segment has its full length.
+    Full,
+    /// A migration from version 3 to version 4 was begun and has not finished. Only the migration opens it.
+    Migrating,
+}
+
+const FORMAT_SIGNATURE: &[u8; 8] = b"DOSTFMT\n";
+pub(crate) const FORMAT_SIZE: usize = 16;
+
+/// The bytes of `FORMAT`: the signature, the version, whether the store is on its way there, and a check of the
+/// twelve bytes before it.
+pub(crate) fn format_bytes(format: StoreFormat) -> [u8; FORMAT_SIZE] {
+    let mut b = [0u8; FORMAT_SIZE];
+    b[..8].copy_from_slice(FORMAT_SIGNATURE);
+    b[8..10].copy_from_slice(&SEG_VERSION_FULL.to_le_bytes());
+    b[10..12].copy_from_slice(&u16::from(format == StoreFormat::Migrating).to_le_bytes());
+    let check = crc32c::checksum(&b[..12]);
+    b[12..].copy_from_slice(&check.to_le_bytes());
+    b
+}
+
+/// Reads `FORMAT` in the segment directory `dir`. No file is no error: the store is version 3. A file that is
+/// not one of the two this writes is refused, because nothing else says which way the active segment's end is
+/// found.
+pub(crate) fn read_format(dir: &Path) -> Result<Option<StoreFormat>> {
+    let path = join(dir, "FORMAT");
+    let file = match File::open(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(named("open", &path, e).into()),
+    };
+    let mut b = [0u8; FORMAT_SIZE + 1];
+    let n = read_full_at(&file, &mut b, 0).map_err(|e| named("read", &path, e))?;
+    for format in [StoreFormat::Full, StoreFormat::Migrating] {
+        if b[..n] == format_bytes(format) {
+            return Ok(Some(format));
+        }
+    }
+    Err(corrupt_log("invalid FORMAT"))
+}
+
+/// Writes `FORMAT` in the segment directory `dir`, as `RANGE` is written: a temporary file, synced, renamed over
+/// the old one, and the directory synced.
+pub(crate) fn write_format(dir: &Path, format: StoreFormat) -> Result<()> {
+    let tmp = join(dir, "FORMAT.tmp");
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|e| named("open", &tmp, e))?;
+    let written = io::Write::write_all(&mut file, &format_bytes(format))
+        .map_err(|e| named("write", &tmp, e))
+        .and_then(|()| sync_file(&file, &tmp));
+    crate::sync::closing(written, file, &tmp, false)?;
+    let to = join(dir, "FORMAT");
+    std::fs::rename(&tmp, &to).map_err(|e| renamed(&tmp, &to, e))?;
+    Ok(sync_directory(dir)?)
+}
+
 fn create_new(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
@@ -1227,12 +1292,20 @@ pub(crate) fn open_seg_log_as(dir: &Path, new_full: bool, when: MarkWhen) -> Res
         // leftover like any other and is removed.
         let name = entry.name;
         let bytes = name.as_bytes();
-        if bytes.starts_with(b"seg-") && bytes.ends_with(b".tmp") {
+        if (bytes.starts_with(b"seg-") && bytes.ends_with(b".tmp")) || bytes == b"FORMAT.tmp" {
             crate::journal::remove(&join(dir, &name))?;
             continue;
         }
         ids.extend(name.to_str().and_then(parse_seg_name));
     }
+    // The store's own word on its format goes before the caller's, which counts only for a log with no file
+    // and no segment yet.
+    let format = read_format(dir)?;
+    if format == Some(StoreFormat::Migrating) {
+        let why = "FORMAT says a migration to version 4 was begun and not finished: run the migration again";
+        return Err(corrupt_log(why));
+    }
+    let new_full = new_full || format == Some(StoreFormat::Full);
     ids.sort_unstable();
     for pair in ids.windows(2) {
         if pair[1] != pair[0] + 1 {
@@ -1272,6 +1345,20 @@ pub(crate) fn open_seg_log_as(dir: &Path, new_full: bool, when: MarkWhen) -> Res
     let Some(top) = ids.pop() else {
         return Ok(log);
     };
+    // Checked before the scan, which repairs a tail in the way of the version the header names.
+    let named_full = {
+        let mut header = [0u8; SEG_HEADER_SIZE];
+        let file = File::open(join(dir, seg_name(top)))?;
+        let whole = read_full_at(&file, &mut header, 0)? == SEG_HEADER_SIZE;
+        whole && seg_header_version(&header) == Ok(SEG_VERSION_FULL)
+    };
+    if named_full != (format == Some(StoreFormat::Full)) {
+        let why = match named_full {
+            true => "the newest segment is version 4 and the store has no FORMAT that says so",
+            false => "FORMAT says version 4 and the newest segment is not",
+        };
+        return corrupt(top, 0, why);
+    }
     let (mut segment, state, idx) = scan_with_index(dir, top, true)?;
     log.full_length = None;
     if segment.version == SEG_VERSION_FULL {
@@ -1331,6 +1418,11 @@ fn footer_of(segment: &Segment) -> IdxFooterInfo {
 }
 
 impl SegLog {
+    /// Whether the store is version 4: its active segment has, or its first one will have, its full length.
+    pub(crate) fn is_full_length(&self) -> bool {
+        self.full_length.is_some()
+    }
+
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -1391,6 +1483,10 @@ impl SegLog {
         let mut st = LogState::new();
         st.load(cp)?;
         let room = self.room();
+        if room.is_some() {
+            // Before the first segment, so that no version 4 segment is ever in a store that does not say 4.
+            write_format(&self.dir, StoreFormat::Full).map_err(|e| self.fail(e))?;
+        }
         let segment = create_segment(&self.dir, 1, cp, room).map_err(|e| self.fail(e))?;
         self.idx = Some(start_index(&st));
         (self.active, self.state) = (Some(segment), st);

@@ -16,7 +16,7 @@ use crate::publish_batch::Publication;
 use crate::seam;
 use crate::seglayer::{
     corrupt, corrupt_log, open_seg_log, open_seg_log_as, read_full_at, scan_segment_core, seg_name, seg_tmp_name,
-    FrameReader, MarkWhen, OwnedRecord, Result, SegError, SegLog, SEG_HEADER_SIZE, SEG_VERSION_FULL,
+    FrameReader, MarkWhen, OwnedRecord, Result, SegError, SegLog, SEG_HEADER_SIZE,
 };
 use crate::sync::{sync_dir, SyncDirError};
 use dostoevsky_format::checkpoint3::append_checkpoint3;
@@ -168,6 +168,8 @@ pub fn abandoned_first_init(path: &Path) -> Result<bool> {
             Some(name) if name == seg_name(1) => first = true,
             Some("RANGE") => ranged = true,
             Some(name) if name == seg_tmp_name(1) || name == "RANGE.tmp" => {}
+            // What a version 4 store writes before its first segment. Go has neither and never made one.
+            Some("FORMAT" | "FORMAT.tmp") => {}
             _ => return Ok(false),
         }
         if !entry.is_regular(path)? {
@@ -337,7 +339,7 @@ impl Inner {
             false => open_seg_log(&path),
         }
         .map_err(from_seg)?;
-        if workflow && log.active.as_ref().is_some_and(|a| a.version == SEG_VERSION_FULL) {
+        if workflow && log.is_full_length() {
             // The witness is checked and the tail past it removed by the file's size, which in a full-length
             // segment is not where the data ends: a version 4 store is refused before anything of it is cut.
             return Err(full_length_workflow());

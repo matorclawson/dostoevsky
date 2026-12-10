@@ -6,9 +6,10 @@
 use crate::logstate::{LogState, Partition};
 use crate::seam;
 use crate::seglayer::{
-    check_seg_header, open_seg_log_as, seg_name, seg_spare_name, Mark, MarkWhen, SegError, SegLog, FULL_TAIL,
-    MARK_AREA, SPARE_AFTER,
+    check_seg_header, format_bytes, open_seg_log_as, seg_name, seg_spare_name, write_format, Mark, MarkWhen,
+    SegError, SegLog, StoreFormat, FULL_TAIL, MARK_AREA, SPARE_AFTER,
 };
+use crate::segmented_node::abandoned_first_init;
 use dostoevsky_format::frame3::{append_record3, Record3};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -531,6 +532,90 @@ fn a_process_killed_at_any_point_of_a_write_leaves_a_full_length_log_that_opens(
         // Opened a second time there is nothing left to overwrite.
         let log = opened(&dir, MarkWhen::Before);
         assert_eq!((held(&log), cut_off(&log)), (held_after, 0), "{point} {skip}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// The store says its format in `FORMAT`, written before its first segment, and opening goes by the file: not by
+/// what the caller asks for, and not by a segment's header alone.
+#[test]
+fn a_store_says_its_format_in_a_file_and_opening_goes_by_it() {
+    let _turn = seam::test_turn();
+    let (dir, mut log) = started("format", MarkWhen::Before);
+    let format = dir.join("FORMAT");
+    let said = std::fs::read(&format).unwrap();
+    assert_eq!(said, format_bytes(StoreFormat::Full));
+    assert_eq!(&said[..12], b"DOSTFMT\n\x04\x00\x00\x00");
+    assert!(!dir.join("FORMAT.tmp").exists());
+    log.append(&records(0, 2)).unwrap();
+    log.close();
+    let path = dir.join(seg_name(1));
+    let image = std::fs::read(&path).unwrap();
+
+    // The store's word goes before the caller's: one that asks for version 3 gets the store as it is.
+    std::fs::write(dir.join("FORMAT.tmp"), b"left").unwrap();
+    let log = open_seg_log_as(&dir, false, MarkWhen::Before).unwrap();
+    assert!(log.is_full_length() && log.active().unwrap().is_full_length());
+    assert_eq!(held(&log), 2);
+    assert!(!dir.join("FORMAT.tmp").exists(), "what a write of the file left is removed");
+    drop(log);
+
+    // A version 4 segment in a store that does not say 4 is refused.
+    std::fs::remove_file(&format).unwrap();
+    assert_eq!(
+        refused(&dir),
+        "the newest segment is version 4 and the store has no FORMAT that says so"
+    );
+    // So is a store whose migration was begun, and one whose file is not one of the two that are written.
+    let unfinished = format_bytes(StoreFormat::Migrating);
+    assert_eq!(&unfinished[8..12], b"\x04\x00\x01\x00");
+    let mut flipped = said.clone();
+    flipped[9] ^= 1;
+    let mut longer = said.clone();
+    longer.push(0);
+    for (bytes, why) in [
+        (&unfinished[..], "a migration to version 4 was begun and not finished"),
+        (&said[..15], "invalid FORMAT"),
+        (&flipped[..], "invalid FORMAT"),
+        (&longer[..], "invalid FORMAT"),
+        (&said[..0], "invalid FORMAT"),
+    ] {
+        std::fs::write(&format, bytes).unwrap();
+        let refusal = open_seg_log_as(&dir, true, MarkWhen::Before).unwrap_err().to_string();
+        assert!(refusal.contains(why), "{refusal}");
+    }
+    assert!(std::fs::read(&path).unwrap() == image, "a refusal changes nothing in the segment");
+    write_format(&dir, StoreFormat::Full).unwrap();
+    assert_eq!(std::fs::read(&format).unwrap(), said);
+    assert_eq!(held(&opened(&dir, MarkWhen::Before)), 2);
+
+    // A version 3 store has no file, and is refused with one that says 4. Without it, it stays version 3 whatever
+    // the caller asks for.
+    let old = scratch("format-3");
+    let mut log = open_seg_log_as(&old, false, MarkWhen::Before).unwrap();
+    log.start(&state().snapshot(1, 0)).unwrap();
+    log.close();
+    assert!(!old.join("FORMAT").exists());
+    write_format(&old, StoreFormat::Full).unwrap();
+    assert_eq!(refused(&old), "FORMAT says version 4 and the newest segment is not");
+    std::fs::remove_file(old.join("FORMAT")).unwrap();
+    let log = opened(&old, MarkWhen::Before);
+    assert!(!log.is_full_length() && !log.active().unwrap().is_full_length());
+    drop(log);
+
+    // A first start that stopped after the file and before the segment: the store is empty and says 4, the node
+    // may clear it away as a first start that never completed, and a log started in it is version 4.
+    let empty = scratch("format-empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    write_format(&empty, StoreFormat::Full).unwrap();
+    assert!(abandoned_first_init(&empty).unwrap());
+    let mut log = open_seg_log_as(&empty, false, MarkWhen::Before).unwrap();
+    assert!(log.is_full_length() && log.active().is_none());
+    log.start(&LogState::new().snapshot(1, 0)).unwrap();
+    assert!(log.active().unwrap().is_full_length());
+    log.close();
+    assert!(abandoned_first_init(&empty).unwrap(), "a first segment that holds nothing");
+    for dir in [dir, old, empty] {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

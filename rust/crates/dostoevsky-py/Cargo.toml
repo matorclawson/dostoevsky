@@ -1,6 +1,6 @@
 [package]
 name = "dostoevsky-py"
-description = "The Python binding (row 14). Empty until its binding crate can be added."
+description = "The Python binding: the node of dostoevsky-core as the Python module dostoevsky."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,4 +10,20 @@ publish.workspace = true
 [lints]
 workspace = true
 
+# An extension module is loaded by an interpreter and has no interpreter to link to: no test binary of this crate
+# can be linked. Its tests are in Python (tests/), run by `make python-binding-test`.
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[features]
+# The engine's fixed clock and random source, as the module `dostoevsky._seam`. For tests that compare bytes.
+seam = []
+
 [dependencies]
+dostoevsky-core = { path = "../dostoevsky-core" }
+pyo3 = { version = "=0.30.1", default-features = false, features = ["macros", "abi3-py310", "extension-module"] }
+
+[build-dependencies]
+pyo3-build-config = "=0.30.1"

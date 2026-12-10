@@ -17,6 +17,34 @@ days old when it is pinned.
 | --- | --- | --- | --- | --- | --- |
 | `subtle` | =2.6.1 | 2024-06-24 | BSD-3-Clause | <https://crates.io/crates/subtle/2.6.1> | the handshake's digest comparison in constant time, where Go uses `subtle.ConstantTimeCompare`. 2.6.0 is yanked and is not used |
 
+The Python binding (`dostoevsky-py`) is built on `pyo3`, with its default features off and three on: `macros`,
+`abi3-py310` (one build for every CPython from 3.10 on) and `extension-module` (the library is not linked to an
+interpreter). `pyo3` brings the twelve crates below it. Nine of them run only while the crate is compiled (the build
+scripts and the procedural macros) and no code of theirs is in the module. No other crate of the workspace depends on
+any of the thirteen.
+
+| Crate | Version | Released | License | Registry | Why |
+| --- | --- | --- | --- | --- | --- |
+| `pyo3` | =0.30.1 | 2026-10-14 | MIT OR Apache-2.0 | <https://crates.io/crates/pyo3/0.30.1> | the Python module: classes, argument conversion, exceptions, releasing the interpreter around a call |
+| `pyo3-ffi` | 0.30.1 | 2026-10-14 | MIT OR Apache-2.0 | <https://crates.io/crates/pyo3-ffi/0.30.1> | `pyo3`'s declarations of Python's C interface |
+| `pyo3-build-config` | =0.30.1 | 2026-10-14 | MIT OR Apache-2.0 | <https://crates.io/crates/pyo3-build-config/0.30.1> | build time: `pyo3`'s build scripts, and ours for the link arguments an extension module needs on macOS |
+| `pyo3-macros` | 0.30.1 | 2026-10-14 | MIT OR Apache-2.0 | <https://crates.io/crates/pyo3-macros/0.30.1> | build time: `#[pyclass]`, `#[pymethods]`, `#[pyfunction]`, `#[pymodule]` |
+| `pyo3-macros-backend` | 0.30.1 | 2026-10-14 | MIT OR Apache-2.0 | <https://crates.io/crates/pyo3-macros-backend/0.30.1> | build time: the code behind those macros |
+| `libc` | 0.2.191 | 2026-10-16 | MIT OR Apache-2.0 | <https://crates.io/crates/libc/0.2.191> | C types, for `pyo3` and `pyo3-ffi` |
+| `once_cell` | 1.21.4 | 2026-03-12 | MIT OR Apache-2.0 | <https://crates.io/crates/once_cell/1.21.4> | `pyo3`'s values made once |
+| `target-lexicon` | 0.13.6 | 2026-11-13 | Apache-2.0 WITH LLVM-exception | <https://crates.io/crates/target-lexicon/0.13.6> | build time: `pyo3-build-config` reads the target with it |
+| `proc-macro2` | 1.0.107 | 2026-07-19 | MIT OR Apache-2.0 | <https://crates.io/crates/proc-macro2/1.0.107> | build time: the macros |
+| `quote` | 1.0.47 | 2026-07-19 | MIT OR Apache-2.0 | <https://crates.io/crates/quote/1.0.47> | build time: the macros |
+| `syn` | 3.0.10 | 2026-11-09 | MIT OR Apache-2.0 | <https://crates.io/crates/syn/3.0.10> | build time: the macros |
+| `heck` | 0.5.0 | 2024-03-12 | MIT OR Apache-2.0 | <https://crates.io/crates/heck/0.5.0> | build time: the macros |
+| `unicode-ident` | 1.0.27 | 2026-10-12 | (MIT OR Apache-2.0) AND Unicode-3.0 | <https://crates.io/crates/unicode-ident/1.0.27> | build time: `proc-macro2` |
+
+`pyo3` and `pyo3-build-config` are pinned with `=` in the binding's manifest, and `pyo3` pins its own three with `=`.
+The others are the versions `Cargo.lock` holds, each over 14 days old when it was locked (10 December 2026).
+`portable-atomic` is named in `Cargo.lock` for targets without 64-bit atomic integers and is not compiled on any
+target this workspace is built for. A build with a Python older than 3.10 on its path, or with none, still makes the
+same module: `pyo3` then builds for the stable ABI without asking an interpreter.
+
 Memory uses the workspace's storage node, SHA-256 implementation, and JSON encoder. Its put and ids commands add no registry packages.
 
 Everything else builds from the standard library and the workspace's own crates.
@@ -30,7 +58,6 @@ release date, when it is first needed.
 | --- | --- | ---: |
 | `sha2` | SHA-256 in the wire handshake, the test seam and the workflow log's witness; replaces `dostoevsky-format::sha256` | now |
 | `rustls` 0.23 with `ring`, default features off (`std`, `tls12`, `ring`) | TLS in the server and the gateway | its own row, before cutover; decided, not added |
-| `pyo3` | the Python binding | 14 |
 | `napi`, `napi-derive` | the Node addon | 14 |
 | `wasm-bindgen` | WebAssembly builds of the two crates without I/O | 14 |
 

@@ -148,7 +148,7 @@ unsafe fn node<'a>(env: Env, v: Value) -> Call<&'a Arc<Node>> {
 
 unsafe fn text(env: Env, s: &str) -> Call<Value> {
     let mut v = null_mut();
-    // SAFETY: `env` and the values are the running call's (this function's contract); the pointers are to locals.
+    // SAFETY: `env` is the running call's; Node copies `s.len()` bytes from `s`, which are all there.
     let status = unsafe { napi::napi_create_string_utf8(env, s.as_ptr().cast(), s.len(), &mut v) };
     check(status, "a string could not be made")?;
     Ok(v)
@@ -190,6 +190,7 @@ unsafe fn buffer(env: Env, b: Option<&[u8]>) -> Call<Value> {
         // SAFETY: `env` and the values are the running call's (this function's contract); the pointers are to locals.
         None => check(unsafe { napi::napi_get_null(env, &mut v) }, "null could not be made")?,
         Some(b) => {
+            // SAFETY: `env` is the running call's; Node copies `b.len()` bytes from `b` into a Buffer of its own.
             let status = unsafe { napi::napi_create_buffer_copy(env, b.len(), b.as_ptr().cast(), null_mut(), &mut v) };
             check(status, "a Buffer could not be made")?;
         }
@@ -205,7 +206,7 @@ unsafe fn object(env: Env, members: &[(&CStr, Value)]) -> Call<Value> {
         "an object could not be made",
     )?;
     for (name, value) in members {
-        // SAFETY: `env` and the values are the running call's (this function's contract); the pointers are to locals.
+        // SAFETY: `env`, `o` and the value are the running call's; a `CStr` ends with the zero Node reads to.
         let status = unsafe { napi::napi_set_named_property(env, o, name.as_ptr(), *value) };
         check(status, "a property could not be set")?;
     }
@@ -213,7 +214,7 @@ unsafe fn object(env: Env, members: &[(&CStr, Value)]) -> Call<Value> {
 }
 
 unsafe fn record(env: Env, r: &Record) -> Call<Value> {
-    // SAFETY: `env` and every value are the running call's, by this function's contract; each helper gets only those.
+    // SAFETY: `env` and every value are the running call's, by this function's contract.
     unsafe {
         object(
             env,
@@ -244,7 +245,8 @@ unsafe extern "C" fn release(_env: Env, data: *mut c_void, _hint: *mut c_void) {
 
 /// `open(dir, segmented, config)`: `config` is the JSON of Go's `Config`.
 unsafe fn open(env: Env, info: CallbackInfo) -> Call<Value> {
-    // SAFETY: `env` and every value are the running call's, by this function's contract; each helper gets only those.
+    // SAFETY: `env` and every value are the running call's. The box is given to Node, which gives it back to
+    // `release` once; if Node does not take it, it is taken back here and nowhere else.
     unsafe {
         let [dir, segmented, config] = arguments(env, info)?;
         let dir = string(env, dir)?;
@@ -278,7 +280,7 @@ unsafe fn open(env: Env, info: CallbackInfo) -> Call<Value> {
 
 /// `close(store)`.
 unsafe fn close(env: Env, info: CallbackInfo) -> Call<Value> {
-    // SAFETY: `env` and every value are the running call's, by this function's contract; each helper gets only those.
+    // SAFETY: `env` and every value are the running call's, by this function's contract.
     unsafe {
         let [store] = arguments(env, info)?;
         node(env, store)?.close()?;
@@ -288,7 +290,7 @@ unsafe fn close(env: Env, info: CallbackInfo) -> Call<Value> {
 
 /// `publish(store, topic, key, value, id)`.
 unsafe fn publish(env: Env, info: CallbackInfo) -> Call<Value> {
-    // SAFETY: `env` and every value are the running call's, by this function's contract; each helper gets only those.
+    // SAFETY: `env` and every value are the running call's, by this function's contract.
     unsafe {
         let [store, topic, key, value, id] = arguments(env, info)?;
         let n = node(env, store)?;
@@ -305,7 +307,7 @@ unsafe fn publish(env: Env, info: CallbackInfo) -> Call<Value> {
 
 /// `read(store, topic, partition, offset)`.
 unsafe fn read(env: Env, info: CallbackInfo) -> Call<Value> {
-    // SAFETY: `env` and every value are the running call's, by this function's contract; each helper gets only those.
+    // SAFETY: `env` and every value are the running call's, by this function's contract.
     unsafe {
         let [store, topic, partition, offset] = arguments(env, info)?;
         let n = node(env, store)?;
@@ -317,7 +319,7 @@ unsafe fn read(env: Env, info: CallbackInfo) -> Call<Value> {
 
 /// `position(store, topic, partition, group)`.
 unsafe fn position(env: Env, info: CallbackInfo) -> Call<Value> {
-    // SAFETY: `env` and every value are the running call's, by this function's contract; each helper gets only those.
+    // SAFETY: `env` and every value are the running call's, by this function's contract.
     unsafe {
         let [store, topic, partition, group] = arguments(env, info)?;
         let n = node(env, store)?;
@@ -335,7 +337,7 @@ unsafe fn position(env: Env, info: CallbackInfo) -> Call<Value> {
 
 /// `commit(store, topic, partition, group, offset, next, state)`.
 unsafe fn commit(env: Env, info: CallbackInfo) -> Call<Value> {
-    // SAFETY: `env` and every value are the running call's, by this function's contract; each helper gets only those.
+    // SAFETY: `env` and every value are the running call's, by this function's contract.
     unsafe {
         let [store, topic, partition, group, offset, next, state] = arguments(env, info)?;
         let n = node(env, store)?;
@@ -383,7 +385,7 @@ mod seam {
 
     /// `fixInputs(start, step, seed)`: the engine's clock and random source, for this process.
     pub(super) unsafe fn fix_inputs(env: Env, info: CallbackInfo) -> Call<Value> {
-        // SAFETY: `env` and every value are the running call's, by this function's contract; each helper gets only those.
+        // SAFETY: `env` and every value are the running call's, by this function's contract.
         unsafe {
             let [start, step, seed] = arguments(env, info)?;
             seam::fix(signed(env, start)?, signed(env, step)?, unsigned(env, seed)?);
@@ -393,7 +395,7 @@ mod seam {
 
     /// `advance(nanoseconds)`.
     pub(super) unsafe fn advance(env: Env, info: CallbackInfo) -> Call<Value> {
-        // SAFETY: `env` and every value are the running call's, by this function's contract; each helper gets only those.
+        // SAFETY: `env` and every value are the running call's, by this function's contract.
         unsafe {
             let [nanoseconds] = arguments(env, info)?;
             seam::advance(signed(env, nanoseconds)?);
@@ -405,7 +407,7 @@ mod seam {
 // ----- from Node to the calls -----
 
 unsafe fn throw(env: Env, f: &Failure) {
-    // SAFETY: `env` and every value are the running call's, by this function's contract; each helper gets only those.
+    // SAFETY: `env` and every value are the running call's, by this function's contract.
     unsafe {
         let mut pending = false;
         if napi::napi_is_exception_pending(env, &mut pending) == napi::OK && pending {

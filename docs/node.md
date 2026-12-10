@@ -133,7 +133,8 @@ What the engine refuses is thrown as an `Error` whose `code` is the engine's nam
 
 The other codes (`expired`, `owner`, `journal_full`, `corrupt_log`, `upgrade_required`, `segmented_journal`, ...)
 are in `index.d.ts`; `other` is a failure without a name. An argument of the wrong type is a `TypeError`, thrown
-before the engine is called.
+before the engine is called. So is a string that holds half of a surrogate pair (`'\ud800'` alone): it has no
+UTF-8 form, so it is refused wherever a string is taken.
 
 ```js
 try {

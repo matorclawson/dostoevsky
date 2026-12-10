@@ -71,10 +71,9 @@ fn the_storage_tool_makes_a_segmented_store_a_version_4_store() {
         "{status} {said}"
     );
     assert!(!top.exists(), "a directory that holds no store is not made");
-    assert_eq!(
-        run(&["-mode", "migrate-format", "-data", data, "-dest", "x"]),
-        (1, "supply -mode migrate-format and -data, and no -dest\n".to_string())
-    );
+    let usage = "supply -mode migrate-format or undo-migrate-format and -data, and no -dest\n";
+    let refused = run(&["-mode", "migrate-format", "-data", data, "-dest", "x"]);
+    assert_eq!(refused, (1, usage.to_string()));
 
     let mut nodes = Slice::default();
     nodes.set(vec!["a".to_string()]);
@@ -105,5 +104,12 @@ fn the_storage_tool_makes_a_segmented_store_a_version_4_store() {
     n.close().unwrap();
     assert_eq!(std::fs::metadata(&segment).unwrap().len(), size);
     assert_eq!(run(&["-mode", "migrate-format", "-data", data]), (0, String::new()));
+    // A finished migration is not taken back.
+    let (status, said) = run(&["-mode", "undo-migrate-format", "-data", data]);
+    assert!(
+        status == 1 && said.contains("a finished migration is not taken back"),
+        "{said}"
+    );
+    assert_eq!(std::fs::metadata(&segment).unwrap().len(), size);
     std::fs::remove_dir_all(&top).unwrap();
 }

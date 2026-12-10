@@ -541,6 +541,56 @@ fn end_of_frames(file: &File, size: i64) -> io::Result<i64> {
     Ok(at)
 }
 
+/// Cuts off what step 2 of a migration wrote after the frames of a segment whose header still says version 3:
+/// zeros, and in the last two blocks perhaps a mark. A tail that is not that is left for the scan to judge.
+fn cut_migration_zeros(file: &File, path: &Path) -> Result<()> {
+    let size = file.metadata()?.len() as i64;
+    let at = end_of_frames(file, size)?;
+    let mut marks = size;
+    if size - at >= MARK_AREA {
+        marks -= MARK_AREA;
+    }
+    if size > at && end_of_remains(file, at, marks)? == at {
+        file.set_len(at as u64).map_err(|e| named("truncate", path, e))?;
+        sync_file(file, path)?;
+    }
+    Ok(())
+}
+
+/// Takes back a migration that [`migrate_to_full`] began and did not finish, and says whether there was one. The
+/// store is version 3 again, byte for byte what it was: the active segment's header says 3, the zeros and marks
+/// after its frames are cut off, and `FORMAT` is removed last, so that a run that stopped is done again. A store
+/// that says 4 is not taken back: records may have been written to it since.
+pub(crate) fn undo_migration(dir: &Path) -> Result<bool> {
+    match read_format(dir)? {
+        None => return Ok(false),
+        Some(StoreFormat::Full) => {
+            let why = "FORMAT says version 4: a finished migration is not taken back; the way back is a backup";
+            return Err(corrupt_log(why));
+        }
+        Some(StoreFormat::Migrating) => {}
+    }
+    let mut top = 0u64;
+    for entry in crate::goos::read_dir(dir).map_err(io::Error::from)? {
+        top = top.max(entry.name.to_str().and_then(parse_seg_name).unwrap_or(0));
+    }
+    if top != 0 {
+        let path = join(dir, seg_name(top));
+        let file = OpenOptions::new().read(true).write(true).open(&path)?;
+        let mut header = [0u8; SEG_HEADER_SIZE];
+        file.read_exact_at(&mut header, 0)?;
+        if seg_header_version(&header) == Ok(SEG_VERSION_FULL) {
+            file.write_all_at(&seg_header(), 0).map_err(|e| named("write", &path, e))?;
+            sync_file(&file, &path)?;
+        }
+        cut_migration_zeros(&file, &path)?;
+    }
+    let format = join(dir, "FORMAT");
+    crate::journal::remove(&format)?;
+    sync_directory(dir)?;
+    Ok(true)
+}
+
 /// Makes the version 3 log in the segment directory `dir` a version 4 log, and says whether there was anything
 /// to do. The caller holds the store's lock. No frame is copied or moved, and sealed segments are not touched:
 /// they keep their version 3 headers and are read as such.
@@ -588,17 +638,7 @@ pub(crate) fn migrate_to_full(dir: &Path, stop_after: Option<MigrationStep>) -> 
         Err(why) => return corrupt(top, 0, why),
     };
     if version == SEG_VERSION {
-        let size = file.metadata()?.len() as i64;
-        let at = end_of_frames(&file, size)?;
-        // The last two blocks may hold a mark already; before them the step wrote nothing but zeros.
-        let mut marks = size;
-        if size - at >= MARK_AREA {
-            marks -= MARK_AREA;
-        }
-        if size > at && end_of_remains(&file, at, marks)? == at {
-            file.set_len(at as u64).map_err(|e| named("truncate", &path, e))?;
-            sync_file(&file, &path)?;
-        }
+        cut_migration_zeros(&file, &path)?;
         drop(file);
         let (segment, _) = scan_segment_core(dir, top, true, None, None)?;
         let room = segment.data_start + FULL_TAIL.load(Ordering::Relaxed);

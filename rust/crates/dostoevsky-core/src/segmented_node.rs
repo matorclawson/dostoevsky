@@ -199,6 +199,17 @@ pub fn abandoned_first_init(path: &Path) -> Result<bool> {
 /// backup taken before. A migration that was interrupted is finished by running this again; until then nothing
 /// else opens the store. A workflow store is refused: it stays version 3.
 pub fn migrate_format(dir: &Path) -> NodeResult<bool> {
+    change_format(dir, false)
+}
+
+/// Takes back a migration that [`migrate_format`] began and did not finish, under the same locks, and says
+/// whether there was one: the store is version 3 again, to the byte. A store that is version 4 is refused, since
+/// records may have been written to it; the way back from there is a backup.
+pub fn undo_migrate_format(dir: &Path) -> NodeResult<bool> {
+    change_format(dir, true)
+}
+
+fn change_format(dir: &Path, undo: bool) -> NodeResult<bool> {
     let journal = join(dir, "journal.v1");
     if let Err(e) = std::fs::metadata(&journal) {
         let why = crate::node::path_error("stat", &journal, &e);
@@ -217,7 +228,11 @@ pub fn migrate_format(dir: &Path) -> NodeResult<bool> {
     }
     let path = join(dir, "segments");
     check_segment_range(&path).map_err(from_seg)?;
-    let migrated = crate::seglayer::migrate_to_full(&path, None).map_err(from_seg)?;
+    let migrated = match undo {
+        true => crate::seglayer::undo_migration(&path),
+        false => crate::seglayer::migrate_to_full(&path, None),
+    };
+    let migrated = migrated.map_err(from_seg)?;
     drop(j);
     Ok(migrated)
 }

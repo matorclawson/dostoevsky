@@ -6,8 +6,8 @@
 use crate::logstate::{LogState, Partition};
 use crate::seam;
 use crate::seglayer::{
-    check_seg_header, format_bytes, migrate_to_full, open_seg_log_as, seg_name, seg_spare_name, write_format, Mark,
-    MarkWhen, MigrationStep, SegError, SegLog, StoreFormat, FULL_TAIL, MARK_AREA, SPARE_AFTER,
+    check_seg_header, format_bytes, migrate_to_full, open_seg_log_as, seg_name, seg_spare_name, undo_migration,
+    write_format, Mark, MarkWhen, MigrationStep, SegError, SegLog, StoreFormat, FULL_TAIL, MARK_AREA, SPARE_AFTER,
 };
 use crate::segmented_node::abandoned_first_init;
 use dostoevsky_format::frame3::{append_record3, Record3};
@@ -669,6 +669,14 @@ fn a_version_3_log_is_migrated_where_it_lies_and_a_migration_that_stopped_goes_o
                 stopped[16..at] == before[16..],
                 "{stop:?}: the frames lie where they lay"
             );
+            // A migration that has not finished can be taken back: the store is what it was, to the byte.
+            assert!(undo_migration(&dir).unwrap(), "{stop:?}");
+            assert!(std::fs::read(&two).unwrap() == before, "{stop:?}: taken back");
+            assert!(!dir.join("FORMAT").exists() && !undo_migration(&dir).unwrap());
+            let log = open_seg_log_as(&dir, true, MarkWhen::Before).unwrap();
+            assert!(!log.is_full_length() && held(&log) == 5, "{stop:?}");
+            drop(log);
+            assert!(migrate_to_full(&dir, stop).unwrap(), "{stop:?}");
         }
         assert!(migrate_to_full(&dir, None).unwrap(), "{stop:?}");
         assert!(!migrate_to_full(&dir, None).unwrap(), "{stop:?}: nothing is left to do");
@@ -701,6 +709,11 @@ fn a_version_3_log_is_migrated_where_it_lies_and_a_migration_that_stopped_goes_o
         assert_eq!((held(&log), cut_off(&log)), (6, 0), "{stop:?}");
         assert_eq!(std::fs::metadata(&two).unwrap().len() as i64, size);
         drop(log);
+        // A migration that finished is not taken back, and nothing is changed by the refusal.
+        let finished = std::fs::read(&two).unwrap();
+        let refusal = undo_migration(&dir).unwrap_err().to_string();
+        assert!(refusal.contains("a finished migration is not taken back"), "{refusal}");
+        assert!(std::fs::read(&two).unwrap() == finished && dir.join("FORMAT").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
     // A directory with no segment has nothing to migrate.

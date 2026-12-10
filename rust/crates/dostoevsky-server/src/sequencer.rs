@@ -84,20 +84,21 @@ impl Sequencer {
     /// the thread that takes them is woken once.
     pub(crate) fn settle(&self) -> Option<Write> {
         let mut pending = self.queue.pending.lock().unwrap();
-        if pending.writes.is_empty() || pending.running || pending.kept {
-            // Nothing to do, or whoever is applying now takes what is queued when it has finished.
-            return None;
+        match settled(pending.writes.len(), pending.running || pending.kept, pending.stop) {
+            Settled::Left => None,
+            Settled::Kept => {
+                pending.kept = true;
+                pending.writes.pop_front()
+            }
+            Settled::Given => {
+                let tell = pending.waiting;
+                drop(pending);
+                if tell {
+                    self.queue.more.notify_all();
+                }
+                None
+            }
         }
-        if pending.writes.len() == 1 && !pending.stop {
-            pending.kept = true;
-            return pending.writes.pop_front();
-        }
-        let tell = pending.waiting;
-        drop(pending);
-        if tell {
-            self.queue.more.notify_all();
-        }
-        None
     }
 
     /// Applies the write `settle` gave back, on the caller's thread, and lets the queue go on.
@@ -124,6 +125,28 @@ impl Sequencer {
         while pending.kept {
             pending = self.queue.more.wait(pending).unwrap();
         }
+    }
+}
+
+/// What becomes of the writes queued when a round of the loop is over.
+#[derive(Debug, PartialEq, Eq)]
+enum Settled {
+    /// Nothing is queued, or a write is being applied: whoever applies it takes what is queued afterwards.
+    Left,
+    /// One write, and nothing before it: the loop's thread applies it.
+    Kept,
+    /// The writes thread takes them.
+    Given,
+}
+
+/// `queued` writes wait; `applying` says one is being applied now, by either thread; `stop` that the sequencer
+/// is closing, which the writes thread alone sees through.
+fn settled(queued: usize, applying: bool, stop: bool) -> Settled {
+    match queued {
+        0 => Settled::Left,
+        _ if applying => Settled::Left,
+        1 if !stop => Settled::Kept,
+        _ => Settled::Given,
     }
 }
 
@@ -263,6 +286,23 @@ impl Write {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A write is kept by the loop's thread only when it is the one write there is: nothing queued before it
+    /// and nothing being applied, so the order of arrival is the order of the store whoever applies.
+    #[test]
+    fn only_a_write_that_came_alone_is_kept() {
+        crate::testing::limit();
+        assert_eq!(settled(0, false, false), Settled::Left);
+        assert_eq!(settled(1, false, false), Settled::Kept);
+        assert_eq!(settled(2, false, false), Settled::Given);
+        assert_eq!(settled(64, false, false), Settled::Given);
+        // While a write is being applied, by either thread, what comes waits for it.
+        assert_eq!(settled(1, true, false), Settled::Left);
+        assert_eq!(settled(5, true, false), Settled::Left);
+        // A closing sequencer keeps nothing: its own thread runs what is queued and stops.
+        assert_eq!(settled(1, false, true), Settled::Given);
+        assert_eq!(settled(0, false, true), Settled::Left);
+    }
 
     #[test]
     fn a_commit_goes_alone_and_publishes_go_together_within_the_bounds() {

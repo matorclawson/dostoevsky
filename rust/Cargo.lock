@@ -35,6 +35,9 @@ dependencies = [
 [[package]]
 name = "dostoevsky-node"
 version = "0.0.0"
+dependencies = [
+ "dostoevsky-core",
+]
 
 [[package]]
 name = "dostoevsky-py"

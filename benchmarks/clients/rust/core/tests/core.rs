@@ -285,3 +285,76 @@ fn a_panic_prints_one_fixed_sentence_and_never_its_message() {
     assert_eq!(err.trim(), PANIC_SENTENCE, "stderr is the fixed sentence and nothing else");
     assert!(!err.contains("hunter2") && !err.contains("adapter bug"), "{err}");
 }
+
+#[test]
+fn groups_take_their_size_a_turn_and_every_record_is_acknowledged_once() {
+    for (workers, target, batch) in [(1usize, 100u64, 16usize), (8, 500, 16), (3, 7, 256), (4, 64, 1)] {
+        let m = Memory::new();
+        let r = run_workload_batched(m.clone(), workers, target, 0.0, batch);
+        assert_eq!((r.stop.as_str(), r.acked, m.log.lock().unwrap().len() as u64), (REACHED, target, target), "{workers} {target} {batch}");
+        let mut idx: Vec<u64> = r.records.iter().map(|x| x.0).collect();
+        idx.sort();
+        assert_eq!(idx, (0..target).collect::<Vec<u64>>());
+        assert_eq!(verify(m.as_ref(), &r.records), "");
+    }
+    // One producer, 100 records in groups of 16: six whole groups and a last one of four, one histogram value each.
+    let r = run_workload_batched(Memory::new(), 1, 100, 0.0, 16);
+    assert_eq!(r.hist.total(), 7);
+    assert_eq!(run_workload_batched(Memory::new(), 1, 100, 0.0, 1).hist.total(), 100);
+}
+
+#[test]
+fn a_failure_inside_a_group_fails_the_run_and_keeps_what_the_group_acknowledged() {
+    // The sixth publish fails: it is the sixth record of the first group of 16. The fake publishes a group one record
+    // after another and goes on after the failure, so 15 of the 16 are acknowledged and all 15 are read back.
+    let m = Memory::with(6, false, "n/a", 0);
+    let r = run_workload_batched(m.clone(), 1, 100, 0.0, 16);
+    assert_eq!((r.stop.as_str(), r.acked, m.attempts.load(Ordering::SeqCst)), (FAILED, 15, 16));
+    assert!(r.detail.contains("publish 5: ConnectionReset:connection") && r.detail.contains("after 15 acknowledged"), "{}", r.detail);
+    assert_eq!(r.hist.total(), 0, "a group that was not acknowledged whole has no latency");
+    assert_eq!(verify(m.as_ref(), &r.records), "");
+}
+
+#[test]
+fn an_adapter_that_answers_for_fewer_records_than_it_was_given_fails_the_run() {
+    struct Short(Arc<Memory>);
+    impl Adapter for Short {
+        fn publish(&self, data: &[u8]) -> Result<u64, EngineError> {
+            self.0.publish(data)
+        }
+        fn publish_batch(&self, records: &[Vec<u8>]) -> Vec<Result<u64, EngineError>> {
+            records.iter().skip(1).map(|r| self.0.publish(r)).collect()
+        }
+        fn read(&self, o: u64) -> Result<Vec<u8>, EngineError> {
+            self.0.read(o)
+        }
+        fn client_name(&self) -> String {
+            "short-0".into()
+        }
+    }
+    let r = run_workload_batched(Arc::new(Short(Memory::new())), 1, 32, 0.0, 8);
+    assert_eq!(r.stop, FAILED);
+    assert!(r.detail.contains("batch 0: IncompleteBatch:protocol"), "{}", r.detail);
+}
+
+fn trial_with_batch(batch: &str, adapter: Arc<dyn Adapter>) -> (i32, String, String) {
+    let argv: Vec<String> = ["--engine", "memory", "--addr", "x:1", "--workers", "2", "--target", "100"].iter().map(|s| s.to_string()).collect();
+    let mut engines: BTreeMap<String, Factory> = BTreeMap::new();
+    engines.insert("memory".into(), Box::new(move |_, _, _| Ok(adapter.clone())));
+    let env = BTreeMap::from([("BENCH_TOKEN".to_string(), "secret-token-value".to_string()), ("BENCH_BATCH_SIZE".to_string(), batch.to_string())]);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = run(&argv, &env, &mut out, &mut err, &engines);
+    (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+}
+
+#[test]
+fn the_group_size_comes_from_the_environment_and_marks_the_line() {
+    let (code, out, _) = trial_with_batch("16", Memory::new());
+    assert!(code == 0 && out.contains("verified=100") && out.trim_end().ends_with(" batch_size=16 latency_unit=batch"), "{out}");
+    let (code, out, _) = trial_with_batch("1", Memory::new());
+    assert!(code == 0 && out.contains("verified=100") && !out.contains("batch_size"), "{out}");
+    for bad in ["0", "257", "-1", "1.5", "many", ""] {
+        let (code, out, err) = trial_with_batch(bad, Memory::new());
+        assert!(code == 2 && out.is_empty() && err.contains("BENCH_BATCH_SIZE must be 1 to 256"), "{bad:?}: {code} {out} {err}");
+    }
+}

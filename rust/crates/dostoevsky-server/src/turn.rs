@@ -58,11 +58,16 @@ impl Turns {
         self.wake();
     }
 
-    /// Takes what was told. The flag goes down first, so that one who tells after this is heard.
+    /// Takes what was told. The order is the point of it: the byte is read, then the flag goes down, then the
+    /// list is taken. One who tells puts its connection in the list before it looks at the flag; so one that
+    /// found the flag up and wrote no byte is in the list taken here, and one that comes after the flag went
+    /// down writes a byte, which ends the next wait. With the flag down before the byte was read, a byte
+    /// written between the two was read here and the flag stayed up with no byte behind it: nobody was heard
+    /// after that until a connection had something of its own.
     fn told(&self, woken: bool) -> Vec<u64> {
         if woken {
-            self.woken.store(false, Ordering::SeqCst);
             while matches!((&self.far).read(&mut [0u8; 64]), Ok(n) if n > 0) {}
+            self.woken.store(false, Ordering::SeqCst);
         }
         std::mem::take(&mut *self.due.lock().unwrap())
     }

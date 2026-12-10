@@ -23,6 +23,12 @@ pub(crate) struct Write {
 struct Pending {
     writes: VecDeque<Write>,
     stop: bool,
+    /// The writes thread is applying a group.
+    running: bool,
+    /// The writes thread sleeps until it is told.
+    waiting: bool,
+    /// A thread of the loop is applying a write that came alone (`Sequencer::settle`).
+    kept: bool,
 }
 
 #[derive(Default)]
@@ -34,7 +40,13 @@ struct Queue {
 /// Applies every PUBLISH and COMMIT of the server in arrival order, which keeps each connection's order.
 /// Publishes that queued up while the disk was busy go to the store as one batch, under one sync. What is queued
 /// is bounded by the request pool, whose bytes each write holds until it is durable or has failed.
+///
+/// One write is applied at a time, by one of two: the writes thread, which takes the groups, or the thread of
+/// the loop that read a write when nothing else was queued or being applied (`settle`). That one is on its way
+/// to the disk without waiting for a sleeping thread to wake up, which is most of what a lone producer waited
+/// for beside the disk.
 pub(crate) struct Sequencer {
+    store: Arc<dyn Store>,
     queue: Arc<Queue>,
     /// Go's `done` channel: the thread that runs the writes, until it has been waited for.
     running: Mutex<Option<JoinHandle<()>>>,
@@ -44,7 +56,7 @@ impl Sequencer {
     pub(crate) fn start(store: Arc<dyn Store>) -> std::io::Result<Sequencer> {
         let queue = Arc::new(Queue::default());
         let running = {
-            let queue = queue.clone();
+            let (queue, store) = (queue.clone(), store.clone());
             std::thread::Builder::new()
                 .name("dostoevsky-writes".into())
                 .spawn(move || {
@@ -54,22 +66,63 @@ impl Sequencer {
                 })?
         };
         Ok(Sequencer {
+            store,
             queue,
             running: Mutex::new(Some(running)),
         })
     }
 
+    /// Queues a write behind those that came before it. Only the loop calls it, in a turn, and calls `settle`
+    /// when the turns of its round are over: until then nobody is told of the write.
     pub(crate) fn add(&self, w: Write) {
         self.queue.pending.lock().unwrap().writes.push_back(w);
-        self.queue.more.notify_one();
+    }
+
+    /// What the loop does with the writes of its round, once the round's turns are over. One write, with none
+    /// queued before it and none being applied, is given back for the caller to apply (`apply_kept`); anything
+    /// else is the writes thread's, which is told if it sleeps. So the writes of a round are one group, and
+    /// the thread that takes them is woken once.
+    pub(crate) fn settle(&self) -> Option<Write> {
+        let mut pending = self.queue.pending.lock().unwrap();
+        if pending.writes.is_empty() || pending.running || pending.kept {
+            // Nothing to do, or whoever is applying now takes what is queued when it has finished.
+            return None;
+        }
+        if pending.writes.len() == 1 && !pending.stop {
+            pending.kept = true;
+            return pending.writes.pop_front();
+        }
+        let tell = pending.waiting;
+        drop(pending);
+        if tell {
+            self.queue.more.notify_all();
+        }
+        None
+    }
+
+    /// Applies the write `settle` gave back, on the caller's thread, and lets the queue go on.
+    pub(crate) fn apply_kept(&self, w: Write) {
+        apply(&*self.store, vec![w]);
+        let mut pending = self.queue.pending.lock().unwrap();
+        pending.kept = false;
+        let tell = pending.waiting || pending.stop;
+        drop(pending);
+        if tell {
+            self.queue.more.notify_all();
+        }
     }
 
     /// Runs what is queued and stops. No add may follow it.
     pub(crate) fn close(&self) {
         self.queue.pending.lock().unwrap().stop = true;
-        self.queue.more.notify_one();
+        self.queue.more.notify_all();
         if let Some(running) = self.running.lock().unwrap().take() {
             let _ = running.join();
+        }
+        // A write that a thread of the loop kept is applied by that thread, whatever happens here.
+        let mut pending = self.queue.pending.lock().unwrap();
+        while pending.kept {
+            pending = self.queue.more.wait(pending).unwrap();
         }
     }
 }
@@ -94,15 +147,20 @@ fn head_run(mut heads: impl Iterator<Item = (bool, usize)>) -> usize {
 }
 
 impl Queue {
-    /// One commit, or the run of publishes at the head of the queue. `None` when stopped and empty.
+    /// One commit, or the run of publishes at the head of the queue. `None` when stopped and empty. It waits
+    /// while a thread of the loop applies the write it kept: one write is applied at a time.
     fn take(&self) -> Option<Vec<Write>> {
         let mut pending = self.pending.lock().unwrap();
-        while pending.writes.is_empty() {
-            if pending.stop {
+        pending.running = false;
+        while pending.writes.is_empty() || pending.kept {
+            if pending.stop && pending.writes.is_empty() {
                 return None;
             }
+            pending.waiting = true;
             pending = self.more.wait(pending).unwrap();
+            pending.waiting = false;
         }
+        pending.running = true;
         let n = head_run(pending.writes.iter().map(|w| (w.r.typ == Type::PUBLISH, w.r.size)));
         Some(pending.writes.drain(..n).collect())
     }

@@ -67,7 +67,7 @@ struct Got {
 }
 
 /// Reads one response whose body, if any, has a length.
-fn response(c: &mut UnixStream) -> Got {
+fn response(c: &mut impl Read) -> Got {
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
         let mut byte = [0u8];
@@ -93,7 +93,7 @@ fn response(c: &mut UnixStream) -> Got {
 
 /// Everything the server sends until it closes the connection. A server that closes with bytes of ours unread
 /// may end the connection with a reset in place of an end; both are the end.
-fn to_the_end(c: &mut UnixStream) -> String {
+fn to_the_end(c: &mut impl Read) -> String {
     let mut all = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
@@ -137,6 +137,194 @@ fn a_connection_is_kept_and_a_response_is_as_go_writes_it() {
     assert_eq!(text(&last), "GET /q? [] 0 \"\"");
     assert_eq!(last.headers["connection"], "close");
     assert_eq!(to_the_end(&mut c), "");
+    assert!(srv.shutdown(Duration::from_secs(5)));
+}
+
+/// With a certificate every connection is a session, the answers are the same bytes, and the server closes the
+/// session before it closes the connection.
+#[test]
+fn a_server_with_a_certificate_serves_sessions() {
+    crate::testing::limit();
+    let made = crate::tls::tests::made();
+    let srv = HttpServer::new_tls(Arc::new(Echo), TIMES, Context::background(), &made.tls());
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    ours.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    srv.accept(Sock::Unix(theirs));
+    let mut c = made.client_for(ours, rustls::ALL_VERSIONS, &[&b"h2"[..], &b"http/1.1"[..]]);
+    c.write_all(b"GET /a%20b?x=1 HTTP/1.1\r\nHost: h\r\nUser-Agent: one\r\n\r\n")
+        .unwrap();
+    let got = response(&mut c);
+    assert_eq!(got.status, "HTTP/1.1 200 OK");
+    assert_eq!(text(&got), "GET /a b?x=1 [one] 0 \"\"");
+    assert_eq!(c.conn.alpn_protocol(), Some(&b"http/1.1"[..]));
+    c.write_all(b"POST /p HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")
+        .unwrap();
+    let last = response(&mut c);
+    assert_eq!(text(&last), "POST /p? [] 5 \"hello\"");
+    assert_eq!(last.headers["connection"], "close");
+    // The end of the session, not only of the connection: a session that is cut off is an error to the client.
+    assert_eq!(to_the_end(&mut c), "");
+
+    // A client that speaks no TLS gets no answer from the handler.
+    let mut plain = connect(&srv);
+    plain.write_all(b"GET /a HTTP/1.1\r\nHost: h\r\n\r\n").unwrap();
+    let mut all = Vec::new();
+    let _ = plain.read_to_end(&mut all);
+    assert!(!all.starts_with(b"HTTP/"), "{:?}", String::from_utf8_lossy(&all));
+    assert!(srv.shutdown(Duration::from_secs(5)));
+}
+
+/// A caller of a session is seen to go when it closes the session, and when it only closes the connection.
+#[test]
+fn a_request_over_a_session_ends_when_its_caller_goes() {
+    crate::testing::limit();
+    let made = crate::tls::tests::made();
+    let (ends, ended) = std::sync::mpsc::channel();
+    let handler = Arc::new(UntilGone(Mutex::new(ends)));
+    let srv = HttpServer::new_tls(handler, TIMES, Context::background(), &made.tls());
+    for (closes_the_session, versions) in [
+        (true, rustls::ALL_VERSIONS),
+        (false, rustls::ALL_VERSIONS),
+        (true, &[&rustls::version::TLS12][..]),
+    ] {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        ours.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        srv.accept(Sock::Unix(theirs));
+        let mut c = made.client_for(ours, versions, &[]);
+        c.write_all(b"GET /wait HTTP/1.1\r\nHost: h\r\n\r\n").unwrap();
+        // It is in its handler, and what the session itself sends does not end it.
+        assert!(ended.recv_timeout(Duration::from_millis(300)).is_err());
+        if closes_the_session {
+            c.conn.send_close_notify();
+            c.conn.write_tls(&mut c.sock).unwrap();
+            assert_eq!(ended.recv_timeout(Duration::from_secs(10)).unwrap(), "context canceled");
+            drop(c);
+        } else {
+            drop(c);
+            assert_eq!(ended.recv_timeout(Duration::from_secs(10)).unwrap(), "context canceled");
+        }
+        serves(&srv, 0);
+    }
+    assert!(srv.shutdown(Duration::from_secs(5)));
+}
+
+/// Answers `/now` at once. Anything else says that it has been entered, waits until it is let go, and then
+/// sends whether its request's context was still alive.
+struct Kept {
+    entered: Mutex<std::sync::mpsc::Sender<()>>,
+    let_go: Mutex<std::sync::mpsc::Receiver<()>>,
+    ends: Mutex<std::sync::mpsc::Sender<String>>,
+}
+
+impl Handler for Kept {
+    fn serve(&self, r: &mut dyn Request) -> Response {
+        if r.path() == "/now" {
+            return Response::new(204);
+        }
+        let _ = self.entered.lock().unwrap().send(());
+        let _ = self.let_go.lock().unwrap().recv_timeout(Duration::from_secs(20));
+        let how = match r.context().err() {
+            Ok(()) => "alive".to_string(),
+            Err(e) => e.message().to_string(),
+        };
+        let _ = self.ends.lock().unwrap().send(how);
+        Response::new(204)
+    }
+}
+
+/// Waits until the server watches `count` connections.
+fn watches(srv: &HttpServer, count: usize) {
+    let begun = Instant::now();
+    while srv.watched() != count {
+        assert!(
+            begun.elapsed() < Duration::from_secs(10),
+            "{} connections under watch, not {count}",
+            srv.watched()
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// A caller that writes its next request while the first is in its handler, and then closes its side of the
+/// session, has not gone: the first request is not ended, and both are answered.
+#[test]
+fn a_caller_that_writes_its_next_request_and_closes_its_side_is_answered_both() {
+    crate::testing::limit();
+    let made = crate::tls::tests::made();
+    let (entered, is_entered) = std::sync::mpsc::channel();
+    let (let_go, is_let_go) = std::sync::mpsc::channel();
+    let (ends, ended) = std::sync::mpsc::channel();
+    let srv = HttpServer::new_tls(
+        Arc::new(Kept {
+            entered: Mutex::new(entered),
+            let_go: Mutex::new(is_let_go),
+            ends: Mutex::new(ends),
+        }),
+        TIMES,
+        Context::background(),
+        &made.tls(),
+    );
+    for versions in [rustls::ALL_VERSIONS, &[&rustls::version::TLS12][..]] {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        ours.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        srv.accept(Sock::Unix(theirs));
+        let mut c = made.client_for(ours, versions, &[]);
+        c.write_all(b"GET /kept HTTP/1.1\r\nHost: h\r\n\r\n").unwrap();
+        c.flush().unwrap();
+        // The first request is in its handler, and its caller is under watch.
+        is_entered.recv_timeout(Duration::from_secs(10)).unwrap();
+        watches(&srv, 1);
+        c.write_all(b"GET /now HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        c.conn.send_close_notify();
+        c.flush().unwrap();
+        // The watch has seen what came, the request before the closing, and has let the connection be. Only
+        // then is the handler let go: its request was not ended.
+        watches(&srv, 0);
+        let_go.send(()).unwrap();
+        assert_eq!(ended.recv_timeout(Duration::from_secs(10)).unwrap(), "alive");
+        assert_eq!(response(&mut c).status, "HTTP/1.1 204 No Content");
+        assert_eq!(response(&mut c).status, "HTTP/1.1 204 No Content");
+        serves(&srv, 0);
+    }
+    assert!(srv.shutdown(Duration::from_secs(5)));
+}
+
+/// A caller whose closing of the session came with its request, in one piece, and who keeps the connection
+/// open for the answer: the session holds the closing before the watch begins, and nothing more arrives. The
+/// request is ended all the same, and answered.
+#[test]
+fn a_closing_that_came_with_the_request_ends_it() {
+    crate::testing::limit();
+    let made = crate::tls::tests::made();
+    let (ends, ended) = std::sync::mpsc::channel();
+    let handler = Arc::new(UntilGone(Mutex::new(ends)));
+    let srv = HttpServer::new_tls(handler, TIMES, Context::background(), &made.tls());
+    for versions in [rustls::ALL_VERSIONS, &[&rustls::version::TLS12][..]] {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        ours.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        srv.accept(Sock::Unix(theirs));
+        let mut c = made.client_for(ours, versions, &[]);
+        // The session is made, and the server has read all of it that is the session's own.
+        c.write_all(b"GET /now HTTP/1.1\r\nHost: h\r\n\r\n").unwrap();
+        assert_eq!(response(&mut c).status, "HTTP/1.1 204 No Content");
+        // The request and the closing leave in one write.
+        c.conn
+            .writer()
+            .write_all(b"GET /wait HTTP/1.1\r\nHost: h\r\n\r\n")
+            .unwrap();
+        c.conn.send_close_notify();
+        let mut both = Vec::new();
+        while c.conn.wants_write() {
+            c.conn.write_tls(&mut both).unwrap();
+        }
+        c.sock.write_all(&both).unwrap();
+        assert_eq!(ended.recv_timeout(Duration::from_secs(10)).unwrap(), "context canceled");
+        // The connection was open all the while, and the answer comes over it.
+        assert_eq!(response(&mut c).status, "HTTP/1.1 204 No Content");
+        assert_eq!(srv.watched(), 0);
+        serves(&srv, 0);
+    }
     assert!(srv.shutdown(Duration::from_secs(5)));
 }
 

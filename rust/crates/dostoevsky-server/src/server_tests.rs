@@ -233,6 +233,39 @@ fn frame(typ: u8, flags: u8, id: u32, body: &[u8]) -> Vec<u8> {
     b
 }
 
+/// Go's `TestTLS`, over a pair of sockets where Go's dials a listener.
+#[test]
+fn tls() {
+    crate::testing::limit();
+    let made = crate::tls::tests::made();
+    let run = start("tls", |c| c.tls = Some(made.tls()));
+    let (near, far) = UnixStream::pair().unwrap();
+    near.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    near.set_write_timeout(Some(Duration::from_secs(20))).unwrap();
+    run.srv.accept(Sock::Unix(far));
+    let mut nc = made.client(near);
+    let w = hello_over(&mut nc, 1, TOKEN).unwrap();
+    assert_eq!(w.status, Code::OK);
+    nc.write_all(&frame_of(&publish(1, "jobs", "", b"v"))).unwrap();
+    assert_eq!(receive_over(&mut nc).unwrap().typ, Type::PUBLISH_OK);
+    // A read that waits, and the session's end from this side: the server ends the connection.
+    nc.write_all(&frame_of(&read(2, "jobs", 0, 0))).unwrap();
+    let p = receive_over(&mut nc).unwrap();
+    assert!(p.typ == Type::READ_OK && p.found && p.value == b"v", "{p:?}");
+    nc.conn.send_close_notify();
+    nc.flush().unwrap();
+    // The server ends the connection. It closes the session too, unless its writer still has its turn from the
+    // reply before: Go's `Close` sends no alert while a `Write` is under way, and neither does this. Both are
+    // the end.
+    match nc.read(&mut [0u8; 1]) {
+        Ok(0) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {}
+        other => panic!("{other:?}"),
+    }
+    // A plaintext client gets no WELCOME.
+    assert!(run.connect().hello(1, TOKEN).is_err());
+}
+
 #[test]
 fn round_trip() {
     crate::testing::limit();

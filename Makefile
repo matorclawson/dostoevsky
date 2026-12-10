@@ -140,8 +140,8 @@ conformance: ## Run the conformance cases against this engine (Linux, Python 3.1
 CONTRACT_ENGINES ?= --engine go=.dev/bin/dost-conform --engine rust=$(RUST_DRIVER)
 CONTRACT_SERVERS ?= --server go=.dev/bin/dostoevsky-server --server rust=.dev/bin/dostoevsky-server-rust
 # Features a server under test does not have yet, as --lacks NAME=FEATURE. Their cases print NOT COVERED.
-# The Rust server has no TLS in this row; the row that gives it TLS takes this declaration out.
-CONTRACT_LACKS ?= --lacks rust=tls
+# The Rust server has TLS from this row on, so nothing is declared and every case is asked of both servers.
+CONTRACT_LACKS ?=
 
 .PHONY: contracts
 contracts: rust-driver ## Run the contracts/v1 cases of every area against both engines (Linux, Python 3.10+, openssl, cargo)

@@ -1,0 +1,911 @@
+//! TLS for the connections the server and the gateway accept. No Go file is mirrored: Go's commands hand a
+//! certificate and a key to `crypto/tls`, and `wireserver` and `net/http` then talk over a `tls.Conn`. Here the
+//! `rustls` crate does what `crypto/tls` does there, with `ring` for the arithmetic.
+//!
+//! The sessions are TLS 1.2 and TLS 1.3, Go's `MinVersion: tls.VersionTLS12`. No client certificate is asked for,
+//! as Go's commands ask for none.
+
+use std::fmt;
+use std::io::{self, Read, Write};
+use std::net::Shutdown;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use rustls::pki_types::pem::{self, PemObject};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::{ServerConfig, ServerConnection};
+
+use crate::sock::{would_wait, Pending, Sock};
+
+/// A certificate with its key, ready to serve. Go's `tls.Config` as the commands make it.
+#[derive(Clone)]
+pub struct Tls(Arc<ServerConfig>);
+
+impl fmt::Debug for Tls {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Tls")
+    }
+}
+
+/// Go's text for a file that cannot be read, `open NAME: no such file or directory`.
+fn unread(name: &Path, e: &io::Error) -> String {
+    let why = match e.kind() {
+        io::ErrorKind::NotFound => "no such file or directory".to_string(),
+        io::ErrorKind::PermissionDenied => "permission denied".to_string(),
+        _ => e.to_string(),
+    };
+    format!("open {}: {why}", name.display())
+}
+
+impl Tls {
+    /// Reads the two files. Go's `tls.LoadX509KeyPair`.
+    pub fn load(cert_file: &Path, key_file: &Path) -> Result<Tls, String> {
+        let cert = std::fs::read(cert_file).map_err(|e| unread(cert_file, &e))?;
+        let key = std::fs::read(key_file).map_err(|e| unread(key_file, &e))?;
+        Tls::from_pem(&cert, &key)
+    }
+
+    /// The certificates of `cert`, the first of them the server's own, and the first key of `key`. Go's
+    /// `tls.X509KeyPair`. The three refusals Go words are worded as Go words them.
+    pub fn from_pem(cert: &[u8], key: &[u8]) -> Result<Tls, String> {
+        let mut chain = Vec::new();
+        for one in CertificateDer::pem_slice_iter(cert) {
+            chain.push(one.map_err(|e| format!("tls: failed to parse certificate PEM data: {e}"))?);
+        }
+        if chain.is_empty() {
+            return Err("tls: failed to find any PEM data in certificate input".into());
+        }
+        let key = match PrivateKeyDer::from_pem_slice(key) {
+            Ok(key) => key,
+            Err(pem::Error::NoItemsFound) => return Err("tls: failed to find any PEM data in key input".into()),
+            Err(e) => return Err(format!("tls: failed to parse key PEM data: {e}")),
+        };
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| format!("tls: {e}"))?
+            .with_no_client_auth()
+            .with_single_cert(chain, key)
+            .map_err(|e| match e {
+                rustls::Error::InconsistentKeys(_) => "tls: private key does not match public key".to_string(),
+                e => format!("tls: {e}"),
+            })?;
+        Ok(Tls(Arc::new(config)))
+    }
+
+    /// The same certificate for HTTP: a client that names protocols is offered `http/1.1`. Go's `ServeTLS`
+    /// offers `h2` before it; this server has no HTTP/2.
+    pub fn for_http(&self) -> Tls {
+        let mut config = (*self.0).clone();
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        Tls(Arc::new(config))
+    }
+
+    /// A session over an accepted connection. Nothing is read or written yet: the session is agreed by the first
+    /// reads, within their deadlines, as Go's `tls.Server` leaves the handshake to the first read.
+    pub fn over(&self, raw: Sock) -> Result<Sock, String> {
+        let conn = ServerConnection::new(self.0.clone()).map_err(|e| format!("tls: {e}"))?;
+        Ok(Sock::Tls(Box::new(Secure {
+            raw,
+            conn: Mutex::new(conn),
+            reading: Mutex::new(vec![0; 16 << 10]),
+            writing: Mutex::new(()),
+            never_waits: AtomicBool::new(false),
+            unsent: Mutex::new(Vec::new()),
+            under_way: AtomicBool::new(false),
+        })))
+    }
+}
+
+/// How long the last message of a session, the notice that it is closed, may take to write. Go allows it five
+/// seconds; here it is written while the server may be closing every connection, one after another.
+const GOODBYE: Duration = Duration::from_secs(1);
+
+/// A connection with a TLS session over it. One thread may read while another writes.
+///
+/// It is used in one of two ways. The HTTP server gives each connection a thread, which reads and writes with
+/// a deadline and waits. The wire server's loop sets the connection never to wait ([`Secure::set_nonblocking`])
+/// and then only reads and writes what can be read and written now; what the session has made for the other
+/// side and the connection had no room for is kept in `unsent`, and the loop writes it when there is room.
+pub struct Secure {
+    raw: Sock,
+    conn: Mutex<ServerConnection>,
+    /// Held for the whole of a read, so that what arrives reaches the session in its order. It keeps the bytes
+    /// as they came from the connection.
+    reading: Mutex<Vec<u8>>,
+    /// Held from the making of the session's output to the end of its writing, so that it leaves in its order.
+    writing: Mutex<()>,
+    /// The connection was set never to wait: the loop's.
+    never_waits: AtomicBool,
+    /// The loop's: what the session made for the other side that the connection has not taken yet. Held from
+    /// the making of the session's output to the end of what can be written of it, so that it leaves in its
+    /// order.
+    unsent: Mutex<Vec<u8>>,
+    /// The loop's: a reply has been begun and not all of it has left. Go's `Write` that has not returned.
+    under_way: AtomicBool,
+}
+
+impl fmt::Debug for Secure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Secure({:?})", self.raw)
+    }
+}
+
+fn broken(e: rustls::Error) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, format!("tls: {e}"))
+}
+
+impl Secure {
+    pub(crate) fn raw(&self) -> &Sock {
+        &self.raw
+    }
+
+    /// Writes what the session has to send. `writing` is held by the caller.
+    fn send(&self, deadline: Instant) -> io::Result<()> {
+        let mut out = Vec::new();
+        {
+            let mut conn = self.conn.lock().unwrap();
+            while conn.wants_write() {
+                conn.write_tls(&mut out)?;
+            }
+        }
+        if out.is_empty() {
+            return Ok(());
+        }
+        self.raw.write_all_by(&out, deadline)
+    }
+
+    /// Has the connection never wait. After it only [`Secure::read_now`], [`Secure::write_now`] and
+    /// [`Secure::flush_now`] read and write, and a closing writes what there is room for.
+    pub(crate) fn set_nonblocking(&self) -> io::Result<()> {
+        self.raw.set_nonblocking()?;
+        self.never_waits.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Writes what the session has for the other side, as far as the connection has room now. True when
+    /// nothing of it is left.
+    pub(crate) fn flush_now(&self) -> io::Result<bool> {
+        let mut unsent = self.unsent.lock().unwrap();
+        {
+            let mut conn = self.conn.lock().unwrap();
+            while conn.wants_write() {
+                conn.write_tls(&mut *unsent)?;
+            }
+        }
+        let mut left = 0;
+        let gave = loop {
+            if left == unsent.len() {
+                break Ok(true);
+            }
+            match self.raw.write_now(&unsent[left..]) {
+                Ok(0) => break Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => left += n,
+                Err(e) if would_wait(&e) => break Ok(false),
+                Err(e) => break Err(e),
+            }
+        };
+        unsent.drain(..left);
+        gave
+    }
+
+    /// Whether the session has something for the other side that has not left.
+    pub(crate) fn unsent(&self) -> bool {
+        !self.unsent.lock().unwrap().is_empty() || self.conn.lock().unwrap().wants_write()
+    }
+
+    /// The loop says whether a reply has been begun and not all of it has left.
+    pub(crate) fn under_way(&self, yes: bool) {
+        self.under_way.store(yes, Ordering::SeqCst);
+    }
+
+    /// As [`Sock::read_now`]: what the session has now, after giving it what has arrived on the connection.
+    /// While the session is being agreed this also writes the server's part of the agreement, as far as there
+    /// is room. An error for which [`would_wait`] holds means the session has nothing and neither has the
+    /// connection.
+    pub(crate) fn read_now(&self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let mut arrived = self.reading.lock().unwrap();
+        loop {
+            match self.conn.lock().unwrap().reader().read(buf) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                // As in `read_within`: a connection closed without the session's closing has ended.
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(0),
+                gave => return gave,
+            }
+            let n = self.raw.read_now(&mut arrived[..])?;
+            if n == 0 {
+                return Ok(0);
+            }
+            let fault = {
+                let mut conn = self.conn.lock().unwrap();
+                let mut rest = &arrived[..n];
+                let mut fault = None;
+                while !rest.is_empty() && fault.is_none() {
+                    if conn.read_tls(&mut rest)? == 0 {
+                        fault = Some(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "tls: the session takes no more",
+                        ));
+                    } else if let Err(e) = conn.process_new_packets() {
+                        fault = Some(broken(e));
+                    }
+                }
+                fault
+            };
+            // The session's answer, and after a fault its last word. What has no room now is written in a
+            // later turn.
+            let sent = self.flush_now();
+            if let Some(fault) = fault {
+                return Err(fault);
+            }
+            sent?;
+        }
+    }
+
+    /// As [`Sock::write_now`]: gives the session bytes to send and says how many it took. It takes none, with
+    /// an error for which [`would_wait`] holds, while what it made before has not left: so the session never
+    /// holds more than it takes at once. The bytes taken have left the server only when [`Secure::flush_now`]
+    /// says nothing is left.
+    pub(crate) fn write_now(&self, buf: &[u8]) -> io::Result<usize> {
+        if !self.flush_now()? {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let n = self.conn.lock().unwrap().writer().write(buf)?;
+        self.flush_now()?;
+        Ok(n)
+    }
+
+    /// As [`Sock::read_within`]. While the session is being agreed this also writes the server's part of the
+    /// agreement, by the same deadline.
+    pub(crate) fn read_within(&self, buf: &mut [u8], wait: Duration) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let by = Instant::now() + wait;
+        let mut arrived = self.reading.lock().unwrap();
+        loop {
+            match self.conn.lock().unwrap().reader().read(buf) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                // The other side closed the connection without closing the session. To the server that is a
+                // connection that has ended, as it is without TLS.
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(0),
+                gave => return gave,
+            }
+            let n = self
+                .raw
+                .read_within(&mut arrived[..], by.saturating_duration_since(Instant::now()))?;
+            if n == 0 {
+                return Ok(0);
+            }
+            let (fault, answer) = {
+                let mut conn = self.conn.lock().unwrap();
+                let mut rest = &arrived[..n];
+                let mut fault = None;
+                while !rest.is_empty() && fault.is_none() {
+                    if conn.read_tls(&mut rest)? == 0 {
+                        fault = Some(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "tls: the session takes no more",
+                        ));
+                    } else if let Err(e) = conn.process_new_packets() {
+                        fault = Some(broken(e));
+                    }
+                }
+                (fault, conn.wants_write())
+            };
+            if answer {
+                // A writer that is at work sends this with what it writes next.
+                if let Ok(_writing) = self.writing.try_lock() {
+                    let sent = self.send(by);
+                    if fault.is_none() {
+                        sent?;
+                    }
+                }
+            }
+            if let Some(fault) = fault {
+                return Err(fault);
+            }
+        }
+    }
+
+    /// As [`Sock::pending`], of the session. What the session holds for the next read comes first: bytes the
+    /// other side wrote before it closed the session are bytes, and its closing is the end only once they have
+    /// been read. Otherwise what has arrived on the connection is given to the session, once: one look at the
+    /// connection, at most one read of it, and nothing is waited for. More that has arrived is for the next
+    /// call.
+    pub(crate) fn pending(&self) -> Pending {
+        if let Some(known) = self.held() {
+            return known;
+        }
+        match self.raw.pending() {
+            Pending::Bytes => {}
+            other => return other,
+        }
+        // A read that is under way takes what has arrived.
+        let Ok(mut arrived) = self.reading.try_lock() else {
+            return Pending::Bytes;
+        };
+        let n = match self.raw.read_within(&mut arrived[..], Duration::from_millis(1)) {
+            Ok(0) => return Pending::End,
+            Ok(n) => n,
+            Err(e) if crate::sock::timed_out(&e) => return Pending::Nothing,
+            Err(_) => return Pending::End,
+        };
+        {
+            let mut conn = self.conn.lock().unwrap();
+            // Everything taken from the socket is given to the session before this returns: a byte left
+            // behind here would be lost to the next read.
+            let mut rest = &arrived[..n];
+            while !rest.is_empty() {
+                if !matches!(conn.read_tls(&mut rest), Ok(taken) if taken > 0) || conn.process_new_packets().is_err() {
+                    return Pending::End;
+                }
+            }
+        }
+        self.held().unwrap_or(Pending::Nothing)
+    }
+
+    /// What the session itself knows without the connection: bytes it holds for the next read, or, with none,
+    /// that the other side has closed the session or broken it. `None` when it knows neither.
+    pub(crate) fn held(&self) -> Option<Pending> {
+        match self.conn.lock().unwrap().process_new_packets() {
+            Err(_) => Some(Pending::End),
+            Ok(state) if state.plaintext_bytes_to_read() > 0 => Some(Pending::Bytes),
+            Ok(state) if state.peer_has_closed() => Some(Pending::End),
+            Ok(_) => None,
+        }
+    }
+
+    /// As [`Sock::write_all_by`].
+    pub(crate) fn write_all_by(&self, mut buf: &[u8], deadline: Instant) -> io::Result<()> {
+        let _writing = self.writing.lock().unwrap();
+        while !buf.is_empty() {
+            let n = self.conn.lock().unwrap().writer().write(buf)?;
+            if n == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            buf = &buf[n..];
+            self.send(deadline)?;
+        }
+        Ok(())
+    }
+
+    /// Closing the writing side tells the other side that the session is closed, as Go's `CloseWrite` and
+    /// `Close` do, unless a write is under way; that write is ended by the closing of the connection, as in Go.
+    ///
+    /// The loop's connection writes the notice only if there is room for it now, and not at all while a reply
+    /// is under way or before the session is agreed, as Go's `Close` sends none then.
+    pub(crate) fn shutdown(&self, how: Shutdown) -> io::Result<()> {
+        if self.never_waits.load(Ordering::SeqCst) {
+            if !matches!(how, Shutdown::Read) && !self.under_way.load(Ordering::SeqCst) && !self.unsent() {
+                let agreed = {
+                    let mut conn = self.conn.lock().unwrap();
+                    let agreed = !conn.is_handshaking();
+                    if agreed {
+                        conn.send_close_notify();
+                    }
+                    agreed
+                };
+                if agreed {
+                    let _ = self.flush_now();
+                }
+            }
+            return self.raw.shutdown(how);
+        }
+        if !matches!(how, Shutdown::Read) {
+            if let Ok(_writing) = self.writing.try_lock() {
+                self.conn.lock().unwrap().send_close_notify();
+                let _ = self.send(Instant::now() + GOODBYE);
+            }
+        }
+        self.raw.shutdown(how)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use ring::rand::SystemRandom;
+    use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+    use rustls::pki_types::ServerName;
+    use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned, SupportedProtocolVersion};
+    use std::os::unix::net::UnixStream;
+
+    use crate::sock::{wait_for_many, Asked};
+
+    /// One value of DER: the tag, the length, the bytes.
+    fn der(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
+        let len: usize = parts.iter().map(|p| p.len()).sum();
+        let mut out = vec![tag];
+        match len {
+            0..=127 => out.push(len as u8),
+            128..=255 => out.extend([0x81, len as u8]),
+            _ => out.extend([0x82, (len >> 8) as u8, len as u8]),
+        }
+        for p in parts {
+            out.extend_from_slice(p);
+        }
+        out
+    }
+
+    fn pem_of(label: &str, bytes: &[u8]) -> Vec<u8> {
+        let text = dostoevsky_format::base64::encode(bytes);
+        let mut out = format!("-----BEGIN {label}-----\n");
+        for line in text.as_bytes().chunks(64) {
+            out.push_str(std::str::from_utf8(line).unwrap());
+            out.push('\n');
+        }
+        out.push_str(&format!("-----END {label}-----\n"));
+        out.into_bytes()
+    }
+
+    /// A certificate made for one test, with its key.
+    pub(crate) struct Made {
+        pub(crate) cert_pem: Vec<u8>,
+        pub(crate) key_pem: Vec<u8>,
+        cert: Vec<u8>,
+    }
+
+    /// A new P-256 key and a certificate for `localhost` and 127.0.0.1 that it signs itself, good from 2026 to
+    /// the end of 2049. Go's tests take theirs from `httptest`.
+    pub(crate) fn made() -> Made {
+        const ECDSA_SHA256: &[u8] = &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+        const EC_KEY: &[u8] = &[0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+        const P256: &[u8] = &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+        const COMMON_NAME: &[u8] = &[0x06, 0x03, 0x55, 0x04, 0x03];
+        const ALT_NAME: &[u8] = &[0x06, 0x03, 0x55, 0x1d, 0x11];
+        let rng = SystemRandom::new();
+        let key = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, key.as_ref(), &rng).unwrap();
+        let signed_with = der(0x30, &[ECDSA_SHA256]);
+        let name = der(
+            0x30,
+            &[&der(0x31, &[&der(0x30, &[COMMON_NAME, &der(0x0c, &[b"localhost"])])])],
+        );
+        let valid = der(
+            0x30,
+            &[&der(0x17, &[b"260101000000Z"]), &der(0x17, &[b"491231235959Z"])],
+        );
+        let public = der(
+            0x30,
+            &[
+                &der(0x30, &[EC_KEY, P256]),
+                &der(0x03, &[&[0], pair.public_key().as_ref()]),
+            ],
+        );
+        let names = der(0x30, &[&der(0x82, &[b"localhost"]), &der(0x87, &[&[127, 0, 0, 1]])]);
+        let extensions = der(0xa3, &[&der(0x30, &[&der(0x30, &[ALT_NAME, &der(0x04, &[&names])])])]);
+        let body = der(
+            0x30,
+            &[
+                &der(0xa0, &[&[0x02, 0x01, 0x02]]),
+                &[0x02, 0x01, 0x01],
+                &signed_with,
+                &name,
+                &valid,
+                &name,
+                &public,
+                &extensions,
+            ],
+        );
+        let signature = pair.sign(&rng, &body).unwrap();
+        let cert = der(0x30, &[&body, &signed_with, &der(0x03, &[&[0], signature.as_ref()])]);
+        Made {
+            cert_pem: pem_of("CERTIFICATE", &cert),
+            key_pem: pem_of("PRIVATE KEY", key.as_ref()),
+            cert,
+        }
+    }
+
+    impl Made {
+        pub(crate) fn tls(&self) -> Tls {
+            Tls::from_pem(&self.cert_pem, &self.key_pem).unwrap()
+        }
+
+        fn config(&self, versions: &[&'static SupportedProtocolVersion]) -> ClientConfig {
+            let mut roots = RootCertStore::empty();
+            roots.add(CertificateDer::from(self.cert.clone())).unwrap();
+            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_protocol_versions(versions)
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth()
+        }
+
+        /// A client's session over `nc` that trusts this certificate, for the versions given.
+        pub(crate) fn client_for(
+            &self,
+            nc: UnixStream,
+            versions: &[&'static SupportedProtocolVersion],
+            protocols: &[&[u8]],
+        ) -> StreamOwned<ClientConnection, UnixStream> {
+            let mut config = self.config(versions);
+            config.alpn_protocols = protocols.iter().map(|p| p.to_vec()).collect();
+            let name = ServerName::try_from("localhost").unwrap();
+            StreamOwned::new(ClientConnection::new(Arc::new(config), name).unwrap(), nc)
+        }
+
+        /// A client's session over `nc` that trusts this certificate.
+        pub(crate) fn client(&self, nc: UnixStream) -> StreamOwned<ClientConnection, UnixStream> {
+            self.client_for(nc, rustls::ALL_VERSIONS, &[])
+        }
+    }
+
+    fn pair() -> (UnixStream, UnixStream) {
+        let (near, far) = UnixStream::pair().unwrap();
+        near.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        near.set_write_timeout(Some(Duration::from_secs(20))).unwrap();
+        (near, far)
+    }
+
+    fn soon() -> Instant {
+        Instant::now() + Duration::from_secs(20)
+    }
+
+    /// The server's side: reads five bytes, answers with them reversed and a megabyte, then closes its side.
+    fn serve(sock: Sock) -> std::thread::JoinHandle<io::Result<()>> {
+        std::thread::spawn(move || {
+            let mut asked = [0u8; 5];
+            sock.read_full_by(&mut asked, soon())?;
+            asked.reverse();
+            sock.write_all_by(&asked, soon())?;
+            sock.write_all_by(&vec![7u8; 1 << 20], soon())?;
+            sock.shutdown(Shutdown::Write)?;
+            // The client's closing of its side is the end of what is read.
+            let mut more = [0u8; 16];
+            match sock.read_within(&mut more, Duration::from_secs(20))? {
+                0 => Ok(()),
+                n => Err(io::Error::other(format!("{n} bytes after the end"))),
+            }
+        })
+    }
+
+    #[test]
+    fn a_session_carries_the_bytes_both_ways_in_both_versions() {
+        crate::testing::limit();
+        let made = made();
+        for versions in [&[&rustls::version::TLS13][..], &[&rustls::version::TLS12][..]] {
+            let (near, far) = pair();
+            let served = serve(made.tls().over(Sock::Unix(far)).unwrap());
+            let mut c = made.client_for(near, versions, &[]);
+            c.write_all(b"hello").unwrap();
+            let mut got = Vec::new();
+            c.read_to_end(&mut got).unwrap();
+            assert_eq!(&got[..5], b"olleh");
+            assert_eq!(got.len(), 5 + (1 << 20));
+            assert!(got[5..].iter().all(|b| *b == 7));
+            assert_eq!(c.conn.protocol_version(), Some(versions[0].version));
+            c.conn.send_close_notify();
+            c.flush().unwrap();
+            served.join().unwrap().unwrap();
+        }
+    }
+
+    /// A caller that writes its next request and then closes its side of the session is still there: what it
+    /// wrote is reported, again and again, until it has been read, and only then the closing.
+    #[test]
+    fn bytes_written_before_the_closing_are_reported_before_it() {
+        crate::testing::limit();
+        let made = made();
+        for versions in [&[&rustls::version::TLS13][..], &[&rustls::version::TLS12][..]] {
+            let (near, far) = pair();
+            let sock = Arc::new(made.tls().over(Sock::Unix(far)).unwrap());
+            let reading = sock.clone();
+            let agreeing = std::thread::spawn(move || {
+                let mut first = [0u8; 1];
+                reading.read_full_by(&mut first, soon())
+            });
+            let mut c = made.client_for(near, versions, &[]);
+            c.write_all(b"a").unwrap();
+            c.flush().unwrap();
+            agreeing.join().unwrap().unwrap();
+
+            c.write_all(b"next").unwrap();
+            c.conn.send_close_notify();
+            c.flush().unwrap();
+            let until = soon();
+            let mut seen = sock.pending();
+            while seen == Pending::Nothing {
+                assert!(Instant::now() < until, "nothing arrived");
+                std::thread::sleep(Duration::from_millis(1));
+                seen = sock.pending();
+            }
+            assert_eq!(seen, Pending::Bytes);
+            // The closing may come in a read of its own; the bytes are still what is there.
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(sock.pending(), Pending::Bytes);
+            assert_eq!(sock.pending(), Pending::Bytes);
+            let mut next = [0u8; 4];
+            sock.read_full_by(&mut next, soon()).unwrap();
+            assert_eq!(&next, b"next");
+            let mut seen = sock.pending();
+            while seen == Pending::Nothing {
+                assert!(Instant::now() < until, "the closing did not arrive");
+                std::thread::sleep(Duration::from_millis(1));
+                seen = sock.pending();
+            }
+            assert_eq!(seen, Pending::End);
+        }
+    }
+
+    #[test]
+    fn a_reader_and_a_writer_share_a_session() {
+        crate::testing::limit();
+        let made = made();
+        let (near, far) = pair();
+        let sock = Arc::new(made.tls().over(Sock::Unix(far)).unwrap());
+        let reading = sock.clone();
+        let (agreed, when_agreed) = std::sync::mpsc::channel();
+        // The reader agrees the session and then waits for a byte that comes late, while the writer writes.
+        let reader = std::thread::spawn(move || {
+            let mut first = [0u8; 1];
+            reading.read_full_by(&mut first, soon())?;
+            agreed.send(()).unwrap();
+            let mut last = [0u8; 1];
+            reading.read_full_by(&mut last, soon())?;
+            Ok::<_, io::Error>([first[0], last[0]])
+        });
+        let mut c = made.client(near);
+        c.write_all(b"a").unwrap();
+        let mut got = vec![0u8; 3 << 20];
+        // The server writes nothing before the session is agreed, here as in its own use of a connection.
+        when_agreed.recv().unwrap();
+        let writing = sock.clone();
+        let writer = std::thread::spawn(move || writing.write_all_by(&vec![9u8; 3 << 20], soon()));
+        c.read_exact(&mut got).unwrap();
+        assert!(got.iter().all(|b| *b == 9));
+        writer.join().unwrap().unwrap();
+        c.write_all(b"z").unwrap();
+        assert_eq!(reader.join().unwrap().unwrap(), *b"az");
+    }
+
+    #[test]
+    fn a_client_without_tls_is_ended_and_a_read_keeps_its_deadline() {
+        crate::testing::limit();
+        let made = made();
+        let (mut near, far) = pair();
+        let sock = made.tls().over(Sock::Unix(far)).unwrap();
+        near.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut buf = [0u8; 16];
+        let e = sock.read_within(&mut buf, Duration::from_secs(20)).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{e}");
+
+        // A client that says nothing: the read ends when its time is up.
+        let (_near, far) = pair();
+        let sock = made.tls().over(Sock::Unix(far)).unwrap();
+        let began = Instant::now();
+        let e = sock.read_within(&mut buf, Duration::from_millis(100)).unwrap_err();
+        assert!(crate::sock::timed_out(&e), "{e}");
+        assert!(began.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_client_that_does_not_trust_the_certificate_gets_no_session() {
+        crate::testing::limit();
+        let (made, other) = (made(), made());
+        let (near, far) = pair();
+        let sock = made.tls().over(Sock::Unix(far)).unwrap();
+        let served = std::thread::spawn(move || {
+            let mut buf = [0u8; 16];
+            sock.read_within(&mut buf, Duration::from_secs(20))
+        });
+        let mut c = other.client(near);
+        assert!(c.write_all(b"hello").and_then(|()| c.flush()).is_err());
+        drop(c);
+        // The server reads the client's refusal, or the end of the connection.
+        assert!(!matches!(served.join().unwrap(), Ok(n) if n > 0));
+    }
+
+    #[test]
+    fn a_certificate_and_a_key_are_read_as_go_reads_them() {
+        crate::testing::limit();
+        let (made, other) = (made(), made());
+        assert!(Tls::from_pem(&made.cert_pem, &made.key_pem).is_ok());
+        // Two certificates in one file are a chain; text around them is passed over.
+        let mut chain = b"a note\n".to_vec();
+        chain.extend_from_slice(&made.cert_pem);
+        chain.extend_from_slice(&other.cert_pem);
+        assert!(Tls::from_pem(&chain, &made.key_pem).is_ok());
+        let refused = |cert: &[u8], key: &[u8]| Tls::from_pem(cert, key).unwrap_err();
+        assert_eq!(
+            refused(b"", &made.key_pem),
+            "tls: failed to find any PEM data in certificate input"
+        );
+        assert_eq!(
+            refused(&made.cert_pem, b"no key"),
+            "tls: failed to find any PEM data in key input"
+        );
+        assert_eq!(
+            refused(&made.cert_pem, &other.key_pem),
+            "tls: private key does not match public key"
+        );
+        assert_eq!(
+            Tls::load(Path::new("/nonexistent/cert.pem"), Path::new("/nonexistent/key.pem")).unwrap_err(),
+            "open /nonexistent/cert.pem: no such file or directory"
+        );
+    }
+
+    #[test]
+    fn http_is_offered_to_a_client_that_names_protocols() {
+        crate::testing::limit();
+        let made = made();
+        for (offered, agreed) in [
+            (&[&b"h2"[..], &b"http/1.1"[..]][..], Some(&b"http/1.1"[..])),
+            (&[][..], None),
+        ] {
+            let (near, far) = pair();
+            let sock = made.tls().for_http().over(Sock::Unix(far)).unwrap();
+            let served = std::thread::spawn(move || {
+                let mut asked = [0u8; 1];
+                sock.read_full_by(&mut asked, soon())?;
+                sock.write_all_by(&asked, soon())
+            });
+            let mut c = made.client_for(near, rustls::ALL_VERSIONS, offered);
+            c.write_all(b"x").unwrap();
+            let mut got = [0u8; 1];
+            c.read_exact(&mut got).unwrap();
+            assert_eq!(c.conn.alpn_protocol(), agreed);
+            served.join().unwrap().unwrap();
+        }
+    }
+
+    /// Closing tells the other side that the session is closed when the writer's turn is free, and only ends
+    /// the connection when a write has it: Go's `Close`, which sends no alert while a `Write` is in flight.
+    #[test]
+    fn a_close_under_a_write_ends_the_connection_and_says_nothing_in_the_session() {
+        crate::testing::limit();
+        let made = made();
+        for held in [false, true] {
+            let (near, far) = pair();
+            let sock = Arc::new(made.tls().over(Sock::Unix(far)).unwrap());
+            let reading = sock.clone();
+            let agreeing = std::thread::spawn(move || {
+                let mut first = [0u8; 1];
+                reading.read_full_by(&mut first, soon())
+            });
+            let mut c = made.client(near);
+            c.write_all(b"a").unwrap();
+            c.flush().unwrap();
+            agreeing.join().unwrap().unwrap();
+
+            let turn = match &*sock {
+                Sock::Tls(secure) if held => Some(secure.writing.lock().unwrap()),
+                _ => None,
+            };
+            sock.shutdown(Shutdown::Both).unwrap();
+            drop(turn);
+            let end = c.read(&mut [0u8; 1]);
+            if held {
+                assert_eq!(end.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+            } else {
+                assert_eq!(end.unwrap(), 0);
+            }
+        }
+    }
+
+    /// Waits as the server's loop does, for something to read or for room to write.
+    fn ready(sock: &Sock, read: bool, write: bool) {
+        let mut asked = [Asked::new(sock.descriptor(), read, write)];
+        wait_for_many(&mut asked, Some(Duration::from_secs(20))).unwrap();
+        assert!(asked[0].has(), "nothing in twenty seconds");
+    }
+
+    /// Fills `into` as the loop's connection does: what is there now, and a wait when there is nothing.
+    fn fill_now(sock: &Sock, into: &mut [u8]) {
+        let mut got = 0;
+        while got < into.len() {
+            match sock.read_now(&mut into[got..]) {
+                Ok(0) => panic!("the end after {got} bytes"),
+                Ok(n) => got += n,
+                Err(e) if would_wait(&e) => {
+                    let owed = sock.unsent();
+                    ready(sock, true, owed);
+                    if owed {
+                        sock.flush_now().unwrap();
+                    }
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+    }
+
+    /// The loop's form of the session, in both versions: the session is agreed and bytes are read without a
+    /// wait in any call; a megabyte is written to a client that reads none of it yet, so the session keeps
+    /// what the connection has no room for and takes no more; and the rest leaves when the client reads.
+    #[test]
+    fn a_session_that_never_waits_carries_the_bytes_both_ways_in_both_versions() {
+        crate::testing::limit();
+        let made = made();
+        for versions in [&[&rustls::version::TLS13][..], &[&rustls::version::TLS12][..]] {
+            let (near, far) = pair();
+            let sock = made.tls().over(Sock::Unix(far)).unwrap();
+            sock.set_nonblocking().unwrap();
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            let mut c = made.client_for(near, versions, &[]);
+            let client = std::thread::spawn(move || {
+                c.write_all(b"hello").unwrap();
+                c.flush().unwrap();
+                wait.recv().unwrap();
+                let mut got = Vec::new();
+                c.read_to_end(&mut got).unwrap();
+                got
+            });
+            let mut asked = [0u8; 5];
+            fill_now(&sock, &mut asked);
+            assert_eq!(&asked, b"hello");
+
+            let reply = vec![7u8; 1 << 20];
+            let mut sent = 0;
+            let mut told = false;
+            while sent < reply.len() {
+                match sock.write_now(&reply[sent..]) {
+                    Ok(0) => panic!("nothing taken"),
+                    Ok(n) => sent += n,
+                    Err(e) if would_wait(&e) => {
+                        // The client reads nothing yet: the session holds what did not fit.
+                        assert!(sock.unsent());
+                        if !told {
+                            told = true;
+                            go.send(()).unwrap();
+                        }
+                        ready(&sock, false, true);
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            }
+            assert!(told, "a megabyte fitted a connection nobody read");
+            while !sock.flush_now().unwrap() {
+                ready(&sock, false, true);
+            }
+            assert!(!sock.unsent());
+            sock.shutdown(Shutdown::Write).unwrap();
+            let got = client.join().unwrap();
+            assert_eq!(got.len(), 1 << 20);
+            assert!(got.iter().all(|b| *b == 7));
+        }
+    }
+
+    /// The loop's form of a closing: with no reply under way the other side is told that the session is
+    /// closed, if there is room to tell it; with a reply under way, or before the session is agreed, the
+    /// connection ends and nothing is said, as Go's `Close` says nothing while a `Write` has not returned.
+    #[test]
+    fn a_closing_that_never_waits_says_nothing_while_a_reply_is_under_way() {
+        crate::testing::limit();
+        let made = made();
+        for under_way in [false, true] {
+            let (near, far) = pair();
+            let sock = made.tls().over(Sock::Unix(far)).unwrap();
+            sock.set_nonblocking().unwrap();
+            let mut c = made.client(near);
+            let client = std::thread::spawn(move || {
+                c.write_all(b"a").unwrap();
+                c.flush().unwrap();
+                c.read(&mut [0u8; 1])
+            });
+            fill_now(&sock, &mut [0u8; 1]);
+            sock.under_way(under_way);
+            sock.shutdown(Shutdown::Both).unwrap();
+            let end = client.join().unwrap();
+            if under_way {
+                assert_eq!(end.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+            } else {
+                assert_eq!(end.unwrap(), 0);
+            }
+        }
+        // Before the session is agreed there is nothing to close: the client's first read finds the end.
+        let (near, far) = pair();
+        let sock = made.tls().over(Sock::Unix(far)).unwrap();
+        sock.set_nonblocking().unwrap();
+        sock.shutdown(Shutdown::Both).unwrap();
+        assert!(!sock.unsent());
+        let mut c = made.client(near);
+        let wrote = c.write_all(b"a").and_then(|()| c.flush());
+        let read = c.read(&mut [0u8; 1]);
+        assert!(wrote.is_err() || read.is_err(), "{wrote:?} {read:?}");
+    }
+}

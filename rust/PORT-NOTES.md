@@ -24,6 +24,7 @@ Go behavior the port keeps on purpose, each it changes, and what is not yet know
 | 13 | The sketches | Done (notes 126 to 128) |
 | 11a | The wire server on one loop: no thread for a connection or for a read that waits | Done (notes 112, 113 and 115) |
 | 14 | The bindings | Not started |
+| 15 | TLS in the server, the gateway and their commands | Written (notes 129 to 134); compared with Go by no run yet |
 
 Every request of the driver works, the `wf_` requests among them. All 176 conformance pairings pass
 (`rust/receipts/row-11a/conformance.txt`). The differential agrees with Go at every comparison, 42 of them, and every
@@ -94,9 +95,9 @@ says so in its first line and names its row.
 | 4 | `checkpoint3.go` (the replayer) | `dostoevsky-core` | `replay` | ported |
 | 8 | `cmd/dost-repair`, `cmd/dost-storage` | `dostoevsky-cli` | binaries of the same names (`repair_tool`, `storage_tool`, `goflag`) | ported |
 | 11 | Go's `net.Listener`, `net.Conn`, `context` and closed channels as the server uses them | `dostoevsky-server` | `sock`, `done` | ported (notes 113, 114) |
-| 11 | `cmd/dostoevsky-server` | `dostoevsky-cli` | binary of the same name (`server_tool`) | ported, without TLS (notes 116, 117) |
+| 11 | `cmd/dostoevsky-server` | `dostoevsky-cli` | binary of the same name (`server_tool`) | ported (notes 116, 117); TLS in row 15 (notes 129 to 134) |
 | 12 | Go's `net/http` as the handlers, the mesh and the gateway use it | `dostoevsky-core`, `dostoevsky-server` | `gohttp`, `http` | ported (notes 119, 120) |
-| 12 | `cmd/dostoevsky-gateway` | `dostoevsky-cli` | binary of the same name (`gateway_tool`) | ported, without TLS (note 124) |
+| 12 | `cmd/dostoevsky-gateway` | `dostoevsky-cli` | binary of the same name (`gateway_tool`) | ported (note 124); TLS in row 15 (notes 129 to 134) |
 | 14 | (none) | `dostoevsky-py`, `dostoevsky-node` | | empty |
 
 `peers` and the `sketch` package are in `dostoevsky-core`. `clienthttp` is in `dostoevsky-server`, and the gateway
@@ -864,14 +865,13 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     partition somebody waits on.) A store error is told from a context's end by its text, `context deadline
     exceeded` or `context canceled`, which is how the core makes them. `done` holds what is left of the
     first form: the wake-up the waiting thread sleeps on, and the names of the two ends.
-116. **No TLS.** Go's server takes a certificate and a key and then serves any address. The Rust server serves
-    listeners whose address stays on this machine, loopback and unix sockets, and refuses any other, which is
-    what Go's does without TLS. The command refuses `-tls-cert` and `-tls-key` with an error of its own. TLS
-    is a row of its own, and it needs crates from outside the workspace: `rustls` 0.23 with `ring` is the
-    choice (`DEPS.md`), each version at least 14 days old when it is vendored, and none is added yet. The
-    contracts are told so: `make contracts` gives the server cases `--lacks rust=tls` (`CONTRACT_LACKS`), and
-    a case that needs TLS prints NOT COVERED for the Rust server and is not counted as passed. The TLS row
-    takes the declaration out.
+116. **No TLS in row 11.** Go's server takes a certificate and a key and then serves any address. Without them
+    the Rust server serves listeners whose address stays on this machine, loopback and unix sockets, and
+    refuses any other, which is what Go's does without TLS. In row 11 the command refused `-tls-cert` and
+    `-tls-key`; the TLS row gives them their meaning (notes 129 to 134). In
+    row 11 `make contracts` told the server cases that the Rust server lacked TLS (`CONTRACT_LACKS`, `--lacks
+    rust=tls`), and a case that needs TLS printed NOT COVERED for it; this row has taken the declaration out,
+    so those cases are asked of both servers.
 117. **The command is in the tools crate.** `cmd/dostoevsky-server` is the binary `dostoevsky-server` of
     `dostoevsky-cli`, where Go's flag parser is, and not of `dostoevsky-server` as the map first said. The flag
     parser has Go's integer flags now. An error is written as Go's `log.Fatal` writes it, after the time of
@@ -1096,11 +1096,11 @@ What follows from it:
     semicolon refuses it, a name given twice refuses it, `+` is a space. Go's five tests of the handler are
     ported; what Go's `ServeMux` does beyond them was written from its source and is compared by
     `gateway_compare` only (note 125).
-124. **The gateway command is in the tools crate, and has no TLS.** `cmd/dostoevsky-gateway` is the binary
+124. **The gateway command is in the tools crate, and had no TLS in row 12.** `cmd/dostoevsky-gateway` is the binary
     `dostoevsky-gateway` of `dostoevsky-cli`, beside the server's and for the same reasons (note 117). Its
     flags, the order of its checks and the texts of what it refuses are Go's, `net.SplitHostPort`'s among
-    them. `-tls-cert` with `-tls-key` is refused with an error of its own, after the checks Go makes first, so
-    the gateway serves loopback only. The token is the bytes of `DOSTOEVSKY_TOKEN` as they are. `-gen-token`
+    them. In row 12 `-tls-cert` with `-tls-key` was refused with an error of its own, after the checks Go makes
+    first, and the gateway served loopback only; row 15 gives the two flags their meaning (note 132). The token is the bytes of `DOSTOEVSKY_TOKEN` as they are. `-gen-token`
     takes 32 bytes from the system's `getentropy`. A host that is a name is bound at the first of its
     addresses that binds, and a port that is no port is refused in the standard library's words and not in
     Go's. Every request's context ends on an interrupt or a termination signal; the requests in flight then
@@ -1150,6 +1150,61 @@ What follows from it:
     **A topic's name is UTF-8 here** (`&str`), where Go takes any bytes as a `string`. A name that is not
     UTF-8 cannot be given to the Rust sketch at all. Lengths and the order of equal scores are by bytes in
     both, as the rows above check. The engine's own topic names are ASCII letters, digits, `_` and `-`.
+
+## TLS
+
+129. **`rustls` is where Go's `crypto/tls` is** (`dostoevsky-server::tls`, which mirrors no Go file). The
+    sessions are TLS 1.2 and 1.3, Go's `MinVersion: tls.VersionTLS12`, and no client certificate is asked for.
+    `ring` does the arithmetic. What a client can see that differs from Go's server: for TLS 1.2 Go still
+    offers suites with CBC and SHA-1, and this offers only the ECDHE suites with AES-GCM and ChaCha20; a key
+    may be RSA of 2048 bits or more, P-256, P-384 or Ed25519, where Go also takes P-521 and shorter RSA; and
+    how a session is resumed is each library's own. None of this has been compared with Go by a run.
+130. **A session sits behind the connection type.** `Sock` has a third kind, a TCP or unix connection with a
+    session over it, and the server, the HTTP server and their deadlines are the same code with and without
+    it. As Go's `tls.Server` does, accepting reads and writes nothing: the session is agreed by the first
+    reads, on the connection's own thread and within the deadline those reads have, which for the wire server
+    is the time allowed from accept to WELCOME. One thread reads while another writes, as the wire server
+    does: a lock is held for the whole of a read so that what arrives reaches the session in order, and
+    another from the making of output to the end of its writing. What the session must send because of what
+    it read, the server's half of the agreement or the answer to a change of keys, is sent by the reader,
+    unless a writer is at work, which then sends it with its own next output. The HTTP server's watch on a
+    caller asks the session what it holds (`Secure::pending`): bytes for the next read come first, so a caller
+    that wrote its next request and then closed its side has not gone, and its closing counts once those
+    bytes are read. One look reads the connection once at most, and is made outside the lock of the list of
+    watches; a request is ended outside that lock too. The session is also asked at the moment a watch begins
+    (`Secure::held`): the read that took the request may have taken the caller's closing with it, and then
+    nothing more arrives on the connection to tell the watch, though the caller keeps the connection open for
+    the answer. Such a request is ended at once; one whose session holds the next request is not watched.
+131. **Closing.** Closing the writing side tells the other side that the session is closed, as Go's
+    `CloseWrite` and `Close` do, with one second allowed where Go allows five, and not at all while a write is
+    under way; that write is ended by the closing of the connection, as in Go. A server that is closing cuts
+    each connection and writes nothing (`Sock::cut`), as Go's wire server closes the accepted connection and
+    not the session. The HTTP server does the same to the connections it ends at a shutdown, where Go's closes
+    their sessions. A connection that ends without its session being closed is an ended connection to the
+    server, as it is without TLS. The reply just written may still hold the writer's turn for an instant after
+    its bytes have left, so a caller that closes its session right after a reply reads either the server's
+    closing or the end of the connection without it: seen on Linux in 3 of 11 runs of the server's TLS test,
+    which takes either since. One test of `tls.rs` holds the turn and shows both ends.
+132. **A certificate and a key are read as Go's `LoadX509KeyPair` reads them**: every certificate of the first
+    file, the first of them the server's own, and the first key of the second, in PKCS#8, PKCS#1 or SEC1 form.
+    Three refusals have Go's words: no certificate, no key, and a key that is not the certificate's. A file
+    that cannot be opened is `open NAME:` and the system's reason, as Go writes it. Any other fault has the
+    words of `rustls` after `tls: `, which are not Go's. The server command reads the pair where Go's does,
+    before it opens the store; the gateway reads it after it has bound its address, as Go's does.
+133. **The gateway over TLS speaks HTTP/1.1 only.** A client that names protocols is offered `http/1.1`; Go's
+    `ServeTLS` offers `h2` first, and this server has no HTTP/2 (note 123). A client that names only `h2` gets
+    no session. A request sent without TLS to a gateway with a certificate ends with the connection, after
+    the alert `rustls` sends; Go answers it `400 Bad Request` with the text `Client sent an HTTP request to
+    an HTTPS server.`
+134. **What has no TLS still.** The mesh's HTTP client refuses an `https` address (note 121): a client needs
+    the certificates it trusts, Go takes the system's, and which crate reads them here is not decided. The
+    two comparison scripts have cases with a certificate: a P-256 key with any version, with TLS 1.3 and no
+    other, with TLS 1.2 and no other, and an RSA key with TLS 1.2. The certificate is made with the `openssl`
+    command as the contract's runner makes its own (the curve by its name, which Go requires) and trusted by
+    Python's client, and the version each connection agreed on is compared and printed. They need a listener
+    and have not run. Go's client has not been run against the Rust server over TLS. The tests make a P-256 key and sign a certificate for it with `ring`, which is a
+    dependency of the server crate's tests for that; no key is kept in the repository. Loading an RSA key is
+    run by no test of the crate, only by that case of the scripts.
 
 ## Not yet known
 
@@ -1250,3 +1305,20 @@ What follows from it:
 - **The server on a system other than Linux and macOS:** not compiled (note 114).
 - **Other platforms.** The first part of this row was run on one x86-64 Linux machine only. What changed after
   it was run on macOS, ARM64, under go1.27.0, and each set of receipts names its own machine and its Go.
+
+## Before the cutover
+
+What an operator must know before a deployment is switched from Go's server or gateway to these. Each is a
+difference a caller or a certificate can meet, accepted by ruling, not an open question.
+
+- **Check the certificate type of each real deployment before its switch.** A key may be RSA of 2048 bits or
+  more, P-256, P-384 or Ed25519. Go also takes P-521 and RSA below 2048 bits; with either, this server does not
+  start. Replace such a certificate first.
+- **TLS 1.2 has only the ECDHE suites with AES-GCM and ChaCha20.** Go still offers suites with CBC. A client that
+  has nothing else gets no session.
+- **The gateway speaks HTTP/1.1 only.** A client that offers only `h2` gets no session; one that offers both gets
+  `http/1.1`. Whether any caller of a live deployment negotiates `h2` today is being measured; if one does, HTTP/2
+  must be served before that deployment is switched.
+- **A request without TLS to a gateway with a certificate** ends with the connection. Go answers it `400 Bad
+  Request`.
+- **The closing message of a session is given one second,** where Go gives five.

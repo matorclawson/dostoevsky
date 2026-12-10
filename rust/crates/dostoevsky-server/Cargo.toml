@@ -14,3 +14,9 @@ workspace = true
 dostoevsky-core = { path = "../dostoevsky-core" }
 dostoevsky-format = { path = "../dostoevsky-format" }
 dostoevsky-wire = { path = "../dostoevsky-wire" }
+# TLS for accepted connections. The default features are off: no aws-lc-rs, no logging. `DEPS.md` has the list.
+rustls = { version = "=0.23.46", default-features = false, features = ["std", "tls12", "ring"] }
+
+[dev-dependencies]
+# The tests make a key and sign a certificate with it. `rustls` builds on the same `ring`.
+ring = "=0.17.14"

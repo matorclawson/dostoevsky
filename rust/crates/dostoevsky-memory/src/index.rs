@@ -4202,11 +4202,11 @@ mod tests {
         for i in 0..100usize {
             let key = format!("test/rrf/item_{i:03}");
             let body = if i == 42 {
-                format!("shared_token_a shared_token_b target record {i}\n")
+                format!("alpha beta record {i}\n")
             } else if i % 2 == 0 {
-                format!("shared_token_a filler record {i}\n")
+                format!("alpha filler record {i}\n")
             } else {
-                format!("shared_token_b filler record {i}\n")
+                format!("beta filler record {i}\n")
             };
             put_doc(&node, &key, body.as_bytes());
         }
@@ -4216,7 +4216,7 @@ mod tests {
             live_only: true,
         };
         let mut reader = IndexReader::new(&dir);
-        let qs = &["shared_token_a", "shared_token_b"];
+        let qs = &["alpha", "beta"];
         let small = reader.search_multi_query_rrf(&node, qs, None, "", 3, opts).unwrap();
         let large = reader.search_multi_query_rrf(&node, qs, None, "", 20, opts).unwrap();
 

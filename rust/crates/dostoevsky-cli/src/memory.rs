@@ -3,8 +3,8 @@
 //!
 //! On Linux with the GNU C library every thread that allocates gets an arena of the allocator, and where the
 //! system backs anonymous memory with transparent huge pages the first touch of an arena makes 2 MiB of it
-//! resident. A server of ten threads then rests at 21 MiB of which its own data is about 1 MiB (job
-//! `dostoevsky-rust-perf-bst1`). The server holds no large structure that a huge page would speed up, so it
+//! resident. A server of ten threads then rests at 21 MiB of which its own data is about 1 MiB, as measured
+//! under load on a Linux host. The server holds no large structure that a huge page would speed up, so it
 //! turns them off for itself. Elsewhere this does nothing.
 
 /// Turns transparent huge pages off for this process. Called once, first thing in `main`. A system that refuses

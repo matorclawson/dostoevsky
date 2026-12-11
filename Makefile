@@ -282,6 +282,21 @@ wasm-package-test: ## Pack the npm package of the WebAssembly module, install th
 	@DOSTOEVSKY_WASM_PACKAGE_MODULE="$(WASM_BUILT)" DOSTOEVSKY_WASM_PACKAGE_REQUIRED=1 NPM="$(NPM)" \
 		"$(NODE)" --test rust/crates/dostoevsky-wasm/test/package.test.mjs
 
+# Both npm tarballs, packed from the libraries built here, each installed offline and used once, and written down
+# in .dev/npm/out/TARBALLS.txt with their SHA-256 and every file they hold. Nothing is published, no registry is
+# asked and no token is read. NPM_NAMES="--addon-name A --wasm-name B" puts those names into the tarballs' own
+# manifests and leaves out their private mark; without it they carry the repository's placeholders and npm
+# refuses to publish them.
+.PHONY: npm-tarballs
+NPM_NAMES ?=
+npm-tarballs: ## Pack the two npm tarballs (Node addon, WebAssembly module) into .dev/npm/out with their checksums and contents; publishes nothing (cargo, Node 18+, npm)
+	@rm -rf .dev/npm/out
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/node_addon_built.py --cargo "$(CARGO)" --into .dev/npm/addon
+	@cd rust && "$(CARGO)" build --release --target $(WASM_TARGET) --package dostoevsky-wasm
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/npm_tarballs_built.py --into .dev/npm/out --npm "$(NPM)" --node "$(NODE)" \
+		--addon "$$("$(NODE)" -p 'process.platform + "-" + process.arch')=.dev/npm/addon/dostoevsky.node" \
+		--module "$(WASM_BUILT)" $(NPM_NAMES)
+
 tools-compare: ## Compare dost-repair and dost-storage of both engines: status, output and files, case by case
 	@mkdir -p .dev/bin
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/cargo_built.py --cargo "$(CARGO)" --into .dev/bin dost-repair dost-storage

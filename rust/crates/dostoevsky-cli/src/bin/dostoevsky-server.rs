@@ -1,6 +1,8 @@
 //! Runs a single embedded node behind the native wire protocol. See `dostoevsky_cli::server_tool`.
 
 fn main() {
+    // Before any thread is started: see `dostoevsky_cli::memory`.
+    dostoevsky_cli::memory::settle();
     // Go ends the process with status 2 when any goroutine panics. A thread that panics here would end alone
     // and leave the server running without it.
     let report = std::panic::take_hook();

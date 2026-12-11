@@ -5,8 +5,10 @@ use dostoevsky_format::{gobind::Slice, sha256};
 use std::{collections::BTreeMap, fs::File, io::Read, path::Path, sync::Arc};
 
 pub mod catalog;
+pub mod handles;
 pub mod index;
 pub mod reconcile;
+pub mod state;
 
 const TOPIC: &str = "memory";
 const MAX_FILE_BYTES: usize = 1_000_000;

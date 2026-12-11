@@ -207,13 +207,13 @@ fn fold_english_suffix(word: &[u8]) -> Option<Vec<u8>> {
     let mut s = word.to_vec();
 
     // Step 1: plurals and third-person singular.
-    if s.len() > 5 && s.ends_with(b"sses") {
-        s.truncate(s.len() - 2);
-    } else if s.len() > 4 && s.ends_with(b"ies") {
-        let n = s.len();
-        s.truncate(n - 2);
-    } else if s.len() > 4
-        && (s.ends_with(b"ches") || s.ends_with(b"shes") || s.ends_with(b"xes") || s.ends_with(b"zes"))
+    if (s.len() > 5 && s.ends_with(b"sses"))
+        || (s.len() > 4
+            && (s.ends_with(b"ies")
+                || s.ends_with(b"ches")
+                || s.ends_with(b"shes")
+                || s.ends_with(b"xes")
+                || s.ends_with(b"zes")))
     {
         s.truncate(s.len() - 2);
     } else if s.len() >= 4 && s.ends_with(b"s") && !s.ends_with(b"ss") && !s.ends_with(b"us") && !s.ends_with(b"is") {
@@ -221,31 +221,21 @@ fn fold_english_suffix(word: &[u8]) -> Option<Vec<u8>> {
     }
 
     // Step 2: common English inflectional and derivational suffixes.
-    if s.len() >= 10 && s.ends_with(b"ational") {
-        let n = s.len();
-        s.truncate(n - 5);
-    } else if s.len() >= 10 && s.ends_with(b"ization") {
-        let n = s.len();
-        s.truncate(n - 5);
-    } else if s.len() >= 9 && s.ends_with(b"ation") {
-        s.truncate(s.len() - 5);
-    } else if s.len() >= 9 && s.ends_with(b"ition") {
+    if (s.len() >= 10 && (s.ends_with(b"ational") || s.ends_with(b"ization")))
+        || (s.len() >= 9 && (s.ends_with(b"ation") || s.ends_with(b"ition")))
+    {
         s.truncate(s.len() - 5);
     } else if s.len() >= 8
         && (s.ends_with(b"ment") || s.ends_with(b"ness") || s.ends_with(b"able") || s.ends_with(b"ible"))
     {
         s.truncate(s.len() - 4);
-    } else if s.len() >= 6 && s.ends_with(b"ing") {
+    } else if (s.len() >= 6 && s.ends_with(b"ing"))
+        || (s.len() >= 7 && s.ends_with(b"ion") && matches!(s[s.len() - 4], b's' | b't'))
+    {
         s.truncate(s.len() - 3);
-    } else if s.len() >= 6 && s.ends_with(b"ied") {
-        s.truncate(s.len() - 2);
-    } else if s.len() >= 5 && s.ends_with(b"ed") {
-        s.truncate(s.len() - 2);
-    } else if s.len() >= 6 && s.ends_with(b"er") {
-        s.truncate(s.len() - 2);
-    } else if s.len() >= 7 && s.ends_with(b"ion") && matches!(s[s.len() - 4], b's' | b't') {
-        s.truncate(s.len() - 3);
-    } else if s.len() >= 6 && s.ends_with(b"ly") {
+    } else if (s.len() >= 6 && (s.ends_with(b"ied") || s.ends_with(b"er") || s.ends_with(b"ly")))
+        || (s.len() >= 5 && s.ends_with(b"ed"))
+    {
         s.truncate(s.len() - 2);
     }
 

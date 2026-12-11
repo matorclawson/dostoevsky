@@ -136,8 +136,8 @@ def trial(engine, round_no, count):
                         raise ValueError("duplicate receipt")
                     receipts[off] = data
                 lat = sorted(row[0] / 1000 for row in samples)
-                quantiles = [lat[math.ceil(count * q) - 1] for q in (.5, .95, .99)]
-                results.append((workers, count / elapsed, quantiles, memory(pid, "VmHWM")))
+                quantiles = [lat[math.ceil(count * q) - 1] for q in (.5, .95, .99, .999)]
+                results.append((workers, count / elapsed, quantiles, memory(pid, "VmHWM"), memory(pid, "VmRSS")))
             outstanding, crash_acks = kill_while_publishing(adapter, pid, receipts)
             adapter.close()
             adapter = None
@@ -152,10 +152,11 @@ def trial(engine, round_no, count):
             for off, data in sorted(receipts.items()):
                 if adapter.read(off) != data:
                     raise ValueError(f"acknowledged offset {off} differs after restart")
-            for w, rate, (p50, p95, p99), peak in results:
+            for w, rate, (p50, p95, p99, p999), peak, rss in results:
                 print(f"engine={engine} round={round_no} workers={w} count={count} rate={rate:.1f} "
                       f"p50_us={p50:.1f} p95_us={p95:.1f} p99_us={p99:.1f} boot_KiB={boot} "
-                      f"peak_KiB={peak} restart_verified_per_trial={len(receipts)} outstanding_at_kill={outstanding} crash_acks={crash_acks}", flush=True)
+                      f"peak_KiB={peak} restart_verified_per_trial={len(receipts)} outstanding_at_kill={outstanding} crash_acks={crash_acks} "
+                      f"p999_us={p999:.1f} rss_KiB={rss}", flush=True)
         finally:
             if adapter:
                 adapter.close()
@@ -179,8 +180,10 @@ if __name__ == "__main__":
     parser.add_argument("--count", type=int, default=2048)
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--engines", nargs="+", default=["native", "nats", "kafka"])
+    parser.add_argument("--first-round", type=int, default=1,
+                        help="the number of the first round; an odd round times 1 producer before 32, an even one 32 before 1")
     args = parser.parse_args()
-    for r in range(args.rounds):
+    for r in range(args.first_round - 1, args.first_round - 1 + args.rounds):
         engines = args.engines[r % len(args.engines):] + args.engines[:r % len(args.engines)]
         for engine in engines:
             trial(engine, r + 1, args.count)

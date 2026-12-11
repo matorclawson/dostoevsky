@@ -269,6 +269,14 @@ server-load: ## Load dostoevsky-server of both engines at the default limits; re
 	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dostoevsky-server ./cmd/dostoevsky-server
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/server_load.py --go .dev/bin/dostoevsky-server --rust .dev/bin/dostoevsky-server-rust
 
+.PHONY: cutover-measure
+cutover-measure: ## Measure dostoevsky-server of both engines by benchmarks/cutover/RULES.md (Linux, ext4; TMPDIR on the disk to measure)
+	@mkdir -p .dev/bin .dev/cutover
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/cargo_built.py --cargo "$(CARGO)" --into .dev/bin dostoevsky-server
+	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dostoevsky-server ./cmd/dostoevsky-server
+	@cd benchmarks/embedded && CGO_ENABLED=0 "$(GO)" build -mod=readonly -o ../../.dev/bin/bench-serve ./cmd/serve
+	@sh benchmarks/cutover/run.sh "$(CURDIR)/.dev/bin/dostoevsky-server" "$(CURDIR)/.dev/bin/dostoevsky-server-rust" "$(CURDIR)/.dev/bin/bench-serve" > .dev/cutover/cutover.log; rc=$$?; cat .dev/cutover/cutover.log; exit $$rc
+
 gateway-compare: ## Compare dostoevsky-gateway of both engines: the same HTTP requests sent, the answers and what is read back
 	@mkdir -p .dev/bin
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/gateway_compare.py --selftest

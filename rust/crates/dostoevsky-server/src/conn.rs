@@ -416,7 +416,14 @@ impl Conn {
             Phase::Hello { by, .. } | Phase::Header { by, .. } | Phase::Body { by, .. } | Phase::Linger { by, .. } => {
                 (true, Some(*by))
             }
-            Phase::Idle => (true, m.read_by),
+            // While a request is unanswered there is no wait between frames to end. Its reply may be written
+            // without the loop being told (`write_here`), which starts that wait: so the loop looks again after
+            // one such wait at the latest, and finds the instant the wait really ends by, which is later.
+            Phase::Idle => (
+                true,
+                m.read_by
+                    .or_else(|| (m.count > 0).then(|| Instant::now() + self.s.cfg.idle_timeout)),
+            ),
             Phase::Welcome { by, .. } | Phase::Pool { by, .. } => (false, Some(*by)),
             Phase::Admit { by, grace, .. } => (false, earlier(Some(*by), *grace)),
             Phase::Failed => (false, None),
@@ -670,7 +677,7 @@ impl Conn {
     /// Starts the work. It is called in arrival order, which is the order writes take effect.
     fn dispatch(self: &Arc<Conn>, r: Request) {
         match r.typ {
-            Type::PUBLISH | Type::COMMIT => self.s.writes.add(Write { c: self.clone(), r }),
+            Type::PUBLISH | Type::COMMIT => self.s.writes.add(Write::new(self.clone(), r)),
             Type::PING => {
                 self.s.requests.give(r.size);
                 let reply = Reply {
@@ -724,6 +731,20 @@ impl Conn {
 
     /// Queues the reply to an admitted request. It never blocks.
     pub(crate) fn answer(&self, p: &Reply, size: usize, budget: bool) {
+        self.reply(p, size, budget, false);
+    }
+
+    /// [`Conn::answer`] for the thread that applies the writes, when the reply is the only one it has: the reply
+    /// is written here, if the loop is not giving the connection its turn, and not after the loop has woken up
+    /// for it. A lone producer waits for one sleeping thread less on every publish. The loop is told as for any
+    /// reply, except when the reply went out whole and the connection is between frames with nothing else to
+    /// do (`write_here`): then there is nothing for the loop to see but the wait between frames, which it comes
+    /// back for by itself (`wants`), and it is left asleep while the client has the processor.
+    pub(crate) fn answer_here(&self, p: &Reply, size: usize) {
+        self.reply(p, size, false, true);
+    }
+
+    fn reply(&self, p: &Reply, size: usize, budget: bool, here: bool) {
         let mut frame = Vec::new();
         if wire::append_reply(&mut frame, p).is_err() {
             // A stored record the protocol cannot carry.
@@ -749,6 +770,16 @@ impl Conn {
                 });
                 drop(shared);
                 if !self.told.swap(true, Ordering::SeqCst) {
+                    // No turn is running and none is due for a reply: nobody else writes until the loop has
+                    // been told, which is below.
+                    if here && self.write_here() {
+                        self.told.store(false, Ordering::SeqCst);
+                        // One that was queued after the last look, and before the line above, told nobody.
+                        let more = !self.shared.lock().unwrap().queue.is_empty();
+                        if !more || self.told.swap(true, Ordering::SeqCst) {
+                            return;
+                        }
+                    }
                     self.s.turns.tell(self.id);
                 }
                 return;
@@ -757,6 +788,31 @@ impl Conn {
         if budget {
             self.unreserve();
         }
+    }
+
+    /// The writer's steps outside a turn, for [`Conn::answer_here`]. The caller has raised `told`, so no other
+    /// reply tells the loop, and tells it itself afterwards; a turn that has begun meanwhile holds `mine`, and
+    /// then the reply is left to it. True when the loop need not be told: everything queued was written whole,
+    /// and the connection is between frames, with nothing read ahead, so a turn now would find nothing to do.
+    /// In any other state (a frame that waits for the room a reply frees, a reply half written, something a
+    /// session still owes the other side, an end) the loop has something to see.
+    fn write_here(&self) -> bool {
+        let Ok(mut mine) = self.mine.try_lock() else {
+            return false;
+        };
+        let m = &mut *mine;
+        for _ in 0..STEPS {
+            if m.ended || self.closed() || self.write(m) == Step::Waits {
+                break;
+            }
+        }
+        !m.ended
+            && m.writing.is_none()
+            && !self.sock.unsent()
+            && matches!(m.phase, Phase::Idle)
+            && m.held.is_empty()
+            && !self.closed()
+            && self.shared.lock().unwrap().queue.is_empty()
     }
 
     /// Queues the connection error behind the replies already waiting. The loop calls it, in a turn.

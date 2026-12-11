@@ -45,6 +45,11 @@ For each trace the tool prints the calls it saw, the files opened with `O_SYNC` 
   every couple of sizes that pairs the connection wholly, so the publishes have their line and the read-back that
   follows them on the same connection has its own, which is `not synced`, as it should be.
 
+Only what succeeded counts. A sync call counts if it returned 0; one that failed or never returned synced nothing
+and is listed among the calls as such. A write to a file opened with `O_SYNC` or `O_DSYNC` counts as a sync if it
+wrote at least one byte; such a file is known by the name its descriptor is given in the trace, which is why the
+trace needs `-yy`. A write on a connection that failed (`EAGAIN`, for one) is not a reply.
+
 The figure to read is the count of `synced` replies against the records the trial acknowledged. Replies to set-up
 requests and to the read-back are `not synced` for every engine.
 
@@ -65,4 +70,6 @@ make syncproof-test
 It is part of `make verify`.
 
 The test writes its own traces: a connection with three publishes and then ten reads of old records, so that the
-read-back's sizes are the most frequent on the connection, once with the sync before each reply and once after.
+read-back's sizes are the most frequent on the connection, with the sync before each reply and after it, with a
+sync that failed and one that never returned, with a file opened with `O_DSYNC` in place of any sync call and with
+writes to it that failed, and with writes on the connection that failed.

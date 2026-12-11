@@ -6,7 +6,10 @@
 For every TCP or unix connection of the traced server: each reply (a write-like call on the socket) is classed by what
 completed between the request before it (the last read-like call on that socket that returned data) and the reply's
 start: `synced` when at least one fsync, fdatasync, sync_file_range, msync, sync or syncfs returned in between, or a
-write-like call on a file opened with O_SYNC or O_DSYNC; `not synced` otherwise. Replies to reads of old records and to
+write-like call on a file opened with O_SYNC or O_DSYNC; `not synced` otherwise. A sync counts only if it
+returned 0 and such a write only if it returned more than 0: a call that failed or never returned synced nothing,
+and a socket write that failed is not a reply. A file opened with O_SYNC or O_DSYNC is known by the name its
+descriptor is given in the trace, so the trace must be taken with -yy. Replies to reads of old records and to
 metadata requests are `not synced` in every engine, so the figure to read is the count of synced replies against the
 number of records the trial acknowledged, and the excerpt, which shows the calls in order. The raw trace is the receipt.
 
@@ -39,9 +42,15 @@ CALL = re.compile(r"^(\w+)\((.*)$")
 RESUMED = re.compile(r"^<\.\.\. (\w+) resumed>(.*)$")
 RET = re.compile(r"\)\s+=\s+(-?\d+|\?)(?:.*?<(\d+\.\d+)>)?\s*$")
 FD = re.compile(r"^(\d+)<([^>]*(?:>[^,<]*)?)>")
+OPENED = re.compile(r"\)\s+=\s+\d+<(.*?)>(?:\s+<\d+\.\d+>)?\s*$")  # the file behind a returned descriptor (-yy)
 SYNCS = {"fsync", "fdatasync", "sync_file_range", "msync", "sync", "syncfs"}
 OUT = {"write", "writev", "pwrite64", "pwritev", "pwritev2", "sendto", "sendmsg", "sendmmsg", "sendfile"}
 IN = {"read", "readv", "recvfrom", "recvmsg", "recvmmsg"}
+
+
+def wrote(ret):
+    """A write-like call that moved at least one byte: not one that failed (-1 EAGAIN) or did not return (?)."""
+    return ret.isdigit() and int(ret) > 0
 
 
 def is_socket(desc):
@@ -124,24 +133,38 @@ def main(paths):
             n = e["name"]
             counts[n] += 1
             if n in ("openat", "open") and re.search(r"O_D?SYNC", e["args"]) and e["ret"].isdigit():
-                p = re.search(r'"([^"]*)"', e["args"])
-                dsync.add(p.group(1) if p else "?")
+                # The file is named by what the call returned (`= 7</data/seg.log>`, from -yy), which is how every
+                # later call on the descriptor names it. The path argument is not used: -s 0 cuts it to nothing
+                # and it may be relative.
+                opened = OPENED.search(e["raw"].rstrip("\n"))
+                if opened:
+                    dsync.add(opened.group(1))
+                else:
+                    counts["O_SYNC/O_DSYNC opens the trace does not name (strace needs -yy)"] += 1
             f = FD.match(e["args"])
             desc = f.group(2) if f else ""
             if n in SYNCS:
-                last_sync, last_sync_line = e["end"], e["raw"]
-                sync_ends.append(e["end"])
-                counts["sync calls"] += 1
+                # Only a sync that returned 0 synced anything: one that failed (-1 EIO) or never returned (?) did not.
+                if e["ret"] == "0":
+                    last_sync, last_sync_line = e["end"], e["raw"]
+                    sync_ends.append(e["end"])
+                    counts["sync calls"] += 1
+                else:
+                    counts["sync calls that failed or did not return"] += 1
             elif n in OUT and f and not is_socket(desc) and desc in dsync:
-                last_sync, last_sync_line = e["end"], e["raw"]
-                sync_ends.append(e["end"])
-                counts["writes on O_SYNC/O_DSYNC files"] += 1
+                if wrote(e["ret"]):
+                    last_sync, last_sync_line = e["end"], e["raw"]
+                    sync_ends.append(e["end"])
+                    counts["writes on O_SYNC/O_DSYNC files"] += 1
+                else:
+                    counts["writes on O_SYNC/O_DSYNC files that failed or did not return"] += 1
             elif n in IN and f and is_socket(desc) and e["ret"].lstrip("-").isdigit() and int(e["ret"]) > 0:
                 last_in[desc] = e["end"]
                 traffic[desc].append((False, e["start"], e["end"], int(e["ret"])))
+            elif n in OUT and f and is_socket(desc) and not wrote(e["ret"]):
+                counts["socket writes that failed or did not return (not replies)"] += 1
             elif n in OUT and f and is_socket(desc):
-                if e["ret"].isdigit() and int(e["ret"]) > 0:
-                    traffic[desc].append((True, e["start"], e["end"], int(e["ret"])))
+                traffic[desc].append((True, e["start"], e["end"], int(e["ret"])))
                 since = last_in.get(desc)
                 if since is None:
                     socks[desc]["replies before any request"] += 1

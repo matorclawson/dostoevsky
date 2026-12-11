@@ -1168,6 +1168,28 @@ fn a_store_that_panics_under_a_publish_costs_its_connection_and_no_thread() {
     run.srv.close();
 }
 
+/// A write the store panicked under gives its frame's bytes back to the request pool. The pool of this test
+/// holds exactly two of the frames that panic, so with their bytes kept out it would be empty after two of
+/// them, and the read that follows, which takes from that pool as every request does, would wait and never be
+/// answered. It is answered after each of four.
+#[test]
+fn a_write_the_store_panicked_under_gives_its_bytes_back_to_the_request_pool() {
+    crate::testing::limit();
+    let value = vec![b'x'; 600 << 10];
+    let size = frame_of(&publish(1, "boom", "", &value)).len();
+    assert!(2 * size >= MAX_FRAME, "{size}");
+    let run = start_with(Arc::new(Panics), None, |c| c.request_pool = 2 * size);
+    let steady = run.dial();
+    for round in 0..4u32 {
+        let c = run.dial();
+        c.send(&publish(1, "boom", "", &value));
+        c.ended();
+        let p = steady.call(&read(round + 1, "jobs", 0, 0));
+        assert!(p.typ == Type::READ_OK && !p.found, "{p:?}");
+    }
+    run.srv.close();
+}
+
 /// Whether this process may listen at all: a sandbox may refuse it, and then the tests through a listener have
 /// nothing to say.
 fn loopback() -> Option<TcpListener> {

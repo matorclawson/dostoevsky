@@ -677,7 +677,7 @@ impl Conn {
     /// Starts the work. It is called in arrival order, which is the order writes take effect.
     fn dispatch(self: &Arc<Conn>, r: Request) {
         match r.typ {
-            Type::PUBLISH | Type::COMMIT => self.s.writes.add(Write { c: self.clone(), r }),
+            Type::PUBLISH | Type::COMMIT => self.s.writes.add(Write::new(self.clone(), r)),
             Type::PING => {
                 self.s.requests.give(r.size);
                 let reply = Reply {

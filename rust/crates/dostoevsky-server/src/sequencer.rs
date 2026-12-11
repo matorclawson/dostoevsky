@@ -7,6 +7,7 @@ use dostoevsky_core::node::{Context, Message, Partition, Record};
 use dostoevsky_core::publish_batch::Publication;
 use dostoevsky_wire::wire::{Reply, Type};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
@@ -17,6 +18,8 @@ const MAX_GROUP_BYTES: usize = 1 << 20;
 pub(crate) struct Write {
     pub(crate) c: Arc<Conn>,
     pub(crate) r: Request,
+    /// The frame's bytes are still out of the request pool. They go back once, whoever gives them.
+    holds: AtomicBool,
 }
 
 #[derive(Default)]
@@ -222,16 +225,20 @@ fn alone(e: &Error) -> bool {
 /// Every connection of the group is closed, because nobody knows which write the store fell under. A write of
 /// the group that was already durable, with its reply queued, loses that reply with its connection; a client
 /// that sends it again with its message ID gets its record.
+///
+/// A write the panic left unfinished gives its frame's bytes back to the request pool here. Every request
+/// takes from that pool, a read and a ping too, so bytes that stayed out would in the end leave the server
+/// answering nobody.
 fn apply_or_close(store: &dyn Store, group: Vec<Write>) {
-    let conns: Vec<Arc<Conn>> = group.iter().map(|w| w.c.clone()).collect();
-    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| apply(store, group))).is_err() {
-        for c in conns {
-            c.close();
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| apply(store, &group))).is_err() {
+        for w in &group {
+            w.give_back();
+            w.c.close();
         }
     }
 }
 
-fn apply(store: &dyn Store, group: Vec<Write>) {
+fn apply(store: &dyn Store, group: &[Write]) {
     let ctx = Context::background();
     let first = &group[0];
     if first.r.typ == Type::COMMIT {
@@ -252,7 +259,7 @@ fn apply(store: &dyn Store, group: Vec<Write>) {
         match store.publish_batch(&ctx, &items) {
             Err(e) if alone(&e) => {}
             Err(e) => {
-                for w in &group {
+                for w in group {
                     w.published(Err(e.clone()), false);
                 }
                 return;
@@ -268,13 +275,28 @@ fn apply(store: &dyn Store, group: Vec<Write>) {
     // The reply of a write that went alone is written from here (`Conn::answer_here`). Those of a group are
     // left to the loop, which writes them while this thread is at the next group.
     let alone = group.len() == 1;
-    for w in &group {
+    for w in group {
         let item = publication(&w.r);
         w.published(store.publish(&ctx, &item.topic, item.message), alone);
     }
 }
 
 impl Write {
+    pub(crate) fn new(c: Arc<Conn>, r: Request) -> Write {
+        Write {
+            c,
+            r,
+            holds: AtomicBool::new(true),
+        }
+    }
+
+    /// Gives the frame's bytes back to the request pool, unless they have gone back already.
+    fn give_back(&self) {
+        if self.holds.swap(false, Ordering::SeqCst) {
+            self.c.server().requests.give(self.r.size);
+        }
+    }
+
     fn published(&self, gave: Result<Record, Error>, here: bool) {
         let (rec, err) = match gave {
             Ok(rec) => (rec, None),
@@ -292,7 +314,7 @@ impl Write {
 
     /// Gives back the frame's bytes and queues the reply, or writes it (`here`).
     fn finish(&self, ok: &Reply, err: Option<Error>, here: bool) {
-        self.c.server().requests.give(self.r.size);
+        self.give_back();
         match err {
             Some(e) => self.c.refuse(&self.r, &e),
             None if here => self.c.answer_here(ok, self.r.size),

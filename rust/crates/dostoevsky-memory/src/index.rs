@@ -1,0 +1,2466 @@
+//! Persistent inverted full-text index and per-segment Bloom filters.
+//!
+//! Both are rebuildable hints derived from the authoritative event log.
+//! Deleting them never changes any answer.
+use crate::handles::{extract_meta, format_handle, parse_query_tags, HandleRow};
+use crate::state::{decode_state, encode_state, StateEntry, StateIndex};
+use crate::{
+    catalog_view_at_offset, checked_content, corrupt, invalid, matches_prefix, producer_parts, stored_content,
+    visit_snapshot, CatalogView, Snapshot, SnapshotPin, Version, TOPIC,
+};
+use dostoevsky_core::errors::{Error, Kind, Result};
+use dostoevsky_core::goos;
+use dostoevsky_core::node::{Context, Node, Partition};
+use dostoevsky_format::frame3::{parse_record3, read_frame3, F3_RECORD};
+use dostoevsky_format::idfilter::{filter_positions, mix_filter_hash, FILTER_PROBES, MAX_FILTER_BYTES};
+use dostoevsky_format::sha256;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+const INDEX_REL: &str = ".dostoevsky-memory/index";
+const FILTERS_REL: &str = ".dostoevsky-memory/filters";
+const MANIFEST_FILE: &str = "MANIFEST";
+const CATALOG_FILE: &str = "catalog.bin";
+const DICT_FILE: &str = "dict.bin";
+const POSTINGS_FILE: &str = "postings.bin";
+const STATE_FILE: &str = "state.bin";
+const TAGS_FILE: &str = "tags.bin";
+
+const CATALOG_MAGIC: &[u8; 8] = b"DMICAT06";
+const DICT_MAGIC: &[u8; 8] = b"DMIDIC01";
+const POSTINGS_MAGIC: &[u8; 8] = b"DMIPST02";
+const TAGS_MAGIC: &[u8; 8] = b"DMITAG01";
+
+const MAX_TERM_BYTES: usize = 64;
+const SEG_HEADER_SIZE: usize = 16;
+const BM25_K1: f64 = 1.2;
+const BM25_B: f64 = 0.75;
+
+/// Ranking mode for `mem search`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RankMode {
+    /// Exact conjunctive (AND) match sorted by key bytes (default).
+    #[default]
+    Exact,
+    /// Okapi BM25 (`k1 = 1.2`, `b = 0.75`) over matching query terms, sorted by score descending.
+    Bm25,
+}
+
+/// One matching document returned by `mem search`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchHit {
+    pub key: String,
+    pub revision_id: String,
+    pub order: u64,
+    pub path: String,
+    pub sha256: String,
+    pub score: Option<f64>,
+}
+
+/// Complete answer from `mem search`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchResult {
+    pub snapshot: String,
+    pub terms: Vec<String>,
+    pub total: usize,
+    pub results: Vec<SearchHit>,
+    pub warnings: Vec<&'static str>,
+}
+
+/// Summary printed by `mem reindex`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReindexStats {
+    pub snapshot: String,
+    pub documents: usize,
+    pub terms: usize,
+    pub bytes: u64,
+    pub ms: u64,
+}
+
+/// Count-only answer from `mem probe`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProbeResult {
+    pub snapshot: String,
+    pub tags: Vec<String>,
+    pub count: usize,
+    pub warnings: Vec<&'static str>,
+}
+
+/// Handle-table answer from `mem intersect`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IntersectResult {
+    pub snapshot: String,
+    pub tags: Vec<String>,
+    pub total: usize,
+    pub results: Vec<HandleRow>,
+    pub warnings: Vec<&'static str>,
+}
+
+/// Returns the separator byte length at `bytes[i]`, or `0` if `bytes[i]` is a term byte.
+///
+/// Separators are every ASCII byte other than `[A-Za-z0-9_]`, U+00A0 (`C2 A0`),
+/// and U+2000..=U+206F (`E2 80 80..=BF`, `E2 81 80..=AF`).
+fn separator_len(bytes: &[u8], i: usize) -> usize {
+    let b = bytes[i];
+    if b < 0x80 {
+        if b.is_ascii_alphanumeric() || b == b'_' {
+            0
+        } else {
+            1
+        }
+    } else if b == 0xC2 && i + 1 < bytes.len() && bytes[i + 1] == 0xA0 {
+        2
+    } else if b == 0xE2
+        && i + 2 < bytes.len()
+        && ((bytes[i + 1] == 0x80 && (0x80..=0xBF).contains(&bytes[i + 2]))
+            || (bytes[i + 1] == 0x81 && (0x80..=0xAF).contains(&bytes[i + 2])))
+    {
+        3
+    } else {
+        0
+    }
+}
+
+/// Split document bytes into 1..=64-byte terms, folding only ASCII uppercase letters.
+/// Runs longer than 64 bytes are skipped without truncation.
+pub fn tokenize(bytes: &[u8], mut emit: impl FnMut(&[u8])) {
+    let mut i = 0;
+    let mut buf = Vec::with_capacity(MAX_TERM_BYTES);
+    let mut overflow = false;
+    while i < bytes.len() {
+        let sep = separator_len(bytes, i);
+        if sep > 0 {
+            if !overflow && !buf.is_empty() {
+                emit(&buf);
+            }
+            buf.clear();
+            overflow = false;
+            i += sep;
+        } else {
+            if !overflow {
+                if buf.len() < MAX_TERM_BYTES {
+                    buf.push(bytes[i].to_ascii_lowercase());
+                } else {
+                    overflow = true;
+                }
+            }
+            i += 1;
+        }
+    }
+    if !overflow && !buf.is_empty() {
+        emit(&buf);
+    }
+}
+
+/// Parse and validate query `TERM` arguments. Each argument must split into one or more
+/// terms of 1..=64 bytes. Empty or over-long terms are rejected as invalid.
+pub fn parse_query_terms(raw_terms: &[&str]) -> Result<Vec<String>> {
+    if raw_terms.is_empty() {
+        return Err(invalid("expected at least one search term"));
+    }
+    let mut out = BTreeSet::new();
+    for raw in raw_terms {
+        let bytes = raw.as_bytes();
+        let mut i = 0;
+        let mut buf = Vec::with_capacity(MAX_TERM_BYTES);
+        let mut count = 0usize;
+        while i < bytes.len() {
+            let sep = separator_len(bytes, i);
+            if sep > 0 {
+                if !buf.is_empty() {
+                    let term = String::from_utf8(std::mem::take(&mut buf))
+                        .map_err(|_| invalid("search term must be valid UTF-8"))?;
+                    out.insert(term);
+                    count += 1;
+                }
+                i += sep;
+            } else {
+                if buf.len() >= MAX_TERM_BYTES {
+                    return Err(invalid("search term exceeds 64 bytes"));
+                }
+                buf.push(bytes[i].to_ascii_lowercase());
+                i += 1;
+            }
+        }
+        if !buf.is_empty() {
+            let term = String::from_utf8(buf).map_err(|_| invalid("search term must be valid UTF-8"))?;
+            out.insert(term);
+            count += 1;
+        }
+        if count == 0 {
+            return Err(invalid("empty search term"));
+        }
+    }
+    Ok(out.into_iter().collect())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Anchor {
+    key: String,
+    producer_id: String,
+    sha256: String,
+}
+
+const IDX_FOOTER_SIZE: usize = 40;
+const IDX_END_MAGIC: &[u8; 8] = b"IDXEND01";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SegmentProof {
+    /// Sealed segment bound by the core's 40-byte `.idx` footer (id, size, last frame pos/CRC, whole-idx CRC).
+    SealedIdxFooter([u8; IDX_FOOTER_SIZE]),
+    /// Active (or unindexed) segment bound by the SHA-256 of its indexed byte prefix `0..prefix_len`.
+    ActivePrefixSha256([u8; 32]),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SegmentPin {
+    rel_path: String,
+    prefix_len: u64,
+    proof: SegmentProof,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CatalogEntry {
+    offset: i64,
+    order: u64,
+    key: String,
+    revision_id: String,
+    sha256: String,
+    repo_path: String,
+    doc_len: u32,
+    parent_offset: Option<u64>,
+    state_key: Option<String>,
+    supersedes_offset: Option<u64>,
+    tags: Vec<String>,
+    summary: String,
+}
+
+impl CatalogEntry {
+    fn to_hit(&self, score: Option<f64>) -> SearchHit {
+        SearchHit {
+            key: self.key.clone(),
+            revision_id: self.revision_id.clone(),
+            order: self.order,
+            path: self.repo_path.clone(),
+            sha256: self.sha256.clone(),
+            score,
+        }
+    }
+
+    fn to_handle_row(&self) -> HandleRow {
+        HandleRow {
+            handle: format_handle(self.offset, &self.revision_id, self.order),
+            offset: self.offset,
+            key: self.key.clone(),
+            revision_id: self.revision_id.clone(),
+            order: self.order,
+            path: self.repo_path.clone(),
+            sha256: self.sha256.clone(),
+            parent_offset: self.parent_offset,
+            state_key: self.state_key.clone(),
+            supersedes_offset: self.supersedes_offset,
+            tags: self.tags.clone(),
+            summary: self.summary.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct CatalogData {
+    snapshot_count: u64,
+    snapshot_chain: [u8; 32],
+    first_anchor: Option<Anchor>,
+    last_anchor: Option<Anchor>,
+    segments: Vec<SegmentPin>,
+    entries: Vec<CatalogEntry>,
+}
+
+impl CatalogData {
+    fn token(&self) -> String {
+        format!("{}:{}", self.snapshot_count, sha256::hex(&self.snapshot_chain))
+    }
+}
+
+#[derive(Clone, Debug)]
+struct DictEntry {
+    term: Vec<u8>,
+    postings_offset: u64,
+    doc_freq: u32,
+}
+
+type TagIndex = BTreeMap<String, Vec<u32>>;
+type Posting = (u32, u32);
+type PostingsMap = BTreeMap<Vec<u8>, Vec<Posting>>;
+type TermFreqs = BTreeMap<Vec<u8>, u32>;
+
+struct BuiltIndex {
+    catalog: CatalogData,
+    postings: PostingsMap,
+    tags: TagIndex,
+    state: StateIndex,
+}
+
+fn write_u32(dst: &mut Vec<u8>, v: u32) {
+    dst.extend_from_slice(&v.to_le_bytes());
+}
+
+fn write_u64(dst: &mut Vec<u8>, v: u64) {
+    dst.extend_from_slice(&v.to_le_bytes());
+}
+
+fn write_i64(dst: &mut Vec<u8>, v: i64) {
+    dst.extend_from_slice(&v.to_le_bytes());
+}
+
+fn write_str(dst: &mut Vec<u8>, s: &str) {
+    write_u32(dst, s.len() as u32);
+    dst.extend_from_slice(s.as_bytes());
+}
+
+fn write_anchor(dst: &mut Vec<u8>, anchor: &Option<Anchor>) {
+    match anchor {
+        None => dst.push(0),
+        Some(a) => {
+            dst.push(1);
+            write_str(dst, &a.key);
+            write_str(dst, &a.producer_id);
+            write_str(dst, &a.sha256);
+        }
+    }
+}
+
+struct Cursor<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, pos: 0 }
+    }
+
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        let end = self.pos.checked_add(n)?;
+        if end > self.bytes.len() {
+            return None;
+        }
+        let slice = &self.bytes[self.pos..end];
+        self.pos = end;
+        Some(slice)
+    }
+
+    fn u8(&mut self) -> Option<u8> {
+        Some(self.take(1)?[0])
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+
+    fn u64(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+
+    fn i64(&mut self) -> Option<i64> {
+        Some(i64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+
+    fn str(&mut self) -> Option<String> {
+        let len = self.u32()? as usize;
+        let bytes = self.take(len)?;
+        std::str::from_utf8(bytes).ok().map(str::to_owned)
+    }
+
+    fn anchor(&mut self) -> Option<Option<Anchor>> {
+        match self.u8()? {
+            0 => Some(None),
+            1 => Some(Some(Anchor {
+                key: self.str()?,
+                producer_id: self.str()?,
+                sha256: self.str()?,
+            })),
+            _ => None,
+        }
+    }
+
+    fn finished(&self) -> bool {
+        self.pos == self.bytes.len()
+    }
+}
+
+fn encode_catalog(cat: &CatalogData) -> Vec<u8> {
+    let mut out = Vec::with_capacity(64 + cat.entries.len() * 128);
+    out.extend_from_slice(CATALOG_MAGIC);
+    write_u64(&mut out, cat.snapshot_count);
+    out.extend_from_slice(&cat.snapshot_chain);
+    write_anchor(&mut out, &cat.first_anchor);
+    write_anchor(&mut out, &cat.last_anchor);
+    write_u32(&mut out, cat.segments.len() as u32);
+    for seg in &cat.segments {
+        write_str(&mut out, &seg.rel_path);
+        write_u64(&mut out, seg.prefix_len);
+        match &seg.proof {
+            SegmentProof::SealedIdxFooter(footer) => {
+                out.push(1);
+                out.extend_from_slice(footer);
+            }
+            SegmentProof::ActivePrefixSha256(digest) => {
+                out.push(2);
+                out.extend_from_slice(digest);
+            }
+        }
+    }
+    write_u32(&mut out, cat.entries.len() as u32);
+    for e in &cat.entries {
+        write_i64(&mut out, e.offset);
+        write_u64(&mut out, e.order);
+        write_str(&mut out, &e.key);
+        write_str(&mut out, &e.revision_id);
+        write_str(&mut out, &e.sha256);
+        write_str(&mut out, &e.repo_path);
+        write_u32(&mut out, e.doc_len);
+        match e.parent_offset {
+            None => out.push(0),
+            Some(po) => {
+                out.push(1);
+                write_u64(&mut out, po);
+            }
+        }
+        match e.state_key.as_deref() {
+            None => out.push(0),
+            Some(sk) => {
+                out.push(1);
+                write_str(&mut out, sk);
+            }
+        }
+        match e.supersedes_offset {
+            None => out.push(0),
+            Some(so) => {
+                out.push(1);
+                write_u64(&mut out, so);
+            }
+        }
+        write_u32(&mut out, e.tags.len() as u32);
+        for t in &e.tags {
+            write_str(&mut out, t);
+        }
+        write_str(&mut out, &e.summary);
+    }
+    out
+}
+
+fn decode_catalog(bytes: &[u8]) -> Option<CatalogData> {
+    let mut c = Cursor::new(bytes);
+    if c.take(8)? != CATALOG_MAGIC {
+        return None;
+    }
+    let snapshot_count = c.u64()?;
+    let snapshot_chain: [u8; 32] = c.take(32)?.try_into().ok()?;
+    let first_anchor = c.anchor()?;
+    let last_anchor = c.anchor()?;
+    let seg_count = c.u32()? as usize;
+    let mut segments = Vec::with_capacity(seg_count.min(256));
+    for _ in 0..seg_count {
+        let rel_path = c.str()?;
+        let prefix_len = c.u64()?;
+        let proof = match c.u8()? {
+            1 => SegmentProof::SealedIdxFooter(c.take(IDX_FOOTER_SIZE)?.try_into().ok()?),
+            2 => SegmentProof::ActivePrefixSha256(c.take(32)?.try_into().ok()?),
+            _ => return None,
+        };
+        segments.push(SegmentPin {
+            rel_path,
+            prefix_len,
+            proof,
+        });
+    }
+    let count = c.u32()? as usize;
+    let mut entries = Vec::with_capacity(count.min(4096));
+    for _ in 0..count {
+        let offset = c.i64()?;
+        let order = c.u64()?;
+        let key = c.str()?;
+        let revision_id = c.str()?;
+        let sha256 = c.str()?;
+        let repo_path = c.str()?;
+        let doc_len = c.u32()?;
+        let parent_offset = match c.u8()? {
+            0 => None,
+            1 => Some(c.u64()?),
+            _ => return None,
+        };
+        let state_key = match c.u8()? {
+            0 => None,
+            1 => Some(c.str()?),
+            _ => return None,
+        };
+        let supersedes_offset = match c.u8()? {
+            0 => None,
+            1 => Some(c.u64()?),
+            _ => return None,
+        };
+        let tag_count = c.u32()? as usize;
+        let mut tags = Vec::with_capacity(tag_count.min(64));
+        for _ in 0..tag_count {
+            tags.push(c.str()?);
+        }
+        let summary = c.str()?;
+        entries.push(CatalogEntry {
+            offset,
+            order,
+            key,
+            revision_id,
+            sha256,
+            repo_path,
+            doc_len,
+            parent_offset,
+            state_key,
+            supersedes_offset,
+            tags,
+            summary,
+        });
+    }
+    c.finished().then_some(CatalogData {
+        snapshot_count,
+        snapshot_chain,
+        first_anchor,
+        last_anchor,
+        segments,
+        entries,
+    })
+}
+
+fn encode_dict_and_postings(postings: &PostingsMap) -> (Vec<u8>, Vec<u8>) {
+    let mut dict_bytes = Vec::with_capacity(16 + postings.len() * 32);
+    let mut post_bytes = Vec::with_capacity(16 + postings.len() * 16);
+    dict_bytes.extend_from_slice(DICT_MAGIC);
+    write_u32(&mut dict_bytes, postings.len() as u32);
+    post_bytes.extend_from_slice(POSTINGS_MAGIC);
+    for (term, doc_tfs) in postings {
+        let offset = post_bytes.len() as u64;
+        for &(doc_id, tf) in doc_tfs {
+            write_u32(&mut post_bytes, doc_id);
+            write_u32(&mut post_bytes, tf);
+        }
+        dict_bytes.push(term.len() as u8);
+        dict_bytes.extend_from_slice(term);
+        write_u64(&mut dict_bytes, offset);
+        write_u32(&mut dict_bytes, doc_tfs.len() as u32);
+    }
+    (dict_bytes, post_bytes)
+}
+
+fn decode_dict(bytes: &[u8]) -> Option<Vec<DictEntry>> {
+    let mut c = Cursor::new(bytes);
+    if c.take(8)? != DICT_MAGIC {
+        return None;
+    }
+    let count = c.u32()? as usize;
+    let mut entries = Vec::with_capacity(count.min(4096));
+    for _ in 0..count {
+        let len = c.u8()? as usize;
+        if len == 0 || len > MAX_TERM_BYTES {
+            return None;
+        }
+        let term = c.take(len)?.to_vec();
+        let postings_offset = c.u64()?;
+        let doc_freq = c.u32()?;
+        entries.push(DictEntry {
+            term,
+            postings_offset,
+            doc_freq,
+        });
+    }
+    c.finished().then_some(entries)
+}
+
+fn read_posting_list(file: &mut File, entry: &DictEntry) -> std::io::Result<Vec<Posting>> {
+    file.seek(SeekFrom::Start(entry.postings_offset))?;
+    let mut raw = vec![0u8; entry.doc_freq as usize * 8];
+    file.read_exact(&mut raw)?;
+    let mut out = Vec::with_capacity(entry.doc_freq as usize);
+    for chunk in raw.chunks_exact(8) {
+        let doc_id = u32::from_le_bytes(chunk[0..4].try_into().unwrap());
+        let tf = u32::from_le_bytes(chunk[4..8].try_into().unwrap());
+        out.push((doc_id, tf));
+    }
+    Ok(out)
+}
+
+fn encode_tags(tags: &BTreeMap<String, Vec<u32>>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(16 + tags.len() * 32);
+    out.extend_from_slice(TAGS_MAGIC);
+    write_u32(&mut out, tags.len() as u32);
+    for (tag, doc_ids) in tags {
+        write_str(&mut out, tag);
+        write_u32(&mut out, doc_ids.len() as u32);
+        for &doc_id in doc_ids {
+            write_u32(&mut out, doc_id);
+        }
+    }
+    out
+}
+
+fn decode_tags(bytes: &[u8]) -> Option<BTreeMap<String, Vec<u32>>> {
+    let mut c = Cursor::new(bytes);
+    if c.take(8)? != TAGS_MAGIC {
+        return None;
+    }
+    let count = c.u32()? as usize;
+    let mut map = BTreeMap::new();
+    for _ in 0..count {
+        let tag = c.str()?;
+        let n = c.u32()? as usize;
+        let mut ids = Vec::with_capacity(n.min(4096));
+        for _ in 0..n {
+            ids.push(c.u32()?);
+        }
+        map.insert(tag, ids);
+    }
+    c.finished().then_some(map)
+}
+
+fn read_all_postings(index_dir: &Path, dict: &[DictEntry]) -> Option<PostingsMap> {
+    let raw = fs::read(index_dir.join(POSTINGS_FILE)).ok()?;
+    if raw.len() < 8 || &raw[..8] != POSTINGS_MAGIC {
+        return None;
+    }
+    let mut map = BTreeMap::new();
+    for entry in dict {
+        let start = entry.postings_offset as usize;
+        let byte_len = (entry.doc_freq as usize).checked_mul(8)?;
+        let end = start.checked_add(byte_len)?;
+        if end > raw.len() {
+            return None;
+        }
+        let mut postings = Vec::with_capacity(entry.doc_freq as usize);
+        for chunk in raw[start..end].chunks_exact(8) {
+            let doc_id = u32::from_le_bytes(chunk[0..4].try_into().unwrap());
+            let tf = u32::from_le_bytes(chunk[4..8].try_into().unwrap());
+            postings.push((doc_id, tf));
+        }
+        map.insert(entry.term.clone(), postings);
+    }
+    Some(map)
+}
+
+fn index_dir_path(store_dir: &Path) -> PathBuf {
+    store_dir.join(INDEX_REL)
+}
+
+fn list_segment_logs(store_dir: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
+    let mut found = Vec::new();
+    let mut stack = vec![store_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in goos::read_dir(&dir)? {
+            let path = dir.join(&entry.name);
+            if path.is_dir() {
+                if entry.name != ".dostoevsky-memory" {
+                    stack.push(path);
+                }
+                continue;
+            }
+            let Some(name) = entry.name.to_str() else {
+                continue;
+            };
+            if parse_seg_log_id(name).is_none() {
+                continue;
+            }
+            let Ok(rel) = path.strip_prefix(store_dir) else {
+                continue;
+            };
+            if let Some(rel_str) = rel.to_str() {
+                found.push((rel_str.to_owned(), path));
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    Ok(found)
+}
+
+fn sha256_prefix(path: &Path, limit: u64) -> std::io::Result<[u8; 32]> {
+    let mut file = File::open(path)?;
+    let mut hasher = sha256::Hasher::new();
+    let mut remaining = limit;
+    let mut buf = [0u8; 64 * 1024];
+    while remaining > 0 {
+        let want = (remaining as usize).min(buf.len());
+        let n = file.read(&mut buf[..want])?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "segment shorter than pinned prefix",
+            ));
+        }
+        hasher.write(&buf[..n]);
+        remaining -= n as u64;
+    }
+    Ok(hasher.sum())
+}
+
+fn read_idx_footer(seg_log_path: &Path) -> Option<[u8; IDX_FOOTER_SIZE]> {
+    let idx_path = seg_log_path.with_extension("idx");
+    let mut file = File::open(&idx_path).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len < IDX_FOOTER_SIZE as u64 {
+        return None;
+    }
+    file.seek(SeekFrom::End(-(IDX_FOOTER_SIZE as i64))).ok()?;
+    let mut footer = [0u8; IDX_FOOTER_SIZE];
+    file.read_exact(&mut footer).ok()?;
+    if &footer[IDX_FOOTER_SIZE - 8..] != IDX_END_MAGIC {
+        return None;
+    }
+    Some(footer)
+}
+
+fn collect_segment_pins(store_dir: &Path) -> std::io::Result<Vec<SegmentPin>> {
+    let logs = list_segment_logs(store_dir)?;
+    let mut pins = Vec::with_capacity(logs.len());
+    for (rel_path, path) in logs {
+        let prefix_len = fs::metadata(&path)?.len();
+        let proof = if let Some(footer) = read_idx_footer(&path) {
+            let footer_size = u64::from_le_bytes(footer[8..16].try_into().unwrap());
+            if footer_size == prefix_len {
+                SegmentProof::SealedIdxFooter(footer)
+            } else {
+                SegmentProof::ActivePrefixSha256(sha256_prefix(&path, prefix_len)?)
+            }
+        } else {
+            SegmentProof::ActivePrefixSha256(sha256_prefix(&path, prefix_len)?)
+        };
+        pins.push(SegmentPin {
+            rel_path,
+            prefix_len,
+            proof,
+        });
+    }
+    Ok(pins)
+}
+
+fn verify_segment_pins(store_dir: &Path, pins: &[SegmentPin]) -> bool {
+    let Ok(logs) = list_segment_logs(store_dir) else {
+        return false;
+    };
+    if logs.len() < pins.len() {
+        return false;
+    }
+    for (pin, (rel_path, path)) in pins.iter().zip(logs.iter()) {
+        if &pin.rel_path != rel_path {
+            return false;
+        }
+        let Ok(meta) = fs::metadata(path) else {
+            return false;
+        };
+        match &pin.proof {
+            SegmentProof::SealedIdxFooter(want_footer) => {
+                if meta.len() != pin.prefix_len {
+                    return false;
+                }
+                match read_idx_footer(path) {
+                    Some(got_footer) if got_footer == *want_footer => {}
+                    _ => return false,
+                }
+            }
+            SegmentProof::ActivePrefixSha256(want_digest) => {
+                if meta.len() < pin.prefix_len {
+                    return false;
+                }
+                match sha256_prefix(path, pin.prefix_len) {
+                    Ok(digest) if digest == *want_digest => {}
+                    _ => return false,
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Stage `catalog.bin`, `dict.bin`, `postings.bin`, and `MANIFEST` in a sibling directory
+/// and atomically swap it into `<store>/.dostoevsky-memory/index/`.
+/// Returns the total byte count of all files written (including `MANIFEST`).
+fn write_index_dir(store_dir: &Path, built: &BuiltIndex) -> std::io::Result<u64> {
+    let target = index_dir_path(store_dir);
+    if target.exists() && !target.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "index path exists and is not a directory",
+        ));
+    }
+    let parent = target.parent().expect("index dir has parent");
+    goos::mkdir_all(parent)?;
+
+    let pid = std::process::id();
+    let stage = parent.join(format!("index.staging-{pid}"));
+    if stage.exists() {
+        goos::remove_all(&stage)?;
+    }
+    goos::mkdir_all(&stage)?;
+
+    let write_staged = || -> std::io::Result<u64> {
+        let catalog_bytes = encode_catalog(&built.catalog);
+        let (dict_bytes, postings_bytes) = encode_dict_and_postings(&built.postings);
+        let state_bytes = encode_state(&built.state);
+        let tags_bytes = encode_tags(&built.tags);
+
+        // Order is sorted by filename bytes: catalog.bin, dict.bin, postings.bin, state.bin, tags.bin.
+        let files: [(&str, &[u8]); 5] = [
+            (CATALOG_FILE, &catalog_bytes),
+            (DICT_FILE, &dict_bytes),
+            (POSTINGS_FILE, &postings_bytes),
+            (STATE_FILE, &state_bytes),
+            (TAGS_FILE, &tags_bytes),
+        ];
+
+        let mut total_bytes = 0u64;
+        let mut manifest = format!("format 1\nsnapshot {}\n", built.catalog.token());
+        for (name, bytes) in files {
+            let mut f = File::create(stage.join(name))?;
+            f.write_all(bytes)?;
+            f.flush()?;
+            total_bytes += bytes.len() as u64;
+            manifest.push_str(&format!("sha256 {} {name}\n", sha256::hex(&sha256::digest(bytes))));
+        }
+        let manifest_bytes = manifest.as_bytes();
+        let mut mf = File::create(stage.join(MANIFEST_FILE))?;
+        mf.write_all(manifest_bytes)?;
+        mf.flush()?;
+        total_bytes += manifest_bytes.len() as u64;
+        Ok(total_bytes)
+    };
+
+    let total_bytes = match write_staged() {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = goos::remove_all(&stage);
+            return Err(e);
+        }
+    };
+
+    let backup = parent.join(format!("index.old-{pid}"));
+    if backup.exists() {
+        let _ = goos::remove_all(&backup);
+    }
+    let had_target = target.exists();
+    if had_target {
+        fs::rename(&target, &backup).inspect_err(|_| {
+            let _ = goos::remove_all(&stage);
+        })?;
+    }
+    if let Err(e) = fs::rename(&stage, &target) {
+        if had_target {
+            let _ = fs::rename(&backup, &target);
+        }
+        let _ = goos::remove_all(&stage);
+        return Err(e);
+    }
+    if had_target {
+        let _ = goos::remove_all(&backup);
+    }
+    Ok(total_bytes)
+}
+
+fn read_anchor(node: &Node, offset: i64) -> Result<Option<Anchor>> {
+    let partition = Partition::new(TOPIC, 0);
+    let context = Context::background();
+    let record = match node.read(&context, &partition, offset, false) {
+        Ok(r) => r,
+        Err(e) if e.is(Kind::Empty) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let (_, key, hash, _) = producer_parts(&record.id).ok_or_else(|| corrupt(&record))?;
+    if record.key != key {
+        return Err(corrupt(&record));
+    }
+    checked_content(&record, hash)?;
+    let sha256: String = hash.into();
+    Ok(Some(Anchor {
+        key: record.key,
+        producer_id: record.id,
+        sha256,
+    }))
+}
+
+enum LoadedState {
+    Current(CatalogData, Vec<DictEntry>),
+    Behind(CatalogData, Vec<DictEntry>),
+    Invalid,
+}
+
+/// Verify `MANIFEST` and every file's SHA-256, then check anchors against `node`.
+fn load_verified_index(node: &Node, store_dir: &Path) -> Result<LoadedState> {
+    let dir = index_dir_path(store_dir);
+    let manifest_raw = match fs::read_to_string(dir.join(MANIFEST_FILE)) {
+        Ok(s) => s,
+        Err(_) => return Ok(LoadedState::Invalid),
+    };
+    let mut lines = manifest_raw.lines();
+    if lines.next() != Some("format 1") {
+        return Ok(LoadedState::Invalid);
+    }
+    let Some(snap_line) = lines.next() else {
+        return Ok(LoadedState::Invalid);
+    };
+    let Some(manifest_token) = snap_line.strip_prefix("snapshot ") else {
+        return Ok(LoadedState::Invalid);
+    };
+    let mut expected = BTreeMap::<String, String>::new();
+    for line in lines {
+        let Some(rest) = line.strip_prefix("sha256 ") else {
+            return Ok(LoadedState::Invalid);
+        };
+        let Some((hex, name)) = rest.split_once(' ') else {
+            return Ok(LoadedState::Invalid);
+        };
+        if hex.len() != 64 || expected.insert(name.to_owned(), hex.to_owned()).is_some() {
+            return Ok(LoadedState::Invalid);
+        }
+    }
+
+    // Verify exact set of files in index/ matches MANIFEST.
+    let mut actual_names = BTreeSet::new();
+    let entries = match goos::read_dir(&dir) {
+        Ok(list) => list,
+        Err(_) => return Ok(LoadedState::Invalid),
+    };
+    for entry in entries {
+        let Some(name) = entry.name.to_str().map(str::to_owned) else {
+            return Ok(LoadedState::Invalid);
+        };
+        if name == MANIFEST_FILE {
+            continue;
+        }
+        if dir.join(&entry.name).is_dir() {
+            return Ok(LoadedState::Invalid);
+        }
+        actual_names.insert(name);
+    }
+    if actual_names.len() != expected.len() || !expected.keys().all(|k| actual_names.contains(k)) {
+        return Ok(LoadedState::Invalid);
+    }
+    for (name, want_hex) in &expected {
+        let Ok(bytes) = fs::read(dir.join(name)) else {
+            return Ok(LoadedState::Invalid);
+        };
+        if sha256::hex(&sha256::digest(&bytes)) != *want_hex {
+            return Ok(LoadedState::Invalid);
+        }
+    }
+
+    let Some(catalog) = fs::read(dir.join(CATALOG_FILE)).ok().and_then(|b| decode_catalog(&b)) else {
+        return Ok(LoadedState::Invalid);
+    };
+    if catalog.token() != manifest_token {
+        return Ok(LoadedState::Invalid);
+    }
+    let Some(dict) = fs::read(dir.join(DICT_FILE)).ok().and_then(|b| decode_dict(&b)) else {
+        return Ok(LoadedState::Invalid);
+    };
+
+    // Verify every pinned segment's prefix bytes and first/last anchors to reject diverged or foreign stores.
+    if catalog.snapshot_count > 0 {
+        if catalog.segments.is_empty() || !verify_segment_pins(store_dir, &catalog.segments) {
+            return Ok(LoadedState::Invalid);
+        }
+        if read_anchor(node, 0)? != catalog.first_anchor {
+            return Ok(LoadedState::Invalid);
+        }
+        if read_anchor(node, (catalog.snapshot_count - 1) as i64)? != catalog.last_anchor {
+            return Ok(LoadedState::Invalid);
+        }
+    }
+    // Check whether records exist at offset == snapshot_count.
+    let partition = Partition::new(TOPIC, 0);
+    let context = Context::background();
+    match node.read(&context, &partition, catalog.snapshot_count as i64, false) {
+        Ok(_) => Ok(LoadedState::Behind(catalog, dict)),
+        Err(e) if e.is(Kind::Empty) => Ok(LoadedState::Current(catalog, dict)),
+        Err(e) => Err(e),
+    }
+}
+
+/// Build the full index from scratch by scanning offsets `0..`.
+fn build_full_index(node: &Node, store_dir: &Path) -> Result<BuiltIndex> {
+    let mut snapshot = Snapshot::default();
+    let mut first_anchor = None;
+    let mut last_anchor = None;
+    // key -> Vec<(CatalogEntry, TermFreqs)>
+    let mut streams = BTreeMap::<String, Vec<(CatalogEntry, TermFreqs)>>::new();
+    let mut state = StateIndex::default();
+
+    let partition = Partition::new(TOPIC, 0);
+    let context = Context::background();
+    for offset in 0i64.. {
+        let record = match node.read(&context, &partition, offset, false) {
+            Ok(r) => r,
+            Err(e) if e.is(Kind::Empty) => break,
+            Err(e) => return Err(e),
+        };
+        let (id, key, hash, order) = producer_parts(&record.id).ok_or_else(|| corrupt(&record))?;
+        if record.key != key {
+            return Err(corrupt(&record));
+        }
+        let (path, bytes) = checked_content(&record, hash)?;
+        snapshot.apply(
+            record.offset as u64,
+            &record.key,
+            &record.id,
+            record.value.get().unwrap(),
+        );
+        let anchor = Anchor {
+            key: record.key.clone(),
+            producer_id: record.id.clone(),
+            sha256: hash.into(),
+        };
+        if offset == 0 {
+            first_anchor = Some(anchor.clone());
+        }
+        last_anchor = Some(anchor);
+
+        let meta = extract_meta(bytes);
+        state.push(StateEntry {
+            offset: record.offset,
+            order,
+            key: record.key.clone(),
+            revision_id: id.into(),
+            sha256: hash.into(),
+            repo_path: path.into(),
+            parent_offset: meta.parent_offset,
+            state_key: meta.state_key.clone(),
+            supersedes_offset: meta.supersedes_offset,
+            tags: meta.tags.clone(),
+            summary: meta.summary.clone(),
+            superseded_at: None,
+        });
+
+        let candidates = streams.entry(record.key.clone()).or_default();
+        if let Some((current, _)) = candidates.first() {
+            match order.cmp(&current.order) {
+                std::cmp::Ordering::Less => continue,
+                std::cmp::Ordering::Greater => candidates.clear(),
+                std::cmp::Ordering::Equal => {}
+            }
+        }
+        let mut term_freqs = TermFreqs::new();
+        let mut doc_len = 0u32;
+        tokenize(bytes, |t| {
+            doc_len = doc_len.saturating_add(1);
+            if let Some(cnt) = term_freqs.get_mut(t) {
+                *cnt = cnt.saturating_add(1);
+            } else {
+                term_freqs.insert(t.to_vec(), 1);
+            }
+        });
+        candidates.push((
+            CatalogEntry {
+                offset: record.offset,
+                order,
+                key: record.key.clone(),
+                revision_id: id.into(),
+                sha256: hash.into(),
+                repo_path: path.into(),
+                doc_len,
+                parent_offset: meta.parent_offset,
+                state_key: meta.state_key,
+                supersedes_offset: meta.supersedes_offset,
+                tags: meta.tags,
+                summary: meta.summary,
+            },
+            term_freqs,
+        ));
+    }
+
+    let mut entries = Vec::new();
+    let mut postings = PostingsMap::new();
+    let mut tags = BTreeMap::<String, Vec<u32>>::new();
+    for (_, mut candidates) in streams {
+        candidates.sort_unstable_by(|a, b| a.0.revision_id.cmp(&b.0.revision_id));
+        for (entry, term_freqs) in candidates {
+            let doc_id = entries.len() as u32;
+            for tag in &entry.tags {
+                tags.entry(tag.clone()).or_default().push(doc_id);
+            }
+            entries.push(entry);
+            for (term, tf) in term_freqs {
+                postings.entry(term).or_default().push((doc_id, tf));
+            }
+        }
+    }
+
+    let segments = collect_segment_pins(store_dir).unwrap_or_default();
+    Ok(BuiltIndex {
+        catalog: CatalogData {
+            snapshot_count: snapshot.count,
+            snapshot_chain: snapshot.chain,
+            first_anchor,
+            last_anchor,
+            segments,
+            entries,
+        },
+        postings,
+        tags,
+        state,
+    })
+}
+
+/// Catch up an existing index from `catalog.snapshot_count` to the end of the log without rescanning `0..N`.
+fn catch_up_index(
+    node: &Node,
+    store_dir: &Path,
+    old_catalog: CatalogData,
+    old_dict: &[DictEntry],
+) -> Result<Option<BuiltIndex>> {
+    let dir = index_dir_path(store_dir);
+    let Some(old_postings) = read_all_postings(&dir, old_dict) else {
+        return Ok(None);
+    };
+    let Some(mut state) = fs::read(dir.join(STATE_FILE)).ok().and_then(|b| decode_state(&b)) else {
+        return Ok(None);
+    };
+
+    let mut snapshot = Snapshot {
+        count: old_catalog.snapshot_count,
+        chain: old_catalog.snapshot_chain,
+    };
+    let mut first_anchor = old_catalog.first_anchor;
+    let mut last_anchor = old_catalog.last_anchor;
+
+    enum Source {
+        Old(u32),
+        New(TermFreqs),
+    }
+
+    // Seed streams with existing catalog entries and their old doc_id indices.
+    let mut streams = BTreeMap::<String, Vec<(CatalogEntry, Source)>>::new();
+    for (idx, entry) in old_catalog.entries.into_iter().enumerate() {
+        streams
+            .entry(entry.key.clone())
+            .or_default()
+            .push((entry, Source::Old(idx as u32)));
+    }
+
+    let partition = Partition::new(TOPIC, 0);
+    let context = Context::background();
+    for offset in snapshot.count as i64.. {
+        let record = match node.read(&context, &partition, offset, false) {
+            Ok(r) => r,
+            Err(e) if e.is(Kind::Empty) => break,
+            Err(e) => return Err(e),
+        };
+        let (id, key, hash, order) = producer_parts(&record.id).ok_or_else(|| corrupt(&record))?;
+        if record.key != key {
+            return Err(corrupt(&record));
+        }
+        let (path, bytes) = checked_content(&record, hash)?;
+        snapshot.apply(
+            record.offset as u64,
+            &record.key,
+            &record.id,
+            record.value.get().unwrap(),
+        );
+        let anchor = Anchor {
+            key: record.key.clone(),
+            producer_id: record.id.clone(),
+            sha256: hash.into(),
+        };
+        if offset == 0 {
+            first_anchor = Some(anchor.clone());
+        }
+        last_anchor = Some(anchor);
+
+        let meta = extract_meta(bytes);
+        state.push(StateEntry {
+            offset: record.offset,
+            order,
+            key: record.key.clone(),
+            revision_id: id.into(),
+            sha256: hash.into(),
+            repo_path: path.into(),
+            parent_offset: meta.parent_offset,
+            state_key: meta.state_key.clone(),
+            supersedes_offset: meta.supersedes_offset,
+            tags: meta.tags.clone(),
+            summary: meta.summary.clone(),
+            superseded_at: None,
+        });
+
+        let candidates = streams.entry(record.key.clone()).or_default();
+        if let Some((current, _)) = candidates.first() {
+            match order.cmp(&current.order) {
+                std::cmp::Ordering::Less => continue,
+                std::cmp::Ordering::Greater => candidates.clear(),
+                std::cmp::Ordering::Equal => {}
+            }
+        }
+        let mut term_freqs = TermFreqs::new();
+        let mut doc_len = 0u32;
+        tokenize(bytes, |t| {
+            doc_len = doc_len.saturating_add(1);
+            if let Some(cnt) = term_freqs.get_mut(t) {
+                *cnt = cnt.saturating_add(1);
+            } else {
+                term_freqs.insert(t.to_vec(), 1);
+            }
+        });
+        candidates.push((
+            CatalogEntry {
+                offset: record.offset,
+                order,
+                key: record.key.clone(),
+                revision_id: id.into(),
+                sha256: hash.into(),
+                repo_path: path.into(),
+                doc_len,
+                parent_offset: meta.parent_offset,
+                state_key: meta.state_key,
+                supersedes_offset: meta.supersedes_offset,
+                tags: meta.tags,
+                summary: meta.summary,
+            },
+            Source::New(term_freqs),
+        ));
+    }
+
+    // Reassign dense doc_ids in key-byte order and build old_id -> new_id remap.
+    let mut entries = Vec::new();
+    let mut old_to_new = BTreeMap::<u32, u32>::new();
+    let mut new_doc_terms = Vec::<(u32, TermFreqs)>::new();
+    let mut tags = BTreeMap::<String, Vec<u32>>::new();
+    for (_, mut candidates) in streams {
+        candidates.sort_unstable_by(|a, b| a.0.revision_id.cmp(&b.0.revision_id));
+        for (entry, src) in candidates {
+            let new_id = entries.len() as u32;
+            for tag in &entry.tags {
+                tags.entry(tag.clone()).or_default().push(new_id);
+            }
+            entries.push(entry);
+            match src {
+                Source::Old(old_id) => {
+                    old_to_new.insert(old_id, new_id);
+                }
+                Source::New(term_freqs) => {
+                    new_doc_terms.push((new_id, term_freqs));
+                }
+            }
+        }
+    }
+
+    // Remap surviving old postings and merge new postings.
+    let mut postings = PostingsMap::new();
+    for (term, old_list) in old_postings {
+        let mut remapped = Vec::new();
+        for (old_id, tf) in old_list {
+            if let Some(&new_id) = old_to_new.get(&old_id) {
+                remapped.push((new_id, tf));
+            }
+        }
+        if !remapped.is_empty() {
+            remapped.sort_unstable_by_key(|&(doc_id, _)| doc_id);
+            postings.insert(term, remapped);
+        }
+    }
+    for (new_id, term_freqs) in new_doc_terms {
+        for (term, tf) in term_freqs {
+            postings.entry(term).or_default().push((new_id, tf));
+        }
+    }
+    for list in postings.values_mut() {
+        list.sort_unstable_by_key(|&(doc_id, _)| doc_id);
+        list.dedup_by_key(|p| p.0);
+    }
+
+    let segments = collect_segment_pins(store_dir).unwrap_or_default();
+    Ok(Some(BuiltIndex {
+        catalog: CatalogData {
+            snapshot_count: snapshot.count,
+            snapshot_chain: snapshot.chain,
+            first_anchor,
+            last_anchor,
+            segments,
+            entries,
+        },
+        postings,
+        tags,
+        state,
+    }))
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+fn build_bloom(hashes: &[u64]) -> Vec<u8> {
+    let size = MAX_FILTER_BYTES.min(hashes.len().max(1) * 4);
+    let mut f = vec![0u8; size];
+    let bits = (f.len() * 8) as u32;
+    for &raw_hash in hashes {
+        let (mut p, step) = filter_positions(mix_filter_hash(raw_hash), bits);
+        for _ in 0..FILTER_PROBES {
+            f[(p >> 3) as usize] |= 1 << (p & 7);
+            p = p.wrapping_add(step);
+            if p >= bits {
+                p -= bits;
+            }
+        }
+    }
+    f
+}
+
+fn parse_seg_log_id(name: &str) -> Option<u64> {
+    let hex = name.strip_prefix("seg-")?.strip_suffix(".log")?;
+    if hex.len() != 16 || !hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return None;
+    }
+    u64::from_str_radix(hex, 16).ok().filter(|&id| id != 0)
+}
+
+fn write_hint_file(path: &Path, bytes: &[u8]) {
+    let tmp = path.with_extension("bloom.part");
+    if let Ok(mut f) = File::create(&tmp) {
+        if f.write_all(bytes).is_ok() && f.flush().is_ok() && fs::rename(&tmp, path).is_ok() {
+            return;
+        }
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+/// Ensure every sealed `seg-<16 hex>.log` under `store_dir` has companion
+/// `seg-<16 hex>.keys.bloom` and `seg-<16 hex>.terms.bloom` sidecars under
+/// `<store>/.dostoevsky-memory/filters/`. Failures are ignored because sidecar
+/// filters are rebuildable hints.
+pub fn ensure_segment_filters(store_dir: &Path) {
+    let filters_dir = store_dir.join(FILTERS_REL);
+    let mut stack = vec![store_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = goos::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries {
+            let path = dir.join(&entry.name);
+            if path.is_dir() {
+                if entry.name != ".dostoevsky-memory" {
+                    stack.push(path);
+                }
+                continue;
+            }
+            let Some(name) = entry.name.to_str().map(str::to_owned) else {
+                continue;
+            };
+            let Some(seg_id) = parse_seg_log_id(&name) else {
+                continue;
+            };
+            // Sealed segments always have a companion `.idx` file beside them.
+            let idx_path = dir.join(format!("seg-{seg_id:016x}.idx"));
+            if !idx_path.is_file() {
+                continue;
+            }
+            let keys_path = filters_dir.join(format!("seg-{seg_id:016x}.keys.bloom"));
+            let terms_path = filters_dir.join(format!("seg-{seg_id:016x}.terms.bloom"));
+            if keys_path.is_file() && terms_path.is_file() {
+                continue;
+            }
+            if goos::mkdir_all(&filters_dir).is_err() {
+                return;
+            }
+            let Ok(raw) = fs::read(&path) else {
+                continue;
+            };
+            if raw.len() < SEG_HEADER_SIZE {
+                continue;
+            }
+            let mut key_hashes = BTreeSet::new();
+            let mut term_hashes = BTreeSet::new();
+            let mut pos = SEG_HEADER_SIZE;
+            while pos < raw.len() {
+                let Ok((typ, body, used)) = read_frame3(&raw[pos..]) else {
+                    break;
+                };
+                if used == 0 {
+                    break;
+                }
+                pos += used;
+                if typ == F3_RECORD {
+                    if let Ok(rec) = parse_record3(body) {
+                        key_hashes.insert(fnv1a_64(rec.key));
+                        if let Some((_, content)) = stored_content(rec.value) {
+                            tokenize(content, |t| {
+                                term_hashes.insert(fnv1a_64(t));
+                            });
+                        }
+                    }
+                }
+            }
+            if !keys_path.is_file() {
+                let hashes: Vec<u64> = key_hashes.into_iter().collect();
+                write_hint_file(&keys_path, &build_bloom(&hashes));
+            }
+            if !terms_path.is_file() {
+                let hashes: Vec<u64> = term_hashes.into_iter().collect();
+                write_hint_file(&terms_path, &build_bloom(&hashes));
+            }
+        }
+    }
+}
+
+fn intersect_sorted(mut lists: Vec<Vec<u32>>) -> Vec<u32> {
+    if lists.is_empty() {
+        return Vec::new();
+    }
+    lists.sort_unstable_by_key(Vec::len);
+    let mut acc = lists.remove(0);
+    for next in lists {
+        let mut out = Vec::with_capacity(acc.len().min(next.len()));
+        let (mut i, mut j) = (0, 0);
+        while i < acc.len() && j < next.len() {
+            match acc[i].cmp(&next[j]) {
+                std::cmp::Ordering::Less => i += 1,
+                std::cmp::Ordering::Greater => j += 1,
+                std::cmp::Ordering::Equal => {
+                    out.push(acc[i]);
+                    i += 1;
+                    j += 1;
+                }
+            }
+        }
+        acc = out;
+        if acc.is_empty() {
+            break;
+        }
+    }
+    acc
+}
+
+fn score_bm25_postings(
+    entries: &[CatalogEntry],
+    term_postings: &[Vec<Posting>],
+    key_prefix: &str,
+    limit: usize,
+) -> (usize, Vec<SearchHit>) {
+    let n_docs = entries.len() as f64;
+    if n_docs == 0.0 || term_postings.is_empty() {
+        return (0, Vec::new());
+    }
+    let total_len: u64 = entries.iter().map(|e| e.doc_len as u64).sum();
+    let avgdl = (total_len as f64 / n_docs).max(1.0);
+    let mut scores = BTreeMap::<u32, f64>::new();
+    for postings in term_postings {
+        if postings.is_empty() {
+            continue;
+        }
+        let df = postings.len() as f64;
+        let idf = (((n_docs - df + 0.5) / (df + 0.5)) + 1.0).ln();
+        for &(doc_id, tf) in postings {
+            let Some(entry) = entries.get(doc_id as usize) else {
+                continue;
+            };
+            if !matches_prefix(&entry.key, key_prefix) {
+                continue;
+            }
+            let tf_f = tf as f64;
+            let dl = entry.doc_len as f64;
+            let denom = tf_f + BM25_K1 * (1.0 - BM25_B + BM25_B * (dl / avgdl));
+            let contrib = idf * (tf_f * (BM25_K1 + 1.0)) / denom;
+            *scores.entry(doc_id).or_insert(0.0) += contrib;
+        }
+    }
+    let mut ranked: Vec<(f64, u32)> = scores
+        .into_iter()
+        .filter(|&(_, s)| s > 0.0)
+        .map(|(d, s)| (s, d))
+        .collect();
+    ranked.sort_by(|a, b| {
+        b.0.total_cmp(&a.0)
+            .then_with(|| entries[a.1 as usize].key.cmp(&entries[b.1 as usize].key))
+            .then_with(|| {
+                entries[a.1 as usize]
+                    .revision_id
+                    .cmp(&entries[b.1 as usize].revision_id)
+            })
+    });
+    let total = ranked.len();
+    let hits = ranked
+        .into_iter()
+        .take(limit)
+        .map(|(score, doc_id)| {
+            let rounded = (score * 1_000_000.0).round() / 1_000_000.0;
+            entries[doc_id as usize].to_hit(Some(rounded))
+        })
+        .collect();
+    (total, hits)
+}
+
+fn query_in_memory(
+    built: &BuiltIndex,
+    terms: &[String],
+    key_prefix: &str,
+    limit: usize,
+    rank: RankMode,
+    warnings: Vec<&'static str>,
+) -> SearchResult {
+    if rank == RankMode::Bm25 {
+        let mut lists = Vec::with_capacity(terms.len());
+        for term in terms {
+            if let Some(p) = built.postings.get(term.as_bytes()) {
+                lists.push(p.clone());
+            }
+        }
+        let (total, results) = score_bm25_postings(&built.catalog.entries, &lists, key_prefix, limit);
+        return SearchResult {
+            snapshot: built.catalog.token(),
+            terms: terms.to_vec(),
+            total,
+            results,
+            warnings,
+        };
+    }
+    let mut lists = Vec::with_capacity(terms.len());
+    for term in terms {
+        match built.postings.get(term.as_bytes()) {
+            Some(postings) => lists.push(postings.iter().map(|&(doc_id, _)| doc_id).collect()),
+            None => {
+                return SearchResult {
+                    snapshot: built.catalog.token(),
+                    terms: terms.to_vec(),
+                    total: 0,
+                    results: Vec::new(),
+                    warnings,
+                };
+            }
+        }
+    }
+    let matched = intersect_sorted(lists);
+    let mut hits = Vec::new();
+    let mut total = 0usize;
+    for doc_id in matched {
+        let Some(entry) = built.catalog.entries.get(doc_id as usize) else {
+            continue;
+        };
+        if !matches_prefix(&entry.key, key_prefix) {
+            continue;
+        }
+        total += 1;
+        if hits.len() < limit {
+            hits.push(entry.to_hit(None));
+        }
+    }
+    SearchResult {
+        snapshot: built.catalog.token(),
+        terms: terms.to_vec(),
+        total,
+        results: hits,
+        warnings,
+    }
+}
+
+fn query_on_disk(
+    store_dir: &Path,
+    catalog: &CatalogData,
+    dict: &[DictEntry],
+    terms: &[String],
+    key_prefix: &str,
+    limit: usize,
+    rank: RankMode,
+) -> std::io::Result<SearchResult> {
+    let mut post_file = File::open(index_dir_path(store_dir).join(POSTINGS_FILE))?;
+    if rank == RankMode::Bm25 {
+        let mut lists = Vec::with_capacity(terms.len());
+        for term in terms {
+            if let Ok(idx) = dict.binary_search_by(|e| e.term.as_slice().cmp(term.as_bytes())) {
+                let list = read_posting_list(&mut post_file, &dict[idx])?;
+                for &(doc_id, _) in &list {
+                    if (doc_id as usize) >= catalog.entries.len() {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "posting doc_id out of bounds",
+                        ));
+                    }
+                }
+                lists.push(list);
+            }
+        }
+        let (total, results) = score_bm25_postings(&catalog.entries, &lists, key_prefix, limit);
+        return Ok(SearchResult {
+            snapshot: catalog.token(),
+            terms: terms.to_vec(),
+            total,
+            results,
+            warnings: Vec::new(),
+        });
+    }
+    let mut lists = Vec::with_capacity(terms.len());
+    for term in terms {
+        let Ok(idx) = dict.binary_search_by(|e| e.term.as_slice().cmp(term.as_bytes())) else {
+            return Ok(SearchResult {
+                snapshot: catalog.token(),
+                terms: terms.to_vec(),
+                total: 0,
+                results: Vec::new(),
+                warnings: Vec::new(),
+            });
+        };
+        let raw_list = read_posting_list(&mut post_file, &dict[idx])?;
+        lists.push(raw_list.into_iter().map(|(doc_id, _)| doc_id).collect());
+    }
+    let matched = intersect_sorted(lists);
+    let mut hits = Vec::new();
+    let mut total = 0usize;
+    for doc_id in matched {
+        let Some(entry) = catalog.entries.get(doc_id as usize) else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "posting doc_id out of bounds",
+            ));
+        };
+        if !matches_prefix(&entry.key, key_prefix) {
+            continue;
+        }
+        total += 1;
+        if hits.len() < limit {
+            hits.push(entry.to_hit(None));
+        }
+    }
+    Ok(SearchResult {
+        snapshot: catalog.token(),
+        terms: terms.to_vec(),
+        total,
+        results: hits,
+        warnings: Vec::new(),
+    })
+}
+
+fn search_at_pinned_snapshot(
+    node: &Node,
+    pin: &SnapshotPin<'_>,
+    terms: &[String],
+    key_prefix: &str,
+    limit: usize,
+    rank: RankMode,
+) -> Result<SearchResult> {
+    let mut streams = BTreeMap::<String, Vec<(CatalogEntry, Vec<u32>)>>::new();
+    let term_bytes: Vec<&[u8]> = terms.iter().map(String::as_bytes).collect();
+    let snapshot = visit_snapshot(node, Some(pin), |record, version, path, bytes| {
+        let candidates = streams.entry(record.key.clone()).or_default();
+        if let Some((current, _)) = candidates.first() {
+            match version.order.cmp(&current.order) {
+                std::cmp::Ordering::Less => return,
+                std::cmp::Ordering::Greater => candidates.clear(),
+                std::cmp::Ordering::Equal => {}
+            }
+        }
+        let mut counts = vec![0u32; term_bytes.len()];
+        let mut doc_len = 0u32;
+        tokenize(bytes, |t| {
+            doc_len = doc_len.saturating_add(1);
+            for (idx, want) in term_bytes.iter().enumerate() {
+                if t == *want {
+                    counts[idx] = counts[idx].saturating_add(1);
+                }
+            }
+        });
+        candidates.push((
+            CatalogEntry {
+                offset: record.offset,
+                order: version.order,
+                key: record.key.clone(),
+                revision_id: version.id,
+                sha256: version.sha256,
+                repo_path: path.into(),
+                doc_len,
+                parent_offset: None,
+                state_key: None,
+                supersedes_offset: None,
+                tags: Vec::new(),
+                summary: String::new(),
+            },
+            counts,
+        ));
+    })?;
+
+    if rank == RankMode::Bm25 {
+        let mut entries = Vec::new();
+        let mut term_postings: Vec<Vec<Posting>> = vec![Vec::new(); term_bytes.len()];
+        for (_, mut candidates) in streams {
+            candidates.sort_unstable_by(|a, b| a.0.revision_id.cmp(&b.0.revision_id));
+            for (entry, counts) in candidates {
+                let doc_id = entries.len() as u32;
+                for (idx, &tf) in counts.iter().enumerate() {
+                    if tf > 0 {
+                        term_postings[idx].push((doc_id, tf));
+                    }
+                }
+                entries.push(entry);
+            }
+        }
+        let (total, results) = score_bm25_postings(&entries, &term_postings, key_prefix, limit);
+        return Ok(SearchResult {
+            snapshot,
+            terms: terms.to_vec(),
+            total,
+            results,
+            warnings: vec!["full-scan"],
+        });
+    }
+
+    let mut hits = Vec::new();
+    let mut total = 0usize;
+    for (key, mut candidates) in streams {
+        if !matches_prefix(&key, key_prefix) {
+            continue;
+        }
+        candidates.sort_unstable_by(|a, b| a.0.revision_id.cmp(&b.0.revision_id));
+        for (entry, counts) in candidates {
+            if counts.iter().all(|&c| c > 0) {
+                total += 1;
+                if hits.len() < limit {
+                    hits.push(entry.to_hit(None));
+                }
+            }
+        }
+    }
+    Ok(SearchResult {
+        snapshot,
+        terms: terms.to_vec(),
+        total,
+        results: hits,
+        warnings: vec!["full-scan"],
+    })
+}
+
+/// Search current versions for all query terms (AND). Rebuilds or catches up the
+/// persistent index first; falls back to full scan if the index cannot be written.
+pub fn search(
+    node: &Node,
+    store_dir: &Path,
+    raw_terms: &[&str],
+    pin: Option<&SnapshotPin<'_>>,
+    key_prefix: &str,
+    limit: usize,
+) -> Result<SearchResult> {
+    search_ranked(node, store_dir, raw_terms, pin, key_prefix, limit, RankMode::Exact)
+}
+
+/// Search current versions using either `RankMode::Exact` (AND, key-byte order) or
+/// `RankMode::Bm25` (Okapi BM25 over matching query terms, score-descending order).
+pub fn search_ranked(
+    node: &Node,
+    store_dir: &Path,
+    raw_terms: &[&str],
+    pin: Option<&SnapshotPin<'_>>,
+    key_prefix: &str,
+    limit: usize,
+    rank: RankMode,
+) -> Result<SearchResult> {
+    let terms = parse_query_terms(raw_terms)?;
+    ensure_segment_filters(store_dir);
+
+    if let Some(pin) = pin {
+        // If a verified index on disk already matches the requested snapshot, use it.
+        if let LoadedState::Current(catalog, dict) = load_verified_index(node, store_dir)? {
+            if catalog.snapshot_count == pin.count && sha256::hex(&catalog.snapshot_chain) == pin.hash {
+                if let Ok(result) = query_on_disk(store_dir, &catalog, &dict, &terms, key_prefix, limit, rank) {
+                    return Ok(result);
+                }
+            }
+        }
+        return search_at_pinned_snapshot(node, pin, &terms, key_prefix, limit, rank);
+    }
+
+    match load_verified_index(node, store_dir)? {
+        LoadedState::Current(catalog, dict) => {
+            if let Ok(result) = query_on_disk(store_dir, &catalog, &dict, &terms, key_prefix, limit, rank) {
+                return Ok(result);
+            }
+            let built = build_full_index(node, store_dir)?;
+            let warnings = match write_index_dir(store_dir, &built) {
+                Ok(_) => Vec::new(),
+                Err(_) => vec!["full-scan", "index-not-written"],
+            };
+            Ok(query_in_memory(&built, &terms, key_prefix, limit, rank, warnings))
+        }
+        LoadedState::Behind(old_catalog, old_dict) => {
+            let built = match catch_up_index(node, store_dir, old_catalog, &old_dict)? {
+                Some(b) => b,
+                None => build_full_index(node, store_dir)?,
+            };
+            let warnings = match write_index_dir(store_dir, &built) {
+                Ok(_) => Vec::new(),
+                Err(_) => vec!["full-scan", "index-not-written"],
+            };
+            Ok(query_in_memory(&built, &terms, key_prefix, limit, rank, warnings))
+        }
+        LoadedState::Invalid => {
+            let built = build_full_index(node, store_dir)?;
+            let warnings = match write_index_dir(store_dir, &built) {
+                Ok(_) => Vec::new(),
+                Err(_) => vec!["full-scan", "index-not-written"],
+            };
+            Ok(query_in_memory(&built, &terms, key_prefix, limit, rank, warnings))
+        }
+    }
+}
+
+/// Build a fresh persistent index from the authoritative log and atomically replace any existing one.
+pub fn reindex(node: &Node, store_dir: &Path) -> Result<ReindexStats> {
+    let start = Instant::now();
+    let dir = index_dir_path(store_dir);
+    let built = build_full_index(node, store_dir)?;
+    let bytes = write_index_dir(store_dir, &built).map_err(|e| Error::other(format!("{}: {e}", dir.display())))?;
+    ensure_segment_filters(store_dir);
+    Ok(ReindexStats {
+        snapshot: built.catalog.token(),
+        documents: built.catalog.entries.len(),
+        terms: built.postings.len(),
+        bytes,
+        ms: start.elapsed().as_millis() as u64,
+    })
+}
+
+pub(crate) fn sync_state_index(node: &Node, store_dir: &Path) -> Result<(String, StateIndex, Vec<&'static str>)> {
+    match load_verified_index(node, store_dir)? {
+        LoadedState::Current(catalog, _) => {
+            if let Some(state) = fs::read(index_dir_path(store_dir).join(STATE_FILE))
+                .ok()
+                .and_then(|b| decode_state(&b))
+            {
+                return Ok((catalog.token(), state, Vec::new()));
+            }
+            let built = build_full_index(node, store_dir)?;
+            let warnings = match write_index_dir(store_dir, &built) {
+                Ok(_) => Vec::new(),
+                Err(_) => vec!["full-scan", "index-not-written"],
+            };
+            Ok((built.catalog.token(), built.state, warnings))
+        }
+        LoadedState::Behind(old_catalog, old_dict) => {
+            let built = match catch_up_index(node, store_dir, old_catalog, &old_dict)? {
+                Some(b) => b,
+                None => build_full_index(node, store_dir)?,
+            };
+            let warnings = match write_index_dir(store_dir, &built) {
+                Ok(_) => Vec::new(),
+                Err(_) => vec!["full-scan", "index-not-written"],
+            };
+            Ok((built.catalog.token(), built.state, warnings))
+        }
+        LoadedState::Invalid => {
+            let built = build_full_index(node, store_dir)?;
+            let warnings = match write_index_dir(store_dir, &built) {
+                Ok(_) => Vec::new(),
+                Err(_) => vec!["full-scan", "index-not-written"],
+            };
+            Ok((built.catalog.token(), built.state, warnings))
+        }
+    }
+}
+
+fn sync_catalog_and_tags(node: &Node, store_dir: &Path) -> Result<(CatalogData, TagIndex, Vec<&'static str>)> {
+    match load_verified_index(node, store_dir)? {
+        LoadedState::Current(catalog, _) => {
+            if let Some(tags) = fs::read(index_dir_path(store_dir).join(TAGS_FILE))
+                .ok()
+                .and_then(|b| decode_tags(&b))
+            {
+                return Ok((catalog, tags, Vec::new()));
+            }
+            let built = build_full_index(node, store_dir)?;
+            let warnings = match write_index_dir(store_dir, &built) {
+                Ok(_) => Vec::new(),
+                Err(_) => vec!["full-scan", "index-not-written"],
+            };
+            Ok((built.catalog, built.tags, warnings))
+        }
+        LoadedState::Behind(old_catalog, old_dict) => {
+            let built = match catch_up_index(node, store_dir, old_catalog, &old_dict)? {
+                Some(b) => b,
+                None => build_full_index(node, store_dir)?,
+            };
+            let warnings = match write_index_dir(store_dir, &built) {
+                Ok(_) => Vec::new(),
+                Err(_) => vec!["full-scan", "index-not-written"],
+            };
+            Ok((built.catalog, built.tags, warnings))
+        }
+        LoadedState::Invalid => {
+            let built = build_full_index(node, store_dir)?;
+            let warnings = match write_index_dir(store_dir, &built) {
+                Ok(_) => Vec::new(),
+                Err(_) => vec!["full-scan", "index-not-written"],
+            };
+            Ok((built.catalog, built.tags, warnings))
+        }
+    }
+}
+
+fn matching_tag_entries<'a>(
+    catalog: &'a CatalogData,
+    tag_map: &BTreeMap<String, Vec<u32>>,
+    tags: &[String],
+    from_offset: Option<u64>,
+    to_offset: Option<u64>,
+) -> Vec<&'a CatalogEntry> {
+    let in_range = |entry: &CatalogEntry| {
+        let off = entry.offset as u64;
+        from_offset.is_none_or(|lo| off >= lo) && to_offset.is_none_or(|hi| off <= hi)
+    };
+    let mut rows: Vec<&CatalogEntry> = if tags.is_empty() {
+        catalog.entries.iter().filter(|e| in_range(e)).collect()
+    } else {
+        let mut lists = Vec::with_capacity(tags.len());
+        for tag in tags {
+            let Some(ids) = tag_map.get(tag) else {
+                return Vec::new();
+            };
+            lists.push(ids.clone());
+        }
+        intersect_sorted(lists)
+            .into_iter()
+            .filter_map(|id| catalog.entries.get(id as usize))
+            .filter(|e| in_range(e))
+            .collect()
+    };
+    rows.sort_unstable_by_key(|e| e.offset);
+    rows
+}
+
+/// Count-only tag and offset-range query (zero payload reads).
+pub fn probe(
+    node: &Node,
+    store_dir: &Path,
+    raw_tags: &[&str],
+    from_offset: Option<u64>,
+    to_offset: Option<u64>,
+) -> Result<ProbeResult> {
+    if from_offset.zip(to_offset).is_some_and(|(lo, hi)| lo > hi) {
+        return Err(invalid("from-offset exceeds to-offset"));
+    }
+    let tags = parse_query_tags(raw_tags)?;
+    let (catalog, tag_map, warnings) = sync_catalog_and_tags(node, store_dir)?;
+    let count = matching_tag_entries(&catalog, &tag_map, &tags, from_offset, to_offset).len();
+    Ok(ProbeResult {
+        snapshot: catalog.token(),
+        tags,
+        count,
+        warnings,
+    })
+}
+
+/// Return compact handle rows matching all canonical tags and the optional offset range.
+pub fn intersect(
+    node: &Node,
+    store_dir: &Path,
+    raw_tags: &[&str],
+    from_offset: Option<u64>,
+    to_offset: Option<u64>,
+    limit: usize,
+) -> Result<IntersectResult> {
+    if limit == 0 || limit > 10_000 {
+        return Err(invalid("limit must be in 1..=10000"));
+    }
+    if from_offset.zip(to_offset).is_some_and(|(lo, hi)| lo > hi) {
+        return Err(invalid("from-offset exceeds to-offset"));
+    }
+    let tags = parse_query_tags(raw_tags)?;
+    let (catalog, tag_map, warnings) = sync_catalog_and_tags(node, store_dir)?;
+    let matched = matching_tag_entries(&catalog, &tag_map, &tags, from_offset, to_offset);
+    let total = matched.len();
+    let results = matched
+        .into_iter()
+        .take(limit)
+        .map(CatalogEntry::to_handle_row)
+        .collect();
+    Ok(IntersectResult {
+        snapshot: catalog.token(),
+        tags,
+        total,
+        results,
+        warnings,
+    })
+}
+
+/// Read the current-version catalog through the persistent index when possible,
+/// returning `(view, warnings)`. `warnings` is empty when answered from the current index.
+pub(crate) fn catalog_view_indexed<T>(
+    node: &Node,
+    store_dir: &Path,
+    pin: Option<&SnapshotPin<'_>>,
+    project: impl Fn(i64, &str, &[u8]) -> T,
+) -> Result<(CatalogView<T>, Vec<&'static str>)> {
+    let synced_catalog = if let Some(pin) = pin {
+        match load_verified_index(node, store_dir)? {
+            LoadedState::Current(catalog, _)
+                if catalog.snapshot_count == pin.count && sha256::hex(&catalog.snapshot_chain) == pin.hash =>
+            {
+                Some((catalog, Vec::new()))
+            }
+            _ => None,
+        }
+    } else {
+        match load_verified_index(node, store_dir)? {
+            LoadedState::Current(catalog, _) => Some((catalog, Vec::new())),
+            LoadedState::Behind(old_catalog, old_dict) => {
+                let built = match catch_up_index(node, store_dir, old_catalog, &old_dict)? {
+                    Some(b) => b,
+                    None => build_full_index(node, store_dir)?,
+                };
+                match write_index_dir(store_dir, &built) {
+                    Ok(_) => Some((built.catalog, Vec::new())),
+                    Err(_) => Some((built.catalog, vec!["full-scan", "index-not-written"])),
+                }
+            }
+            LoadedState::Invalid => {
+                let built = build_full_index(node, store_dir)?;
+                match write_index_dir(store_dir, &built) {
+                    Ok(_) => Some((built.catalog, Vec::new())),
+                    Err(_) => Some((built.catalog, vec!["full-scan", "index-not-written"])),
+                }
+            }
+        }
+    };
+
+    let Some((catalog, warnings)) = synced_catalog else {
+        let view = catalog_view_at_offset(node, pin, project)?;
+        return Ok((view, vec!["full-scan"]));
+    };
+
+    let snapshot = catalog.token();
+    let partition = Partition::new(TOPIC, 0);
+    let context = Context::background();
+    let mut streams = BTreeMap::<String, Vec<(Version, T)>>::new();
+    for entry in &catalog.entries {
+        let record = node.read(&context, &partition, entry.offset, false)?;
+        let (id, key, hash, order) = producer_parts(&record.id).ok_or_else(|| corrupt(&record))?;
+        if record.key != key || id != entry.revision_id || order != entry.order || hash != entry.sha256 {
+            let view = catalog_view_at_offset(node, pin, project)?;
+            return Ok((view, vec!["full-scan"]));
+        }
+        let (path, bytes) = checked_content(&record, hash)?;
+        let version = Version {
+            id: id.into(),
+            order,
+            sha256: hash.into(),
+        };
+        let projected = project(record.offset, path, bytes);
+        streams.entry(record.key).or_default().push((version, projected));
+    }
+    for candidates in streams.values_mut() {
+        candidates.sort_unstable_by(|a, b| a.0.id.cmp(&b.0.id));
+    }
+    Ok((CatalogView { snapshot, streams }, warnings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn collect_terms(s: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        tokenize(s.as_bytes(), |t| out.push(String::from_utf8_lossy(t).into_owned()));
+        out
+    }
+
+    #[test]
+    fn tokenizes_ascii_and_unicode_separators() {
+        assert_eq!(collect_terms("foo-bar"), vec!["foo", "bar"]);
+        assert_eq!(collect_terms("en\u{2013}dash"), vec!["en", "dash"]);
+        assert_eq!(collect_terms("\u{201c}quoted\u{201d}"), vec!["quoted"]);
+        assert_eq!(collect_terms("nbsp\u{00a0}joined"), vec!["nbsp", "joined"]);
+        assert_eq!(collect_terms("wide\u{3000}kept"), vec!["wide\u{3000}kept"]);
+        assert_eq!(collect_terms("snake_case 42x"), vec!["snake_case", "42x"]);
+        assert_eq!(
+            collect_terms("MixedCase \u{00c9}CLAIR"),
+            vec!["mixedcase", "\u{00c9}clair"]
+        );
+    }
+
+    #[test]
+    fn skips_overlong_document_terms_and_rejects_overlong_query_terms() {
+        let a64 = "a".repeat(64);
+        let b65 = "b".repeat(65);
+        assert_eq!(
+            collect_terms(&format!("{a64} {b65} short")),
+            vec![a64.clone(), "short".into()]
+        );
+        assert_eq!(parse_query_terms(&[&a64]).unwrap(), vec![a64]);
+        assert!(parse_query_terms(&[&b65]).is_err());
+        assert!(parse_query_terms(&[""]).is_err());
+        assert!(parse_query_terms(&["---"]).is_err());
+    }
+
+    fn put_doc(node: &std::sync::Arc<Node>, key: &str, body: &[u8]) {
+        let digest = sha256::hex(&sha256::digest(body));
+        let id = format!("{key}/a/{digest}");
+        crate::PreparedPut::from_bytes(&id, &digest, body, 1, "doc.md")
+            .unwrap()
+            .publish(node)
+            .unwrap();
+    }
+
+    fn temp_store_dir(tag: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!(
+            "dostoevsky-memory-index-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    #[test]
+    fn rejects_foreign_index_with_matching_first_and_last_records() {
+        let dir_a = temp_store_dir("div-a");
+        let dir_b = temp_store_dir("div-b");
+
+        let node_a = crate::open(&dir_a).unwrap();
+        put_doc(&node_a, "p/s/one", b"first");
+        put_doc(&node_a, "p/s/two", b"alpha");
+        put_doc(&node_a, "p/s/three", b"last");
+        let res_a = search(&node_a, &dir_a, &["alpha"], None, "", 100).unwrap();
+        assert_eq!(res_a.total, 1);
+        node_a.close().unwrap();
+
+        let node_b = crate::open(&dir_b).unwrap();
+        put_doc(&node_b, "p/s/one", b"first");
+        put_doc(&node_b, "p/s/two", b"beta");
+        put_doc(&node_b, "p/s/three", b"last");
+        let snap_b = crate::snapshot(&node_b).unwrap();
+
+        // Copy store A's index directory into store B.
+        let idx_a = index_dir_path(&dir_a);
+        let idx_b = index_dir_path(&dir_b);
+        fs::create_dir_all(&idx_b).unwrap();
+        for entry in fs::read_dir(&idx_a).unwrap() {
+            let entry = entry.unwrap();
+            fs::copy(entry.path(), idx_b.join(entry.file_name())).unwrap();
+        }
+
+        let res_beta = search(&node_b, &dir_b, &["beta"], None, "", 100).unwrap();
+        assert_eq!(res_beta.snapshot, snap_b);
+        assert_eq!(res_beta.total, 1);
+        assert_eq!(res_beta.results[0].key, "p/s/two");
+
+        let res_alpha = search(&node_b, &dir_b, &["alpha"], None, "", 100).unwrap();
+        assert_eq!(res_alpha.snapshot, snap_b);
+        assert_eq!(res_alpha.total, 0);
+
+        node_b.close().unwrap();
+        let _ = fs::remove_dir_all(&dir_a);
+        let _ = fs::remove_dir_all(&dir_b);
+    }
+
+    #[test]
+    fn rebuilds_when_postings_doc_id_is_out_of_bounds() {
+        let dir = temp_store_dir("oob");
+        let node = crate::open(&dir).unwrap();
+        put_doc(&node, "p/s/one", b"needle");
+        let first = search(&node, &dir, &["needle"], None, "", 100).unwrap();
+        assert_eq!(first.total, 1);
+
+        // Corrupt postings.bin with an out-of-bounds doc_id (99) and update MANIFEST to match.
+        let idx = index_dir_path(&dir);
+        let mut postings = fs::read(idx.join(POSTINGS_FILE)).unwrap();
+        postings[8..12].copy_from_slice(&99u32.to_le_bytes());
+        fs::write(idx.join(POSTINGS_FILE), &postings).unwrap();
+
+        let mut manifest = format!("format 1\nsnapshot {}\n", first.snapshot);
+        for name in [CATALOG_FILE, DICT_FILE, POSTINGS_FILE, TAGS_FILE] {
+            let bytes = fs::read(idx.join(name)).unwrap();
+            manifest.push_str(&format!("sha256 {} {name}\n", sha256::hex(&sha256::digest(&bytes))));
+        }
+        fs::write(idx.join(MANIFEST_FILE), manifest).unwrap();
+
+        let rebuilt = search(&node, &dir, &["needle"], None, "", 100).unwrap();
+        assert_eq!(rebuilt.total, 1);
+        assert_eq!(rebuilt.results[0].key, "p/s/one");
+
+        node.close().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn probes_and_intersects_canonical_tags_and_catches_up() {
+        let dir = temp_store_dir("tags");
+        let node = crate::open(&dir).unwrap();
+        put_doc(
+            &node,
+            "p/s/a",
+            b"---\ntags: [task:1, type:error]\nsummary: initial failure\n---\nfull trace a\n",
+        );
+        put_doc(
+            &node,
+            "p/s/b",
+            b"---\nparent_offset: 0\ntags: [task:1, type:fix]\nsummary: applied fix\n---\nfull trace b\n",
+        );
+
+        let p1 = probe(&node, &dir, &["task:1"], None, None).unwrap();
+        assert_eq!(p1.count, 2);
+        assert!(p1.warnings.is_empty());
+
+        let i1 = intersect(&node, &dir, &["task:1", "type:fix"], None, None, 10).unwrap();
+        assert_eq!(i1.total, 1);
+        assert_eq!(i1.results[0].offset, 1);
+        assert_eq!(i1.results[0].parent_offset, Some(0));
+        assert_eq!(i1.results[0].summary, "applied fix");
+
+        // Append a third record and verify incremental catch-up updates tags.bin.
+        put_doc(
+            &node,
+            "p/s/c",
+            b"---\nparent_offset: 1\ntags: [task:1, type:error]\nsummary: regression\n---\nfull trace c\n",
+        );
+        let p2 = probe(&node, &dir, &["task:1", "type:error"], Some(1), Some(2)).unwrap();
+        assert_eq!(p2.count, 1);
+        let i2 = intersect(&node, &dir, &["task:1", "type:error"], None, None, 10).unwrap();
+        assert_eq!(i2.total, 2);
+        assert_eq!(i2.results[0].offset, 0);
+        assert_eq!(i2.results[1].offset, 2);
+
+        node.close().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bm25_35_query_ranking_catchup_and_pinned_snapshot_parity() {
+        let dir = temp_store_dir("bm25-35");
+        let node = crate::open(&dir).unwrap();
+
+        let corpus: [(&str, &str); 25] = [
+            (
+                "eng/id/d01",
+                "SPEC-101 segmented log footer checksum crc32c specification",
+            ),
+            (
+                "eng/id/d02",
+                "commit 9a8b7c6d5e4f fixed segment rotation boundary off by one",
+            ),
+            (
+                "eng/id/d03",
+                "error ERR_CORRUPT_FRAME_42 raised when frame length exceeds limit",
+            ),
+            (
+                "eng/id/d04",
+                "config flag max_segment_bytes_64m sets sealed log threshold",
+            ),
+            (
+                "eng/id/d05",
+                "RFC-2045 base64 lossless binary payload encoding for fetch slice",
+            ),
+            (
+                "eng/id/d06",
+                "magic header DMICAT06 stores document token lengths for bm25",
+            ),
+            (
+                "eng/id/d07",
+                "magic header DMIPST02 stores doc_id and term frequency pairs",
+            ),
+            (
+                "eng/id/d08",
+                "port 19422 reserved for tls replication listener health probe",
+            ),
+            (
+                "eng/id/d09",
+                "ticket ISSUE-8841 tracks lockfile contention on shared runner",
+            ),
+            (
+                "eng/id/d10",
+                "digest deadbeef01234567 verified before atomic manifest swap",
+            ),
+            (
+                "eng/op/d11",
+                "host lock serializes concurrent rust builds on shared build server",
+            ),
+            (
+                "eng/op/d12",
+                "umask 0077 prevents world writable temp directory permission errors",
+            ),
+            (
+                "eng/op/d13",
+                "merge base calculation pins receipt base_sha to upstream main",
+            ),
+            (
+                "eng/op/d14",
+                "standing rules are never silently dropped when role manifest overflows",
+            ),
+            (
+                "eng/op/d15",
+                "causal parent_offset walk detects cycles and missing parent offsets",
+            ),
+            (
+                "eng/op/d16",
+                "bloom filter sidecars live under dot dostoevsky memory filters only",
+            ),
+            (
+                "eng/op/d17",
+                "incremental index catchup reads only new offsets after snapshot count",
+            ),
+            (
+                "eng/op/d18",
+                "point in time as_of queries evaluate history without deleting records",
+            ),
+            (
+                "eng/op/d19",
+                "compact handles avoid flooding context window with raw document bodies",
+            ),
+            (
+                "eng/op/d20",
+                "release profile benchmark measures warm query latency on one gigabyte",
+            ),
+            (
+                "eng/mv/d21",
+                "cache eviction policy alpha lru eviction eviction eviction",
+            ),
+            (
+                "eng/mv/d22",
+                "cache eviction policy beta mentions eviction once in long background note with extra filler words",
+            ),
+            ("eng/mv/d23", "tls certificate rotation schedule for broker listeners"),
+            (
+                "eng/mv/d24",
+                "snapshot chain hashes offset key producer id and stored value",
+            ),
+            (
+                "eng/mv/d25",
+                "deterministic tie breaking orders equal bm25 scores by stream key",
+            ),
+        ];
+
+        for (key, body) in corpus {
+            put_doc(&node, key, body.as_bytes());
+        }
+        let snap_before_catchup = crate::snapshot(&node).unwrap();
+
+        // 10 exact/identifier queries -> BM25 top-1 must match target.
+        let exact_queries: [(&[&str], &str); 10] = [
+            (&["SPEC", "101"], "eng/id/d01"),
+            (&["9a8b7c6d5e4f"], "eng/id/d02"),
+            (&["ERR_CORRUPT_FRAME_42"], "eng/id/d03"),
+            (&["max_segment_bytes_64m"], "eng/id/d04"),
+            (&["RFC", "2045"], "eng/id/d05"),
+            (&["DMICAT06"], "eng/id/d06"),
+            (&["DMIPST02"], "eng/id/d07"),
+            (&["19422"], "eng/id/d08"),
+            (&["ISSUE", "8841"], "eng/id/d09"),
+            (&["deadbeef01234567"], "eng/id/d10"),
+        ];
+        for (terms, want) in exact_queries {
+            let res = search_ranked(&node, &dir, terms, None, "", 5, RankMode::Bm25).unwrap();
+            assert_eq!(res.results[0].key, want);
+            assert!(res.results[0].score.unwrap() > 0.0);
+        }
+
+        // 10 multi-term operational queries -> BM25 top-1 must match target.
+        let op_queries: [(&[&str], &str); 10] = [
+            (&["host", "lock", "rust", "builds"], "eng/op/d11"),
+            (&["umask", "0077", "permission", "errors"], "eng/op/d12"),
+            (&["merge", "base", "receipt", "base_sha"], "eng/op/d13"),
+            (&["standing", "rules", "role", "manifest"], "eng/op/d14"),
+            (&["causal", "parent_offset", "cycles"], "eng/op/d15"),
+            (&["bloom", "filter", "sidecars"], "eng/op/d16"),
+            (&["incremental", "catchup", "snapshot"], "eng/op/d17"),
+            (&["as_of", "history", "deleting"], "eng/op/d18"),
+            (&["compact", "handles", "context", "window"], "eng/op/d19"),
+            (&["release", "benchmark", "latency", "gigabyte"], "eng/op/d20"),
+        ];
+        for (terms, want) in op_queries {
+            let res = search_ranked(&node, &dir, terms, None, "", 5, RankMode::Bm25).unwrap();
+            assert_eq!(res.results[0].key, want);
+        }
+
+        // 10 partial-overlap / paraphrase queries: exact AND returns 0, BM25 recovers target in top-3.
+        let partial_queries: [(&[&str], &str); 10] = [
+            (&["serializes", "compilation", "builds", "runner"], "eng/op/d11"),
+            (&["umask", "0077", "writable", "sandbox"], "eng/op/d12"),
+            (&["receipt", "base_sha", "git", "ancestor"], "eng/op/d13"),
+            (&["standing", "rules", "overflow", "refusal"], "eng/op/d14"),
+            (&["parent_offset", "traversal", "loops"], "eng/op/d15"),
+            (&["bloom", "sidecars", "rebuildable"], "eng/op/d16"),
+            (&["catchup", "append", "offsets"], "eng/op/d17"),
+            (&["as_of", "historical", "immutable"], "eng/op/d18"),
+            (&["handles", "token", "budget", "window"], "eng/op/d19"),
+            (&["benchmark", "warm", "p99", "latency"], "eng/op/d20"),
+        ];
+        for (terms, want) in partial_queries {
+            let exact = search_ranked(&node, &dir, terms, None, "", 5, RankMode::Exact).unwrap();
+            assert_eq!(exact.total, 0);
+            let bm25 = search_ranked(&node, &dir, terms, None, "", 5, RankMode::Bm25).unwrap();
+            assert!(
+                bm25.results.iter().take(3).any(|h| h.key == want),
+                "expected {want} in top-3 for {terms:?}, got {:?}",
+                bm25.results.iter().map(|h| &h.key).collect::<Vec<_>>()
+            );
+            for pair in bm25.results.windows(2) {
+                assert!(pair[0].score.unwrap() >= pair[1].score.unwrap());
+            }
+        }
+
+        // 5 ranking, prefix, catch-up, pinned-snapshot, and rebuild parity checks (queries 31..=35).
+        // Q31: higher TF + shorter doc beats lower TF + longer doc.
+        let q31 = search_ranked(&node, &dir, &["cache", "eviction"], None, "", 5, RankMode::Bm25).unwrap();
+        assert_eq!(q31.results[0].key, "eng/mv/d21");
+        assert_eq!(q31.results[1].key, "eng/mv/d22");
+        assert!(q31.results[0].score.unwrap() > q31.results[1].score.unwrap());
+
+        // Q32: key_prefix scoping.
+        let q32 = search_ranked(&node, &dir, &["magic", "header"], None, "eng/id", 5, RankMode::Bm25).unwrap();
+        assert_eq!(q32.total, 2);
+
+        // Append a 26th record to exercise incremental catch-up and pinned-snapshot BM25.
+        put_doc(&node, "eng/mv/d26", b"tls certificate renewal automation");
+
+        // Q33: catch-up finds newly appended record alongside existing record.
+        let q33 = search_ranked(
+            &node,
+            &dir,
+            &["tls", "certificate", "automation"],
+            None,
+            "",
+            5,
+            RankMode::Bm25,
+        )
+        .unwrap();
+        assert_eq!(q33.results[0].key, "eng/mv/d26");
+
+        // Q34: pinned snapshot before d26 matches pre-catchup results and excludes d26.
+        let pin = SnapshotPin::parse(&snap_before_catchup).unwrap();
+        let q34 = search_ranked(&node, &dir, &["cache", "eviction"], Some(&pin), "", 5, RankMode::Bm25).unwrap();
+        assert_eq!(q34.results, q31.results);
+        assert!(q34.warnings.contains(&"full-scan"));
+
+        // Q35: deleting .dostoevsky-memory/ and rebuilding yields identical BM25 results.
+        let before_wipe = search_ranked(
+            &node,
+            &dir,
+            &["snapshot", "chain", "hashes"],
+            None,
+            "",
+            5,
+            RankMode::Bm25,
+        )
+        .unwrap();
+        fs::remove_dir_all(dir.join(".dostoevsky-memory")).unwrap();
+        let after_wipe = search_ranked(
+            &node,
+            &dir,
+            &["snapshot", "chain", "hashes"],
+            None,
+            "",
+            5,
+            RankMode::Bm25,
+        )
+        .unwrap();
+        assert_eq!(before_wipe, after_wipe);
+
+        node.close().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

@@ -13,6 +13,7 @@ members = [
     "crates/dostoevsky-cli",
     "crates/dostoevsky-py",
     "crates/dostoevsky-node",
+    "crates/dostoevsky-wasm",
 ]
 
 [workspace.package]
@@ -29,3 +30,10 @@ unsafe_op_in_unsafe_fn = "deny"
 opt-level = 3
 lto = true
 codegen-units = 1
+
+# A library that another program loads (the Python module of crates/dostoevsky-py, the Node addon) is built with this
+# one. A release build strips the library after it is linked, and the loader of macOS 27.2 refuses a library that
+# was: "mis-aligned LINKEDIT string pool".
+[profile.addon]
+inherits = "release"
+strip = "none"

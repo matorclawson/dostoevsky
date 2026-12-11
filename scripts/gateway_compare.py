@@ -15,6 +15,9 @@ run to run in one engine too: the Date header, and the Dostoevsky-Time header of
 The second part runs each gateway with arguments it refuses, and compares the exit status, standard output and
 standard error, after the time of day that begins a line of Go's log is taken out.
 
+A case whose arguments begin with +tls is run with a certificate, as server_compare.py says. A client there names
+no protocol: a client that names h2 is given it by Go's gateway, and the Rust gateway has no HTTP/2.
+
 An answer is read by its own framing, and bytes that follow it are kept for the next answer of the connection. That
 reading is checked first, against the same bytes split into reads in every way; --selftest runs that check alone.
 
@@ -27,6 +30,7 @@ import os
 import re
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -48,18 +52,18 @@ class Gateway(sc.Server):
 
     def start(self, binary, root, extra):
         self.process = subprocess.Popen(
-            [binary, "-listen", "127.0.0.1:0", "-data", os.path.join(root, "store"), *extra],
+            [binary, "-listen", "127.0.0.1:0", "-data", os.path.join(root, "store"), *self.arguments(root, extra)],
             env={"DOSTOEVSKY_TOKEN": TOKEN.decode(), "PATH": os.environ.get("PATH", "")},
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         line = self.first_line()
-        found = re.match(rb"listening 127\.0\.0\.1:(\d+) \(tls=false\)\n$", line)
-        if not found:
+        found = re.match(rb"listening 127\.0\.0\.1:(\d+) \(tls=(false|true)\)\n$", line)
+        if not found or not line.endswith(self.says()):
             raise sc.NotStarted(repr(line))
         self.port = int(found.group(1))
 
     def connect(self):
         c = socket.create_connection(("127.0.0.1", self.port), timeout=WAIT)
-        return c
+        return self.secure(c)
 
 
 def request(method, target, body=None, auth=TOKEN, headers=(), version=b"HTTP/1.1", close=True):
@@ -86,7 +90,8 @@ class Answers:
         self.c = c
         self.kept = b""
         self.over = False
-        # How the connection ended, once it has: "closed" in order, "reset" when the server threw it away.
+        # How the connection ended, once it has: "closed" in order, "reset" when the server threw it away, and
+        # over TLS "closed, the session not closed" when it ended without the session's closing.
         self.end = None
 
     def more(self):
@@ -97,6 +102,9 @@ class Answers:
             got = self.c.recv(65536)
         except (ConnectionResetError, BrokenPipeError):
             self.over, self.end = True, "reset"
+            return False
+        except ssl.SSLEOFError:
+            self.over, self.end = True, "closed, the session not closed"
             return False
         if not got:
             self.over, self.end = True, "closed"
@@ -208,8 +216,9 @@ class Answers:
         return answers
 
     def ended(self):
-        """How the connection ended: "closed", or "reset" when the server threw it away; "open" when nothing came
-        within a moment; "more bytes" when bytes that belong to no answer asked for are there."""
+        """How the connection ended: "closed", and over TLS whether the session was closed first; "reset" when the
+        server threw it away; "open" when nothing came within a moment; "more bytes" when bytes that belong to no
+        answer asked for are there."""
         if self.kept:
             return "more bytes"
         if self.over:
@@ -324,7 +333,7 @@ def perform(gateway, steps):
             for part in sent if isinstance(sent, list) else [sent]:
                 try:
                     c.sendall(part)
-                except (ConnectionResetError, BrokenPipeError):
+                except (ConnectionResetError, BrokenPipeError, ssl.SSLError):
                     # The server answered and closed before it had everything: the answer is what counts.
                     pass
                 except OSError as e:
@@ -372,6 +381,11 @@ def cases():
                      get(b"read?topic=jobs&partition=2&offset=0")],
          back + [get(b"read?topic=jobs&partition=1&offset=0"), get(b"read?topic=jobs&partition=1&offset=1")],
          extra=["-partitions", "2"])
+
+    case("the protocol over TLS", protocol, back, extra=["+tls"])
+    case("the protocol over TLS 1.3 and no other", protocol, back, extra=["+tls13"])
+    case("the protocol over TLS 1.2 and no other", protocol, back, extra=["+tls12"])
+    case("the protocol over TLS 1.2, with an RSA key", protocol, back, extra=["+tls12-rsa"])
 
     case("authorization", [
         post(b"publish?topic=jobs", auth=None), post(b"publish?topic=jobs", auth=b""), post(b"publish?topic=jobs", auth=TOKEN + b"x"),
@@ -492,11 +506,13 @@ def run_case(writer, reader, extra, steps, back):
     try:
         with Gateway(writer, root, extra) as first:
             said = perform(first, steps)
+            said.extend(first.noted())
             said.append("exit %s" % first.stop())
         if back:
             with Gateway(reader, root, extra) as second:
                 said.append("read back:")
                 said.extend(perform(second, back))
+                said.extend(second.noted())
                 said.append("exit %s" % second.stop())
         return said
     finally:

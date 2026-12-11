@@ -86,7 +86,7 @@
 //! }
 //! ```
 //!
-//! The range file, an abandoned first initialisation, and the retirement of a segment:
+//! The range file, an abandoned first initialization, and the retirement of a segment:
 //!
 //! ```compile_fail
 //! // private: write_segment_range

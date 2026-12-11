@@ -3,3 +3,6 @@
 /build/
 /benchmarks/clients/javascript/node_modules/
 __pycache__/
+/rust/crates/dostoevsky-node/dostoevsky.node
+/rust/crates/dostoevsky-node/dostoevsky.node.new
+/rust/crates/dostoevsky-node/prebuilds/

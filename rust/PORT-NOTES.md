@@ -23,14 +23,16 @@ Go behavior the port keeps on purpose, each it changes, and what is not yet know
 | 12 | The mesh of peers, the HTTP API for clients, and the gateway command, without TLS | Done (notes 119 to 125) |
 | 13 | The sketches | Done (notes 126 to 128) |
 | 11a | The wire server on one loop: no thread for a connection or for a read that waits | Done (notes 112, 113 and 115) |
-| 14 | The bindings | Not started |
+| 14a | The Python binding | Done (notes 135 to 140) |
+| 14b | The Node addon and the WebAssembly module | Done (see "The Node addon") |
+| 15 | TLS in the server, on its loop, the gateway and their commands | Done (notes 129 to 134) |
 
 Every request of the driver works, the `wf_` requests among them. All 176 conformance pairings pass
-(`rust/receipts/row-11a/conformance.txt`). The differential agrees with Go at every comparison, 42 of them, and every
+(`rust/receipts/row-tls/conformance.txt`). The differential agrees with Go at every comparison, 42 of them, and every
 reply in it is the same bytes in both engines. The two tools agree with Go's on each of 275 command lines
-(`rust/receipts/row-11a/tools-compare.txt`). The two servers give the same answers in each of the 40 cases of
-`scripts/server_compare.py` (`rust/receipts/row-11a/server-compare.txt`), and the two gateways in each of
-the 75 cases of `scripts/gateway_compare.py` (`rust/receipts/row-11a/gateway-compare.txt`).
+(`rust/receipts/row-tls/tools-compare.txt`). The two servers give the same answers in each of the 44 cases of
+`scripts/server_compare.py` (`rust/receipts/row-tls/server-compare.txt`), and the two gateways in each of
+the 79 cases of `scripts/gateway_compare.py` (`rust/receipts/row-tls/gateway-compare.txt`).
 
 ## Map from Go to Rust
 
@@ -94,10 +96,11 @@ says so in its first line and names its row.
 | 4 | `checkpoint3.go` (the replayer) | `dostoevsky-core` | `replay` | ported |
 | 8 | `cmd/dost-repair`, `cmd/dost-storage` | `dostoevsky-cli` | binaries of the same names (`repair_tool`, `storage_tool`, `goflag`) | ported |
 | 11 | Go's `net.Listener`, `net.Conn`, `context` and closed channels as the server uses them | `dostoevsky-server` | `sock`, `done` | ported (notes 113, 114) |
-| 11 | `cmd/dostoevsky-server` | `dostoevsky-cli` | binary of the same name (`server_tool`) | ported, without TLS (notes 116, 117) |
+| 11 | `cmd/dostoevsky-server` | `dostoevsky-cli` | binary of the same name (`server_tool`) | ported (notes 116, 117); TLS in row 15 (notes 129 to 134) |
 | 12 | Go's `net/http` as the handlers, the mesh and the gateway use it | `dostoevsky-core`, `dostoevsky-server` | `gohttp`, `http` | ported (notes 119, 120) |
-| 12 | `cmd/dostoevsky-gateway` | `dostoevsky-cli` | binary of the same name (`gateway_tool`) | ported, without TLS (note 124) |
-| 14 | (none) | `dostoevsky-py`, `dostoevsky-node` | | empty |
+| 12 | `cmd/dostoevsky-gateway` | `dostoevsky-cli` | binary of the same name (`gateway_tool`) | ported (note 124); TLS in row 15 (notes 129 to 134) |
+| 14a | (none: no Go binding; the reference is `cmd/dost-conform`) | `dostoevsky-py` | the Python module `dostoevsky_engine` | written (notes 135 to 140) |
+| 14b | (none: the Go engine through `cmd/dost-conform`) | `dostoevsky-node` | `addon`, `napi`, `stores`; `index.js` | written (see "The Node addon") |
 
 `peers` and the `sketch` package are in `dostoevsky-core`. `clienthttp` is in `dostoevsky-server`, and the gateway
 binary in `dostoevsky-cli`, beside the server's. Not ported in phase 1: `cmd/plots`, `cmd/sketchreport`, `examples/`, `benchmarks/`, the existing
@@ -785,7 +788,8 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     parks each until its connection can be read or written. The first form of this server had a thread
     wherever Go has a goroutine: at the default limits 1024 connections with two threads each and 4608 read
     tasks, about 6,700 threads, and 6148 were counted under load where Go has 8. Now one thread waits for
-    every connection at once, with the system's `poll`, and gives each its turn (`turn`). A connection is no
+    every connection at once, with the system's own list of what is waited for (`epoll` on Linux, `kqueue` on
+    macOS; `sock::Many`), and gives each its turn (`turn`). A connection is no
     thread but a record of where Go's reader would stand, a `Phase`: in the HELLO, between frames, in a
     header, waiting for the window or for bytes of the request pool, in a body; and what Go's writer does is
     the other half of the same turn (`conn`). One thread applies the writes (`sequencer`). Four run the READ
@@ -796,8 +800,8 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     **Nothing in a turn waits.** A connection's socket does not block. Where Go's reader would block, the
     turn ends and the loop waits for that connection among the others: for bytes, for room to write, or for
     nothing of the socket at all while the frame waits for the window or the pool. A connection that waits
-    for nothing of its socket is not named to `poll`: the system reports the end of any descriptor it is
-    given, asked or not, and would report such a connection without end. The pools do not wait either: one
+    for nothing of its socket is taken out of the system's list: the system reports the end of any descriptor
+    it is given, asked or not, and would report such a connection without end. The pools do not wait either: one
     who cannot have the bytes takes a place in the queue, in arrival order as in Go, and is told when they
     have been taken for it (`Pool::take_or_wait`); a frame whose time is up, or a task whose connection has
     closed, gives the place up. Another thread that has something for a connection (a reply, bytes of a
@@ -818,9 +822,15 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     four has its answer from the store. A task holds a thread only while it asks the store or reads from it,
     not while it waits for a record or for the reply pools. One loop reads and writes for every connection,
     so a connection waits its turn behind what the others have to read and write; a turn is 256 steps at
-    most, about 64 frames, and then the others have theirs. Each wait of the loop names every connection to
-    the system, which is the price of `poll`: the two systems share that call, and each has a cheaper one of
-    its own that is not used. **Four and 256 are chosen numbers, not measured ones.** The HTTP server of the
+    most, about 64 frames, and then the others have theirs. The loop first waited with `poll`,
+    the call the two systems share, which names every connection to the system at every wait: a connection
+    that was held and silent cost every publish of the others (measured with 500 and 980 held: a fifth and a
+    third of the rate of one producer, where Go lost nothing). Now the system keeps the list, the loop tells
+    it only when a connection begins to wait for something else, a wait reports those that have something,
+    256 at most at once, and the deadlines are kept in their order, so that the wait's end is the first of
+    them. A system that is neither Linux nor macOS has no such list here: there the loop sleeps five
+    milliseconds and gives every connection that waits its turn. **Four and 256 are chosen numbers, not
+    measured ones.** The HTTP server of the
     gateway and the mesh (`http`) is not on a loop: it still has a thread for each connection, 1,024 at most
     (note 120).
 113. **Go's deadlines are instants a phase holds; for the HTTP server they are made from the system's
@@ -841,6 +851,20 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     the time-out did not end the read is not known. A write still has only the socket's time-out; no write
     has been seen to outlast it, and none was asked. The wire server's own reads and writes never wait, so
     neither time-out is theirs.
+    **Four things a review of the loop found, repaired after it:** a store that panicked under a read or
+    position task took the task's thread with it, one of four, and left the task among what a close waits
+    for: now the task ends whatever its call into the store does, its connection is closed, and the thread
+    goes on (in Go, and in the command, a panic ends the process; a caller of the library keeps its server);
+    a test has the store panic more often than there are threads. A turn of a connection that panics is
+    caught too and costs that connection, not the loop; nothing is known that makes one panic, and no test
+    does. A wake-up byte that could not be written
+    for any reason but a full pair left the loop's flag up, and nobody was heard after it until a
+    connection had something of its own: the flag goes down again then. A HELLO was read through the
+    reader's buffer, which takes what the connection has, up to 4096 bytes a time, so more than the 4106
+    bytes of the longest HELLO could be taken from a client that had not authenticated: it is read from the
+    connection itself now, byte for byte what the HELLO needs. And on a system other than Linux and macOS the
+    wait for many connections refused, so the loop served nobody: there every connection that asks is given
+    its turn after 5 ms and finds out by reading or writing; that is still not compiled (note 114).
 114. **A listener is not closed to end `accept`** (`sock`). Go closes the listener from another goroutine and
     `Accept` returns. A thread that waits in the system's `accept` is not woken by a close on every system. The
     listener is set not to block, and `serve` waits with `poll` for a connection or for the end of a pair of
@@ -864,14 +888,13 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     partition somebody waits on.) A store error is told from a context's end by its text, `context deadline
     exceeded` or `context canceled`, which is how the core makes them. `done` holds what is left of the
     first form: the wake-up the waiting thread sleeps on, and the names of the two ends.
-116. **No TLS.** Go's server takes a certificate and a key and then serves any address. The Rust server serves
-    listeners whose address stays on this machine, loopback and unix sockets, and refuses any other, which is
-    what Go's does without TLS. The command refuses `-tls-cert` and `-tls-key` with an error of its own. TLS
-    is a row of its own, and it needs crates from outside the workspace: `rustls` 0.23 with `ring` is the
-    choice (`DEPS.md`), each version at least 14 days old when it is vendored, and none is added yet. The
-    contracts are told so: `make contracts` gives the server cases `--lacks rust=tls` (`CONTRACT_LACKS`), and
-    a case that needs TLS prints NOT COVERED for the Rust server and is not counted as passed. The TLS row
-    takes the declaration out.
+116. **No TLS in row 11.** Go's server takes a certificate and a key and then serves any address. Without them
+    the Rust server serves listeners whose address stays on this machine, loopback and unix sockets, and
+    refuses any other, which is what Go's does without TLS. In row 11 the command refused `-tls-cert` and
+    `-tls-key`; the TLS row gives them their meaning (notes 129 to 134). In
+    row 11 `make contracts` told the server cases that the Rust server lacked TLS (`CONTRACT_LACKS`, `--lacks
+    rust=tls`), and a case that needs TLS printed NOT COVERED for it; this row has taken the declaration out,
+    so those cases are asked of both servers.
 117. **The command is in the tools crate.** `cmd/dostoevsky-server` is the binary `dostoevsky-server` of
     `dostoevsky-cli`, where Go's flag parser is, and not of `dostoevsky-server` as the map first said. The flag
     parser has Go's integer flags now. An error is written as Go's `log.Fatal` writes it, after the time of
@@ -1096,11 +1119,11 @@ What follows from it:
     semicolon refuses it, a name given twice refuses it, `+` is a space. Go's five tests of the handler are
     ported; what Go's `ServeMux` does beyond them was written from its source and is compared by
     `gateway_compare` only (note 125).
-124. **The gateway command is in the tools crate, and has no TLS.** `cmd/dostoevsky-gateway` is the binary
+124. **The gateway command is in the tools crate, and had no TLS in row 12.** `cmd/dostoevsky-gateway` is the binary
     `dostoevsky-gateway` of `dostoevsky-cli`, beside the server's and for the same reasons (note 117). Its
     flags, the order of its checks and the texts of what it refuses are Go's, `net.SplitHostPort`'s among
-    them. `-tls-cert` with `-tls-key` is refused with an error of its own, after the checks Go makes first, so
-    the gateway serves loopback only. The token is the bytes of `DOSTOEVSKY_TOKEN` as they are. `-gen-token`
+    them. In row 12 `-tls-cert` with `-tls-key` was refused with an error of its own, after the checks Go makes
+    first, and the gateway served loopback only; row 15 gives the two flags their meaning (note 132). The token is the bytes of `DOSTOEVSKY_TOKEN` as they are. `-gen-token`
     takes 32 bytes from the system's `getentropy`. A host that is a name is bound at the first of its
     addresses that binds, and a port that is no port is refused in the standard library's words and not in
     Go's. Every request's context ends on an interrupt or a termination signal; the requests in flight then
@@ -1150,6 +1173,219 @@ What follows from it:
     **A topic's name is UTF-8 here** (`&str`), where Go takes any bytes as a `string`. A name that is not
     UTF-8 cannot be given to the Rust sketch at all. Lengths and the order of equal scores are by bytes in
     both, as the rows above check. The engine's own topic names are ASCII letters, digits, `_` and `-`.
+
+## The Node addon
+
+Row 14b. `dostoevsky-node` is a library Node loads; there is no Go binding to mirror, so the reference is the Go
+engine through its conformance driver. `rust/crates/dostoevsky-node/README.md` has the interface.
+
+- **No outside crate.** Node-API is a C interface whose functions do not change once added. The 22 the addon
+  calls are declared in `src/napi.rs`, all of version 6 of the interface or older, and nothing is linked: the
+  symbols are the Node process's, found when it loads the library. On macOS the linker is told so (`build.rs`,
+  `-undefined dynamic_lookup`); on Linux a shared library may name symbols it does not hold. `napi` and
+  `napi-derive`, expected in `DEPS.md`, were not added.
+- **Every call runs on the JavaScript thread and returns when the engine has answered.** A publish returns once
+  its record is durable, as `Node::publish` does. No call waits for a record that is not there: `read` is the
+  engine's read without waiting.
+- **A panic does not unwind into Node.** Each call runs under `catch_unwind`, and a panic is thrown to JavaScript
+  as an error with the code `other`.
+- **The library reads through an address only if it is one of its own open stores.** Node hands a store back as
+  an address inside a value, and hands on such a value whoever made it, another addon in the process included.
+  `src/stores.rs` lists the boxes `open` made and `release` has not freed; a call looks its address up there, under
+  the list's lock, before it reads the box, and takes its own share of the store (`Arc::clone`) instead of a
+  reference into it. An address that is not listed is refused with `other`, "a store was expected". Node-API's
+  type tag (version 8) would say who made a value; the list needs nothing beyond version 6 and also says that the
+  box is still there. Not tested, because it takes a second addon to make one: a value of another addon's making.
+  Tested: every other kind of value in a store's place, and the list by itself.
+- **A store the program forgot is closed by the collector** when it lets go of the store's value. A store is
+  otherwise closed by `close`, and closing twice is no error, as in the engine.
+- **Errors carry the driver's codes.** An engine error is thrown as an `Error` whose `code` is `Error::code()`,
+  the name the conformance driver reports, and whose message is the engine's text.
+- **The clock and the random source can be fixed only in a library built with the `test-seam` feature**
+  (`fixInputs`, `advance`). Without it the two functions are not in the library at all.
+- **How it is compared with Go.** `test/driver.js` is a conformance driver written over the JavaScript interface:
+  it answers `open`, `close`, `publish`, `read`, `position`, `commit_batch`, `fix_inputs` and `advance` with the
+  Go driver's bytes, writing JSON as Go's encoder does. `scripts/differential.py` runs it beside the Go driver and
+  the Rust driver on `traces/binding-surface.json`, in both formats. `test/cross.test.js` has each engine open the
+  other's store. `make node-binding-test` runs both and the tests of the interface itself.
+- **A string with half of a surrogate pair is refused before the engine sees it.** JavaScript strings are
+  UTF-16 and may hold one half of a pair alone; Node writes U+FFFD for it when it gives the string out as UTF-8, so
+  two IDs that differ only in such a half would reach the engine as one ID and the second publish would be answered
+  as a repeat of the first. `index.js` throws a `TypeError` for such a string in every argument that takes one, a
+  value or a state given as a string included. The check is in `index.js`, not in the library: the native
+  functions are not an interface, and called directly they still get Node's U+FFFD.
+- **The npm package is a layout and a test, and is not published.** `package.json` in the crate's directory is
+  marked private under a placeholder name. `scripts/node_package_staged.py` lays out `index.js`, `index.d.ts`, the
+  README, the license and `prebuilds/<platform>-<arch>/dostoevsky.node` for each library it is given, and refuses
+  a manifest with a dependency or with a script that runs at install or pack time. `index.js` finds the library by
+  `DOSTOEVSKY_NODE_ADDON`, then beside itself, then under `prebuilds`; Linux without glibc is told apart by Node's
+  report, which names the glibc it runs on. `make node-package-test` packs, installs the tarball with no network and
+  runs the quickstart from the installed copy. Not done: a library for more than the system the test runs on in
+  one tarball, a stated oldest glibc, a macOS library loaded by a test, and anything that touches a registry.
+- **What the tests found in both engines, and now state:** an ID given again with other content is refused with
+  `conflict`, and a segmented store reads a record published without a value back as an empty one, where the
+  legacy journal keeps the two apart. The Go driver answers the same in each case.
+- **Not exposed:** reads that wait, batches, retention, backup, migration, verification, inspection, repair,
+  upgrade, the workflow store, the server and the peers; offsets beyond 2^53 - 1 (an offset is a JavaScript
+  number); asynchronous calls; Windows.
+- **WebAssembly: plain exports, no generated glue.** `dostoevsky-wasm` builds the two crates without I/O for
+  `wasm32-unknown-unknown` as one module that imports nothing. A caller passes bytes through room the module
+  gives (`dost_alloc`, `dost_free`) and reads an answer from one result buffer. Exported: CRC-32C, base64, a
+  frame written and read, and the wire codec's verdict on a header, a request and a reply, with an accepted frame
+  encoded again. `wasm-bindgen`, expected in `DEPS.md`, was not added. `make wasm-test` replays the Go-written
+  rows of `crc32c-go.txt`, `base64-go.txt`, `frame3-go.txt` (A and R) and `wire-go.txt` (H, Q and P) through the
+  module in Node. The decoded fields of records, commits, checkpoints and wire frames are not exported one by
+  one, and nothing that needs a file is in the module.
+
+## TLS
+
+129. **`rustls` is where Go's `crypto/tls` is** (`dostoevsky-server::tls`, which mirrors no Go file). The
+    sessions are TLS 1.2 and 1.3, Go's `MinVersion: tls.VersionTLS12`, and no client certificate is asked for.
+    `ring` does the arithmetic. What a client can see that differs from Go's server: for TLS 1.2 Go still
+    offers suites with CBC and SHA-1, and this offers only the ECDHE suites with AES-GCM and ChaCha20; a key
+    may be RSA of 2048 bits or more, P-256, P-384 or Ed25519, where Go also takes P-521 and shorter RSA; and
+    how a session is resumed is each library's own. None of this has been compared with Go by a run.
+130. **A session sits behind the connection type, in two forms.** `Sock` has a third kind, a TCP or unix
+    connection with a session over it, and the wire server, the HTTP server and their deadlines are the same
+    code with and without it. As Go's `tls.Server` does, accepting reads and writes nothing: the session is
+    agreed by the first reads, within the deadline those reads have, which for the wire server is the time
+    allowed from accept to WELCOME. **The HTTP server's connection has a thread,** which reads and writes
+    with deadlines and waits; one thread reads while another writes: a lock is held for the whole of a read
+    so that what arrives reaches the session in order, and another from the making of output to the end of
+    its writing. What the session must send because of what it read, the server's half of the agreement or
+    the answer to a change of keys, is sent by the reader, unless a writer is at work, which then sends it
+    with its own next output. **The wire server's connection has none** (note 112) and its session never
+    waits: a read gives what the session holds, after giving it what has arrived, or says that there is
+    nothing now; a write gives the session bytes, and the session takes none while what it made before has
+    not left, so it never holds more than it took at once (64 KiB, the library's limit). What the
+    connection had no room for is kept and written when the loop finds room, the server's half of the
+    agreement among it, so that nothing in a turn waits. A reply is written when the session's bytes for it
+    have left, not when the session has taken it: until then it holds its place in the window and its time
+    to be written runs, as Go's `Write` has not returned. A test writes a megabyte to a client that reads
+    none of it yet, in both versions. The loop waits on the connection alone and never on the session: a
+    turn reads until the session and the connection both have nothing, so nothing the session holds is left
+    behind a wait.
+    The HTTP server's watch on a caller asks the session what it holds (`Secure::pending`): bytes for the
+    next read come first, so a caller that wrote its next request and then closed its side has not gone, and
+    its closing counts once those bytes are read. One look reads the connection once at most, and is made
+    outside the lock of the list of watches; a request is ended outside that lock too. The session is also
+    asked at the moment a watch begins (`Secure::held`): the read that took the request may have taken the
+    caller's closing with it, and then nothing more arrives on the connection to tell the watch, though the
+    caller keeps the connection open for the answer. Such a request is ended at once; one whose session holds
+    the next request is not watched.
+131. **Closing.** Closing the writing side tells the other side that the session is closed, as Go's
+    `CloseWrite` and `Close` do, and not at all while a write is under way; that write is ended by the
+    closing of the connection, as in Go. The HTTP server allows the notice one second where Go allows five.
+    **The wire server waits for nothing:** its notice is written if the connection has room for it at that
+    moment, and otherwise not at all, where Go would wait up to five seconds for room; a connection without
+    room for some thirty bytes has a client that is not reading. It is not written while a reply is under
+    way, which here is from the first byte the session took of it until its last has left, nor before the
+    session is agreed, as Go's `Close` sends none then. A server that is closing cuts each connection and
+    writes nothing (`Sock::cut`), as Go's wire server closes the accepted connection and not the session.
+    The HTTP server does the same to the connections it ends at a shutdown, where Go's closes their
+    sessions. A connection that ends without its session being closed is an ended connection to the server,
+    as it is without TLS. A caller that closes its session right after a reply reads either the server's
+    closing or the end of the connection without it, and the server's TLS test takes either: with a thread
+    for the writer that was seen on Linux in 3 of 11 runs, and on the loop it has not been counted. Tests of
+    `tls.rs` show both ends in both forms.
+132. **A certificate and a key are read as Go's `LoadX509KeyPair` reads them**: every certificate of the first
+    file, the first of them the server's own, and the first key of the second, in PKCS#8, PKCS#1 or SEC1 form.
+    Three refusals have Go's words: no certificate, no key, and a key that is not the certificate's. A file
+    that cannot be opened is `open NAME:` and the system's reason, as Go writes it. Any other fault has the
+    words of `rustls` after `tls: `, which are not Go's. The server command reads the pair where Go's does,
+    before it opens the store; the gateway reads it after it has bound its address, as Go's does.
+133. **The gateway over TLS speaks HTTP/1.1 only.** A client that names protocols is offered `http/1.1`; Go's
+    `ServeTLS` offers `h2` first, and this server has no HTTP/2 (note 123). A client that names only `h2` gets
+    no session. A request sent without TLS to a gateway with a certificate ends with the connection, after
+    the alert `rustls` sends; Go answers it `400 Bad Request` with the text `Client sent an HTTP request to
+    an HTTPS server.`
+134. **What has no TLS still.** The mesh's HTTP client refuses an `https` address (note 121): a client needs
+    the certificates it trusts, Go takes the system's, and which crate reads them here is not decided. The
+    two comparison scripts have cases with a certificate: a P-256 key with any version, with TLS 1.3 and no
+    other, with TLS 1.2 and no other, and an RSA key with TLS 1.2. The certificate is made with the `openssl`
+    command as the contract's runner makes its own (the curve by its name, which Go requires) and trusted by
+    Python's client, and the version each connection agreed on is compared and printed. They need a listener
+    and ran in the row's receipts, four cases for the servers and four for the gateways, none different, with the
+    contract's two TLS cases beside them. Go's client has not been run against the Rust server over TLS. The tests make a P-256 key and sign a certificate for it with `ring`, which is a
+    dependency of the server crate's tests for that; no key is kept in the repository. Loading an RSA key is
+    run by no test of the crate, only by that case of the scripts.
+135. **Finding the segment of an offset reads no index but that segment's.** Go's `locate` searches the sealed
+    segments by halves and asks each one's index for the partition's first offset, so it loads the indexes its
+    search passes through. The cache holds 32 indexes and 8 MiB of ID tables; with more sealed segments than
+    that, a read of an offset far from the one before loaded several indexes, each pushing another out (2.6 a
+    read were counted over 44 sealed segments, and a read took 16 times as long as one in offset order). Here
+    the log keeps the first offset of every partition for each sealed segment, apart from the cache and never
+    pushed out of it: written when the segment is sealed, or the first time its index is loaded for any
+    reason, and dropped when the segment is retired. `locate` searches those, and the one index a read needs
+    is that of the segment it lands in. Nothing is read when the log is opened, so a segment that was sealed
+    before costs one load the first time a search passes it, once. It costs sixteen bytes for a partition in a
+    sealed segment (a partition's number and its first offset, with the padding between them), and the map's
+    own entry for each segment: 704 bytes for 44 segments of one partition, 16 MB for a thousand segments of a
+    thousand partitions. The answers and the errors are Go's. Two things differ beside the loads: the list of
+    sealed IDs is no longer copied for every read, and with admission by frequency on, only the segment a read
+    lands in counts as a use of its index, where Go counts every index its search asks. The size of the cache
+    and what it pushes out are as in Go: a reader of scattered offsets over more segments than it holds still
+    loads the index it lands in when that one is not there.
+
+141. **The sealed segments' filters are read together at the first lookup of an ID.** After a start no filter
+    is in memory, and the first publish with an ID looks through every sealed segment for it. Go reads each
+    segment's filter file, and checks it against the segment, one after the other as it goes; then the time to
+    the first publish grows with the number of sealed segments (a cold start over 128 of them was 6 to 9 times
+    as long as over one, in Go and in Rust alike). Here the filters that are not in memory are read by eight
+    threads before the lookup goes, the newest first and no more than the filter cache holds; the lookup itself
+    is Go's, and a filter that cannot be read is read again by it and else the segment's index is used, as in
+    Go. What is found, refused or written is the same; only the order of the reads differs.
+
+## The Python binding
+
+135. **There is no Go binding, so the reference is the Go engine.** `dostoevsky-py` is the node of
+    `dostoevsky-core` as the Python module `dostoevsky_engine`, built on `pyo3` for Python's stable ABI: one file,
+    `dostoevsky_engine.abi3.so`, for every CPython from 3.10 on. Its calls are in the crate's `README.md`. To compare it
+    with Go, `rust/crates/dostoevsky-py/tests/driver.py` is the conformance driver written over the module: it
+    reads the driver's request lines, makes each request through `import dostoevsky_engine`, and writes the reply as
+    Go's `encoding/json` writes it (the order of a struct's members, a map's keys in order, base64 for bytes,
+    Go's escapes for a string). The checks come in the Go driver's order. `scripts/python_binding_compare.py`
+    (`make python-binding-test`, Linux) then compares the two drivers, in the legacy and in the segmented format:
+    - `scripts/differential.py`, unchanged, on the stock traces `publish-read-commit` and `node-edges`, with the
+      five `retain` requests of `node-edges` taken out for both engines, since the module has no retention.
+      Every reply must be the same bytes but for the text of an error's message, and the trees the same bytes;
+    - three rounds in which both write a store from the same requests, each then opens the store the other wrote,
+      reads all of it, finds the committed positions and states and writes more, and each then opens its own
+      again. After each round the replies and the two trees must be the same bytes.
+136. **What the module exposes, and what it does not.** Exposed: `Open` and `OpenSegmented`, `Publish` with a key
+    and an ID, `PublishBatch`, `Read` and `ReadBatch` without waiting, `Position`, `Commit`, `CommitBatch`,
+    `VerifySegments`, `Truncated`, `Close`. **Not exposed:** retention (`Retain`); `Backup` and
+    `MigrateSegmented`; `InspectJournal`, `RepairJournal` and `UpgradeJournal`; a read that waits, `WaitFor`,
+    `AtEnd` and `OnChange`; `read_by_id`, which Go has not either; a deadline or a cancellation for a call (every
+    call runs with Go's `context.Background()`); the size cap (`SetJournalCap`); the workflow store; the server, the peers and the
+    gateway; the sketches. A value and a state must be `bytes`: a `bytearray` or a `memoryview` is refused.
+137. **An error keeps its code.** The engine's `Error` becomes `dostoevsky_engine.Error`, whose `code` is
+    `errors::Error::code`, the name the conformance driver reports, and whose text is the engine's message. The
+    module has one exception class and no class for each code: a Go error can wrap several sentinels (note 8),
+    and the code is the one answer both drivers give. An argument of the wrong type never reaches the engine:
+    it is Python's `TypeError`, `ValueError` or `OverflowError`. A topic, a key, an ID or a group that is not
+    valid Unicode (a lone surrogate) is refused there too; Go would be given its bytes.
+138. **The interpreter is released around every call into the engine,** so other Python threads run while a
+    publish waits for its sync, and publishes made from several threads share a write as they do in the engine. A
+    value is copied once on its way in and a record's value once on its way out. `Node` and `Record` are frozen
+    classes: the node's own locks are the only ones. A node that Python frees without `close` is closed then (a
+    `Drop` that calls `close`): the journal or the segment log is let go of under the node's write lock, which
+    closes the descriptor that holds the directory's lock, so an `open` of the same directory that follows
+    succeeds at once. Without it the descriptor closed only when the engine's last `Arc` of the node went, and a
+    thread finishing a group of publishes can hold one a moment longer. `close` syncs nothing and has nothing to
+    sync: what was acknowledged is on disk. It runs with the interpreter held.
+139. **The seam is a feature of the build.** Go's `internal/seam` cannot be reached from outside the module, and the
+    Go driver reaches it for the tests. Here the cargo feature `seam` adds `dostoevsky_engine._seam` with `fix` and
+    `restore`; it is off unless asked for, and `make python-binding-test` builds the module both ways, runs the
+    Python tests against each, and compares with Go using the build that has it. The named points (`arm`,
+    `disarm`) and `advance` are not exposed: the traces that kill or fail a process at a point are the Rust
+    driver's.
+140. **The module is built with the profile `addon`,** which the Node addon shares: the release profile
+    without the strip of the finished library. Cargo strips a release build after it is linked, and on macOS 27.2 with Xcode's tools of
+    that release the loader then refuses the library: `mis-aligned LINKEDIT string pool`. Measured on one
+    machine: the library loaded from a debug build and from a release build with `strip = "none"`, and was
+    refused from a release build as it stands, with `strip = "symbols"`, and without link-time optimization.
+    The workspace's commands are release builds and are not touched: a command is not loaded by `dlopen`.
 
 ## Not yet known
 
@@ -1250,3 +1486,24 @@ What follows from it:
 - **The server on a system other than Linux and macOS:** not compiled (note 114).
 - **Other platforms.** The first part of this row was run on one x86-64 Linux machine only. What changed after
   it was run on macOS, ARM64, under go1.27.0, and each set of receipts names its own machine and its Go.
+
+## Before the cutover
+
+What an operator must know before a deployment is switched from Go's server or gateway to these. Each is a
+difference a caller or a certificate can meet, accepted by ruling, not an open question.
+
+- **Check the certificate type of each real deployment before its switch.** A key may be RSA of 2048 bits or
+  more, P-256, P-384 or Ed25519. Go also takes P-521 and RSA below 2048 bits; with either, this server does not
+  start. Replace such a certificate first.
+- **TLS 1.2 has only the ECDHE suites with AES-GCM and ChaCha20.** Go still offers suites with CBC. A client that
+  has nothing else gets no session.
+- **The gateway speaks HTTP/1.1 only.** A client that offers only `h2` gets no session; one that offers both gets
+  `http/1.1`. Whether any caller of a live deployment negotiates `h2` today is being measured; if one does, HTTP/2
+  must be served before that deployment is switched.
+- **A request without TLS to a gateway with a certificate** ends with the connection. Go answers it `400 Bad
+  Request`.
+- **The closing message of a session is given one second,** where Go gives five.
+- **The server agrees every TLS session on its one loop thread,** the signature with the certificate's key
+  included. Go agrees each on the connection's own goroutine. Connections that only begin sessions, which need no
+  token, therefore delay every other connection of the server while each is agreed, most with an RSA key. How
+  much has not been measured. The gateway gives each connection a thread and is as Go is.

@@ -16,10 +16,20 @@ VERSION := $(shell cat VERSION)
 help: ## List development, release and deployment commands
 	@awk 'BEGIN {FS=":.*## "} /^[a-z][a-z-]*:.*## / {printf "  %-18s %s\n", $$1, $$2}' Makefile
 
-verify: dev terms rust-install-test contracts ## Run every check (format, vet, tests, race, build, retired terms, contracts)
+# The differential test runs on Linux only (rust/differential/README.md).
+RUST_DIFFERENTIAL = $(if $(filter Linux,$(shell uname -s)),differential)
+
+verify: dev terms syncproof-test rust-install-test contracts rust-verify ## Run every check, Go and Rust (needs Go, cargo and Python 3)
+
+.PHONY: rust-verify
+rust-verify: rust-check conformance-rust tools-compare server-compare gateway-compare $(RUST_DIFFERENTIAL) ## Rust tests and every comparison with Go (the differential on Linux)
 
 terms: ## Fail on retired names in user documentation (Python 3)
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/retired_terms.py
+
+.PHONY: syncproof-test
+syncproof-test: ## Test the tool that reads a server's system-call trace, on traces the test writes (Python 3, standard library)
+	@cd benchmarks/syncproof && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -q test_sync_proof.py
 
 build: dev-build ## Build the examples under .dev/bin
 
@@ -140,8 +150,8 @@ conformance: ## Run the conformance cases against this engine (Linux, Python 3.1
 CONTRACT_ENGINES ?= --engine go=.dev/bin/dost-conform --engine rust=$(RUST_DRIVER)
 CONTRACT_SERVERS ?= --server go=.dev/bin/dostoevsky-server --server rust=.dev/bin/dostoevsky-server-rust
 # Features a server under test does not have yet, as --lacks NAME=FEATURE. Their cases print NOT COVERED.
-# The Rust server has no TLS in this row; the row that gives it TLS takes this declaration out.
-CONTRACT_LACKS ?= --lacks rust=tls
+# The Rust server has TLS from this row on, so nothing is declared and every case is asked of both servers.
+CONTRACT_LACKS ?=
 
 .PHONY: contracts
 contracts: rust-driver ## Run the contracts/v1 cases of every area against both engines (Linux, Python 3.10+, openssl, cargo)
@@ -155,10 +165,18 @@ contracts: rust-driver ## Run the contracts/v1 cases of every area against both 
 
 # The Rust engine (rust/README.md). Its build output goes to .dev/rust-target.
 CARGO ?= cargo
+PYTHON ?= python3
 RUST_DRIVER = .dev/rust-target/release/dost-conform
 
 .PHONY: rust-check rust-driver conformance-rust differential tools-compare server-compare server-load gateway-compare gateway-clients
-.PHONY: rust-install rust-install-test
+.PHONY: rust-install rust-install-test rust-build rust-gateway
+rust-build: ## Build the Rust gateway and server into .dev/bin
+	@mkdir -p .dev/bin
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/cargo_built.py --cargo "$(CARGO)" --into .dev/bin dostoevsky-gateway dostoevsky-server
+
+rust-gateway: rust-build ## Run the Rust gateway on loopback (needs DOSTOEVSKY_TOKEN; make one with: .dev/bin/dostoevsky-gateway-rust -gen-token)
+	@exec .dev/bin/dostoevsky-gateway-rust
+
 SHA256 = $$(command -v sha256sum >/dev/null && echo sha256sum || echo shasum -a 256)
 # The new files are prepared in a private directory inside DESTDIR, under a lock, and only then renamed into place.
 rust-install: ## Build the Rust dostoevsky command (or take BINARY=FILE) and install it into DESTDIR (macOS, Linux)
@@ -211,6 +229,42 @@ differential: rust-driver ## Compare the bytes both engines write for the same r
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/differential_selftest.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/differential.py --engine go=.dev/bin/dost-conform --engine rust=$(RUST_DRIVER)
 
+.PHONY: python-binding-test
+python-binding-test: ## Build the Python binding of the Rust engine, run its tests (Python 3.10+), and on Linux compare it with the Go engine
+	@PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" scripts/python_binding_test.py --cargo "$(CARGO)" --go "$(GO)"
+
+# The Node addon (rust/crates/dostoevsky-node/README.md), built with its test seam into .dev/node.
+.PHONY: node-binding-test
+NODE ?= node
+NODE_BINDING = rust/crates/dostoevsky-node
+NODE_BINDING_ENV = DOSTOEVSKY_NODE_ADDON="$(CURDIR)/.dev/node/dostoevsky.node" DOSTOEVSKY_GO_DRIVER="$(CURDIR)/.dev/bin/dost-conform"
+node-binding-test: rust-driver ## Test the Node addon: its calls, each engine opening the other's stores and, on Linux, the bytes both write (Node 18+)
+	@mkdir -p .dev/bin
+	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dost-conform ./cmd/dost-conform
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/node_addon_built.py --cargo "$(CARGO)" --features test-seam --into .dev/node
+	@$(NODE_BINDING_ENV) DOSTOEVSKY_GO_DRIVER_REQUIRED=1 "$(NODE)" --test $(NODE_BINDING)/test/binding.test.js $(NODE_BINDING)/test/cross.test.js $(NODE_BINDING)/test/example.test.js
+	@if [ "$$(uname -s)" = Linux ]; then \
+		$(NODE_BINDING_ENV) PYTHONDONTWRITEBYTECODE=1 python3 scripts/differential.py --traces $(NODE_BINDING)/traces \
+			--engine go=.dev/bin/dost-conform --engine node=$(NODE_BINDING)/test/driver.js --engine rust=$(RUST_DRIVER); \
+	else echo "node-binding-test: the comparison of bytes with the Go engine runs on Linux only"; fi
+
+# The npm package of the Node addon: its library built without the test seam into .dev/node-package, then laid
+# out, packed and installed from the tarball with no network. Nothing is published and no registry is asked.
+.PHONY: node-package-test
+NPM ?= npm
+node-package-test: ## Pack the npm package of the Node addon, install the tarball offline into an empty directory and run the quickstart from it (Node 18+, npm)
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/node_addon_built.py --cargo "$(CARGO)" --into .dev/node-package
+	@DOSTOEVSKY_NODE_PACKAGE_ADDON="$(CURDIR)/.dev/node-package/dostoevsky.node" DOSTOEVSKY_NODE_PACKAGE_REQUIRED=1 NPM="$(NPM)" \
+		"$(NODE)" --test $(NODE_BINDING)/test/package.test.js
+
+# The WebAssembly module (rust/crates/dostoevsky-wasm/README.md). The target is added once with
+# `rustup target add wasm32-unknown-unknown`.
+.PHONY: wasm-test
+WASM_TARGET = wasm32-unknown-unknown
+wasm-test: ## Build the WebAssembly module of the codec and the frame format, and replay the Go-written vectors through it in Node
+	@cd rust && "$(CARGO)" build --release --target $(WASM_TARGET) --package dostoevsky-wasm
+	@DOSTOEVSKY_WASM="$(CURDIR)/.dev/rust-target/$(WASM_TARGET)/release/dostoevsky_wasm.wasm" "$(NODE)" --test rust/crates/dostoevsky-wasm/test/vectors.test.js
+
 tools-compare: ## Compare dost-repair and dost-storage of both engines: status, output and files, case by case
 	@mkdir -p .dev/bin
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/cargo_built.py --cargo "$(CARGO)" --into .dev/bin dost-repair dost-storage
@@ -232,6 +286,14 @@ server-load: ## Load dostoevsky-server of both engines at the default limits; re
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/cargo_built.py --cargo "$(CARGO)" --into .dev/bin dostoevsky-server
 	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dostoevsky-server ./cmd/dostoevsky-server
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/server_load.py --go .dev/bin/dostoevsky-server --rust .dev/bin/dostoevsky-server-rust
+
+.PHONY: cutover-measure
+cutover-measure: ## Measure dostoevsky-server of both engines by benchmarks/cutover/RULES.md (Linux, ext4; TMPDIR on the disk to measure)
+	@mkdir -p .dev/bin .dev/cutover
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/cargo_built.py --cargo "$(CARGO)" --into .dev/bin dostoevsky-server
+	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dostoevsky-server ./cmd/dostoevsky-server
+	@cd benchmarks/embedded && CGO_ENABLED=0 "$(GO)" build -mod=readonly -o ../../.dev/bin/bench-serve ./cmd/serve
+	@sh benchmarks/cutover/run.sh "$(CURDIR)/.dev/bin/dostoevsky-server" "$(CURDIR)/.dev/bin/dostoevsky-server-rust" "$(CURDIR)/.dev/bin/bench-serve" > .dev/cutover/cutover.log; rc=$$?; cat .dev/cutover/cutover.log; exit $$rc
 
 gateway-compare: ## Compare dostoevsky-gateway of both engines: the same HTTP requests sent, the answers and what is read back
 	@mkdir -p .dev/bin

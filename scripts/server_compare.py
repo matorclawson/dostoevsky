@@ -13,6 +13,12 @@ run to run in one engine too: the time of a record in a READ_OK, which is the cl
 The second part runs each server with arguments it refuses, and compares the exit status, standard output and standard
 error, after the time of day that begins a line of Go's log is taken out.
 
+A case whose arguments begin with +tls is run with a certificate: one for localhost that signs itself is made with
+the openssl command, each server is started with it, and the client trusts it alone. +tls12 and +tls13 hold the
+client to that version from below and from above, and rsa in the name makes the key an RSA key where it is
+otherwise a P-256 key. The version each connection agreed on is among what a case's servers are compared by, and
+is printed with the case.
+
 Replies to requests that the server works on at the same time (reads and positions) may come in any order: where a
 case reads several replies at once, they are put in the order of their request IDs before they are compared.
 Every server that a case starts and that listens must end with status 0 when it is told to, the one that takes the
@@ -28,6 +34,7 @@ import select
 import shutil
 import signal
 import socket
+import ssl
 import struct
 import subprocess
 import sys
@@ -85,6 +92,32 @@ START_BYTES = 4096
 STOP_SECONDS = 30
 
 
+def pair_for(root, kind):
+    """A certificate for localhost that signs itself, and its key, made once for a case: the two files' names.
+
+    It is made as contracts/v1/server/run.py makes its own: the extensions come from a file, since not every
+    openssl command takes them as arguments, and the curve is written by its name, since Go refuses a certificate
+    whose curve is written out in full, which is what LibreSSL writes when it is not told."""
+    cert, key = os.path.join(root, kind + "-cert.pem"), os.path.join(root, kind + "-key.pem")
+    if not os.path.exists(cert):
+        config = os.path.join(root, kind + "-openssl.cnf")
+        with open(config, "w") as f:
+            f.write("[req]\ndistinguished_name=d\nx509_extensions=x\nprompt=no\n[d]\nCN=localhost\n"
+                    "[x]\nsubjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=critical,CA:TRUE\n"
+                    "keyUsage=critical,digitalSignature,keyCertSign\nextendedKeyUsage=serverAuth\n")
+        new = (["-newkey", "rsa:2048"] if kind == "rsa" else
+               ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-pkeyopt", "ec_param_enc:named_curve"])
+        try:
+            made = subprocess.run(
+                ["openssl", "req", "-x509", *new, "-nodes", "-days", "2", "-config", config, "-keyout", key, "-out", cert],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise CannotCompare("no certificate could be made: %s" % e)
+        if made.returncode != 0:
+            raise CannotCompare("no certificate could be made: %r" % made.stderr)
+    return cert, key
+
+
 class Server:
     """One engine's server on a directory, on a unix socket beside it.
 
@@ -110,14 +143,51 @@ class Server:
         """Starts the process and reads where it listens. Whatever this raises, the caller ends the process."""
         self.path = os.path.join(root, "run", "s")
         self.process = subprocess.Popen(
-            [binary, "-unix", self.path, "-data", os.path.join(root, "store"), *extra],
+            [binary, "-unix", self.path, "-data", os.path.join(root, "store"), *self.arguments(root, extra)],
             env={"DOSTOEVSKY_TOKEN": TOKEN.decode(), "PATH": os.environ.get("PATH", "")},
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         line = self.first_line()
-        if not (line.startswith(b"listening ") and line.endswith(b")\n") and b" (tls=" in line):
+        if not (line.startswith(b"listening ") and line.endswith(self.says())):
             raise NotStarted(repr(line))
         # The socket is bound at the resolved path, which the server prints.
         self.path = line[len(b"listening "):line.rindex(b" (tls=")].decode()
+
+    def arguments(self, root, extra):
+        """The arguments of the command for a case's arguments: one that begins with +tls is not the command's, and
+        stands for a certificate and its key."""
+        self.tls = "".join(a for a in extra if a.startswith("+tls"))
+        self.negotiated = []
+        real = [a for a in extra if not a.startswith("+tls")]
+        if self.tls:
+            self.trusted, key = pair_for(root, "rsa" if "rsa" in self.tls else "ec")
+            real += ["-tls-cert", self.trusted, "-tls-key", key]
+        return real
+
+    def says(self):
+        """How the line a server prints when it listens ends."""
+        return b" (tls=true)\n" if self.tls else b" (tls=false)\n"
+
+    def secure(self, c):
+        """The connection, or a session over it when the case has a certificate. A connection that ends without
+        its session being closed is an error to the client, and is noted where it happens."""
+        if not self.tls:
+            return c
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.load_verify_locations(self.trusted)
+        for tag, version in (("12", ssl.TLSVersion.TLSv1_2), ("13", ssl.TLSVersion.TLSv1_3)):
+            if tag in self.tls:
+                if version == ssl.TLSVersion.TLSv1_3 and not ssl.HAS_TLSv1_3:
+                    raise CannotCompare("this Python has no TLS 1.3")
+                # Both bounds: the session is this version or there is none.
+                context.minimum_version = context.maximum_version = version
+        session = context.wrap_socket(c, server_hostname="localhost", suppress_ragged_eofs=False)
+        self.negotiated.append(session.version())
+        return session
+
+    def noted(self):
+        """What the sessions of this server's connections agreed on, for the comparison: each version and how many
+        connections had it. Nothing without a certificate."""
+        return ["negotiated %s on %d connections" % (v, self.negotiated.count(v)) for v in sorted(set(self.negotiated))]
 
     def first_line(self):
         """The first line of standard output, or what came of it within the time and the size a server has for it.
@@ -163,7 +233,7 @@ class Server:
         c = socket.socket(socket.AF_UNIX)
         c.settimeout(20)
         c.connect(self.path)
-        return c
+        return self.secure(c)
 
     def stop(self):
         """Asks the server to end and returns its exit status, or says that it had to be killed."""
@@ -183,6 +253,8 @@ def receive(c, n):
             more = c.recv(n - len(data))
         except (ConnectionResetError, BrokenPipeError):
             more = b""
+        except ssl.SSLEOFError:
+            return data + b"<the session was not closed>"
         if not more:
             return None if not data else data + b"<cut>"
         data += more
@@ -214,7 +286,7 @@ def perform(server, steps):
             if what == "send":
                 try:
                     c.sendall(step[2])
-                except (BrokenPipeError, ConnectionResetError):
+                except (BrokenPipeError, ConnectionResetError, ssl.SSLError):
                     # The server had closed already. Whether a send finds that out is a matter of timing and
                     # no answer of the server's: the step that reads next says "closed" either way.
                     pass
@@ -257,6 +329,10 @@ def cases():
     back = dial(0) + call(0, read(1, b"jobs", 0)) + call(0, read(2, b"jobs", 1)) + call(0, position(3, b"jobs", b"g"))
     case("round trip", round_trip, back)
     case("round trip, segmented", round_trip, back, extra=["-segmented"])
+    case("round trip over TLS", round_trip, back, extra=["+tls"])
+    case("round trip over TLS 1.3 and no other", round_trip, back, extra=["+tls13"])
+    case("round trip over TLS 1.2 and no other", round_trip, back, extra=["+tls12"])
+    case("round trip over TLS 1.2, with an RSA key", round_trip, back, extra=["+tls12-rsa"])
     case("round trip, two partitions", round_trip + call(0, read(7, b"jobs", 0, partition=1))
          + call(0, read(8, b"jobs", 0, partition=2)),
          back + call(0, read(4, b"jobs", 0, partition=1)) + call(0, read(5, b"jobs", 0, partition=2)),
@@ -318,6 +394,7 @@ def run_case(writer, reader, extra, steps, back):
     try:
         with Server(writer, root, extra) as first:
             said = perform(first, steps)
+            said.extend(first.noted())
             said.append("exit %s" % first.stop())
         if back:
             # The other engine opens the directory with the arguments it was made with: they are the store's
@@ -325,6 +402,7 @@ def run_case(writer, reader, extra, steps, back):
             with Server(reader, root, extra) as second:
                 said.append("read back:")
                 said.extend(perform(second, back))
+                said.extend(second.noted())
                 said.append("exit %s" % second.stop())
         return said
     finally:
@@ -410,7 +488,8 @@ def report(name, got, listened=True):
         print("FAILED     %s: a server did not end with status 0: go %r, rust %r" % (name, failed["go"], failed["rust"]))
         return 1
     if got["go"] == got["rust"]:
-        print("same       %s (%d)" % (name, len(got["go"])))
+        agreed = sorted({s for s in got["go"] if isinstance(s, str) and s.startswith("negotiated ")})
+        print("same       %s (%d)%s" % (name, len(got["go"]), "".join("; " + a for a in agreed)))
         return 0
     print("DIFFERENT  %s" % name)
     for at in range(max(len(got["go"]), len(got["rust"]))):

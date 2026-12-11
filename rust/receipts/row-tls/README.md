@@ -59,10 +59,31 @@ The figures of the load in `rust/PORT-NOTES.md` under "Not yet known" are those 
 `bdbc71d1`, on a host of the same kind; this run's are in the file. In this run the Rust server had
 13,140 to 15,180 kB resident before any connection.
 
+## After the row: the load over TLS
+
+`server-load-tls.txt` is not this run's. It is of a later job on a host of the same kind, at the commit and tree
+its head names (`e35afce4`, which is the merged row with `scripts/server_load.py` changed and nothing else), with
+the binaries that job built from that commit. The script was given `--tls`, and a part the load did not have:
+with all 1024 connections open, 64 of them each send one record of 16,384 bytes and then 60 of 200 bytes, a
+write each, and read nothing before all are sent, so that a session has more deciphered than it keeps at once.
+
+| File | What it shows |
+| --- | --- |
+| `server-load-tls.txt` | The load over TLS, three runs, each with exit status 0, Go beside Rust: the most threads 8 or 9 and 10; the most resident memory 84,920 to 86,320 kB and 73,440 to 74,524 kB; processor time while the reads wait 0.21 to 0.23 s and 0.22 to 0.23 s; at rest with all 4096 waits held, 0.0% of one processor on either side; the reconnection of 64 connections 0.07 to 0.08 s and 0.12 to 0.14 s of processor. Then the same load without TLS, once, with exit status 0. Then the same load over TLS against the Rust server built in that job from the row's first head (`242d4494`), which fails a valid request once a session holds more than 16 KiB deciphered: it is not served, exit status 1, the connection ends under the large records; and without the large records that server is served, exit status 0. So the part reaches what the row's last commit repaired |
+
+The Rust server's most resident memory over TLS was 45,512 to 46,596 kB in the three runs of an earlier job at
+`1a5384d3`, before the session kept what it deciphered and without the large records. Here it is 28 MB more.
+How much of that is what each session now keeps and how much the large records was not measured apart.
+
+**Where the load's servers write.** In `server-load.txt` and in `server-load-tls.txt` each server's directory,
+its store with it, was in `/tmp`, which on these hosts is a file system kept in memory. A sync costs nothing
+there, so the seconds the files give for the publishes are not the rate of a disk and must not be read as one.
+The threads, the resident memory and the processor time are what the load is for, and they do not depend on
+it. The commit after `e35afce4` gives the script a directory for the stores (`--dir`) and has it print the file
+system; no run here was made with it.
+
 ## Not run by this run
 
-- The load over TLS: `scripts/server_load.py` has no certificate, so the session that never waits has been under
-  the tests and the comparisons and not under 1024 connections.
 - Go's own client against the Rust server over TLS: the comparisons' client is Python's.
 - `make gateway-clients`: the clients of the five languages against the Rust gateway.
 - A Go node and a Rust node in one mesh, calling each other.

@@ -30,7 +30,7 @@ if [ -n "\${STUB_SERVE_STUCK:-}" ]; then
 fi
 echo "READY addr=127.0.0.1:12345 pid=\$\$ token=$SECRET"
 cat > /dev/null
-echo "STOPPED server_rss_KiB=1000 rss_source=VmHWM verdict=\${STUB_VERDICT:-clean}"
+echo "STOPPED server_rss_KiB=1000 rss_source=VmHWM \${STUB_STEADY:+steady_rss_KiB=\$STUB_STEADY steady_samples=7 }verdict=\${STUB_VERDICT:-clean}"
 STUB
 # A stub worker: checks the token arrived in the environment, never in argv, and prints a canned, complete line.
 cat > "$t/worker" <<STUB
@@ -145,6 +145,12 @@ check "BENCH_WINDOW of exactly 86400 passes the preflight" "printf '%s\n' \"$out
 out=$(env RUN_SH_PRINT_COMMANDS=1 CLIENT_LANGS="python javascript java rust" SERVE_BIN="$t/serve" sh "$here/run.sh" 2>&1)
 check "the python worker command sets PYTHONPATH=clients/python and runs the venv's interpreter" "printf '%s\n' \"$out\" | grep -q '^python: env PYTHONPATH=clients/python .dev/bench-venv/bin/python benchmarks/clients/python/worker.py'"
 check "every language has a worker command, none with a token" "[ \$(printf '%s\n' \"$out\" | grep -c ': ') -eq 4 ] && ! printf '%s' \"$out\" | grep -q $SECRET"
+
+# The steady server memory is passed on when the driver reports it, and the line is as before when it does not.
+run BENCH_ROUNDS=1 BENCH_SKIP_SMOKE=1 CLIENT_ENGINES=dostoevsky
+check "without a steady figure from the driver the line has none" "[ $code -eq 0 ] && ! grep -q 'server_steady' $t/out"
+run BENCH_ROUNDS=1 BENCH_SKIP_SMOKE=1 CLIENT_ENGINES=dostoevsky STUB_STEADY=900
+check "the driver's steady figure ends every line" "[ $code -eq 0 ] && [ \$(grep -c ' server_steady_rss_KiB=900 server_steady_samples=7\$' $t/out) -eq 3 ]"
 
 # A Python traceback's FIRST line says nothing; the diagnostic is the LAST line of stderr, masked and reduced.
 cat > "$t/worker_tb" <<STUB

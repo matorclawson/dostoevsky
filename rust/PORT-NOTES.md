@@ -23,7 +23,8 @@ Go behavior the port keeps on purpose, each it changes, and what is not yet know
 | 12 | The mesh of peers, the HTTP API for clients, and the gateway command, without TLS | Done (notes 119 to 125) |
 | 13 | The sketches | Done (notes 126 to 128) |
 | 11a | The wire server on one loop: no thread for a connection or for a read that waits | Done (notes 112, 113 and 115) |
-| 14 | The bindings | Not started |
+| 14a | The Python binding | Not started |
+| 14b | The Node addon and the WebAssembly module | Done (see "The Node addon") |
 | 15 | TLS in the server, on its loop, the gateway and their commands | Done (notes 129 to 134) |
 
 Every request of the driver works, the `wf_` requests among them. All 176 conformance pairings pass
@@ -99,6 +100,7 @@ says so in its first line and names its row.
 | 12 | Go's `net/http` as the handlers, the mesh and the gateway use it | `dostoevsky-core`, `dostoevsky-server` | `gohttp`, `http` | ported (notes 119, 120) |
 | 12 | `cmd/dostoevsky-gateway` | `dostoevsky-cli` | binary of the same name (`gateway_tool`) | ported (note 124); TLS in row 15 (notes 129 to 134) |
 | 14 | (none) | `dostoevsky-py`, `dostoevsky-node` | | empty |
+| 14b | (none: the Go engine through `cmd/dost-conform`) | `dostoevsky-node` | `addon`, `napi`; `index.js` | written (see "The Node addon") |
 
 `peers` and the `sketch` package are in `dostoevsky-core`. `clienthttp` is in `dostoevsky-server`, and the gateway
 binary in `dostoevsky-cli`, beside the server's. Not ported in phase 1: `cmd/plots`, `cmd/sketchreport`, `examples/`, `benchmarks/`, the existing
@@ -1164,6 +1166,61 @@ What follows from it:
     **A topic's name is UTF-8 here** (`&str`), where Go takes any bytes as a `string`. A name that is not
     UTF-8 cannot be given to the Rust sketch at all. Lengths and the order of equal scores are by bytes in
     both, as the rows above check. The engine's own topic names are ASCII letters, digits, `_` and `-`.
+
+## The Node addon
+
+Row 14b. `dostoevsky-node` is a library Node loads; there is no Go binding to mirror, so the reference is the Go
+engine through its conformance driver. `rust/crates/dostoevsky-node/README.md` has the interface.
+
+- **No outside crate.** Node-API is a C interface whose functions do not change once added. The 22 the addon
+  calls are declared in `src/napi.rs`, all of version 6 of the interface or older, and nothing is linked: the
+  symbols are the Node process's, found when it loads the library. On macOS the linker is told so (`build.rs`,
+  `-undefined dynamic_lookup`); on Linux a shared library may name symbols it does not hold. `napi` and
+  `napi-derive`, expected in `DEPS.md`, were not added.
+- **Every call runs on the JavaScript thread and returns when the engine has answered.** A publish returns once
+  its record is durable, as `Node::publish` does. No call waits for a record that is not there: `read` is the
+  engine's read without waiting.
+- **A panic does not unwind into Node.** Each call runs under `catch_unwind`, and a panic is thrown to JavaScript
+  as an error with the code `other`.
+- **The library reads through an address only if it is one of its own open stores.** Node hands a store back as
+  an address inside a value, and hands on such a value whoever made it, another addon in the process included.
+  `src/stores.rs` lists the boxes `open` made and `release` has not freed; a call looks its address up there, under
+  the list's lock, before it reads the box, and takes its own share of the store (`Arc::clone`) instead of a
+  reference into it. An address that is not listed is refused with `other`, "a store was expected". Node-API's
+  type tag (version 8) would say who made a value; the list needs nothing beyond version 6 and also says that the
+  box is still there. Not tested, because it takes a second addon to make one: a value of another addon's making.
+  Tested: every other kind of value in a store's place, and the list by itself.
+- **A store the program forgot is closed by the collector** when it lets go of the store's value. A store is
+  otherwise closed by `close`, and closing twice is no error, as in the engine.
+- **Errors carry the driver's codes.** An engine error is thrown as an `Error` whose `code` is `Error::code()`,
+  the name the conformance driver reports, and whose message is the engine's text.
+- **The clock and the random source can be fixed only in a library built with the `test-seam` feature**
+  (`fixInputs`, `advance`). Without it the two functions are not in the library at all.
+- **How it is compared with Go.** `test/driver.js` is a conformance driver written over the JavaScript interface:
+  it answers `open`, `close`, `publish`, `read`, `position`, `commit_batch`, `fix_inputs` and `advance` with the
+  Go driver's bytes, writing JSON as Go's encoder does. `scripts/differential.py` runs it beside the Go driver and
+  the Rust driver on `traces/binding-surface.json`, in both formats. `test/cross.test.js` has each engine open the
+  other's store. `make node-binding-test` runs both and the tests of the interface itself.
+- **A string with half of a surrogate pair is refused before the engine sees it.** JavaScript strings are
+  UTF-16 and may hold one half of a pair alone; Node writes U+FFFD for it when it gives the string out as UTF-8, so
+  two IDs that differ only in such a half would reach the engine as one ID and the second publish would be answered
+  as a repeat of the first. `index.js` throws a `TypeError` for such a string in every argument that takes one, a
+  value or a state given as a string included. The check is in `index.js`, not in the library: the native
+  functions are not an interface, and called directly they still get Node's U+FFFD.
+- **What the tests found in both engines, and now state:** an ID given again with other content is refused with
+  `conflict`, and a segmented store reads a record published without a value back as an empty one, where the
+  legacy journal keeps the two apart. The Go driver answers the same in each case.
+- **Not exposed:** reads that wait, batches, retention, backup, migration, verification, inspection, repair,
+  upgrade, the workflow store, the server and the peers; offsets beyond 2^53 - 1 (an offset is a JavaScript
+  number); asynchronous calls; Windows.
+- **WebAssembly: plain exports, no generated glue.** `dostoevsky-wasm` builds the two crates without I/O for
+  `wasm32-unknown-unknown` as one module that imports nothing. A caller passes bytes through room the module
+  gives (`dost_alloc`, `dost_free`) and reads an answer from one result buffer. Exported: CRC-32C, base64, a
+  frame written and read, and the wire codec's verdict on a header, a request and a reply, with an accepted frame
+  encoded again. `wasm-bindgen`, expected in `DEPS.md`, was not added. `make wasm-test` replays the Go-written
+  rows of `crc32c-go.txt`, `base64-go.txt`, `frame3-go.txt` (A and R) and `wire-go.txt` (H, Q and P) through the
+  module in Node. The decoded fields of records, commits, checkpoints and wire frames are not exported one by
+  one, and nothing that needs a file is in the module.
 
 ## TLS
 

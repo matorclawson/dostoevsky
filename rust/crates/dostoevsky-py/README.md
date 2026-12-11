@@ -67,8 +67,11 @@ epoch), and cannot be changed.
   threads at once: publishes made together share a sync, as in the engine.
 - **Nothing waits.** A read at the end of the log is refused with `empty`. A call cannot be interrupted; none of
   them blocks on anything but the disk.
-- **Close a node when done with it;** `with` does. A directory has one open writer, and a node that is not closed
-  keeps the directory. What a publish or a commit returned for is on disk either way.
+- **Close a node when done with it;** `with` does. A directory has one open writer, and an open node keeps the
+  directory. A node that is let go of without `close` is closed when Python frees it, which CPython does as soon as
+  the last reference to it is gone; a node caught in a reference cycle, or still alive when the interpreter exits,
+  is closed later or not at all, so do not rely on it. What a publish or a commit returned for is on disk either
+  way.
 
 What the engine has and the module does not: `rust/PORT-NOTES.md`, row 14a.
 

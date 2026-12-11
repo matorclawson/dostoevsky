@@ -142,6 +142,19 @@ fn open(
     done(py, opened).map(|node| PyNode { node })
 }
 
+/// A node that Python lets go of without `close` is closed here. Its directory is then free for the next `open`
+/// at once: without this it is free only when the engine's last holder of the node has gone too, which can be a
+/// thread still finishing a group of publishes. Nothing is lost either way, a publish that returned is on disk.
+///
+/// The interpreter is held here, as it is whenever Python frees an object, and `close` waits for a write of
+/// that node that is under way.
+impl Drop for PyNode {
+    fn drop(&mut self) {
+        // `close` refuses nothing, and closing a node that is closed does nothing.
+        let _ = self.node.close();
+    }
+}
+
 #[pymethods]
 impl PyNode {
     /// Publishes one record and returns it. The partition is chosen by `key`. An `id` makes a retry return the

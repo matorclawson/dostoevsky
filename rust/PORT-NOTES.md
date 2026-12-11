@@ -1327,7 +1327,12 @@ engine through its conformance driver. `rust/crates/dostoevsky-node/README.md` h
 138. **The interpreter is released around every call into the engine,** so other Python threads run while a
     publish waits for its sync, and publishes made from several threads share a write as they do in the engine. A
     value is copied once on its way in and a record's value once on its way out. `Node` and `Record` are frozen
-    classes: the node's own locks are the only ones.
+    classes: the node's own locks are the only ones. A node that Python frees without `close` is closed then (a
+    `Drop` that calls `close`): the journal or the segment log is let go of under the node's write lock, which
+    closes the descriptor that holds the directory's lock, so an `open` of the same directory that follows
+    succeeds at once. Without it the descriptor closed only when the engine's last `Arc` of the node went, and a
+    thread finishing a group of publishes can hold one a moment longer. `close` syncs nothing and has nothing to
+    sync: what was acknowledged is on disk. It runs with the interpreter held.
 139. **The seam is a feature of the build.** Go's `internal/seam` cannot be reached from outside the module, and the
     Go driver reaches it for the tests. Here the cargo feature `seam` adds `dostoevsky._seam` with `fix` and
     `restore`; it is off unless asked for, and `make python-binding-test` builds the module both ways, runs the

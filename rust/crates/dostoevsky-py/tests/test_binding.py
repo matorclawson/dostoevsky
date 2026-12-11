@@ -5,6 +5,7 @@
 `make python-binding-test` builds the module and runs them. The class at the end needs a module built with the
 `seam` feature and is skipped without it.
 """
+import gc
 import os
 import tempfile
 import threading
@@ -159,6 +160,22 @@ class Binding(Store):
         self.refused("closed", n.publish, "t", b"x")
         with dostoevsky.open(path, node="a", nodes=["a"], topics={"t": 1}) as n:
             self.assertEqual(n.read("t", 0, 0).value, b"x")
+
+    def test_a_node_that_is_let_go_is_closed(self):
+        for segmented in FORMATS:
+            with self.subTest(segmented=segmented):
+                path = os.path.join(self.holder.name, "let-go-%s" % segmented)
+                settings = dict(node="a", nodes=["a"], topics={"t": 1}, segmented=segmented)
+                n = dostoevsky.open(path, **settings)
+                n.publish("t", b"kept")
+                # While the node is there the directory is its own.
+                self.refused("other", dostoevsky.open, path, **settings)
+                # No close: the last name for it goes, and Python frees it.
+                del n
+                gc.collect()
+                with dostoevsky.open(path, **settings) as again:
+                    self.assertEqual(again.read("t", 0, 0).value, b"kept")
+                    self.assertEqual(again.publish("t", b"more").offset, 1)
 
     def test_threads_publish_at_once(self):
         for segmented in FORMATS:

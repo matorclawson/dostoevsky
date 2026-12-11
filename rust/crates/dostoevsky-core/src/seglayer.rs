@@ -44,6 +44,150 @@ use std::sync::Arc;
 pub const SEG_HEADER_SIZE: usize = 16;
 pub const SEG_SIGNATURE: &[u8; 8] = b"DOST0003";
 pub const SEG_VERSION: u16 = 3;
+/// The version of a segment that is written to its full length while it is the active one. Its frames, its start
+/// checkpoint and every position in it are version 3's; what differs is how its end is found. Go does not have it
+/// and refuses it by this number.
+pub const SEG_VERSION_FULL: u16 = 4;
+/// What the end of a full-length segment holds: two blocks, each with one mark slot at its start.
+pub const MARK_AREA: i64 = 2 * MARK_BLOCK;
+const MARK_BLOCK: i64 = 4096;
+const MARK_SIZE: usize = 32;
+const MARK_SIGNATURE: &[u8; 8] = b"DOSTMARK";
+
+/// How much room for frames a full-length segment is made with, after its start checkpoint: the rollover target
+/// and the largest write that may begin just below it. Tests lower it.
+pub static FULL_TAIL: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(13 << 20);
+
+/// How many bytes of frames the active segment of a version 4 log holds before its successor's file is made
+/// ahead, by a thread of its own. Tests lower it.
+pub static SPARE_AFTER: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(4 << 20);
+/// How much larger than the present one the start checkpoint of the next segment may be for the file made ahead
+/// still to do.
+const SPARE_SLACK: i64 = 1 << 20;
+
+/// A file of zeros, synced, made ahead to become segment `id`.
+#[derive(Debug)]
+struct Spare {
+    id: u64,
+    file: File,
+    path: PathBuf,
+    size: i64,
+}
+
+/// What the log and the thread that makes a segment ahead share.
+#[derive(Debug, Default)]
+struct Ahead {
+    /// The segment whose file is being made or is ready; zero for none. A thread that finishes a file nobody
+    /// wants any more removes it.
+    wanted: u64,
+    ready: Option<Spare>,
+}
+
+/// When a full-length segment's mark is moved past a write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MarkWhen {
+    /// After the write's sync, in a sync of its own, before the write is reported: two syncs a write. Nothing
+    /// that version 3 refuses goes unseen.
+    #[default]
+    Before,
+    /// With the next write, in that write's sync: one sync a write. Loss of the last write, or damage to it, goes
+    /// unseen until a write follows it or [`SegLog::mark_now`] is called.
+    Trailing,
+}
+
+/// How far the data that was reported as written reaches in a full-length segment, and the body check of the last
+/// frame before that place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Mark {
+    /// Which of two marks is the newer one. Never zero.
+    pub(crate) seq: u64,
+    pub(crate) end: i64,
+    pub(crate) last_crc: u32,
+}
+
+impl Mark {
+    /// The slot's 32 bytes. They begin with a signature that no frame header can be: read as a frame's length it
+    /// is far beyond the largest frame.
+    pub(crate) fn encode(&self) -> [u8; MARK_SIZE] {
+        let mut b = [0u8; MARK_SIZE];
+        b[..8].copy_from_slice(MARK_SIGNATURE);
+        b[8..16].copy_from_slice(&self.seq.to_le_bytes());
+        b[16..24].copy_from_slice(&(self.end as u64).to_le_bytes());
+        b[24..28].copy_from_slice(&self.last_crc.to_le_bytes());
+        let check = crc32c::checksum(&b[..28]);
+        b[28..].copy_from_slice(&check.to_le_bytes());
+        b
+    }
+
+    pub(crate) fn decode(b: &[u8]) -> Option<Mark> {
+        if b.len() < MARK_SIZE || &b[..8] != MARK_SIGNATURE || le32(&b[28..]) != crc32c::checksum(&b[..28]) {
+            return None;
+        }
+        let mark = Mark {
+            seq: le64(&b[8..]),
+            end: le64(&b[16..]) as i64,
+            last_crc: le32(&b[24..]),
+        };
+        (mark.seq != 0).then_some(mark)
+    }
+
+    /// Where the mark numbered `seq` lies in a segment whose data may reach `limit`: the two slots take turns, so
+    /// that a write that tears one leaves the other whole.
+    fn slot(seq: u64, limit: i64) -> u64 {
+        (limit + (seq % 2) as i64 * MARK_BLOCK) as u64
+    }
+}
+
+/// The newest mark of a file of `size` bytes that could be a full-length segment, and how far its data may
+/// reach. `None` for a file that has no whole mark where a full-length segment keeps its two.
+fn read_marks(file: &File, size: i64) -> io::Result<Option<(Mark, i64)>> {
+    let limit = size - MARK_AREA;
+    if limit < SEG_HEADER_SIZE as i64 || size % MARK_BLOCK != 0 {
+        return Ok(None);
+    }
+    let mut newest: Option<Mark> = None;
+    for seq in 0..2 {
+        let mut b = [0u8; MARK_SIZE];
+        if read_full_at(file, &mut b, Mark::slot(seq, limit))? != MARK_SIZE {
+            continue;
+        }
+        let Some(mark) = Mark::decode(&b) else { continue };
+        let in_place = mark.seq % 2 == seq && (SEG_HEADER_SIZE as i64..=limit).contains(&mark.end);
+        if in_place && newest.is_none_or(|n| mark.seq > n.seq) {
+            newest = Some(mark);
+        }
+    }
+    Ok(newest.map(|mark| (mark, limit)))
+}
+
+/// One past the last byte of `from..to` that is not zero, or `from` when all of them are zero.
+fn end_of_remains(file: &File, from: i64, to: i64) -> io::Result<i64> {
+    let mut buf = vec![0u8; 256 << 10];
+    let (mut at, mut last) = (from, from);
+    while at < to {
+        let want = ((to - at) as usize).min(buf.len());
+        let n = read_full_at(file, &mut buf[..want], at as u64)?;
+        if n == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        if let Some(i) = buf[..n].iter().rposition(|b| *b != 0) {
+            last = at + i as i64 + 1;
+        }
+        at += n as i64;
+    }
+    Ok(last)
+}
+
+fn write_zeros(file: &File, from: i64, to: i64) -> io::Result<()> {
+    let buf = vec![0u8; 256 << 10];
+    let mut at = from;
+    while at < to {
+        let n = ((to - at) as usize).min(buf.len());
+        file.write_all_at(&buf[..n], at as u64)?;
+        at += n as i64;
+    }
+    Ok(())
+}
 /// How many sealed segments' filters are read at the same time when a lookup finds them not in memory. The reads
 /// wait for the disk, not for a processor, so there are more of them than processors.
 const FILTER_READERS: usize = 8;
@@ -65,6 +209,13 @@ pub fn seg_tmp_name(id: u64) -> String {
     format!("seg-{id:016x}.tmp")
 }
 
+/// The name of a segment's file while it is made ahead of its roll: zeros only. It is a temporary name of the
+/// log like [`seg_tmp_name`], so opening removes one that was left, and it is not that name, so a roll that
+/// does not use the file can make its own.
+pub fn seg_spare_name(id: u64) -> String {
+    format!("seg-{id:016x}.spare.tmp")
+}
+
 /// The ID in a segment's file name: `seg-`, sixteen lowercase hex digits, `.log`, and not zero.
 pub fn parse_seg_name(name: &str) -> Option<u64> {
     let hex = name.strip_prefix("seg-")?.strip_suffix(".log")?;
@@ -75,9 +226,13 @@ pub fn parse_seg_name(name: &str) -> Option<u64> {
 }
 
 pub fn seg_header() -> Vec<u8> {
+    seg_header_of(SEG_VERSION)
+}
+
+fn seg_header_of(version: u16) -> Vec<u8> {
     let mut h = Vec::with_capacity(SEG_HEADER_SIZE);
     h.extend_from_slice(SEG_SIGNATURE);
-    h.extend_from_slice(&SEG_VERSION.to_le_bytes());
+    h.extend_from_slice(&version.to_le_bytes());
     h.extend_from_slice(&0u16.to_le_bytes());
     let check = crc32c::checksum(&h);
     h.extend_from_slice(&check.to_le_bytes());
@@ -86,6 +241,14 @@ pub fn seg_header() -> Vec<u8> {
 
 /// Go's `checkSegHeader`; the error is its text.
 pub fn check_seg_header(h: &[u8]) -> std::result::Result<(), String> {
+    match seg_header_version(h)? {
+        SEG_VERSION => Ok(()),
+        version => Err(format!("segment format version {version}, expected {SEG_VERSION}")),
+    }
+}
+
+/// The version a segment header names, 3 or 4, with every other check of [`check_seg_header`].
+pub fn seg_header_version(h: &[u8]) -> std::result::Result<u16, String> {
     if h.len() < SEG_HEADER_SIZE || &h[..8] != SEG_SIGNATURE {
         return Err("not a segment header".into());
     }
@@ -93,14 +256,14 @@ pub fn check_seg_header(h: &[u8]) -> std::result::Result<(), String> {
         return Err("segment header check failed".into());
     }
     let version = u16::from_le_bytes([h[8], h[9]]);
-    if version != SEG_VERSION {
+    if version != SEG_VERSION && version != SEG_VERSION_FULL {
         return Err(format!("segment format version {version}, expected {SEG_VERSION}"));
     }
     let flags = u16::from_le_bytes([h[10], h[11]]);
     if flags != 0 {
         return Err(format!("segment flags {flags:#x}"));
     }
-    Ok(())
+    Ok(version)
 }
 
 fn le32(b: &[u8]) -> u32 {
@@ -252,6 +415,22 @@ pub struct Segment {
     /// The position of the last frame and the body check it carries: what an index file records.
     pub(crate) last_pos: i64,
     pub(crate) last_crc: u32,
+    /// The version its header names.
+    pub(crate) version: u16,
+    /// Set for a segment that has its full length: the active segment of a version 4 log.
+    pub(crate) full: Option<Full>,
+}
+
+/// What a segment that has its full length knows beside its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Full {
+    /// How far the data may reach: where the two mark blocks begin.
+    pub(crate) limit: i64,
+    /// The number of the newest mark on disk.
+    pub(crate) seq: u64,
+    /// The end that mark names.
+    pub(crate) marked: i64,
+    pub(crate) when: MarkWhen,
 }
 
 /// The position and body check of the last frame in `frames`, which start at `base` in their file. Whole frames
@@ -275,6 +454,232 @@ pub fn last_frame_of(frames: &[u8], base: i64) -> std::result::Result<(i64, u32)
     Ok((pos, crc))
 }
 
+/// What a store's `FORMAT` file says of it. A store without the file is version 3, as every store was before the
+/// file existed, and Go and older Rust never see one beside segments they can read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StoreFormat {
+    /// Version 4: the active segment has its full length.
+    Full,
+    /// A migration from version 3 to version 4 was begun and has not finished. Only the migration opens it.
+    Migrating,
+}
+
+const FORMAT_SIGNATURE: &[u8; 8] = b"DOSTFMT\n";
+pub(crate) const FORMAT_SIZE: usize = 16;
+
+/// The bytes of `FORMAT`: the signature, the version, whether the store is on its way there, and a check of the
+/// twelve bytes before it.
+pub(crate) fn format_bytes(format: StoreFormat) -> [u8; FORMAT_SIZE] {
+    let mut b = [0u8; FORMAT_SIZE];
+    b[..8].copy_from_slice(FORMAT_SIGNATURE);
+    b[8..10].copy_from_slice(&SEG_VERSION_FULL.to_le_bytes());
+    b[10..12].copy_from_slice(&u16::from(format == StoreFormat::Migrating).to_le_bytes());
+    let check = crc32c::checksum(&b[..12]);
+    b[12..].copy_from_slice(&check.to_le_bytes());
+    b
+}
+
+/// Reads `FORMAT` in the segment directory `dir`. No file is no error: the store is version 3. A file that is
+/// not one of the two this writes is refused, because nothing else says which way the active segment's end is
+/// found.
+pub(crate) fn read_format(dir: &Path) -> Result<Option<StoreFormat>> {
+    let path = join(dir, "FORMAT");
+    let file = match File::open(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(named("open", &path, e).into()),
+    };
+    let mut b = [0u8; FORMAT_SIZE + 1];
+    let n = read_full_at(&file, &mut b, 0).map_err(|e| named("read", &path, e))?;
+    for format in [StoreFormat::Full, StoreFormat::Migrating] {
+        if b[..n] == format_bytes(format) {
+            return Ok(Some(format));
+        }
+    }
+    Err(corrupt_log("invalid FORMAT"))
+}
+
+/// Writes `FORMAT` in the segment directory `dir`, as `RANGE` is written: a temporary file, synced, renamed over
+/// the old one, and the directory synced.
+pub(crate) fn write_format(dir: &Path, format: StoreFormat) -> Result<()> {
+    let tmp = join(dir, "FORMAT.tmp");
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|e| named("open", &tmp, e))?;
+    let written = io::Write::write_all(&mut file, &format_bytes(format))
+        .map_err(|e| named("write", &tmp, e))
+        .and_then(|()| sync_file(&file, &tmp));
+    crate::sync::closing(written, file, &tmp, false)?;
+    let to = join(dir, "FORMAT");
+    std::fs::rename(&tmp, &to).map_err(|e| renamed(&tmp, &to, e))?;
+    Ok(sync_directory(dir)?)
+}
+
+/// The steps of [`migrate_to_full`], each durable before the next begins. A test stops after one of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MigrationStep {
+    /// `FORMAT` says a migration was begun.
+    Begun,
+    /// The active segment has its zeros and its mark, under a version 3 header.
+    Filled,
+    /// The active segment's header says version 4.
+    Headed,
+}
+
+/// Where the whole frames of a segment stop, by their checks alone.
+fn end_of_frames(file: &File, size: i64) -> io::Result<i64> {
+    let mut reader = FrameReader::new(file, size, 0);
+    let mut at = SEG_HEADER_SIZE as i64;
+    while at < size {
+        match reader.next(at) {
+            Ok((_, _, n)) => at += n as i64,
+            Err(NextError::Io(e)) => return Err(e),
+            Err(NextError::Frame(_)) => break,
+        }
+    }
+    Ok(at)
+}
+
+/// Cuts off what step 2 of a migration wrote after the frames of a segment whose header still says version 3:
+/// zeros, and in the last two blocks perhaps a mark. A tail that is not that is left for the scan to judge.
+fn cut_migration_zeros(file: &File, path: &Path) -> Result<()> {
+    let size = file.metadata()?.len() as i64;
+    let at = end_of_frames(file, size)?;
+    let mut marks = size;
+    if size - at >= MARK_AREA {
+        marks -= MARK_AREA;
+    }
+    if size > at && end_of_remains(file, at, marks)? == at {
+        file.set_len(at as u64).map_err(|e| named("truncate", path, e))?;
+        sync_file(file, path)?;
+    }
+    Ok(())
+}
+
+/// Takes back a migration that [`migrate_to_full`] began and did not finish, and says whether there was one. The
+/// store is version 3 again, byte for byte what it was: the active segment's header says 3, the zeros and marks
+/// after its frames are cut off, and `FORMAT` is removed last, so that a run that stopped is done again. A store
+/// that says 4 is not taken back: records may have been written to it since.
+pub(crate) fn undo_migration(dir: &Path) -> Result<bool> {
+    match read_format(dir)? {
+        None => return Ok(false),
+        Some(StoreFormat::Full) => {
+            let why = "FORMAT says version 4: a finished migration is not taken back; the way back is a backup";
+            return Err(corrupt_log(why));
+        }
+        Some(StoreFormat::Migrating) => {}
+    }
+    let mut top = 0u64;
+    for entry in crate::goos::read_dir(dir).map_err(io::Error::from)? {
+        top = top.max(entry.name.to_str().and_then(parse_seg_name).unwrap_or(0));
+    }
+    if top != 0 {
+        let path = join(dir, seg_name(top));
+        let file = OpenOptions::new().read(true).write(true).open(&path)?;
+        let mut header = [0u8; SEG_HEADER_SIZE];
+        file.read_exact_at(&mut header, 0)?;
+        if seg_header_version(&header) == Ok(SEG_VERSION_FULL) {
+            file.write_all_at(&seg_header(), 0)
+                .map_err(|e| named("write", &path, e))?;
+            sync_file(&file, &path)?;
+        }
+        cut_migration_zeros(&file, &path)?;
+    }
+    let format = join(dir, "FORMAT");
+    crate::journal::remove(&format)?;
+    sync_directory(dir)?;
+    Ok(true)
+}
+
+/// Makes the version 3 log in the segment directory `dir` a version 4 log, and says whether there was anything
+/// to do. The caller holds the store's lock. No frame is copied or moved, and sealed segments are not touched:
+/// they keep their version 3 headers and are read as such.
+///
+/// 1. `FORMAT` is written saying that a migration was begun. From here opening refuses the store, and running
+///    this again goes on where it stopped.
+/// 2. The active segment gets zeros from its end to its full length, and the mark blocks with a mark at that
+///    end; one sync, the only one in the file's life in which its size changes.
+/// 3. The header is overwritten with one that says version 4, and synced.
+/// 4. `FORMAT` is written saying version 4.
+///
+/// A run that finds step 2 begun under a version 3 header cuts the zeros off again and does the step afresh: what
+/// lay after the frames before step 1 was cut by the scan that precedes it, so zeros there are this function's.
+pub(crate) fn migrate_to_full(dir: &Path, stop_after: Option<MigrationStep>) -> Result<bool> {
+    let format = read_format(dir)?;
+    if format == Some(StoreFormat::Full) {
+        return Ok(false);
+    }
+    let mut top = 0u64;
+    for entry in crate::goos::read_dir(dir).map_err(io::Error::from)? {
+        top = top.max(entry.name.to_str().and_then(parse_seg_name).unwrap_or(0));
+    }
+    if top == 0 {
+        return Err(SegError::NotStarted);
+    }
+    let path = join(dir, seg_name(top));
+    if format.is_none() {
+        // The scan every opening does: it cuts a torn tail and refuses what version 3 refuses.
+        let (segment, _) = scan_segment_core(dir, top, true, None, None)?;
+        if segment.version != SEG_VERSION {
+            let why = "the newest segment is version 4 and the store has no FORMAT that says so";
+            return corrupt(top, 0, why);
+        }
+        drop(segment);
+        write_format(dir, StoreFormat::Migrating)?;
+        if stop_after == Some(MigrationStep::Begun) {
+            return Ok(true);
+        }
+    }
+    let file = OpenOptions::new().read(true).write(true).open(&path)?;
+    let mut header = [0u8; SEG_HEADER_SIZE];
+    file.read_exact_at(&mut header, 0)?;
+    let version = match seg_header_version(&header) {
+        Ok(version) => version,
+        Err(why) => return corrupt(top, 0, why),
+    };
+    if version == SEG_VERSION {
+        cut_migration_zeros(&file, &path)?;
+        drop(file);
+        let (segment, _) = scan_segment_core(dir, top, true, None, None)?;
+        let room = segment.data_start + FULL_TAIL.load(Ordering::Relaxed);
+        let limit = (segment.end.max(room) + MARK_BLOCK - 1) / MARK_BLOCK * MARK_BLOCK;
+        let mark = Mark {
+            seq: 1,
+            end: segment.end,
+            last_crc: segment.last_crc,
+        };
+        write_zeros(&segment.file, segment.end, limit + MARK_AREA)
+            .and_then(|()| segment.file.write_all_at(&mark.encode(), Mark::slot(mark.seq, limit)))
+            .map_err(|e| named("write", &path, e))?;
+        sync_file(&segment.file, &path)?;
+        if stop_after == Some(MigrationStep::Filled) {
+            return Ok(true);
+        }
+        segment
+            .file
+            .write_all_at(&seg_header_of(SEG_VERSION_FULL), 0)
+            .map_err(|e| named("write", &path, e))?;
+        sync_file(&segment.file, &path)?;
+        if stop_after == Some(MigrationStep::Headed) {
+            return Ok(true);
+        }
+    } else {
+        drop(file);
+    }
+    // The store says 4 only once its active segment opens as a full-length one.
+    let (segment, _) = scan_segment_core(dir, top, true, None, None)?;
+    if !segment.is_full_length() {
+        return corrupt(top, 0, "the newest segment was cut to its data and nothing follows it");
+    }
+    drop(segment);
+    write_format(dir, StoreFormat::Full)?;
+    Ok(true)
+}
+
 fn create_new(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
@@ -291,15 +696,38 @@ fn sync_directory(dir: &Path) -> io::Result<()> {
 
 /// Makes segment `id` with `cp` as its start checkpoint: written under a temporary name, synced, renamed into
 /// place, and the directory synced. Go's `createSegment`.
-pub(crate) fn create_segment(dir: &Path, id: u64, cp: &Checkpoint3) -> Result<Segment> {
+/// With `room`, a segment of version 4 at its full length: zeros for `room` bytes of frames
+/// after the start checkpoint, then the two mark blocks with the first mark, which names the end of the
+/// checkpoint. All of it is written and synced under the temporary name, so the segment is whole when it appears.
+pub(crate) fn create_segment(dir: &Path, id: u64, cp: &Checkpoint3, room: Option<(i64, MarkWhen)>) -> Result<Segment> {
     let mut cp = cp.clone();
     cp.segment = id;
-    let mut data = seg_header();
+    let version = if room.is_some() { SEG_VERSION_FULL } else { SEG_VERSION };
+    let mut data = seg_header_of(version);
     append_checkpoint3(&mut data, &cp).map_err(SegError::Checkpoint)?;
+    let (last_pos, last_crc) =
+        last_frame_of(&data[SEG_HEADER_SIZE..], SEG_HEADER_SIZE as i64).map_err(SegError::Frame)?;
+    let full = room.map(|(room, when)| Full {
+        limit: (data.len() as i64 + room.max(0) + MARK_BLOCK - 1) / MARK_BLOCK * MARK_BLOCK,
+        seq: 1,
+        marked: data.len() as i64,
+        when,
+    });
     let (tmp, final_path) = (join(dir, seg_tmp_name(id)), join(dir, seg_name(id)));
     let file = create_new(&tmp)?;
+    let filled = |file: &File| -> io::Result<()> {
+        let Some(full) = full else { return Ok(()) };
+        write_zeros(file, data.len() as i64, full.limit + MARK_AREA)?;
+        let mark = Mark {
+            seq: full.seq,
+            end: full.marked,
+            last_crc,
+        };
+        file.write_all_at(&mark.encode(), Mark::slot(mark.seq, full.limit))
+    };
     let written = file
         .write_all_at(&data, 0)
+        .and_then(|()| filled(&file))
         .map_err(|e| named("write", &tmp, e))
         .and_then(|()| sync_file(&file, &tmp))
         .and_then(|()| std::fs::rename(&tmp, &final_path).map_err(|e| renamed(&tmp, &final_path, e)));
@@ -311,9 +739,9 @@ pub(crate) fn create_segment(dir: &Path, id: u64, cp: &Checkpoint3) -> Result<Se
     if let Err(e) = sync_directory(dir) {
         return Err(SegError::Uncertain(e.to_string()));
     }
-    let (last_pos, last_crc) =
-        last_frame_of(&data[SEG_HEADER_SIZE..], SEG_HEADER_SIZE as i64).map_err(SegError::Frame)?;
     Ok(Segment {
+        version,
+        full,
         data_start: data.len() as i64,
         torn: Truncation::default(),
         file,
@@ -324,6 +752,82 @@ pub(crate) fn create_segment(dir: &Path, id: u64, cp: &Checkpoint3) -> Result<Se
         last_pos,
         last_crc,
     })
+}
+
+/// Makes a file of `size` zeros under the name of segment `id`'s spare, synced, and leaves it in `ahead` if the
+/// log still wants it. A name that is taken is not this thread's file, and is left as it is: the roll then makes
+/// the segment itself. Only a file this thread made is removed.
+fn make_spare(dir: &Path, id: u64, size: i64, ahead: &std::sync::Mutex<Ahead>) {
+    let path = join(dir, seg_spare_name(id));
+    let Ok(file) = create_new(&path) else {
+        return;
+    };
+    let made = write_zeros(&file, 0, size).and_then(|()| sync_file(&file, &path));
+    let mut ahead = ahead.lock().unwrap_or_else(|e| e.into_inner());
+    match made {
+        Ok(()) if ahead.wanted == id => ahead.ready = Some(Spare { id, file, path, size }),
+        _ => {
+            drop(file);
+            let _ = crate::journal::remove(&path);
+        }
+    }
+}
+
+/// Makes segment `id` of a version 4 log out of a file made ahead: the header, the start checkpoint and the
+/// first mark overwrite its zeros, and one sync, with no new size to commit, makes it whole before it is renamed
+/// into place. `None`, with the file removed, when the file has less than `room` bytes for frames after this
+/// checkpoint.
+fn adopt_spare(dir: &Path, spare: Spare, cp: &Checkpoint3, room: i64, when: MarkWhen) -> Result<Option<Segment>> {
+    let Spare { id, file, path, size } = spare;
+    let mut cp = cp.clone();
+    cp.segment = id;
+    let mut data = seg_header_of(SEG_VERSION_FULL);
+    append_checkpoint3(&mut data, &cp).map_err(SegError::Checkpoint)?;
+    let (last_pos, last_crc) =
+        last_frame_of(&data[SEG_HEADER_SIZE..], SEG_HEADER_SIZE as i64).map_err(SegError::Frame)?;
+    let full = Full {
+        limit: size - MARK_AREA,
+        seq: 1,
+        marked: data.len() as i64,
+        when,
+    };
+    if full.limit - full.marked < room {
+        drop(file);
+        let _ = crate::journal::remove(&path);
+        return Ok(None);
+    }
+    let mark = Mark {
+        seq: full.seq,
+        end: full.marked,
+        last_crc,
+    };
+    let final_path = join(dir, seg_name(id));
+    let written = file
+        .write_all_at(&data, 0)
+        .and_then(|()| file.write_all_at(&mark.encode(), Mark::slot(mark.seq, full.limit)))
+        .map_err(|e| named("write", &path, e))
+        .and_then(|()| sync_file(&file, &path))
+        .and_then(|()| std::fs::rename(&path, &final_path).map_err(|e| renamed(&path, &final_path, e)));
+    if let Err(e) = written {
+        drop(file);
+        let _ = crate::journal::remove(&path);
+        return Err(e.into());
+    }
+    if let Err(e) = sync_directory(dir) {
+        return Err(SegError::Uncertain(e.to_string()));
+    }
+    Ok(Some(Segment {
+        version: SEG_VERSION_FULL,
+        full: Some(full),
+        data_start: data.len() as i64,
+        torn: Truncation::default(),
+        file,
+        path,
+        id,
+        end: data.len() as i64,
+        last_pos,
+        last_crc,
+    }))
 }
 
 impl Segment {
@@ -361,11 +865,74 @@ impl Segment {
         (self.last_pos, self.last_crc)
     }
 
+    /// Whether the segment has its full length: the active segment of a version 4 log.
+    pub fn is_full_length(&self) -> bool {
+        self.full.is_some()
+    }
+
+    /// Whether `bytes` more of frames have room. Always, in a segment that grows.
+    pub fn fits(&self, bytes: usize) -> bool {
+        self.full.is_none_or(|full| bytes as i64 <= full.limit - self.end)
+    }
+
+    /// Writes the mark for the present end into the slot whose turn it is. Not synced here.
+    fn write_mark(&mut self) -> io::Result<()> {
+        let Some(full) = self.full.as_mut() else { return Ok(()) };
+        let mark = Mark {
+            seq: full.seq + 1,
+            end: self.end,
+            last_crc: self.last_crc,
+        };
+        self.file
+            .write_all_at(&mark.encode(), Mark::slot(mark.seq, full.limit))?;
+        (full.seq, full.marked) = (mark.seq, mark.end);
+        Ok(())
+    }
+
+    /// Moves the mark to the present end and syncs it, if it is not there. For a log whose marks trail its
+    /// writes, once it has been idle.
+    pub(crate) fn mark_now(&mut self) -> Result<()> {
+        let write = |e: SegError| SegError::Write(Box::new(e));
+        if self.full.is_none_or(|full| full.marked == self.end) {
+            return Ok(());
+        }
+        seam::at("segment.write").map_err(|e| write(SegError::Injected(e)))?;
+        self.write_mark().map_err(|e| write(e.into()))?;
+        seam::at("segment.sync").map_err(|e| write(SegError::Injected(e)))?;
+        sync_journal_data(&self.file, &self.path).map_err(|e| write(e.into()))
+    }
+
+    /// Cuts a full-length segment to its data, which seals it: from here it is byte for byte a version 3 segment
+    /// but for the version in its header.
+    fn cut(&mut self) -> io::Result<()> {
+        if self.full.take().is_some() {
+            self.file
+                .set_len(self.end as u64)
+                .map_err(|e| named("truncate", &self.path, e))?;
+            sync_file(&self.file, &self.path)?;
+        }
+        Ok(())
+    }
+
     /// Writes whole frames at the end and syncs them. Go's `segment.append`. Only the log calls it, so that a
     /// failure stops the log.
+    ///
+    /// In a full-length segment the frames overwrite zeros, so the sync has no new size to commit. The mark is
+    /// never on disk before the data it covers: it is written after the frames' sync and synced by itself
+    /// ([`MarkWhen::Before`]), or the mark of the write before goes with this write ([`MarkWhen::Trailing`]).
     pub(crate) fn append(&mut self, frames: &[u8]) -> Result<()> {
         let write = |e: SegError| SegError::Write(Box::new(e));
         let (last_pos, last_crc) = last_frame_of(frames, self.end).map_err(|e| write(SegError::Frame(e)))?;
+        if !self.fits(frames.len()) {
+            let full = io::Error::other("the segment has no room for the frames");
+            return Err(write(named("write", &self.path, full).into()));
+        }
+        if self
+            .full
+            .is_some_and(|full| full.when == MarkWhen::Trailing && full.marked != self.end)
+        {
+            self.write_mark().map_err(|e| write(e.into()))?;
+        }
         if seam::due("workflow.mid_append") {
             // Half of the bytes reach the file, and then the point fires.
             self.file
@@ -381,6 +948,9 @@ impl Segment {
         sync_journal_data(&self.file, &self.path).map_err(|e| write(e.into()))?;
         self.end += frames.len() as i64;
         (self.last_pos, self.last_crc) = (last_pos, last_crc);
+        if self.full.is_some_and(|full| full.when == MarkWhen::Before) {
+            self.mark_now()?;
+        }
         Ok(())
     }
 }
@@ -512,6 +1082,14 @@ pub type OnStart<'a> = dyn FnMut(&LogState) + 'a;
 /// that is not a whole frame, or a retention checkpoint that is not complete, is cut off when `may_truncate` is
 /// set, which is right for the active segment only; in a sealed one it is corruption. Anything else that does not
 /// verify is corruption. Go's `scanSegmentCore`.
+///
+/// A version 4 segment that still has its full length ends differently. Its frames stop where its zeros begin, and
+/// its newest mark says how far the data that was reported as written reaches. Up to the mark every frame must
+/// verify, and the frame that ends there must carry the mark's body check: zeros or damage before the mark are
+/// corruption, as a damaged frame inside the size is in version 3. Beyond the mark, whole frames are kept, as
+/// version 3 keeps a whole frame that was never reported; whatever follows them that is not zero is the remains of
+/// a write that was in flight, and with `may_truncate` it is overwritten with zeros. The mark is moved to the end
+/// first, so that a second crash between the two steps finds the same thing again.
 pub(crate) fn scan_segment_core(
     dir: &Path,
     id: u64,
@@ -527,9 +1105,15 @@ pub(crate) fn scan_segment_core(
     }
     let mut header = [0u8; SEG_HEADER_SIZE];
     file.read_exact_at(&mut header, 0)?;
-    if let Err(why) = check_seg_header(&header) {
-        return corrupt(id, 0, why);
-    }
+    let version = match seg_header_version(&header) {
+        Ok(version) => version,
+        Err(why) => return corrupt(id, 0, why),
+    };
+    let marks = match version {
+        SEG_VERSION_FULL => read_marks(&file, size)?,
+        _ => None,
+    };
+    let mut mark_holds = false;
     let mut st = LogState::new();
     let mut replayer = Replayer::new();
     replayer.want_segment = Some(id);
@@ -542,6 +1126,11 @@ pub(crate) fn scan_segment_core(
         let (typ, body, n) = match reader.next(at) {
             Ok(frame) => frame,
             Err(NextError::Frame(Frame3Error::Short)) => {
+                torn = true;
+                break;
+            }
+            // Where a full-length segment's frames stop there are zeros, the remains of a write, or a mark.
+            Err(NextError::Frame(_)) if marks.is_some() => {
                 torn = true;
                 break;
             }
@@ -568,6 +1157,9 @@ pub(crate) fn scan_segment_core(
         }
         (last_pos, last_crc) = (at, reader.body_check(at));
         at += n as i64;
+        if marks.is_some_and(|(mark, _)| mark.end == at) {
+            mark_holds = marks.is_some_and(|(mark, _)| mark.last_crc == last_crc);
+        }
         if !started && replayer.checkpoints == 1 {
             started = true;
             data_start = at;
@@ -576,6 +1168,7 @@ pub(crate) fn scan_segment_core(
             }
         }
     }
+    let frames_end = at;
     if replayer.in_checkpoint() {
         if replayer.checkpoints == 0 {
             return corrupt(id, cp_start, "the start checkpoint is incomplete");
@@ -586,20 +1179,82 @@ pub(crate) fn scan_segment_core(
     if replayer.checkpoints == 0 {
         return corrupt(id, SEG_HEADER_SIZE as i64, "no start checkpoint");
     }
-    if torn || at < size {
+    drop(reader);
+    // A version 4 segment whose frames fill the file to its last byte was cut to its data: it is sealed.
+    let full = match marks.filter(|_| torn || at < size) {
+        None => None,
+        Some((mark, limit)) => {
+            if frames_end > limit {
+                return corrupt(id, limit, "frames reach into the marks of a full-length segment");
+            }
+            // Against `at`, which a retention checkpoint that is not complete has moved back. No mark is ever set
+            // inside one: this engine writes a checkpoint only at a segment's start, whole with its header, and a
+            // migration sets the mark after the scan has cut such a checkpoint off. A mark past `at` is data lost.
+            if mark.end > at || !mark_holds {
+                return corrupt(
+                    id,
+                    at.min(mark.end),
+                    format!(
+                        "data that was reported as written, up to {}, is missing or damaged",
+                        mark.end
+                    ),
+                );
+            }
+            let remains = end_of_remains(&file, at, limit)? - at;
+            let mut full = Full {
+                limit,
+                seq: mark.seq,
+                marked: mark.end,
+                when: MarkWhen::default(),
+            };
+            if remains > 0 || mark.end != at {
+                if !may_truncate {
+                    if remains > 0 {
+                        return corrupt(
+                            id,
+                            at,
+                            "a full-length segment has the remains of a write after its frames",
+                        );
+                    }
+                } else {
+                    let moved = Mark {
+                        seq: mark.seq + 1,
+                        end: at,
+                        last_crc,
+                    };
+                    file.write_all_at(&moved.encode(), Mark::slot(moved.seq, limit))
+                        .map_err(|e| named("write", &path, e))?;
+                    sync_file(&file, &path)?;
+                    (full.seq, full.marked) = (moved.seq, moved.end);
+                    write_zeros(&file, at, at + remains).map_err(|e| named("write", &path, e))?;
+                }
+            }
+            Some((full, remains))
+        }
+    };
+    if full.is_none() && (torn || at < size) {
         if !may_truncate {
             return corrupt(id, at, "a sealed segment has a torn or partial tail");
+        }
+        if version == SEG_VERSION_FULL {
+            // Cutting it would be version 3's answer to a file that grows. This one never did.
+            return corrupt(id, at, "a full-length segment has no whole mark");
         }
         file.set_len(at as u64).map_err(|e| named("truncate", &path, e))?;
     }
     if may_truncate {
         sync_file(&file, &path)?;
     }
-    drop(reader);
+    let cut_off = match full {
+        Some((_, remains)) => remains,
+        None => size - at,
+    };
     Ok((
         Segment {
+            version,
+            full: full.map(|(full, _)| full),
             data_start,
-            torn: Truncation { at, bytes: size - at },
+            torn: Truncation { at, bytes: cut_off },
             file,
             path,
             id,
@@ -772,6 +1427,21 @@ pub struct SegLog {
     pub(crate) rebuilds: usize,
     /// The last failure to write an index file. It is a hint, so never fatal.
     pub(crate) idx_err: Option<String>,
+    /// Set for a version 4 log, whose active segment has its full length: when its mark is moved.
+    pub(crate) full_length: Option<MarkWhen>,
+    /// The room the next segment needs at least, for a write that the active one cannot take. The roll takes it.
+    pub(crate) next_room: i64,
+    /// The file made ahead for the next segment of a version 4 log, and the thread's word about it.
+    ahead: Arc<std::sync::Mutex<Ahead>>,
+    /// The thread that makes it, last started. It is waited for when the log is closed or dropped, so that it
+    /// never writes in the directory after the store has been given up.
+    ahead_thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for SegLog {
+    fn drop(&mut self) {
+        self.end_ahead();
+    }
 }
 
 fn id_table_bytes(x: &SegIndex) -> usize {
@@ -796,6 +1466,17 @@ fn start_index(st: &LogState) -> SegIndex {
 /// contiguous, and the highest segment is replayed and its torn tail cut. With no segment the log is empty and
 /// waits for `start`. Go's `openSegLog`.
 pub(crate) fn open_seg_log(dir: &Path) -> Result<SegLog> {
+    // The environment chooses the format of a NEW log only: a log that has a `FORMAT` file or a segment keeps
+    // what it is. The mark of a version 4 log is moved before the reply, always: a record is never reported
+    // before its mark is on disk. [`MarkWhen::Trailing`] is not offered to a store; it is built and tested, and
+    // what it leaves unseen after a crash changes what a reply means.
+    let new_full = std::env::var_os("DOSTOEVSKY_SEGMENT_FORMAT").is_some_and(|v| v == "4");
+    open_seg_log_as(dir, new_full, MarkWhen::Before)
+}
+
+/// [`open_seg_log`] with the choices spelled out: `new_full` makes a log that is empty a version 4 log, and
+/// `when` is when a version 4 log's marks are moved.
+pub(crate) fn open_seg_log_as(dir: &Path, new_full: bool, when: MarkWhen) -> Result<SegLog> {
     crate::goos::mkdir_all(dir)?;
     let mut ids = Vec::new();
     for entry in crate::goos::read_dir(dir).map_err(io::Error::from)? {
@@ -803,12 +1484,20 @@ pub(crate) fn open_seg_log(dir: &Path) -> Result<SegLog> {
         // leftover like any other and is removed.
         let name = entry.name;
         let bytes = name.as_bytes();
-        if bytes.starts_with(b"seg-") && bytes.ends_with(b".tmp") {
+        if (bytes.starts_with(b"seg-") && bytes.ends_with(b".tmp")) || bytes == b"FORMAT.tmp" {
             crate::journal::remove(&join(dir, &name))?;
             continue;
         }
         ids.extend(name.to_str().and_then(parse_seg_name));
     }
+    // The store's own word on its format goes before the caller's, which counts only for a log with no file
+    // and no segment yet.
+    let format = read_format(dir)?;
+    if format == Some(StoreFormat::Migrating) {
+        let why = "FORMAT says a migration to version 4 was begun and not finished: run the migration again";
+        return Err(corrupt_log(why));
+    }
+    let new_full = new_full || format == Some(StoreFormat::Full);
     ids.sort_unstable();
     for pair in ids.windows(2) {
         if pair[1] != pair[0] + 1 {
@@ -843,13 +1532,59 @@ pub(crate) fn open_seg_log(dir: &Path) -> Result<SegLog> {
         pins: SegPins::default(),
         rebuilds: 0,
         idx_err: None,
+        full_length: new_full.then_some(when),
+        next_room: 0,
+        ahead: Arc::default(),
+        ahead_thread: None,
     };
     let Some(top) = ids.pop() else {
         return Ok(log);
     };
-    let (segment, state, idx) = scan_with_index(dir, top, true)?;
+    // Checked before the scan, which repairs a tail in the way of the version the header names.
+    let named_full = {
+        let mut header = [0u8; SEG_HEADER_SIZE];
+        let file = File::open(join(dir, seg_name(top)))?;
+        let whole = read_full_at(&file, &mut header, 0)? == SEG_HEADER_SIZE;
+        whole && seg_header_version(&header) == Ok(SEG_VERSION_FULL)
+    };
+    if named_full != (format == Some(StoreFormat::Full)) {
+        let why = match named_full {
+            true => "the newest segment is version 4 and the store has no FORMAT that says so",
+            false => "FORMAT says version 4 and the newest segment is not",
+        };
+        return corrupt(top, 0, why);
+    }
+    let (mut segment, state, idx) = scan_with_index(dir, top, true)?;
+    log.full_length = None;
+    if segment.version == SEG_VERSION_FULL {
+        let Some(full) = segment.full.as_mut() else {
+            // A roll makes the next segment before it cuts the old one, so the newest is never a cut one.
+            return corrupt(top, -1, "the newest segment was cut to its data and nothing follows it");
+        };
+        full.when = when;
+        log.full_length = Some(when);
+        if let Some(before) = ids.last() {
+            finish_cut(dir, *before)?;
+        }
+    }
     (log.active, log.state, log.idx, log.ids) = (Some(segment), state, Some(idx), ids);
     Ok(log)
+}
+
+/// Cuts segment `id` to its data if a roll stopped between making its successor and cutting it. A segment that
+/// has no mark where a full-length one keeps its two was cut already, and is not read.
+fn finish_cut(dir: &Path, id: u64) -> Result<()> {
+    let file = File::open(join(dir, seg_name(id)))?;
+    let mut header = [0u8; SEG_HEADER_SIZE];
+    if read_full_at(&file, &mut header, 0)? != SEG_HEADER_SIZE
+        || seg_header_version(&header) != Ok(SEG_VERSION_FULL)
+        || read_marks(&file, file.metadata()?.len() as i64)?.is_none()
+    {
+        return Ok(());
+    }
+    drop(file);
+    let (mut segment, _) = scan_segment_core(dir, id, true, None, None)?;
+    Ok(segment.cut()?)
 }
 
 /// Replays a segment and builds its index on the way.
@@ -878,6 +1613,11 @@ fn footer_of(segment: &Segment) -> IdxFooterInfo {
 }
 
 impl SegLog {
+    /// Whether the store is version 4: its active segment has, or its first one will have, its full length.
+    pub(crate) fn is_full_length(&self) -> bool {
+        self.full_length.is_some()
+    }
+
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -937,10 +1677,33 @@ impl SegLog {
         }
         let mut st = LogState::new();
         st.load(cp)?;
-        let segment = create_segment(&self.dir, 1, cp).map_err(|e| self.fail(e))?;
+        let room = self.room();
+        if room.is_some() {
+            // Before the first segment, so that no version 4 segment is ever in a store that does not say 4.
+            write_format(&self.dir, StoreFormat::Full).map_err(|e| self.fail(e))?;
+        }
+        let segment = create_segment(&self.dir, 1, cp, room).map_err(|e| self.fail(e))?;
         self.idx = Some(start_index(&st));
         (self.active, self.state) = (Some(segment), st);
         Ok(())
+    }
+
+    /// What a new segment of this log is made with: nothing for version 3, and for version 4 its room for frames
+    /// and when its mark is moved.
+    fn room(&mut self) -> Option<(i64, MarkWhen)> {
+        let need = std::mem::take(&mut self.next_room);
+        self.full_length
+            .map(|when| (FULL_TAIL.load(Ordering::Relaxed).max(need), when))
+    }
+
+    /// Moves the active segment's mark to its end, if it trails. For a log that has been idle.
+    pub(crate) fn mark_now(&mut self) -> Result<()> {
+        self.check_failed()?;
+        let moved = self.active.as_mut().map(Segment::mark_now);
+        match moved {
+            Some(Err(e)) => Err(self.fail(e)),
+            _ => Ok(()),
+        }
     }
 
     /// Tells the active segment's index about a record that was appended at `pos`.
@@ -956,7 +1719,84 @@ impl SegLog {
         let Some(active) = self.active.as_mut() else {
             return Err(SegError::NotStarted);
         };
-        active.append(frames).map_err(|e| self.fail(e))
+        active.append(frames).map_err(|e| self.fail(e))?;
+        self.make_ahead();
+        Ok(())
+    }
+
+    /// Has the next segment's file made ahead, once, when the active segment of a version 4 log holds enough
+    /// for a roll to be near. A thread of its own writes the zeros, so that the roll does not. If the thread
+    /// cannot be started, is not done when the roll comes, or the one started for an earlier segment is still
+    /// running, the roll makes the segment itself.
+    fn make_ahead(&mut self) {
+        let Some(active) = self.active.as_ref().filter(|_| self.full_length.is_some()) else {
+            return;
+        };
+        if active.end - active.data_start < SPARE_AFTER.load(Ordering::Relaxed) {
+            return;
+        }
+        let next = active.id + 1;
+        let mut ahead = self.ahead.lock().unwrap_or_else(|e| e.into_inner());
+        if ahead.wanted == next || self.ahead_thread.as_ref().is_some_and(|t| !t.is_finished()) {
+            return;
+        }
+        ahead.wanted = next;
+        let room = active.data_start + FULL_TAIL.load(Ordering::Relaxed) + SPARE_SLACK;
+        let size = (room + MARK_BLOCK - 1) / MARK_BLOCK * MARK_BLOCK + MARK_AREA;
+        let (dir, shared) = (self.dir.clone(), self.ahead.clone());
+        let started = std::thread::Builder::new()
+            .name("dostoevsky-segment-ahead".into())
+            .spawn(move || make_spare(&dir, next, size, &shared));
+        match started {
+            Ok(thread) => self.ahead_thread = Some(thread),
+            Err(_) => ahead.wanted = 0,
+        }
+    }
+
+    /// Ends the making of files ahead: nothing is wanted any more, a thread still writing is waited for (it
+    /// removes the file it made), and a file that is ready is removed. Done when the log is closed or dropped,
+    /// before the store is given up.
+    fn end_ahead(&mut self) {
+        self.ahead.lock().unwrap_or_else(|e| e.into_inner()).wanted = 0;
+        if let Some(thread) = self.ahead_thread.take() {
+            let _ = thread.join();
+        }
+        let ready = self.ahead.lock().unwrap_or_else(|e| e.into_inner()).ready.take();
+        if let Some(Spare { file, path, .. }) = ready {
+            drop(file);
+            let _ = crate::journal::remove(&path);
+        }
+    }
+
+    /// The file made ahead for segment `id`, if it is ready. Whatever was being made is given up either way: a
+    /// thread that is still writing removes its file when it is done.
+    fn take_spare(&mut self, id: u64) -> Option<Spare> {
+        let mut ahead = self.ahead.lock().unwrap_or_else(|e| e.into_inner());
+        ahead.wanted = 0;
+        let spare = ahead.ready.take()?;
+        if spare.id == id {
+            return Some(spare);
+        }
+        let _ = crate::journal::remove(&spare.path);
+        None
+    }
+
+    /// Whether the file made ahead for the next segment is ready. For tests, which wait for it.
+    #[cfg(test)]
+    pub(crate) fn spare_ready(&self) -> bool {
+        self.ahead.lock().unwrap().ready.is_some()
+    }
+
+    /// Makes the segment that follows the active one: out of the file made ahead when there is one with room
+    /// enough, and from nothing otherwise.
+    fn next_segment(&mut self, id: u64, cp: &Checkpoint3) -> Result<Segment> {
+        let room = self.room();
+        if let (Some((room, when)), Some(spare)) = (room, self.take_spare(id)) {
+            if let Some(segment) = adopt_spare(&self.dir, spare, cp, room, when)? {
+                return Ok(segment);
+            }
+        }
+        create_segment(&self.dir, id, cp, room)
     }
 
     /// Seals the active segment and starts the next one with `cp` as its start checkpoint. The sealed segment's
@@ -969,8 +1809,18 @@ impl SegLog {
         };
         let mut st = LogState::new();
         st.load(cp)?;
-        let segment = create_segment(&self.dir, old_id + 1, cp).map_err(|e| self.fail(e))?;
-        let old = self.active.replace(segment).expect("checked above");
+        let segment = self.next_segment(old_id + 1, cp).map_err(|e| self.fail(e))?;
+        let mut old = self.active.replace(segment).expect("checked above");
+        if old.is_full_length() {
+            // The successor is in place and durable: now the old segment is cut to its data. A process that
+            // stops here leaves the cut to the next opening.
+            let cut = seam::at("segment.sync")
+                .map_err(SegError::Injected)
+                .and_then(|()| old.cut().map_err(SegError::Io));
+            if let Err(e) = cut {
+                return Err(self.fail(e));
+            }
+        }
         let mut old_idx = self
             .idx
             .replace(start_index(&st))
@@ -998,8 +1848,12 @@ impl SegLog {
         Ok(())
     }
 
-    /// Closes the log. Go's `close`; the descriptor closes when the value is dropped.
-    pub(crate) fn close(self) {}
+    /// Closes the log. Go's `close`; the descriptor closes when the value is dropped. A mark that trails its
+    /// writes is moved to the end first; if that fails, the next opening does it. The making of a file ahead is
+    /// ended when the value is dropped (`end_ahead`).
+    pub(crate) fn close(mut self) {
+        let _ = self.mark_now();
+    }
 
     /// Writes a hint file beside the segments: under a temporary name, synced, renamed, the directory synced.
     fn write_hint(&self, name: &str, data: &[u8]) -> io::Result<()> {
@@ -1128,6 +1982,9 @@ impl SegLog {
     /// Builds a sealed segment's index by replaying the segment, and writes the index file again.
     fn rebuild_idx(&mut self, id: u64) -> Result<SegIndex> {
         let (segment, _, mut idx) = scan_with_index(&self.dir, id, false)?;
+        if segment.is_full_length() {
+            return corrupt(id, segment.end, "a sealed segment still has its full length");
+        }
         self.rebuilds += 1;
         let info = footer_of(&segment);
         drop(segment);

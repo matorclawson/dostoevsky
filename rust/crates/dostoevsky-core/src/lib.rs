@@ -46,7 +46,7 @@
 //! ```compile_fail
 //! // private: create_segment
 //! let cp = dostoevsky_format::checkpoint3::Checkpoint3::default();
-//! let _ = dostoevsky_core::seglayer::create_segment(std::path::Path::new("segments"), 1, &cp);
+//! let _ = dostoevsky_core::seglayer::create_segment(std::path::Path::new("segments"), 1, &cp, None);
 //! ```
 //!
 //! Starting a log, appending to it, rolling it, and forgetting a segment:
@@ -208,6 +208,8 @@ pub mod sync;
 pub mod upgrade;
 pub mod workflow_log;
 
+#[cfg(test)]
+mod seglayer_full_tests;
 #[cfg(test)]
 mod seglayer_tests;
 #[cfg(test)]

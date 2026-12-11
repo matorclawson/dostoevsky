@@ -308,13 +308,15 @@ fn segmented_retention_retires_only_what_every_reader_is_past() {
     n.retain(&ctx, &floor(7)).unwrap();
     assert_eq!(segments(&dir), ["seg-0000000000000003.log"]);
     assert!(n.read(&ctx, &events(), 6, false).unwrap_err().is(Kind::Expired));
+    // The journal's size is the data it holds. A segment that grows is that long; one made at its full length
+    // has zeros from there to its two mark blocks.
     let size = n.journal_size();
-    assert_eq!(
-        size,
-        std::fs::metadata(dir.join("segments").join("seg-0000000000000003.log"))
-            .unwrap()
-            .len() as i64
-    );
+    let file = std::fs::read(dir.join("segments").join("seg-0000000000000003.log")).unwrap();
+    if file.len() as i64 != size {
+        assert!(std::env::var_os("DOSTOEVSKY_SEGMENT_FORMAT").is_some_and(|v| v == "4"));
+        let zeros = &file[size as usize..file.len() - 2 * 4096];
+        assert!(zeros.len() > 4096 && zeros.iter().all(|b| *b == 0));
+    }
     n.close().unwrap();
     // Retention on a store that was opened again: the journal file holds only the format marker.
     let n = open(&dir, true);

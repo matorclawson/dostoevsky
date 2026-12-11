@@ -5,7 +5,9 @@
 
 use crate::logstate::{LogState, Partition};
 use crate::seam;
-use crate::seglayer::{open_seg_log, seg_name, seg_tmp_name, SegError, SegLog, IDX_CACHE_SIZE};
+use crate::seglayer::{
+    open_seg_log, open_seg_log_as, seg_name, seg_tmp_name, MarkWhen, SegError, SegLog, IDX_CACHE_SIZE,
+};
 use dostoevsky_format::frame3::{append_record3, Record3};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -61,7 +63,9 @@ fn child_appends_with_a_kill_point() {
     };
     let spec = spec.into_string().unwrap();
     let (point, dir) = spec.split_once('=').unwrap();
-    let mut log = open_seg_log(Path::new(dir)).unwrap();
+    // A segment that grows, whatever the environment says: the test counts the bytes opening cuts off the
+    // file. What a kill leaves in a full-length segment is `seglayer_full_tests`'s.
+    let mut log = open_seg_log_as(Path::new(dir), false, MarkWhen::default()).unwrap();
     log.start(&state().snapshot(1, 0)).unwrap();
     log.append(&records(0, 3)).unwrap();
     seam::arm(point, true, 0).unwrap();

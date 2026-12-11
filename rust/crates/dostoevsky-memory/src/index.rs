@@ -40,6 +40,15 @@ const SEG_HEADER_SIZE: usize = 16;
 const BM25_K1: f64 = 1.2;
 const BM25_B: f64 = 0.75;
 const BM25_DERIVED_WEIGHT: f64 = 0.75;
+/// Reciprocal Rank Fusion constant (`score = sum_i 1 / (RRF_K + rank_i)` with 1-based rank).
+pub const RRF_K: f64 = 60.0;
+/// Fixed per-phrasing candidate depth for multi-query RRF so ranking and candidate-pool
+/// `total` remain invariant across display `limit` values up to 200.
+pub const RRF_CANDIDATE_DEPTH: usize = 200;
+/// Maximum number of caller-supplied query phrasings accepted by multi-query RRF search.
+pub const MAX_MULTI_QUERIES: usize = 8;
+/// Maximum UTF-8 byte length of each individual phrasing in multi-query RRF search.
+pub const MAX_QUERY_PHRASING_BYTES: usize = 1024;
 
 /// Ranking mode for `mem search`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2694,6 +2703,116 @@ impl IndexReader {
         }
     }
 
+    /// Execute `1..=MAX_MULTI_QUERIES` caller-supplied query phrasings against the same
+    /// snapshot and fuse the per-phrasing rankings via Reciprocal Rank Fusion (`k = 60`).
+    ///
+    /// Each phrasing must be non-empty, at most [`MAX_QUERY_PHRASING_BYTES`] bytes, and
+    /// tokenize into at least one valid search term. Each phrasing evaluates up to
+    /// `max(RRF_CANDIDATE_DEPTH, limit)` top hits (`RRF_CANDIDATE_DEPTH = 200`), so for
+    /// all display limits `<= 200` the fused ranking, scores, and `total` (the unique
+    /// fused candidate-pool count) are invariant to `limit`. When `pin` is `None`, the
+    /// snapshot returned by the first phrasing pins all remaining phrasings so concurrent
+    /// writers cannot split a multi-query fusion across snapshots.
+    pub fn search_multi_query_rrf(
+        &mut self,
+        node: &Node,
+        queries: &[&str],
+        pin: Option<&SnapshotPin<'_>>,
+        key_prefix: &str,
+        limit: usize,
+        opts: SearchOptions,
+    ) -> Result<SearchResult> {
+        if queries.is_empty() || queries.len() > MAX_MULTI_QUERIES {
+            return Err(invalid("queries count must be in 1..=8"));
+        }
+        let mut all_terms = BTreeSet::new();
+        for &q in queries {
+            if q.len() > MAX_QUERY_PHRASING_BYTES {
+                return Err(invalid("query phrasing exceeds 1024 bytes"));
+            }
+            for term in parse_query_terms(&[q])? {
+                all_terms.insert(term);
+            }
+        }
+
+        let per_query_limit = RRF_CANDIDATE_DEPTH.max(limit);
+
+        struct RrfAccum {
+            hit: SearchHit,
+            rrf_score: f64,
+            best_single_score: f64,
+        }
+
+        let mut fused = BTreeMap::<(String, String), RrfAccum>::new();
+        let mut warnings = Vec::<&'static str>::new();
+        let mut snapshot = String::new();
+
+        for (idx, &q) in queries.iter().enumerate() {
+            let res = if idx == 0 {
+                self.search_with_options(node, &[q], pin, key_prefix, per_query_limit, opts)?
+            } else if let Some(explicit_pin) = pin {
+                self.search_with_options(node, &[q], Some(explicit_pin), key_prefix, per_query_limit, opts)?
+            } else {
+                let auto_pin = SnapshotPin::parse(&snapshot)?;
+                self.search_with_options(node, &[q], Some(&auto_pin), key_prefix, per_query_limit, opts)?
+            };
+
+            if idx == 0 {
+                snapshot = res.snapshot;
+            }
+            for w in res.warnings {
+                if !warnings.contains(&w) {
+                    warnings.push(w);
+                }
+            }
+            for (rank_0, hit) in res.results.into_iter().enumerate() {
+                let contrib = 1.0 / (RRF_K + (rank_0 + 1) as f64);
+                let single = hit.score.unwrap_or(0.0);
+                let doc_key = (hit.key.clone(), hit.revision_id.clone());
+                fused
+                    .entry(doc_key)
+                    .and_modify(|acc| {
+                        acc.rrf_score += contrib;
+                        if single > acc.best_single_score {
+                            acc.best_single_score = single;
+                        }
+                    })
+                    .or_insert(RrfAccum {
+                        hit,
+                        rrf_score: contrib,
+                        best_single_score: single,
+                    });
+            }
+        }
+
+        let mut ranked: Vec<RrfAccum> = fused.into_values().collect();
+        ranked.sort_by(|a, b| {
+            b.rrf_score
+                .total_cmp(&a.rrf_score)
+                .then_with(|| b.best_single_score.total_cmp(&a.best_single_score))
+                .then_with(|| a.hit.key.cmp(&b.hit.key))
+                .then_with(|| a.hit.revision_id.cmp(&b.hit.revision_id))
+        });
+
+        let total = ranked.len();
+        ranked.truncate(limit);
+        let results = ranked
+            .into_iter()
+            .map(|mut acc| {
+                acc.hit.score = Some((acc.rrf_score * 1_000_000.0).round() / 1_000_000.0);
+                acc.hit
+            })
+            .collect();
+
+        Ok(SearchResult {
+            snapshot,
+            terms: all_terms.into_iter().collect(),
+            total,
+            results,
+            warnings,
+        })
+    }
+
     fn read_disk_stamps(&self) -> Option<DiskStamps> {
         let dir = index_dir_path(&self.store_dir);
         let manifest_stamp = FileStamp::of_path(&dir.join(MANIFEST_FILE)).ok()?;
@@ -3985,6 +4104,158 @@ mod tests {
         }
         assert_eq!(one_shot.results, cached.results);
         assert_eq!(one_shot.results, pinned.results);
+
+        node.close().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multi_query_rrf_fuses_paraphrases_and_respects_live_only() {
+        let dir = temp_store_dir("multi_query_rrf_paraphrase");
+        let node = crate::open(&dir).unwrap();
+
+        put_doc(
+            &node,
+            "ops/db/pool_v1",
+            b"---\nstate_key: ops/db/pool\n---\nPostgreSQL connection pool exhausted under burst traffic.\n",
+        );
+        put_doc(
+            &node,
+            "ops/db/pool_v2",
+            b"---\nstate_key: ops/db/pool\nsupersedes_offset: 0\n---\nPostgreSQL connection pool raised to 128 sockets with 5s acquire timeout.\n",
+        );
+        put_doc(
+            &node,
+            "ops/cache/redis",
+            b"Redis eviction policy set to allkeys-lru with 4 GiB cap.\n",
+        );
+        put_doc(
+            &node,
+            "ops/net/tls",
+            b"TLS handshake timeout tuned to 3s on ingress proxy.\n",
+        );
+
+        let opts = SearchOptions {
+            rank: RankMode::Bm25,
+            live_only: true,
+        };
+        let mut reader = IndexReader::new(&dir);
+
+        // First phrasing misses "sockets"/"postgresql", second phrasing bridges the paraphrase.
+        let res = reader
+            .search_multi_query_rrf(
+                &node,
+                &[
+                    "database wait deadline",
+                    "postgresql connection pool timeout",
+                    "acquire timeout sockets",
+                ],
+                None,
+                "",
+                10,
+                opts,
+            )
+            .unwrap();
+
+        assert!(!res.results.is_empty());
+        assert_eq!(res.results[0].key, "ops/db/pool_v2");
+        assert!(res.results.iter().all(|h| h.key != "ops/db/pool_v1"));
+        // Verify RRF score is strictly higher for the doc matched by multiple phrasings (> 1/61).
+        assert!(res.results[0].score.unwrap() > (1.0 / 61.0));
+        // All phrasings reused the single verified snapshot.
+        assert_eq!(reader.verification_count(), 1);
+
+        node.close().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multi_query_rrf_rejects_invalid_bounds() {
+        let dir = temp_store_dir("multi_query_rrf_bounds");
+        let node = crate::open(&dir).unwrap();
+        put_doc(&node, "test/rrf/doc_a", b"alpha beta gamma\n");
+        let opts = SearchOptions {
+            rank: RankMode::Bm25,
+            live_only: true,
+        };
+        let mut reader = IndexReader::new(&dir);
+
+        assert!(reader.search_multi_query_rrf(&node, &[], None, "", 10, opts).is_err());
+        let nine = ["a"; 9];
+        assert!(reader.search_multi_query_rrf(&node, &nine, None, "", 10, opts).is_err());
+        let huge = "a ".repeat(600);
+        assert!(reader
+            .search_multi_query_rrf(&node, &[huge.as_str()], None, "", 10, opts)
+            .is_err());
+        assert!(reader
+            .search_multi_query_rrf(&node, &["alpha", "   "], None, "", 10, opts)
+            .is_err());
+
+        node.close().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multi_query_rrf_ranking_and_total_invariant_across_display_limits() {
+        let dir = temp_store_dir("multi_query_rrf_limit_invariance");
+        let node = crate::open(&dir).unwrap();
+        for i in 0..100usize {
+            let key = format!("test/rrf/item_{i:03}");
+            let body = if i == 42 {
+                format!("alpha beta record {i}\n")
+            } else if i % 2 == 0 {
+                format!("alpha filler record {i}\n")
+            } else {
+                format!("beta filler record {i}\n")
+            };
+            put_doc(&node, &key, body.as_bytes());
+        }
+
+        let opts = SearchOptions {
+            rank: RankMode::Bm25,
+            live_only: true,
+        };
+        let mut reader = IndexReader::new(&dir);
+        let qs = &["alpha", "beta"];
+        let small = reader.search_multi_query_rrf(&node, qs, None, "", 3, opts).unwrap();
+        let large = reader.search_multi_query_rrf(&node, qs, None, "", 20, opts).unwrap();
+
+        assert_eq!(small.total, large.total);
+        assert_eq!(small.total, 100);
+        assert_eq!(small.results.len(), 3);
+        assert_eq!(large.results.len(), 20);
+        assert_eq!(small.results, large.results[..3]);
+        assert_eq!(small.results[0].key, "test/rrf/item_042");
+
+        node.close().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multi_query_rrf_explicit_historical_pin_excludes_newer_records() {
+        let dir = temp_store_dir("multi_query_rrf_historical_pin");
+        let node = crate::open(&dir).unwrap();
+        put_doc(&node, "test/hist/v1", b"alpha baseline record\n");
+        let snap1 = crate::snapshot(&node).unwrap();
+        let pin1 = SnapshotPin::parse(&snap1).unwrap();
+
+        // Advance head after snap1 with a record matching both phrasings.
+        put_doc(&node, "test/hist/v2", b"alpha beta newer record after pin\n");
+
+        let opts = SearchOptions {
+            rank: RankMode::Bm25,
+            live_only: true,
+        };
+        let mut reader = IndexReader::new(&dir);
+        let res = reader
+            .search_multi_query_rrf(&node, &["alpha", "beta"], Some(&pin1), "", 10, opts)
+            .unwrap();
+
+        assert_eq!(res.snapshot, snap1);
+        assert_eq!(res.total, 1);
+        assert_eq!(res.results.len(), 1);
+        assert_eq!(res.results[0].key, "test/hist/v1");
+        assert!(res.results.iter().all(|h| h.key != "test/hist/v2"));
 
         node.close().unwrap();
         let _ = fs::remove_dir_all(&dir);

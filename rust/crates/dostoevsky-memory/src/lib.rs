@@ -8,6 +8,7 @@ pub mod catalog;
 pub mod handles;
 pub mod index;
 pub mod reconcile;
+pub mod state;
 
 const TOPIC: &str = "memory";
 const MAX_FILE_BYTES: usize = 1_000_000;

@@ -6,12 +6,15 @@ use dostoevsky_format::base64;
 use std::collections::BTreeSet;
 
 const MAX_TAG_BYTES: usize = 64;
+const MAX_STATE_KEY_BYTES: usize = 128;
 const MAX_SUMMARY_BYTES: usize = 120;
 
 /// Metadata extracted from a stored document's optional YAML front matter and body.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EventMeta {
     pub parent_offset: Option<u64>,
+    pub state_key: Option<String>,
+    pub supersedes_offset: Option<u64>,
     pub tags: Vec<String>,
     pub summary: String,
 }
@@ -27,6 +30,8 @@ pub struct HandleRow {
     pub path: String,
     pub sha256: String,
     pub parent_offset: Option<u64>,
+    pub state_key: Option<String>,
+    pub supersedes_offset: Option<u64>,
     pub tags: Vec<String>,
     pub summary: String,
 }
@@ -65,8 +70,17 @@ pub fn format_handle(offset: i64, revision_id: &str, order: u64) -> String {
 
 /// Validate and normalize one canonical tag (1..=64 ASCII bytes in `[a-z0-9_.:/-]`).
 pub fn normalize_tag(raw: &str) -> Option<String> {
+    normalize_ident(raw, MAX_TAG_BYTES)
+}
+
+/// Validate and normalize one deterministic state key (1..=128 ASCII bytes in `[a-z0-9_.:/-]`).
+pub fn normalize_state_key(raw: &str) -> Option<String> {
+    normalize_ident(raw, MAX_STATE_KEY_BYTES)
+}
+
+fn normalize_ident(raw: &str, max_bytes: usize) -> Option<String> {
     let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'');
-    if trimmed.is_empty() || trimmed.len() > MAX_TAG_BYTES {
+    if trimmed.is_empty() || trimmed.len() > max_bytes {
         return None;
     }
     let mut out = String::with_capacity(trimmed.len());
@@ -91,7 +105,7 @@ pub fn parse_query_tags(raw_tags: &[&str]) -> Result<Vec<String>> {
     Ok(out.into_iter().collect())
 }
 
-fn truncate_utf8(s: &str, max_bytes: usize) -> (&str, bool) {
+pub(crate) fn truncate_utf8(s: &str, max_bytes: usize) -> (&str, bool) {
     if s.len() <= max_bytes {
         return (s, false);
     }
@@ -102,11 +116,11 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> (&str, bool) {
     (&s[..end], true)
 }
 
-fn strip_cr(line: &[u8]) -> &[u8] {
+pub(crate) fn strip_cr(line: &[u8]) -> &[u8] {
     line.strip_suffix(b"\r").unwrap_or(line)
 }
 
-fn split_front_matter(bytes: &[u8]) -> (Option<&[u8]>, &[u8]) {
+pub(crate) fn split_front_matter(bytes: &[u8]) -> (Option<&[u8]>, &[u8]) {
     let mut lines = bytes.split_inclusive(|&b| b == b'\n');
     let Some(first) = lines.next() else {
         return (None, bytes);
@@ -141,11 +155,14 @@ fn first_summary_line(body: &[u8]) -> String {
     String::new()
 }
 
-/// Extract optional `parent_offset`, canonical `tags`, and one-line `summary`
-/// from a document's YAML front matter and body.
+/// Extract optional `parent_offset`, `state_key`, `supersedes_offset`, canonical `tags`,
+/// and one-line `summary` from a document's YAML front matter and body.
 pub fn extract_meta(bytes: &[u8]) -> EventMeta {
     let (header, body) = split_front_matter(bytes);
     let mut parent_offset = None;
+    let mut state_key = None;
+    let mut supersedes_offset = None;
+    let mut explicit_supersedes_offset = false;
     let mut tags = BTreeSet::new();
     let mut summary = None;
     if let Some(header_bytes) = header {
@@ -162,6 +179,24 @@ pub fn extract_meta(bytes: &[u8]) -> EventMeta {
                     let clean = val.trim_matches(|c| c == '"' || c == '\'');
                     if let Ok(off) = clean.parse::<u64>() {
                         parent_offset = Some(off);
+                    }
+                }
+                "state_key" => {
+                    if let Some(sk) = normalize_state_key(val) {
+                        state_key = Some(sk);
+                    }
+                }
+                "supersedes_offset" => {
+                    let clean = val.trim_matches(|c| c == '"' || c == '\'');
+                    if let Ok(off) = clean.parse::<u64>() {
+                        supersedes_offset = Some(off);
+                        explicit_supersedes_offset = true;
+                    }
+                }
+                "supersedes" if !explicit_supersedes_offset => {
+                    let clean = val.trim_matches(|c| c == '"' || c == '\'');
+                    if let Ok(off) = clean.parse::<u64>() {
+                        supersedes_offset = Some(off);
                     }
                 }
                 "tags" => {
@@ -184,6 +219,8 @@ pub fn extract_meta(bytes: &[u8]) -> EventMeta {
     }
     EventMeta {
         parent_offset,
+        state_key,
+        supersedes_offset,
         tags: tags.into_iter().collect(),
         summary: summary.unwrap_or_else(|| first_summary_line(body)),
     }
@@ -212,6 +249,8 @@ fn read_handle_at(node: &Node, offset: u64) -> Result<Option<(HandleRow, Vec<u8>
         path: path.to_owned(),
         sha256: hash.to_owned(),
         parent_offset: meta.parent_offset,
+        state_key: meta.state_key,
+        supersedes_offset: meta.supersedes_offset,
         tags: meta.tags,
         summary: meta.summary,
     };
@@ -340,15 +379,22 @@ mod tests {
 
     #[test]
     fn extracts_front_matter_meta_and_fallback_summary() {
-        let doc = b"---\nparent_offset: 7\ntags: [Task:42, role:builder, TYPE:ERROR]\nsummary: OOM on worker\n---\nFull stack trace here\n";
+        let doc = b"---\nparent_offset: 7\nstate_key: Entity:User_123:Role\nsupersedes_offset: 3\ntags: [Task:42, role:builder, TYPE:ERROR]\nsummary: OOM on worker\n---\nFull stack trace here\n";
         let meta = extract_meta(doc);
         assert_eq!(meta.parent_offset, Some(7));
+        assert_eq!(meta.state_key.as_deref(), Some("entity:user_123:role"));
+        assert_eq!(meta.supersedes_offset, Some(3));
         assert_eq!(meta.tags, vec!["role:builder", "task:42", "type:error"]);
         assert_eq!(meta.summary, "OOM on worker");
+
+        let alias_doc = b"---\nsupersedes: 12\n---\nbody\n";
+        assert_eq!(extract_meta(alias_doc).supersedes_offset, Some(12));
 
         let plain = b"\n  First body line of record  \nSecond line\n";
         let plain_meta = extract_meta(plain);
         assert_eq!(plain_meta.parent_offset, None);
+        assert_eq!(plain_meta.state_key, None);
+        assert_eq!(plain_meta.supersedes_offset, None);
         assert!(plain_meta.tags.is_empty());
         assert_eq!(plain_meta.summary, "First body line of record");
     }

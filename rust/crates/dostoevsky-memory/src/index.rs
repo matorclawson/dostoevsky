@@ -3,6 +3,7 @@
 //! Both are rebuildable hints derived from the authoritative event log.
 //! Deleting them never changes any answer.
 use crate::handles::{extract_meta, format_handle, parse_query_tags, HandleRow};
+use crate::state::{decode_state, encode_state, StateEntry, StateIndex};
 use crate::{
     catalog_view_at_offset, checked_content, corrupt, invalid, matches_prefix, producer_parts, stored_content,
     visit_snapshot, CatalogView, Snapshot, SnapshotPin, Version, TOPIC,
@@ -25,9 +26,10 @@ const MANIFEST_FILE: &str = "MANIFEST";
 const CATALOG_FILE: &str = "catalog.bin";
 const DICT_FILE: &str = "dict.bin";
 const POSTINGS_FILE: &str = "postings.bin";
+const STATE_FILE: &str = "state.bin";
 const TAGS_FILE: &str = "tags.bin";
 
-const CATALOG_MAGIC: &[u8; 8] = b"DMICAT04";
+const CATALOG_MAGIC: &[u8; 8] = b"DMICAT05";
 const DICT_MAGIC: &[u8; 8] = b"DMIDIC01";
 const POSTINGS_MAGIC: &[u8; 8] = b"DMIPST01";
 const TAGS_MAGIC: &[u8; 8] = b"DMITAG01";
@@ -216,6 +218,8 @@ struct CatalogEntry {
     sha256: String,
     repo_path: String,
     parent_offset: Option<u64>,
+    state_key: Option<String>,
+    supersedes_offset: Option<u64>,
     tags: Vec<String>,
     summary: String,
 }
@@ -241,6 +245,8 @@ impl CatalogEntry {
             path: self.repo_path.clone(),
             sha256: self.sha256.clone(),
             parent_offset: self.parent_offset,
+            state_key: self.state_key.clone(),
+            supersedes_offset: self.supersedes_offset,
             tags: self.tags.clone(),
             summary: self.summary.clone(),
         }
@@ -276,6 +282,7 @@ struct BuiltIndex {
     catalog: CatalogData,
     postings: BTreeMap<Vec<u8>, Vec<u32>>,
     tags: TagIndex,
+    state: StateIndex,
 }
 
 fn write_u32(dst: &mut Vec<u8>, v: u32) {
@@ -403,6 +410,20 @@ fn encode_catalog(cat: &CatalogData) -> Vec<u8> {
                 write_u64(&mut out, po);
             }
         }
+        match e.state_key.as_deref() {
+            None => out.push(0),
+            Some(sk) => {
+                out.push(1);
+                write_str(&mut out, sk);
+            }
+        }
+        match e.supersedes_offset {
+            None => out.push(0),
+            Some(so) => {
+                out.push(1);
+                write_u64(&mut out, so);
+            }
+        }
         write_u32(&mut out, e.tags.len() as u32);
         for t in &e.tags {
             write_str(&mut out, t);
@@ -451,6 +472,16 @@ fn decode_catalog(bytes: &[u8]) -> Option<CatalogData> {
             1 => Some(c.u64()?),
             _ => return None,
         };
+        let state_key = match c.u8()? {
+            0 => None,
+            1 => Some(c.str()?),
+            _ => return None,
+        };
+        let supersedes_offset = match c.u8()? {
+            0 => None,
+            1 => Some(c.u64()?),
+            _ => return None,
+        };
         let tag_count = c.u32()? as usize;
         let mut tags = Vec::with_capacity(tag_count.min(64));
         for _ in 0..tag_count {
@@ -465,6 +496,8 @@ fn decode_catalog(bytes: &[u8]) -> Option<CatalogData> {
             sha256,
             repo_path,
             parent_offset,
+            state_key,
+            supersedes_offset,
             tags,
             summary,
         });
@@ -744,13 +777,15 @@ fn write_index_dir(store_dir: &Path, built: &BuiltIndex) -> std::io::Result<u64>
     let write_staged = || -> std::io::Result<u64> {
         let catalog_bytes = encode_catalog(&built.catalog);
         let (dict_bytes, postings_bytes) = encode_dict_and_postings(&built.postings);
+        let state_bytes = encode_state(&built.state);
         let tags_bytes = encode_tags(&built.tags);
 
-        // Order is sorted by filename bytes: catalog.bin, dict.bin, postings.bin, tags.bin.
-        let files: [(&str, &[u8]); 4] = [
+        // Order is sorted by filename bytes: catalog.bin, dict.bin, postings.bin, state.bin, tags.bin.
+        let files: [(&str, &[u8]); 5] = [
             (CATALOG_FILE, &catalog_bytes),
             (DICT_FILE, &dict_bytes),
             (POSTINGS_FILE, &postings_bytes),
+            (STATE_FILE, &state_bytes),
             (TAGS_FILE, &tags_bytes),
         ];
 
@@ -928,6 +963,7 @@ fn build_full_index(node: &Node, store_dir: &Path) -> Result<BuiltIndex> {
     let mut last_anchor = None;
     // key -> (highest_order, Vec<(CatalogEntry, BTreeSet<Vec<u8>>)>)
     let mut streams = BTreeMap::<String, Vec<(CatalogEntry, BTreeSet<Vec<u8>>)>>::new();
+    let mut state = StateIndex::default();
 
     let partition = Partition::new(TOPIC, 0);
     let context = Context::background();
@@ -958,6 +994,22 @@ fn build_full_index(node: &Node, store_dir: &Path) -> Result<BuiltIndex> {
         }
         last_anchor = Some(anchor);
 
+        let meta = extract_meta(bytes);
+        state.push(StateEntry {
+            offset: record.offset,
+            order,
+            key: record.key.clone(),
+            revision_id: id.into(),
+            sha256: hash.into(),
+            repo_path: path.into(),
+            parent_offset: meta.parent_offset,
+            state_key: meta.state_key.clone(),
+            supersedes_offset: meta.supersedes_offset,
+            tags: meta.tags.clone(),
+            summary: meta.summary.clone(),
+            superseded_at: None,
+        });
+
         let candidates = streams.entry(record.key.clone()).or_default();
         if let Some((current, _)) = candidates.first() {
             match order.cmp(&current.order) {
@@ -970,7 +1022,6 @@ fn build_full_index(node: &Node, store_dir: &Path) -> Result<BuiltIndex> {
         tokenize(bytes, |t| {
             terms.insert(t.to_vec());
         });
-        let meta = extract_meta(bytes);
         candidates.push((
             CatalogEntry {
                 offset: record.offset,
@@ -980,6 +1031,8 @@ fn build_full_index(node: &Node, store_dir: &Path) -> Result<BuiltIndex> {
                 sha256: hash.into(),
                 repo_path: path.into(),
                 parent_offset: meta.parent_offset,
+                state_key: meta.state_key,
+                supersedes_offset: meta.supersedes_offset,
                 tags: meta.tags,
                 summary: meta.summary,
             },
@@ -1016,6 +1069,7 @@ fn build_full_index(node: &Node, store_dir: &Path) -> Result<BuiltIndex> {
         },
         postings,
         tags,
+        state,
     })
 }
 
@@ -1028,6 +1082,9 @@ fn catch_up_index(
 ) -> Result<Option<BuiltIndex>> {
     let dir = index_dir_path(store_dir);
     let Some(old_postings) = read_all_postings(&dir, old_dict) else {
+        return Ok(None);
+    };
+    let Some(mut state) = fs::read(dir.join(STATE_FILE)).ok().and_then(|b| decode_state(&b)) else {
         return Ok(None);
     };
 
@@ -1081,6 +1138,22 @@ fn catch_up_index(
         }
         last_anchor = Some(anchor);
 
+        let meta = extract_meta(bytes);
+        state.push(StateEntry {
+            offset: record.offset,
+            order,
+            key: record.key.clone(),
+            revision_id: id.into(),
+            sha256: hash.into(),
+            repo_path: path.into(),
+            parent_offset: meta.parent_offset,
+            state_key: meta.state_key.clone(),
+            supersedes_offset: meta.supersedes_offset,
+            tags: meta.tags.clone(),
+            summary: meta.summary.clone(),
+            superseded_at: None,
+        });
+
         let candidates = streams.entry(record.key.clone()).or_default();
         if let Some((current, _)) = candidates.first() {
             match order.cmp(&current.order) {
@@ -1093,7 +1166,6 @@ fn catch_up_index(
         tokenize(bytes, |t| {
             terms.insert(t.to_vec());
         });
-        let meta = extract_meta(bytes);
         candidates.push((
             CatalogEntry {
                 offset: record.offset,
@@ -1103,6 +1175,8 @@ fn catch_up_index(
                 sha256: hash.into(),
                 repo_path: path.into(),
                 parent_offset: meta.parent_offset,
+                state_key: meta.state_key,
+                supersedes_offset: meta.supersedes_offset,
                 tags: meta.tags,
                 summary: meta.summary,
             },
@@ -1170,6 +1244,7 @@ fn catch_up_index(
         },
         postings,
         tags,
+        state,
     }))
 }
 
@@ -1458,6 +1533,8 @@ fn search_at_pinned_snapshot(
                 sha256: version.sha256,
                 repo_path: path.into(),
                 parent_offset: None,
+                state_key: None,
+                supersedes_offset: None,
                 tags: Vec::new(),
                 summary: String::new(),
             },
@@ -1563,6 +1640,44 @@ pub fn reindex(node: &Node, store_dir: &Path) -> Result<ReindexStats> {
         bytes,
         ms: start.elapsed().as_millis() as u64,
     })
+}
+
+pub(crate) fn sync_state_index(node: &Node, store_dir: &Path) -> Result<(String, StateIndex, Vec<&'static str>)> {
+    match load_verified_index(node, store_dir)? {
+        LoadedState::Current(catalog, _) => {
+            if let Some(state) = fs::read(index_dir_path(store_dir).join(STATE_FILE))
+                .ok()
+                .and_then(|b| decode_state(&b))
+            {
+                return Ok((catalog.token(), state, Vec::new()));
+            }
+            let built = build_full_index(node, store_dir)?;
+            let warnings = match write_index_dir(store_dir, &built) {
+                Ok(_) => Vec::new(),
+                Err(_) => vec!["full-scan", "index-not-written"],
+            };
+            Ok((built.catalog.token(), built.state, warnings))
+        }
+        LoadedState::Behind(old_catalog, old_dict) => {
+            let built = match catch_up_index(node, store_dir, old_catalog, &old_dict)? {
+                Some(b) => b,
+                None => build_full_index(node, store_dir)?,
+            };
+            let warnings = match write_index_dir(store_dir, &built) {
+                Ok(_) => Vec::new(),
+                Err(_) => vec!["full-scan", "index-not-written"],
+            };
+            Ok((built.catalog.token(), built.state, warnings))
+        }
+        LoadedState::Invalid => {
+            let built = build_full_index(node, store_dir)?;
+            let warnings = match write_index_dir(store_dir, &built) {
+                Ok(_) => Vec::new(),
+                Err(_) => vec!["full-scan", "index-not-written"],
+            };
+            Ok((built.catalog.token(), built.state, warnings))
+        }
+    }
 }
 
 fn sync_catalog_and_tags(node: &Node, store_dir: &Path) -> Result<(CatalogData, TagIndex, Vec<&'static str>)> {

@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Measures what new TLS sessions cost the clients a Rust dostoevsky-server already has.
 
-  server_handshakes.py --rust BIN [--rounds 5] [--rates 50,200] [--producers 1,32] [--counts 2048,16384] [--warm 64]
-                       [--value-bytes 512]
+  server_handshakes.py --rust BIN [--before BIN] [--rounds 5] [--rates 50,200] [--producers 1,32]
+                       [--counts 2048,16384] [--warm 64] [--value-bytes 512]
   server_handshakes.py --rust BIN --connect [--repeats 3] [--new 64] [--held 880] [--waits 4]
   server_handshakes.py --rust BIN [--go BIN] --idle 0,500,980 [--rounds 5] [--producers 1,32] [--counts 2048,16384]
                        [--segmented]
 
-The server agrees a session on the one thread that also serves every connection it has, so a client that only
-opens sessions takes that thread from the others. Both forms start the server on a new directory and a unix socket
+A server that agrees a session on the thread that also serves every connection it has gives that thread to a
+client that only opens sessions, and the others wait; the Rust server did so until it was given a thread for the
+agreements, and this is the measurement of that. The first two forms start the server on a new directory and a unix socket
 of its own, with a certificate made for the run (as server_compare.py makes its own), every limit at its default.
 Only the Rust server is run: its numbers are compared with its own.
 
@@ -37,7 +38,9 @@ a line gives the acknowledged records per second (the count divided by the time 
 acknowledgment), the latency of one request at p50, p95, p99 and p99.9, the sessions that were agreed while the
 publishes were timed with the time one took at p50 and p99, and, on Linux, the processor time of the measured
 server's threads by name with the time its loop was ready to run and had no processor. After the rounds the medians
-are printed for every condition, and beside them the ratio to `none` and to `beside` at the same rate.
+are printed for every condition, and beside them the ratio to `none` and to `beside` at the same rate. With
+--before a second program, an earlier build of the server, is run under every condition in the same rounds, and
+each program's ratios are to its own `none` and `beside`.
 
 The second form, --connect, says where the processor time of a new connection goes. A new server is given --held
 connections that each hold --waits waiting reads, or none; then --new connections are opened and greeted and
@@ -432,21 +435,25 @@ def label(condition, rate):
 
 
 def rounds(o):
-    conditions = [("none", 0)]
-    for rate in o.rates:
-        conditions += [("beside", rate), ("same", rate)]
+    # With --before two programs are measured, each under every condition, in the same rounds.
+    engines = [("before:", o.before), ("after:", o.rust)] if o.before else [("", o.rust)]
+    conditions = []
+    for prefix, binary in engines:
+        conditions.append((prefix, binary, "none", 0))
+        for rate in o.rates:
+            conditions += [(prefix, binary, "beside", rate), (prefix, binary, "same", rate)]
     print("handshakes: %d rounds; each trial %d publishes untimed and then %s timed from %s producers, records of "
           "%d bytes, every connection over TLS on a unix socket; conditions %s; %s" % (
               o.rounds, o.warm, ",".join(str(c) for c in o.counts), ",".join(str(p) for p in o.producers), o.value_bytes,
-              " ".join(label(c, r) for c, r in conditions), where()))
+              " ".join(prefix + label(c, r) for prefix, _, c, r in conditions), where()))
     kept, failed = {}, False
     for n in range(o.rounds):
         # Each round begins with another condition.
         turn = n % len(conditions)
-        for condition, rate in conditions[turn:] + conditions[:turn]:
-            name = label(condition, rate)
+        for prefix, binary, condition, rate in conditions[turn:] + conditions[:turn]:
+            name = prefix + label(condition, rate)
             try:
-                results = trial(o.rust, condition, rate, o, "r%d%s%d" % (n + 1, condition[0], rate))
+                results = trial(binary, condition, rate, o, "r%d%s%s%d" % (n + 1, prefix[:1], condition[0], rate))
             except sc.CannotCompare as e:
                 print("cannot measure: %s" % e)
                 return 2
@@ -466,17 +473,18 @@ def rounds(o):
                 kept.setdefault((name, r["producers"]), []).append((r["rate"], us[2], us[0]))
     print("medians over the rounds; a ratio of rates above 1 and a ratio of p99 below 1 are the better")
     for producers in o.producers:
-        base = kept.get(("none", producers))
-        for condition, rate in conditions:
-            name = label(condition, rate)
+        for prefix, _, condition, rate in conditions:
+            name = prefix + label(condition, rate)
             got = kept.get((name, producers))
             if not got:
                 continue
             rate_m, p99_m, p50_m = (median([g[i] for g in got]) for i in range(3))
             line = "median producers=%d condition=%s trials=%d rate=%.1f p50_us=%.1f p99_us=%.1f" % (
                 producers, name, len(got), rate_m, p50_m, p99_m)
-            for other, against in (("none", base), ("beside@%d" % rate, kept.get(("beside@%d" % rate, producers)))):
-                if against and other != name:
+            # Each program against itself: with nothing else, and with the same sessions opened beside it.
+            for other in ("none", "beside@%d" % rate):
+                against = kept.get((prefix + other, producers))
+                if against and prefix + other != name:
                     line += " against_%s[rate=%.3f p99=%.3f]" % (
                         other, rate_m / median([g[0] for g in against]), p99_m / median([g[1] for g in against]))
             print(line)
@@ -584,6 +592,8 @@ def main():
         return opener(sys.argv[2], sys.argv[3], float(sys.argv[4]))
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--rust", required=True)
+    parser.add_argument("--before", help="the first form only: an earlier build of the Rust server, measured in the same rounds; "
+                        "its conditions are named before:, those of --rust after:")
     parser.add_argument("--go", help="the third form only: the Go server, measured beside the Rust one")
     parser.add_argument("--idle", type=numbers, help="the third form: the numbers of connections held, the first the one the others are compared with")
     parser.add_argument("--segmented", action="store_true", help="every server makes a segmented store")

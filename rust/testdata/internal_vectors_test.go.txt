@@ -2036,7 +2036,7 @@ func writeSegLayerVectors(t *testing.T) {
 		out.row("files -> %s", listing(d))
 	}
 
-	// The RANGE file and the first initialisation that was abandoned.
+	// The RANGE file and the first initialization that was abandoned.
 	//
 	//	MARK text                                   segmentMarker
 	//	RB first last -> bytes                      rangeBytes

@@ -11,7 +11,7 @@
 | Release the replaced file (`truncate`, after the rename and directory sync) | truncate error | Retention took effect; the journal stops acknowledging writes until reopen, like a directory sync failure; reopening keeps the new floor | `TestRetentionFaultTruncate` |
 | Process death at each of the five steps | data directory copied at the step and opened | Before the rename: full old history and checkpoints. After the rename (dirsync, truncate): retained history and checkpoints. Never a mix. A leftover `.retention-*` temp file does not prevent opening | `TestRetentionCrashPoints` |
 
-Producer behaviour (`TestRetentionGroupsFloorsAndIDs`): a group with no checkpoint starts at offset 0 and gets `ErrExpired` below the floor; repeating `Retain` with the same floor is a no-op; a lower floor is `ErrInvalid`; an ID whose record expired is accepted as a new record, while an ID still retained returns the original; an emptied partition keeps counting offsets; a backup taken before retention keeps the whole history and one taken after honours the floor.
+Producer behavior (`TestRetentionGroupsFloorsAndIDs`): a group with no checkpoint starts at offset 0 and gets `ErrExpired` below the floor; repeating `Retain` with the same floor is a no-op; a lower floor is `ErrInvalid`; an ID whose record expired is accepted as a new record, while an ID still retained returns the original; an emptied partition keeps counting offsets; a backup taken before retention keeps the whole history and one taken after honors the floor.
 
 ## What is not covered and depends on the filesystem
 

@@ -30,7 +30,10 @@ fn der_value(b: &[u8]) -> Option<(u8, &[u8], &[u8])> {
         if n == 0 || n > 3 || rest.len() < n {
             return None;
         }
-        (rest[..n].iter().fold(0usize, |len, &byte| (len << 8) | byte as usize), &rest[n..])
+        (
+            rest[..n].iter().fold(0usize, |len, &byte| (len << 8) | byte as usize),
+            &rest[n..],
+        )
     };
     (rest.len() >= len).then(|| (tag, &rest[..len], &rest[len..]))
 }
@@ -63,8 +66,12 @@ fn scalar_size(curve_oid: &[u8]) -> Option<usize> {
 /// field in `ring`, which refuses them. `curve` is the size when the curve is named outside the key (PKCS #8).
 fn ec_private_key_at_size(key: &[u8], curve: Option<usize>) -> Option<Vec<u8>> {
     let (0x30, body, []) = der_value(key)? else { return None };
-    let (0x02, version, rest) = der_value(body)? else { return None };
-    let (0x04, scalar, after) = der_value(rest)? else { return None };
+    let (0x02, version, rest) = der_value(body)? else {
+        return None;
+    };
+    let (0x04, scalar, after) = der_value(rest)? else {
+        return None;
+    };
     let size = curve
         .or_else(|| match der_value(after)? {
             (0xa0, named, _) => match der_value(named)? {
@@ -75,8 +82,12 @@ fn ec_private_key_at_size(key: &[u8], curve: Option<usize>) -> Option<Vec<u8>> {
         })
         .or_else(|| {
             // Not named: the size of the public key that follows says it (a point, `04`, x and y).
-            let (0xa1, public, _) = der_value(after)? else { return None };
-            let (0x03, bits, _) = der_value(public)? else { return None };
+            let (0xa1, public, _) = der_value(after)? else {
+                return None;
+            };
+            let (0x03, bits, _) = der_value(public)? else {
+                return None;
+            };
             match bits.len() {
                 66 => Some(32),
                 98 => Some(48),
@@ -105,11 +116,21 @@ fn ec_private_key_at_size(key: &[u8], curve: Option<usize>) -> Option<Vec<u8>> {
 /// in the algorithm and not in the key.
 fn pkcs8_ec_key_at_size(key: &[u8]) -> Option<Vec<u8>> {
     let (0x30, body, []) = der_value(key)? else { return None };
-    let (0x02, version, rest) = der_value(body)? else { return None };
-    let (0x30, algorithm, rest) = der_value(rest)? else { return None };
-    let (0x06, [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01], curve) = der_value(algorithm)? else { return None };
-    let (0x06, curve, _) = der_value(curve)? else { return None };
-    let (0x04, inner, after) = der_value(rest)? else { return None };
+    let (0x02, version, rest) = der_value(body)? else {
+        return None;
+    };
+    let (0x30, algorithm, rest) = der_value(rest)? else {
+        return None;
+    };
+    let (0x06, [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01], curve) = der_value(algorithm)? else {
+        return None;
+    };
+    let (0x06, curve, _) = der_value(curve)? else {
+        return None;
+    };
+    let (0x04, inner, after) = der_value(rest)? else {
+        return None;
+    };
     let inner = ec_private_key_at_size(inner, Some(scalar_size(curve)?))?;
     let mut content = der_encode(0x02, version);
     content.extend(der_encode(0x30, algorithm));
@@ -1005,7 +1026,11 @@ pub(crate) mod tests {
             assert_eq!(&bytes[34..36], &[0x04, 0x20], "ring's PKCS #8 layout");
             if bytes[36] == 0 {
                 let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, bytes, &rng).unwrap();
-                return (made_from(&key), bytes[36..68].to_vec(), pair.public_key().as_ref().to_vec());
+                return (
+                    made_from(&key),
+                    bytes[36..68].to_vec(),
+                    pair.public_key().as_ref().to_vec(),
+                );
             }
         }
     }
@@ -1025,7 +1050,11 @@ pub(crate) mod tests {
         let algorithm = der(0x30, &[EC_PUBLIC_KEY_OID, P256_OID]);
         der(
             0x30,
-            &[&[0x02, 0x01, 0x00], &algorithm, &der(0x04, &[&ec_private_key(scalar, public, false)])],
+            &[
+                &[0x02, 0x01, 0x00],
+                &algorithm,
+                &der(0x04, &[&ec_private_key(scalar, public, false)]),
+            ],
         )
     }
 
@@ -1043,13 +1072,31 @@ pub(crate) mod tests {
         let cases = [
             // The forms that were read before, as the controls.
             ("PKCS #8 as ring writes it", made.key_pem.clone()),
-            ("SEC1 with the 32-byte scalar", pem_of("EC PRIVATE KEY", &ec_private_key(&scalar, &public, true))),
-            ("PKCS #8 with the 32-byte scalar", pem_of("PRIVATE KEY", &pkcs8_of(&scalar, &public))),
+            (
+                "SEC1 with the 32-byte scalar",
+                pem_of("EC PRIVATE KEY", &ec_private_key(&scalar, &public, true)),
+            ),
+            (
+                "PKCS #8 with the 32-byte scalar",
+                pem_of("PRIVATE KEY", &pkcs8_of(&scalar, &public)),
+            ),
             // The forms Go reads and this server did not.
-            ("SEC1 with a 31-byte scalar", pem_of("EC PRIVATE KEY", &ec_private_key(short, &public, true))),
-            ("PKCS #8 with a 31-byte scalar", pem_of("PRIVATE KEY", &pkcs8_of(short, &public))),
-            ("SEC1 with a 33-byte scalar", pem_of("EC PRIVATE KEY", &ec_private_key(&padded, &public, true))),
-            ("PKCS #8 with a 33-byte scalar", pem_of("PRIVATE KEY", &pkcs8_of(&padded, &public))),
+            (
+                "SEC1 with a 31-byte scalar",
+                pem_of("EC PRIVATE KEY", &ec_private_key(short, &public, true)),
+            ),
+            (
+                "PKCS #8 with a 31-byte scalar",
+                pem_of("PRIVATE KEY", &pkcs8_of(short, &public)),
+            ),
+            (
+                "SEC1 with a 33-byte scalar",
+                pem_of("EC PRIVATE KEY", &ec_private_key(&padded, &public, true)),
+            ),
+            (
+                "PKCS #8 with a 33-byte scalar",
+                pem_of("PRIVATE KEY", &pkcs8_of(&padded, &public)),
+            ),
         ];
         for (what, key) in &cases {
             let read = Tls::from_pem(&made.cert_pem, key);

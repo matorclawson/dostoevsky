@@ -1303,8 +1303,9 @@ engine through its conformance driver. `rust/crates/dostoevsky-node/README.md` h
     pushed out of it: written when the segment is sealed, or the first time its index is loaded for any
     reason, and dropped when the segment is retired. `locate` searches those, and the one index a read needs
     is that of the segment it lands in. Nothing is read when the log is opened, so a segment that was sealed
-    before costs one load the first time a search passes it, once. It costs twelve bytes for a partition in a
-    sealed segment: half a kilobyte for 44 segments of one partition, 12 MB for a thousand segments of a
+    before costs one load the first time a search passes it, once. It costs sixteen bytes for a partition in a
+    sealed segment (a partition's number and its first offset, with the padding between them), and the map's
+    own entry for each segment: 704 bytes for 44 segments of one partition, 16 MB for a thousand segments of a
     thousand partitions. The answers and the errors are Go's. Two things differ beside the loads: the list of
     sealed IDs is no longer copied for every read, and with admission by frequency on, only the segment a read
     lands in counts as a use of its index, where Go counts every index its search asks. The size of the cache

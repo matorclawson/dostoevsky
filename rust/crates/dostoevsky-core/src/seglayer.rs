@@ -756,7 +756,7 @@ pub struct SegLog {
     cache: HashMap<u64, Arc<SegIndex>>,
     /// For each sealed segment whose index this process has had in hand, the first offset of every partition
     /// in it ([`first_offsets`]). The search for the segment that holds an offset reads these and no index. They
-    /// are kept apart from the cache and are not pushed out of it: a partition is twelve bytes a segment.
+    /// are kept apart from the cache and are not pushed out of it: a partition is sixteen bytes a segment.
     firsts: HashMap<u64, Box<[(u32, u64)]>>,
     frequency: Option<IndexFrequency>,
     cache_id_bytes: usize,

@@ -309,7 +309,7 @@ fn tools_list_result() -> Value {
         ),
         tool_def(
             "mem_probe",
-            "Read-only count, token-budget total, offset span, and top tag/key histograms for memory records matching optional canonical tags and offset range (zero payload reads).",
+            "Read-only count, token-budget total, offset span, and top tag/key histograms for memory records matching optional canonical tags and offset range (zero payload reads when answered from the current verified index).",
             vec![
                 ("tags".into(), schema_string_array("Optional canonical tags (AND).")),
                 (

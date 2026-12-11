@@ -67,29 +67,23 @@ fn scan_pem_private_keys(data: &[u8], out: &mut Vec<SecretMatch>) {
     let end_prefix = b"-----END ";
     let suffix = b"-----";
     let priv_suffix = b"PRIVATE KEY";
-    let mut i = 0;
-    let mut cached_line_end: Option<usize> = None;
-    while i + begin.len() <= data.len() {
-        if cached_line_end.is_some_and(|le| i > le) {
-            cached_line_end = None;
-        }
-        if &data[i..i + begin.len()] == begin {
-            let line_end = match cached_line_end {
-                Some(le) => le,
-                None => {
-                    let le = data[i..]
-                        .iter()
-                        .position(|&b| b == b'\n')
-                        .map_or(data.len(), |rel| i + rel);
-                    cached_line_end = Some(le);
-                    le
-                }
-            };
-            let hdr_line = data[i..line_end].strip_suffix(b"\r").unwrap_or(&data[i..line_end]);
-            // Only inspect lines that mention PRIVATE KEY.
-            if hdr_line.windows(priv_suffix.len()).any(|w| w == priv_suffix) {
-                // Header must be a complete `-----BEGIN <LABEL>-----` delimiter ending with `PRIVATE KEY`.
-                let valid_label = hdr_line
+    let mut line_start = 0usize;
+    while line_start < data.len() {
+        let line_end = data[line_start..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(data.len(), |rel| line_start + rel);
+        let raw_line = data[line_start..line_end]
+            .strip_suffix(b"\r")
+            .unwrap_or(&data[line_start..line_end]);
+
+        // Single-pass per line: only inspect lines that contain both `-----BEGIN ` and `PRIVATE KEY`.
+        let begin_pos = raw_line.windows(begin.len()).position(|w| w == begin);
+        if let Some(rel) = begin_pos {
+            let hdr_slice = &raw_line[rel..];
+            if hdr_slice.windows(priv_suffix.len()).any(|w| w == priv_suffix) {
+                let start = line_start + rel;
+                let valid_label = hdr_slice
                     .strip_prefix(begin)
                     .and_then(|rest| rest.strip_suffix(suffix))
                     .filter(|label| {
@@ -101,7 +95,7 @@ fn scan_pem_private_keys(data: &[u8], out: &mut Vec<SecretMatch>) {
                     });
                 let Some(label) = valid_label else {
                     out.push(SecretMatch {
-                        start: i,
+                        start,
                         end: data.len(),
                         rule: "pem-private-key-truncated",
                     });
@@ -113,7 +107,6 @@ fn scan_pem_private_keys(data: &[u8], out: &mut Vec<SecretMatch>) {
                 expected_end.extend_from_slice(label);
                 expected_end.extend_from_slice(suffix);
 
-                // Scan subsequent lines for the exact matching `-----END <LABEL>-----` delimiter line.
                 let mut found_end = None;
                 let mut pos = if line_end < data.len() {
                     line_end + 1
@@ -124,13 +117,12 @@ fn scan_pem_private_keys(data: &[u8], out: &mut Vec<SecretMatch>) {
                     let next_nl = data[pos..]
                         .iter()
                         .position(|&b| b == b'\n')
-                        .map_or(data.len(), |rel| pos + rel);
+                        .map_or(data.len(), |r| pos + r);
                     let cur_line = data[pos..next_nl].strip_suffix(b"\r").unwrap_or(&data[pos..next_nl]);
                     if cur_line == expected_end.as_slice() {
                         found_end = Some(next_nl);
                         break;
                     }
-                    // Mismatched or nested PEM delimiter before matching END: fail closed.
                     if cur_line.starts_with(end_prefix) || cur_line.starts_with(begin) {
                         break;
                     }
@@ -140,16 +132,16 @@ fn scan_pem_private_keys(data: &[u8], out: &mut Vec<SecretMatch>) {
                 match found_end {
                     Some(end) => {
                         out.push(SecretMatch {
-                            start: i,
+                            start,
                             end,
                             rule: "pem-private-key",
                         });
-                        i = end;
+                        line_start = if end < data.len() { end + 1 } else { data.len() };
                         continue;
                     }
                     None => {
                         out.push(SecretMatch {
-                            start: i,
+                            start,
                             end: data.len(),
                             rule: "pem-private-key-truncated",
                         });
@@ -158,7 +150,11 @@ fn scan_pem_private_keys(data: &[u8], out: &mut Vec<SecretMatch>) {
                 }
             }
         }
-        i += 1;
+        line_start = if line_end < data.len() {
+            line_end + 1
+        } else {
+            data.len()
+        };
     }
 }
 

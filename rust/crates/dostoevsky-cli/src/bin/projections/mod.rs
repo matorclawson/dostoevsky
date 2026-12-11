@@ -118,7 +118,7 @@ fn format_alias(items: &[memory::handles::SliceItem]) -> Value {
             // Approximate savings: count * (val.len() - 3) minus dictionary entry (val.len() + 8).
             let saved = count.saturating_mul(val.len().saturating_sub(3));
             let cost = val.len().saturating_add(8);
-            (saved > cost).then_some((saved - cost, val))
+            saved.checked_sub(cost).filter(|&net| net > 0).map(|net| (net, val))
         })
         .collect();
     candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
@@ -365,19 +365,33 @@ mod tests {
                 content_base64: repeated_b64.clone(),
             });
         }
-        // Include edge cases: literal "$1" and "$$escaped", plus non-UTF-8 (content: None).
+        // Include edge cases: literal "$1" and "$$escaped", non-UTF-8 (content: None),
+        // and a repeated 8-byte value (count=2, saved=10 < cost=16) to guard against underflow.
         items.push(SliceItem {
             handle: "mem://8/rev-8/108".into(),
             offset: 8,
             key: "$1".into(),
             revision_id: "$$literal".into(),
             order: 108,
-            path: "bin/raw.dat".into(),
+            path: "shortkey".into(),
             sha256: "b".repeat(64),
             bytes: 4,
             truncated: true,
             content: None,
             content_base64: "//7/AA==".into(),
+        });
+        items.push(SliceItem {
+            handle: "mem://9/rev-9/109".into(),
+            offset: 9,
+            key: "shortkey".into(),
+            revision_id: "rev-9".into(),
+            order: 109,
+            path: "bin/raw2.dat".into(),
+            sha256: "c".repeat(64),
+            bytes: 4,
+            truncated: false,
+            content: Some("ok".into()),
+            content_base64: "b2s=".into(),
         });
 
         let json_val = format_slices(&items, FetchFormat::Json);

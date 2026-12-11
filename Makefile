@@ -237,7 +237,7 @@ node-binding-test: rust-driver ## Test the Node addon: its calls, each engine op
 	@mkdir -p .dev/bin
 	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dost-conform ./cmd/dost-conform
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/node_addon_built.py --cargo "$(CARGO)" --features test-seam --into .dev/node
-	@$(NODE_BINDING_ENV) DOSTOEVSKY_GO_DRIVER_REQUIRED=1 "$(NODE)" --test $(NODE_BINDING)/test/binding.test.js $(NODE_BINDING)/test/cross.test.js
+	@$(NODE_BINDING_ENV) DOSTOEVSKY_GO_DRIVER_REQUIRED=1 "$(NODE)" --test $(NODE_BINDING)/test/binding.test.js $(NODE_BINDING)/test/cross.test.js $(NODE_BINDING)/test/example.test.js
 	@if [ "$$(uname -s)" = Linux ]; then \
 		$(NODE_BINDING_ENV) PYTHONDONTWRITEBYTECODE=1 python3 scripts/differential.py --traces $(NODE_BINDING)/traces \
 			--engine go=.dev/bin/dost-conform --engine node=$(NODE_BINDING)/test/driver.js --engine rust=$(RUST_DRIVER); \

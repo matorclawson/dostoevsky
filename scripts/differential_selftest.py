@@ -221,6 +221,8 @@ def main():
         one = stores("c", {"store/segments/seg-00000000000000a1.log": b"s"})
         for label, layout, same in (("a hint", {hint: b"x"}, True),
                                     ("another hint's bytes", {hint: b"y"}, True),
+                                    ("a hint with the first offsets (second form)", {hint: b"DOSTIDN2" + bytes(range(60))}, True),
+                                    ("a hint of the first form", {hint: b"DOSTIDN1" + bytes(32)}, True),
                                     ("a hint for a segment that is gone", {"store/segments/seg-00000000000000b2.ident": b"x"}, True),
                                     ("upper-case digits", {"store/segments/seg-00000000000000A1.ident": b"x"}, False),
                                     ("fifteen digits", {"store/segments/seg-0000000000000a1.ident": b"x"}, False),
@@ -241,7 +243,7 @@ def main():
         good = runner.tree(root) != one
         failed += not good
         print("%s  identity hints, a link of that name: %s" % ("ok  " if good else "FAIL", "another tree"))
-    print("%d cases, %d failed" % (len(CASES) + 26, failed))
+    print("%d cases, %d failed" % (len(CASES) + 28, failed))
     sys.exit(1 if failed else 0)
 
 

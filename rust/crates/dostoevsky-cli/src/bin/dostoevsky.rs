@@ -8,14 +8,16 @@ mod mail_sync;
 mod mcp_server;
 #[path = "resume/packet.rs"]
 mod resume;
+#[path = "spill/mod.rs"]
+mod spill;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem search TERM... [--snapshot N:H] [--key-prefix P] [--limit K] [--rank exact|bm25] [--live-only] [--format json|text] | mem reindex | mem probe [TAG...] [--from-offset N] [--to-offset N] | mem intersect [TAG...] [--from-offset N] [--to-offset N] [--limit K] | mem walk-causal OFFSET [--depth D] | mem fetch-slice OFFSET... [--max-bytes N] | mem live-head [TAG...] [--state-prefix PREFIX] [--as-of OFFSET] [--limit K] | mem role-manifest ROLE [--task TASK] [--as-of OFFSET] [--max-pointers N] [--max-bytes N] | mem mcp | mem reconcile --manifest FILE [--dry-run] | mem mail-sync --agent AGENT --client PROGRAM [--from-start] [--client-timeout-ms MS] [--close-lost POST_ID_SHA256]... (all accept --store DIR, --domain NAME, and --reader NAME)";
+const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem search TERM... [--snapshot N:H] [--key-prefix P] [--limit K] [--rank exact|bm25] [--live-only] [--format json|text] | mem reindex | mem probe [TAG...] [--from-offset N] [--to-offset N] | mem intersect [TAG...] [--from-offset N] [--to-offset N] [--limit K] | mem walk-causal OFFSET [--depth D] | mem fetch-slice OFFSET... [--max-bytes N] | mem live-head [TAG...] [--state-prefix PREFIX] [--as-of OFFSET] [--limit K] | mem role-manifest ROLE [--task TASK] [--as-of OFFSET] [--max-pointers N] [--max-bytes N] | mem mcp | mem spill [--tool NAME] [--session NAME] [--key KEY] [--input FILE] [--threshold BYTES] [--on-secret refuse|redact] | mem reconcile --manifest FILE [--dry-run] | mem mail-sync --agent AGENT --client PROGRAM [--from-start] [--client-timeout-ms MS] [--close-lost POST_ID_SHA256]... (all accept --store DIR, --domain NAME, and --reader NAME)";
 type Failure = (u8, String);
 
 fn usage() -> Failure {
@@ -36,7 +38,7 @@ fn report(e: Error) -> Failure {
 }
 
 fn is_write_command(command: &str, dry_run: bool) -> bool {
-    matches!(command, "put" | "mail-sync" | "reindex") || (command == "reconcile" && !dry_run)
+    matches!(command, "put" | "mail-sync" | "reindex" | "spill") || (command == "reconcile" && !dry_run)
 }
 
 fn list_allows(path: &Path, domain: &str) -> Result<bool, Failure> {
@@ -111,6 +113,12 @@ struct Options<'a> {
     close_lost: Vec<&'a str>,
     order: Option<u64>,
     repo_path: Option<&'a str>,
+    spill_tool: Option<&'a str>,
+    spill_session: Option<&'a str>,
+    spill_key: Option<&'a str>,
+    spill_input: Option<&'a Path>,
+    spill_threshold: Option<usize>,
+    spill_policy: Option<spill::SecretPolicy>,
 }
 
 fn options<'a>(args: &'a [OsString], command: &str) -> Result<Options<'a>, Failure> {
@@ -330,6 +338,34 @@ fn options<'a>(args: &'a [OsString], command: &str) -> Result<Options<'a>, Failu
                         .ok_or_else(|| invalid("expected a nonnegative integer order"))?,
                 );
             }
+            Some("--tool") if command == "spill" && opts.spill_tool.is_none() => {
+                opts.spill_tool = Some(value.to_str().ok_or_else(|| invalid("tool must be UTF-8"))?);
+            }
+            Some("--session") if command == "spill" && opts.spill_session.is_none() => {
+                opts.spill_session = Some(value.to_str().ok_or_else(|| invalid("session must be UTF-8"))?);
+            }
+            Some("--key") if command == "spill" && opts.spill_key.is_none() => {
+                opts.spill_key = Some(value.to_str().ok_or_else(|| invalid("key must be UTF-8"))?);
+            }
+            Some("--input") if command == "spill" && opts.spill_input.is_none() && !value.is_empty() => {
+                opts.spill_input = Some(Path::new(value));
+            }
+            Some("--threshold") if command == "spill" && opts.spill_threshold.is_none() => {
+                opts.spill_threshold = Some(
+                    value
+                        .to_str()
+                        .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
+                        .and_then(|n| n.parse().ok())
+                        .ok_or_else(|| invalid("expected a nonnegative integer threshold"))?,
+                );
+            }
+            Some("--on-secret") if command == "spill" && opts.spill_policy.is_none() => {
+                opts.spill_policy = Some(match value.to_str() {
+                    Some("refuse") => spill::SecretPolicy::Refuse,
+                    Some("redact") => spill::SecretPolicy::Redact,
+                    _ => return Err(invalid("expected --on-secret refuse or redact")),
+                });
+            }
             _ => return Err(usage()),
         }
     }
@@ -352,7 +388,7 @@ fn run() -> Result<u8, Failure> {
             .skip(2)
             .find(|(_, a)| a.to_str().is_some_and(|s| s.starts_with("--")))
             .map_or(args.len(), |(i, _)| i),
-        "ids" | "keys" | "snapshot" | "reconcile" | "findings" | "mail-sync" | "reindex" | "mcp" => 2,
+        "ids" | "keys" | "snapshot" | "reconcile" | "findings" | "mail-sync" | "reindex" | "mcp" | "spill" => 2,
         _ => return Err(usage()),
     };
     let opts = options(&args[first_option..], command).map_err(|error| {
@@ -390,7 +426,7 @@ fn run() -> Result<u8, Failure> {
                 .to_str()
                 .filter(|s| memory::valid_component(s))
                 .ok_or_else(|| invalid("expected a single domain component"))?;
-            if !is_write_command(command, opts.dry_run) {
+            if !is_write_command(command, opts.dry_run) || command == "spill" {
                 check_domain_access(&root, domain, opts.reader)?;
             }
             root.join("state/dostoevsky-memory").join(domain)
@@ -415,6 +451,38 @@ fn run() -> Result<u8, Failure> {
         node.close().map_err(report)?;
         write_output(&output)?;
         return Ok(status);
+    }
+    if command == "spill" {
+        let mut payload = Vec::new();
+        match opts.spill_input {
+            Some(path) => {
+                let meta = fs::metadata(path).map_err(|e| (3, format!("io: {e}")))?;
+                if meta.len() > spill::MAX_SPILL_BYTES as u64 {
+                    return Err(invalid("payload exceeds maximum spill limit"));
+                }
+                payload = fs::read(path).map_err(|e| (3, format!("io: {e}")))?;
+            }
+            None => {
+                io::stdin()
+                    .take((spill::MAX_SPILL_BYTES as u64) + 1)
+                    .read_to_end(&mut payload)
+                    .map_err(|e| (3, format!("io: {e}")))?;
+            }
+        }
+        let result = spill::execute_spill(
+            &directory,
+            None,
+            &spill::SpillRequest {
+                tool: opts.spill_tool.unwrap_or("tool"),
+                session: opts.spill_session.unwrap_or("default"),
+                explicit_key: opts.spill_key,
+                threshold: opts.spill_threshold.unwrap_or(spill::DEFAULT_SPILL_THRESHOLD),
+                policy: opts.spill_policy.unwrap_or(spill::SecretPolicy::Refuse),
+                payload: &payload,
+            },
+        )?;
+        write_output(&encode_line(&result))?;
+        return Ok(0);
     }
     if command == "put" {
         let id = args[2].to_str().ok_or_else(|| invalid("id must be UTF-8"))?;
@@ -893,6 +961,28 @@ mod tests {
         assert!(error.is(Kind::JournalFull));
         assert_eq!(report(error).0, 3);
         node.close().unwrap();
+    }
+
+    #[test]
+    fn spill_enforces_caller_domain_allow_list() {
+        testing::limit();
+        let scratch = temp_dir::TempDir::new("memory-cli-spill-acl");
+        let root = &scratch.0;
+        let readers_dir = root.join("config/dostoevsky-memory/readers");
+        fs::create_dir_all(&readers_dir).unwrap();
+        fs::write(readers_dir.join("alice.list"), "eng\n").unwrap();
+
+        // Authorized caller (alice -> eng) allowed.
+        assert!(check_domain_access(root, "eng", Some(OsStr::new("alice"))).is_ok());
+
+        // Unauthorized caller (alice -> finance) denied with exit code 2.
+        let denied = check_domain_access(root, "finance", Some(OsStr::new("alice"))).unwrap_err();
+        assert_eq!(denied.0, 2);
+        assert!(denied.1.contains("access denied"));
+
+        // Unknown caller (bob -> eng) denied with exit code 2.
+        let denied_bob = check_domain_access(root, "eng", Some(OsStr::new("bob"))).unwrap_err();
+        assert_eq!(denied_bob.0, 2);
     }
 }
 

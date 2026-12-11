@@ -4,6 +4,7 @@
 //! HTTP library: no TLS, no HTTP/2, no compression, and a response is whole before its first byte is written.
 
 use crate::sock::{timed_out, wait_for_any, Accepted, Listener, Pending, Sock};
+use crate::tls::Tls;
 use dostoevsky_core::errors::Error as StoreError;
 use dostoevsky_core::gohttp::{Answered, BodyError, Client, Handler, Request, Response};
 use dostoevsky_core::node::{Cancel, Context};
@@ -848,6 +849,18 @@ impl Watch {
     /// either of them not, this request is not watched and lasts to its own end, it is counted, and the next
     /// watch asks the system again.
     fn on(&self, sock: &Arc<Sock>, cancel: &Cancel) -> Watched<'_> {
+        // Over TLS the read that took the request may have taken more into the session: the caller's next
+        // request, or its closing of the session. Nothing arrives on the connection for either any more, so
+        // the session is asked here, where the connection passes from its handler to the watch. Bytes come
+        // before a closing, as in a read: a caller whose next request is there is not seen to go.
+        match sock.held() {
+            Some(Pending::End) => {
+                cancel.cancel();
+                return Watched { of: self, id: 0 };
+            }
+            Some(_) => return Watched { of: self, id: 0 },
+            None => {}
+        }
         let mut tell = self.tell.lock().unwrap();
         let mut watching = self.shared.lock().unwrap();
         watching.next += 1;
@@ -873,6 +886,18 @@ impl Watch {
         if let Some(mut to) = tell.as_ref() {
             // A full pipe has told the thread already.
             let _ = to.write_all(&[0]);
+        }
+        drop(tell);
+        // The session is asked once more, now that the watch is in the list. A look that the thread began for
+        // the request before this one may have given the session the caller's closing after the question
+        // above was answered, and that will not arrive on the connection again. If the look has ended, the
+        // session says so here. If it has not, it ends after this watch was listed, and the thread gives what
+        // it found to the watch the connection has then, which is this one.
+        if let Some(known) = sock.held() {
+            self.shared.lock().unwrap().conns.remove(&id);
+            if matches!(known, Pending::End) {
+                cancel.cancel();
+            }
         }
         Watched { of: self, id }
     }
@@ -902,24 +927,51 @@ impl Watch {
             if std::mem::take(&mut shared.lock().unwrap().leave) {
                 return;
             }
-            let mut watching = shared.lock().unwrap();
-            for ((id, sock), _) in set.iter().zip(&ready).filter(|(_, ready)| **ready) {
-                // Looked at under the lock, so that a watch that has ended in between is left alone.
-                if !watching.conns.contains_key(id) {
-                    continue;
-                }
-                match sock.pending() {
-                    Pending::Nothing => {}
-                    // The caller's next request: it is there and no more is asked, as in Go.
-                    Pending::Bytes => {
-                        watching.conns.remove(id);
-                    }
-                    Pending::End => {
-                        if let Some((_, cancel)) = watching.conns.remove(id) {
-                            cancel.cancel();
+            // Each connection that has something is looked at once, and not under the lock of the list: over
+            // TLS the look reads the connection and works the session, and a watch that begins or ends meanwhile
+            // does not wait for that. A connection whose watch has ended in between loses nothing by the look:
+            // what was read stays with its session.
+            let seen: Vec<(u64, &Arc<Sock>, Pending)> = set
+                .iter()
+                .zip(&ready)
+                .filter(|(_, ready)| **ready)
+                .map(|((id, sock), _)| (*id, sock, sock.pending()))
+                .collect();
+            let mut gone = Vec::new();
+            {
+                let mut watching = shared.lock().unwrap();
+                for (id, sock, what) in seen {
+                    match what {
+                        Pending::Nothing => {}
+                        // The caller's next request: it is there and no more is asked, as in Go. A watch that
+                        // has ended in between is no longer in the list, and bytes are not its successor's
+                        // to hear of: they may be the very request that successor serves.
+                        Pending::Bytes => {
+                            watching.conns.remove(&id);
+                        }
+                        // The end of a connection is the end for whatever request it serves. When the watch
+                        // that was looked at has ended in between and the connection has another by now, the
+                        // end is that one's: over TLS the look took the closing from the connection, and it
+                        // will not arrive there again.
+                        Pending::End => {
+                            let now = if watching.conns.contains_key(&id) {
+                                Some(id)
+                            } else {
+                                watching
+                                    .conns
+                                    .iter()
+                                    .find(|(_, held)| Arc::ptr_eq(&held.0, sock))
+                                    .map(|(id, _)| *id)
+                            };
+                            gone.extend(now.and_then(|id| watching.conns.remove(&id)));
                         }
                     }
                 }
+            }
+            // The requests are ended without the lock of the list: ending one wakes its sleepers under the
+            // node's lock, and a watch that begins or ends meanwhile does not wait for that.
+            for (_, cancel) in gone {
+                cancel.cancel();
             }
         }
     }
@@ -940,6 +992,8 @@ pub struct HttpServer {
     times: Times,
     /// What every request's context is made of. Go's `BaseContext`.
     base: Context,
+    /// When set, every connection is a TLS session. Go's `ServeTLS`.
+    tls: Option<Tls>,
     /// The most connections at one time.
     most: usize,
     state: Mutex<State>,
@@ -958,16 +1012,27 @@ pub enum Served {
 
 impl HttpServer {
     pub fn new(handler: Arc<dyn Handler>, times: Times, base: Context) -> Arc<HttpServer> {
-        HttpServer::with_room(handler, times, base, MAX_CONNECTIONS)
+        Self::with(handler, times, base, None, MAX_CONNECTIONS)
+    }
+
+    /// A server whose every connection is a TLS session with this certificate. Go's `ServeTLS` with the
+    /// server's `TLSConfig`.
+    pub fn new_tls(handler: Arc<dyn Handler>, times: Times, base: Context, tls: &Tls) -> Arc<HttpServer> {
+        Self::with(handler, times, base, Some(tls.for_http()), MAX_CONNECTIONS)
     }
 
     /// A server of at most `most` connections at one time. A listener of a full server leaves the next
     /// connection with the system until one ends; one handed to [`HttpServer::accept`] is closed.
     pub fn with_room(handler: Arc<dyn Handler>, times: Times, base: Context, most: usize) -> Arc<HttpServer> {
+        Self::with(handler, times, base, None, most)
+    }
+
+    fn with(handler: Arc<dyn Handler>, times: Times, base: Context, tls: Option<Tls>, most: usize) -> Arc<HttpServer> {
         Arc::new(HttpServer {
             handler,
             times,
             base,
+            tls,
             most: most.max(1),
             state: Mutex::new(State {
                 closed: false,
@@ -987,6 +1052,12 @@ impl HttpServer {
     }
 
     /// The connections being served.
+    /// The connections under watch.
+    #[cfg(test)]
+    fn watched(&self) -> usize {
+        self.watch.shared.lock().unwrap().conns.len()
+    }
+
     pub fn connections(&self) -> usize {
         self.state.lock().unwrap().conns.len()
     }
@@ -1044,11 +1115,18 @@ impl HttpServer {
 
     /// Serves one connection on a thread of its own.
     pub fn accept(self: &Arc<HttpServer>, raw: Sock) {
+        let raw = match &self.tls {
+            Some(tls) => match tls.over(raw) {
+                Ok(secure) => secure,
+                Err(_) => return,
+            },
+            None => raw,
+        };
         let sock = Arc::new(raw);
         let id = {
             let mut state = self.state.lock().unwrap();
             if state.closed || state.conns.len() >= self.most {
-                let _ = sock.shutdown(Shutdown::Both);
+                sock.cut();
                 return;
             }
             state.next += 1;
@@ -1065,7 +1143,7 @@ impl HttpServer {
         });
         if spawned.is_err() {
             // No thread to serve it: the connection is closed, as one over a limit is.
-            let _ = sock.shutdown(Shutdown::Both);
+            sock.cut();
             self.ended(id);
         }
     }
@@ -1201,7 +1279,7 @@ impl HttpServer {
                 let state = self.state.lock().unwrap();
                 for (sock, idle) in state.conns.values() {
                     if *idle {
-                        let _ = sock.shutdown(Shutdown::Both);
+                        sock.cut();
                     }
                 }
                 if state.conns.is_empty() {

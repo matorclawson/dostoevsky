@@ -95,11 +95,11 @@ Both engines follow this design and read each other's files. More: [how it works
 |---|---|---|
 | Storage engine, retention, backup, repair | yes | yes |
 | Workflow store (experimental) | yes | yes |
-| Wire server and HTTP gateway | yes, **without TLS** | yes, with TLS |
+| Wire server and HTTP gateway | yes, with TLS | yes, with TLS |
 | Use it inside your own program | as a crate, from this repository | as a Go module |
 | Python and Node bindings | not started | none |
 
-Next for the Rust engine, in order: **TLS**, **Python and Node bindings**, then a head-to-head performance run against Go before Rust becomes the default.
+Next for the Rust engine, in order: **Python and Node bindings**, then measurements against other engines.
 
 **Performance:** every benchmark in [docs/benchmarks.md](docs/benchmarks.md) was measured on the Go engine, including the runs where it loses to Redis.
 
@@ -174,7 +174,6 @@ make verify         # all of it, the Go tests included
 
 Good places to start:
 
-* **Add continuous integration.** The repository has no CI workflow yet: run `make verify` on Linux and macOS for every pull request.
 * **Replace the hand-written SHA-256** in `dostoevsky-format` with the `sha2` crate ([why it is there](rust/DEPS.md)).
 * **Run every client against the Rust gateway** (`make gateway-clients`) and report anything that differs.
 * **Break it.** Add a crash or corruption case to the [conformance suite](cmd/dost-conform/README.md); both engines have to pass it.

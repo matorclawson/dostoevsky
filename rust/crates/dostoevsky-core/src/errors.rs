@@ -1,5 +1,5 @@
 //! The errors a caller can tell apart. Mirrors the sentinel errors of the Go engine (`Err...` in `node.go` and its
-//! neighbours) and the code names the conformance driver reports for them.
+//! neighbors) and the code names the conformance driver reports for them.
 //!
 //! A Go error can wrap more than one sentinel, and the Go driver reports the first match in a fixed order. So an
 //! [`Error`] carries every kind it wraps, and [`Error::code`] applies the same order.

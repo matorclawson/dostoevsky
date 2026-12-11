@@ -47,8 +47,21 @@ impl Turns {
 
     fn wake(&self) {
         if !self.woken.swap(true, Ordering::SeqCst) {
-            // The byte is not needed if it cannot be written: then others are there, unread.
-            let _ = (&self.near).write(&[1]);
+            loop {
+                match (&self.near).write(&[1]) {
+                    Ok(n) if n > 0 => break,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    // No room: then bytes are there, unread, and the byte is not needed.
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    // Not written, and none may be there. The flag goes down again, so that the next one
+                    // who tells writes a byte; left up, nobody would be heard until a connection had
+                    // something of its own or a deadline came.
+                    _ => {
+                        self.woken.store(false, Ordering::SeqCst);
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -131,7 +144,16 @@ pub(crate) fn run(s: &Arc<Server>) {
                     slots.len() - 1
                 }
             };
-            match slots[at].conn.turn() {
+            // A turn that panics must not end the loop, which is the only one: the connection is closed and
+            // let go as one that has ended, and what its reading held of the pools is not given back. In Go a
+            // panic in a goroutine ends the process, and the command has it end this one.
+            let conn = slots[at].conn.clone();
+            let turned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| conn.turn()));
+            let turned = turned.unwrap_or_else(|_| {
+                conn.close();
+                None
+            });
+            match turned {
                 Some(wants) => {
                     if wants.again {
                         again.push(id);

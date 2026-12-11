@@ -12,6 +12,7 @@ pub mod reads;
 pub mod sequencer;
 pub mod server;
 pub mod sock;
+pub mod tls;
 pub mod turn;
 
 #[cfg(test)]

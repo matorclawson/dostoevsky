@@ -5,7 +5,7 @@
 
 use crate::logstate::{LogState, Partition};
 use crate::seam;
-use crate::seglayer::{open_seg_log, seg_name, seg_tmp_name, SegError};
+use crate::seglayer::{open_seg_log, seg_name, seg_tmp_name, SegError, SegLog, IDX_CACHE_SIZE};
 use dostoevsky_format::frame3::{append_record3, Record3};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -393,5 +393,96 @@ fn the_first_lookup_of_an_id_reads_the_sealed_filters_together() {
         "a second lookup reads no filter again"
     );
     assert!(log.failed().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Appends records `from..to` of partition ID 0 as the node does, telling the index of each, and seals the segment.
+fn sealed_with(log: &mut SegLog, st: &mut LogState, from: u64, to: u64) {
+    let frames = records(from, to);
+    let start = log.active().unwrap().end();
+    log.append(&frames).unwrap();
+    let mut at = 0;
+    while at < frames.len() {
+        let (_, body, n) = dostoevsky_format::frame3::read_frame3(&frames[at..]).unwrap();
+        log.observe(
+            &dostoevsky_format::frame3::parse_record3(body).unwrap(),
+            start + at as i64,
+        );
+        at += n;
+    }
+    for offset in from..to {
+        st.apply_record(0, offset).unwrap();
+        log.state.apply_record(0, offset).unwrap();
+    }
+    let next = log.active().unwrap().id() + 1;
+    log.roll(&st.snapshot(next, 0)).unwrap();
+}
+
+/// Finding the segment that holds an offset reads no index but that segment's. The log has more sealed segments
+/// than the cache holds indexes, and is opened anew, so that nothing is known of them; the offsets are asked for
+/// in no order. A segment's first offsets are learnt the first time its index is loaded. Once every segment has
+/// been met, a read loads the index of the segment it lands in if the cache has not got it, and nothing else:
+/// one load at most. A search that asks the indexes themselves loads those it passes through, several a read,
+/// each pushing another out.
+#[test]
+fn a_read_far_from_the_last_one_loads_no_index_but_that_of_its_segment() {
+    let _turn = crate::seam::test_turn();
+    const SEALED: u64 = IDX_CACHE_SIZE as u64 + 12;
+    const EACH: u64 = 3;
+    let total = SEALED * EACH;
+    let dir = scratch("locate-loads");
+    let mut log = open_seg_log(&dir).unwrap();
+    let mut st = state();
+    log.start(&st.snapshot(1, 0)).unwrap();
+    for round in 0..SEALED {
+        sealed_with(&mut log, &mut st, round * EACH, (round + 1) * EACH);
+    }
+    assert!(log.idx_err().is_none());
+    log.close();
+
+    let mut log = open_seg_log(&dir).unwrap();
+    assert_eq!((log.ids().len() as u64, log.counters().1), (SEALED, 0));
+    // Every offset once, each far from the one before: 89 has no factor in common with the count.
+    let scattered = |i: u64| (i * 89 + 7) % total;
+    for i in 0..total {
+        let offset = scattered(i);
+        assert_eq!(log.locate(0, offset).unwrap().0, offset / EACH + 1, "offset {offset}");
+    }
+    // Each sealed segment's index was loaded once at least, and no read can do with fewer loads than these.
+    assert!(log.counters().1 >= SEALED);
+    for pass in 1..4 {
+        for i in 0..total {
+            let offset = scattered(i * pass + pass);
+            let lands_in = offset / EACH + 1;
+            let (cached, before) = (log.index_cached(lands_in), log.counters().1);
+            assert_eq!(log.locate(0, offset).unwrap().0, lands_in, "offset {offset}");
+            assert_eq!(
+                log.counters().1 - before,
+                u64::from(!cached),
+                "offset {offset} lands in segment {lands_in}, whose index the cache {}",
+                if cached { "had" } else { "had not" }
+            );
+        }
+    }
+    // What is not there is not found, as before, and costs no more.
+    let before = log.counters().1;
+    assert!(matches!(log.locate(0, total), Err(SegError::NotFound)));
+    assert!(matches!(log.locate(7, 0), Err(SegError::NotFound)));
+    assert!(log.counters().1 - before <= 1);
+
+    // A segment sealed by this process is known from its sealing: a read that lands in it loads nothing.
+    sealed_with(&mut log, &mut st, total, total + EACH);
+    let before = log.counters().1;
+    assert_eq!(log.locate(0, total + 1).unwrap().0, SEALED + 1);
+    assert_eq!(log.counters().1, before);
+    // And a retired segment is forgotten, its first offsets with it: what it held is not found, and nothing is
+    // loaded to say so.
+    assert!(log.first_offsets_kept(1) && log.first_offsets_kept(2));
+    log.retire(1);
+    assert!(!log.first_offsets_kept(1) && log.first_offsets_kept(2));
+    let before = log.counters().1;
+    assert!(matches!(log.locate(0, 1), Err(SegError::NotFound)));
+    assert_eq!(log.counters().1, before);
+    log.close();
     let _ = std::fs::remove_dir_all(&dir);
 }

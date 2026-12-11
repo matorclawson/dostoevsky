@@ -19,6 +19,105 @@ use rustls::{ServerConfig, ServerConnection};
 
 use crate::sock::{would_wait, Pending, Sock};
 
+/// One DER value at the start of `b`: its tag, its content and what follows it.
+fn der_value(b: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (&tag, rest) = b.split_first()?;
+    let (&first, rest) = rest.split_first()?;
+    let (len, rest) = if first < 0x80 {
+        (first as usize, rest)
+    } else {
+        let n = (first & 0x7f) as usize;
+        if n == 0 || n > 3 || rest.len() < n {
+            return None;
+        }
+        (rest[..n].iter().fold(0usize, |len, &byte| (len << 8) | byte as usize), &rest[n..])
+    };
+    (rest.len() >= len).then(|| (tag, &rest[..len], &rest[len..]))
+}
+
+/// A DER value: the tag, the length, the content.
+fn der_encode(tag: u8, content: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    match content.len() {
+        0..=127 => out.push(content.len() as u8),
+        128..=255 => out.extend([0x81, content.len() as u8]),
+        _ => out.extend([0x82, (content.len() >> 8) as u8, content.len() as u8]),
+    }
+    out.extend_from_slice(content);
+    out
+}
+
+/// The size in bytes of a private scalar of the named curve, for the two curves `ring` signs with.
+fn scalar_size(curve_oid: &[u8]) -> Option<usize> {
+    match curve_oid {
+        [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07] => Some(32),
+        [0x2b, 0x81, 0x04, 0x00, 0x22] => Some(48),
+        _ => None,
+    }
+}
+
+/// An elliptic-curve `ECPrivateKey` (RFC 5915) whose private scalar is written at the curve's size, when it was
+/// written shorter or with leading zeros past it; `None` when it is at the size already or is not one of these.
+/// Go's `x509.ParseECPrivateKey` reads such a key: OpenSSL used to drop the leading zeros of the scalar (the
+/// `openssl` command of macOS still does, for about one key in 256), and the curve's size is a fixed-length
+/// field in `ring`, which refuses them. `curve` is the size when the curve is named outside the key (PKCS #8).
+fn ec_private_key_at_size(key: &[u8], curve: Option<usize>) -> Option<Vec<u8>> {
+    let (0x30, body, []) = der_value(key)? else { return None };
+    let (0x02, version, rest) = der_value(body)? else { return None };
+    let (0x04, scalar, after) = der_value(rest)? else { return None };
+    let size = curve
+        .or_else(|| match der_value(after)? {
+            (0xa0, named, _) => match der_value(named)? {
+                (0x06, oid, _) => scalar_size(oid),
+                _ => None,
+            },
+            _ => None,
+        })
+        .or_else(|| {
+            // Not named: the size of the public key that follows says it (a point, `04`, x and y).
+            let (0xa1, public, _) = der_value(after)? else { return None };
+            let (0x03, bits, _) = der_value(public)? else { return None };
+            match bits.len() {
+                66 => Some(32),
+                98 => Some(48),
+                _ => None,
+            }
+        })?;
+    // Already at the size: nothing to do. Longer with leading zeros: they go. Longer otherwise: not a scalar of this
+    // curve, and left for `ring` to refuse.
+    let written = scalar.len();
+    let mut scalar = scalar;
+    while scalar.len() > size && scalar[0] == 0 {
+        scalar = &scalar[1..];
+    }
+    if scalar.len() > size || written == size {
+        return None;
+    }
+    let mut at_size = vec![0; size - scalar.len()];
+    at_size.extend_from_slice(scalar);
+    let mut content = der_encode(0x02, version);
+    content.extend(der_encode(0x04, &at_size));
+    content.extend_from_slice(after);
+    Some(der_encode(0x30, &content))
+}
+
+/// [`ec_private_key_at_size`] for an elliptic-curve key wrapped as PKCS #8 (RFC 5208), where the curve is named
+/// in the algorithm and not in the key.
+fn pkcs8_ec_key_at_size(key: &[u8]) -> Option<Vec<u8>> {
+    let (0x30, body, []) = der_value(key)? else { return None };
+    let (0x02, version, rest) = der_value(body)? else { return None };
+    let (0x30, algorithm, rest) = der_value(rest)? else { return None };
+    let (0x06, [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01], curve) = der_value(algorithm)? else { return None };
+    let (0x06, curve, _) = der_value(curve)? else { return None };
+    let (0x04, inner, after) = der_value(rest)? else { return None };
+    let inner = ec_private_key_at_size(inner, Some(scalar_size(curve)?))?;
+    let mut content = der_encode(0x02, version);
+    content.extend(der_encode(0x30, algorithm));
+    content.extend(der_encode(0x04, &inner));
+    content.extend_from_slice(after);
+    Some(der_encode(0x30, &content))
+}
+
 /// A certificate with its key, ready to serve. Go's `tls.Config` as the commands make it.
 #[derive(Clone)]
 pub struct Tls(Arc<ServerConfig>);
@@ -62,6 +161,17 @@ impl Tls {
             Err(pem::Error::NoItemsFound) => return Err("tls: failed to find any PEM data in key input".into()),
             Err(e) => return Err(format!("tls: failed to parse key PEM data: {e}")),
         };
+        // An elliptic-curve key whose scalar is not written at the curve's size is read as Go reads it.
+        let at_size = match &key {
+            PrivateKeyDer::Sec1(k) => {
+                ec_private_key_at_size(k.secret_sec1_der(), None).map(|k| PrivateKeyDer::Sec1(k.into()))
+            }
+            PrivateKeyDer::Pkcs8(k) => {
+                pkcs8_ec_key_at_size(k.secret_pkcs8_der()).map(|k| PrivateKeyDer::Pkcs8(k.into()))
+            }
+            _ => None,
+        };
+        let key = at_size.unwrap_or(key);
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let config = ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()

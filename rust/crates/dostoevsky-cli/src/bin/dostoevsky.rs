@@ -8,11 +8,12 @@ mod mail_sync;
 mod resume;
 use std::env;
 use std::ffi::{OsStr, OsString};
+use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem search TERM... [--snapshot N:H] [--key-prefix P] [--limit K] [--rank exact|bm25] [--format json|text] | mem reindex | mem probe [TAG...] [--from-offset N] [--to-offset N] | mem intersect [TAG...] [--from-offset N] [--to-offset N] [--limit K] | mem walk-causal OFFSET [--depth D] | mem fetch-slice OFFSET... [--max-bytes N] | mem live-head [TAG...] [--state-prefix PREFIX] [--as-of OFFSET] [--limit K] | mem role-manifest ROLE [--task TASK] [--as-of OFFSET] [--max-pointers N] [--max-bytes N] | mem reconcile --manifest FILE [--dry-run] | mem mail-sync --agent AGENT --client PROGRAM [--from-start] [--client-timeout-ms MS] [--close-lost POST_ID_SHA256]... (all accept --store DIR and --domain NAME)";
+const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem search TERM... [--snapshot N:H] [--key-prefix P] [--limit K] [--rank exact|bm25] [--format json|text] | mem reindex | mem probe [TAG...] [--from-offset N] [--to-offset N] | mem intersect [TAG...] [--from-offset N] [--to-offset N] [--limit K] | mem walk-causal OFFSET [--depth D] | mem fetch-slice OFFSET... [--max-bytes N] | mem live-head [TAG...] [--state-prefix PREFIX] [--as-of OFFSET] [--limit K] | mem role-manifest ROLE [--task TASK] [--as-of OFFSET] [--max-pointers N] [--max-bytes N] | mem reconcile --manifest FILE [--dry-run] | mem mail-sync --agent AGENT --client PROGRAM [--from-start] [--client-timeout-ms MS] [--close-lost POST_ID_SHA256]... (all accept --store DIR, --domain NAME, and --reader NAME)";
 type Failure = (u8, String);
 
 fn usage() -> Failure {
@@ -32,10 +33,53 @@ fn report(e: Error) -> Failure {
     (code, format!("{}: {e}", e.code()))
 }
 
+fn is_write_command(command: &str) -> bool {
+    matches!(command, "put" | "reconcile" | "mail-sync" | "reindex")
+}
+
+fn list_allows(path: &Path, domain: &str) -> Result<bool, Failure> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err((3, format!("io: cannot read {}: {e}", path.display()))),
+    };
+    Ok(text.lines().any(|line| {
+        let trimmed = line.trim();
+        !trimmed.is_empty() && !trimmed.starts_with('#') && trimmed == domain
+    }))
+}
+
+fn check_domain_access(root: &Path, domain: &str, reader_flag: Option<&OsStr>) -> Result<(), Failure> {
+    let reader_os = reader_flag
+        .map(OsStr::to_owned)
+        .or_else(|| env::var_os("ZEO_SEAT").filter(|v| !v.is_empty()));
+    let reader = reader_os
+        .as_deref()
+        .ok_or_else(usage)?
+        .to_str()
+        .filter(|s| memory::valid_component(s))
+        .ok_or_else(|| invalid("expected a single reader component"))?;
+    let base = root.join("config/dostoevsky-memory");
+    let readers_path = base.join("readers").join(format!("{reader}.list"));
+    let grants_path = base.join("grants").join(format!("{reader}.list"));
+    if list_allows(&readers_path, domain)? || list_allows(&grants_path, domain)? {
+        return Ok(());
+    }
+    Err((
+        2,
+        format!(
+            "access denied: reader {reader} may not read domain {domain} (not listed in {} or {})",
+            readers_path.display(),
+            grants_path.display()
+        ),
+    ))
+}
+
 #[derive(Default)]
 struct Options<'a> {
     store: Option<&'a Path>,
     domain: Option<&'a OsStr>,
+    reader: Option<&'a OsStr>,
     prefix: Option<&'a str>,
     key_prefix: Option<&'a str>,
     limit: Option<usize>,
@@ -262,6 +306,7 @@ fn options<'a>(args: &'a [OsString], command: &str) -> Result<Options<'a>, Failu
                 opts.manifest = Some(Path::new(value))
             }
             Some("--domain") if opts.domain.is_none() => opts.domain = Some(value.as_os_str()),
+            Some("--reader") if opts.reader.is_none() => opts.reader = Some(value.as_os_str()),
             Some("--store") if opts.store.is_none() => opts.store = Some(Path::new(value)),
             Some("--prefix") if matches!(command, "ids" | "keys") && opts.prefix.is_none() => {
                 opts.prefix = Some(value.to_str().ok_or_else(|| invalid("prefix must be UTF-8"))?)
@@ -338,6 +383,9 @@ fn run() -> Result<u8, Failure> {
                 .to_str()
                 .filter(|s| memory::valid_component(s))
                 .ok_or_else(|| invalid("expected a single domain component"))?;
+            if !is_write_command(command) {
+                check_domain_access(&root, domain, opts.reader)?;
+            }
             root.join("state/dostoevsky-memory").join(domain)
         }
     };

@@ -3,7 +3,7 @@
 
   server_load.py [--go BIN] [--rust BIN] [--connections 1024] [--publishes 16] [--waits 4] [--wait-ms 30000]
                  [--window 3] [--closes 64] [--settle 1] [--server-waits 4096] [--tls]
-                 [--large-connections 64] [--large-bytes 16384] [--large-after 60]
+                 [--large-connections 64] [--large-bytes 16384] [--large-after 60] [--dir DIR]
 
 Each engine's dostoevsky-server is started on a new directory and a unix socket of its own, with no limit set, so
 every limit is the default. One engine alone may be given. The load is the same for both and has five parts:
@@ -32,6 +32,12 @@ and each must be refused with `limit`: at both moments every wait was held, and 
 was there to read at either moment, by the same reads. A read that was only queued, taken from the connection and
 not yet waiting, leaves a wait free, and the extra read is then not refused. The same extra read is sent after the
 reconnection: every wait a close freed has been taken again.
+
+Each server's directory, its store and its socket, is made in --dir: by default in the directory
+DOSTOEVSKY_TEST_SHORT_DIR names, or in /tmp. The path must be short, since the socket's name must fit a unix
+address. The file system of that directory is printed, because the seconds the publishes take depend on it: the
+servers sync every publish before they answer it, and where /tmp is kept in memory a sync costs nothing. Those
+seconds are then no rate of a disk. The threads, the memory and the processor time are what the load is for.
 
 Nothing is tried again. A connection in a closed one's place that is not greeted, or one of its reads that is
 refused, means that the server had not finished with the closes within the settling time; the cancellation's cost
@@ -348,6 +354,8 @@ def main():
     parser.add_argument("--large-connections", type=int, default=64, help="connections that send the large records; 0 for none")
     parser.add_argument("--large-bytes", type=int, default=16384, help="the first record each of them sends")
     parser.add_argument("--large-after", type=int, default=60, help="records of 200 bytes each of them sends after it, a write each")
+    parser.add_argument("--dir", help="where each server's directory is made; a short path. Default: the directory "
+                                      "DOSTOEVSKY_TEST_SHORT_DIR names, or /tmp")
     parser.add_argument("--tls", action="store_true",
                         help="every connection over TLS: each server is started with a certificate made for the run, "
                              "as server_compare.py makes its own (needs the openssl command)")
@@ -379,13 +387,24 @@ def main():
     print("load: %d connections%s, each %d publishes of %d bytes, then %d reads waiting %d ms; %g s at rest, %d closes, "
           "%g s to settle" % (o.connections, " over TLS" if o.tls else "", o.publishes, o.value_bytes, o.waits, o.wait_ms,
                               o.window, o.closes, o.settle))
+    # In /tmp, or in the short directory DOSTOEVSKY_TEST_SHORT_DIR names, as the socket tests of the Rust command
+    # take it, when no directory is given.
+    parent = o.dir or os.environ.get("DOSTOEVSKY_TEST_SHORT_DIR", "/tmp")
+    kind = "not known"
+    try:
+        said = subprocess.run(["stat", "-f", "-c", "%T", parent], capture_output=True, text=True, timeout=10)
+        if said.returncode == 0 and said.stdout.strip():
+            kind = said.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    print("stores: each server's directory is made in %s, file system %s; the seconds of the publishes are that file "
+          "system's and not a disk's unless it is one" % (parent, kind))
     failed = False
     for name, binary in (("go", o.go), ("rust", o.rust)):
         if not binary:
             continue
-        # A short path: the socket's name must fit a unix address. In /tmp, or in the short directory
-        # DOSTOEVSKY_TEST_SHORT_DIR names, as the socket tests of the Rust command take it.
-        root = tempfile.mkdtemp(prefix="dsl", dir=os.environ.get("DOSTOEVSKY_TEST_SHORT_DIR", "/tmp"))
+        # A short path: the socket's name must fit a unix address.
+        root = tempfile.mkdtemp(prefix="dsl", dir=parent)
         try:
             got = load(binary, root, o)
         except sc.CannotCompare as e:

@@ -87,22 +87,32 @@ After the mail server is restored from an older copy, runs read from the beginni
 
 ## Benchmark measurements
 
-Measured offline on macOS arm64 at commit `b11589a4fc7cc2296e100d8def1280cfd972c5b9` using a synthetic public operational corpus (seed `20261211`, 20% superseded documents) and 35 frozen queries across four categories: Category A exact identifiers (10), Category B operational multi-term (10), Category C paraphrase/synonym (10), and Category D stale-truth supersession (5).
+> **Corpus caveat:** The tables below were measured on a synthetic operational corpus consisting of 40 unique needle documents inserted before 9,960 (or 99,960) near-identical synthetic template filler records (seed `20261211`, 20% superseded documents) with 35 frozen queries across four categories: Category A exact identifiers (10), Category B operational multi-term (10), Category C paraphrase/synonym (10), and Category D stale-truth supersession (5). That filler distribution is unrealistic: it flatters lexical search and exhibits severe default HNSW recall loss in Chroma on this corpus. Treat these figures as a diagnostic and regression baseline, not a real-world retrieval claim. A realistic public-corpus comparison (varied real text under a permissive license, no synthetic filler, frozen queries, both engines) is planned before publishing retrieval comparison claims.
 
-Dostoevsky queries ran in-process via `dostoevsky_memory::index::IndexReader` (verified once per snapshot; deterministic index rebuild confirmed at both 10k and 100k). Chroma ran in-process at 10,000 documents only (not 100,000) using `chromadb 1.5.9` and `onnxruntime 1.31.1` with the `all-MiniLM-L6-v2` ONNX CPU embedder (`466.93 MiB` virtual environment vs. `1.69 MiB` release `dostoevsky` CLI binary). `ripgrep 15.2.0` scanned plain files per query.
+Measured offline on macOS arm64 at commit `b11589a4fc7cc2296e100d8def1280cfd972c5b9` (with the Chroma A/A check run on the exact same 10,000-document seed `20261211` corpus).
 
-Chroma uses a MiniLM dense embedder, whereas Dostoevsky BM25 is lexical. Paraphrase recall (Category C, `0.10` Recall@10 / `0.05` MRR@10) is a weak spot for lexical BM25.
+Dostoevsky queries ran in-process via `dostoevsky_memory::index::IndexReader` (verified once per snapshot; deterministic index rebuild confirmed at both 10k and 100k). `ripgrep 15.2.0` scanned plain files per query.
+
+For dense retrieval (`chromadb 1.5.9`, `onnxruntime 1.31.1`, `all-MiniLM-L6-v2` ONNX CPU embedder, `466.93 MiB` virtual environment vs. `1.69 MiB` release `dostoevsky` CLI binary), an A/A check over the exact same 10,000 embeddings separated embedding quality from HNSW graph recall:
+
+- **Exact brute-force cosine over all 10,000 MiniLM embeddings (no HNSW approximation):** `0.8857` overall R@10 (`0.7810` MRR@10; Cat A `1.00`, Cat B `0.90`, Cat C `0.70`, Cat D `1.00` with `0.10` stale leak; 12/12 hand-checked sample queries in top 10). On the 40 needles alone, Chroma default L2 returned 12/12 sample queries in top 10 (`0.9714` R@10, Cat C `0.90`).
+- **Chroma 1.5.9 default HNSW L2 over those same 10,000 embeddings:** `0.1143` overall R@10 (`0.1143` MRR@10; Cat A `0.10`, Cat B `0.10`, Cat C `0.10`, Cat D `0.20` with `0.02` stale leak; 0/12 hand-checked sample queries in top 10). Even with frontmatter stripped, cosine space, `hnsw:search_ef=200`, and a `where={"is_stale": false}` filter, Chroma HNSW reached only `0.3143` R@10 (`A 0.20`, `B 0.60`, `C 0.20`, `D 0.20`, `stale_leak 0.00`). This isolates the recall drop to Chroma's HNSW approximate search rather than MiniLM embeddings or ID mapping; the likely mechanism (not separately isolated by an insertion-order ablation) is HNSW graph navigation getting trapped in the dense cluster of 9,960 near-identical template fillers inserted after the 40 outlier needles.
+
+Chroma was **not** run at 100,000 documents: combined insertion, CPU ONNX embedding, and indexing of 10,000 documents took `53.36 s` in the isolated A/A run (`60.53 s`, `30.51 MiB` on disk, and `957.88 MiB` peak RSS in the single-collection 10k run; `1188.69 MiB` peak RSS in the multi-collection A/A process). Linearly extrapolating to 100,000 documents projects roughly 9–10 minutes of combined build wall time and ~305 MiB on disk (100k RSS was not measured) on a synthetic filler corpus where default HNSW recall already dropped to `0.1143` at 10,000 documents.
 
 In the tables below, Dostoevsky separates log ingest (`Ingest (s)`) from inverted-index construction (`Index build (s)`), whereas Chroma performs document insertion, MiniLM embedding, and indexing in a single step (reported under `Index build (s)`). Peak RSS at both 10,000 and 100,000 documents measures the full benchmark harness process: for Dostoevsky this includes in-process ingest and index construction, and for Chroma it is the full Python and ONNX Runtime process.
 
-### 10,000 documents (20% superseded, 14,125 indexed terms)
+### 10,000 documents (20% superseded, 14,125 indexed terms; synthetic filler corpus)
 
 | Engine | Ingest (s) | Index build (s) | Index disk | Peak RSS | Warm p50 (ms) | Warm p95 (ms) | Warm p99 (ms) | R@10 | MRR@10 | Cat A R@10 | Cat B R@10 | Cat C R@10 | Cat D R@10 | Cat D stale leak |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `dostoevsky` `IndexReader` (`bm25`) | 42.9878 | 0.1429 | 8.41 MiB | 77.03 MiB | 0.1115 | 0.1610 | 0.1721 | 0.7429 | 0.7286 | 1.00 | 1.00 | 0.10 | 1.00 | 0.00 |
 | `dostoevsky` `IndexReader` (`exact`) | 42.9878 | 0.1429 | 8.41 MiB | 77.03 MiB | 0.1025 | 0.1204 | 0.1237 | 0.4857 | 0.4857 | 1.00 | 0.20 | 0.00 | 1.00 | 0.00 |
-| `chroma` local (`all-MiniLM-L6-v2`) | — (combined) | 60.5304 | 30.51 MiB | 957.88 MiB | 10.9787 | 18.2169 | 22.7317 | 0.1429 | 0.1429 | 0.30 | 0.10 | 0.00 | 0.20 | 0.02 |
+| `all-MiniLM-L6-v2` exact brute-force cosine (A/A check, no HNSW) | — (combined) | 53.3558 | — | — | — | — | — | 0.8857 | 0.7810 | 1.00 | 0.90 | 0.70 | 1.00 | 0.10 |
+| `chroma` 1.5.9 default HNSW L2 (A/A check, HNSW recall loss) | — (combined) | 53.3558 | — | — | — | — | — | 0.1143 | 0.1143 | 0.10 | 0.10 | 0.10 | 0.20 | 0.02 |
 | `ripgrep 15.2.0` | — | — | — | — | 110.6695 | 113.6475 | 113.9765 | 0.7143 | 0.4838 | 1.00 | 1.00 | 0.10 | 0.80 | 0.2267 |
+
+*(In the separate single-collection 10k latency run, Chroma 1.5.9 used `30.51 MiB` on disk, `957.88 MiB` peak RSS, `60.5304 s` combined ingest+embed+index, and `10.9787 / 18.2169 / 22.7317 ms` warm p50/p95/p99; in the multi-collection A/A diagnostic process, peak RSS was `1188.69 MiB`.)*
 
 ### 100,000 documents (20% superseded, 80,437 indexed terms; Chroma not run at 100k)
 

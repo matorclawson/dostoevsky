@@ -360,7 +360,7 @@ fn the_segment_layer_matches_go() {
             }
         };
         assert!(
-            same_but_fewer_loads(&line, &got),
+            same_but_fewer_loads(line, &got),
             "Go:   {}\nRust: {}",
             &line[..line.len().min(900)],
             &got[..got.len().min(900)]

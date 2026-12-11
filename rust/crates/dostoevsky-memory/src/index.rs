@@ -1570,11 +1570,23 @@ fn query_on_disk(
     rank: RankMode,
 ) -> std::io::Result<SearchResult> {
     let mut post_file = File::open(index_dir_path(store_dir).join(POSTINGS_FILE))?;
+    query_on_disk_file(&mut post_file, catalog, dict, terms, key_prefix, limit, rank)
+}
+
+fn query_on_disk_file(
+    post_file: &mut File,
+    catalog: &CatalogData,
+    dict: &[DictEntry],
+    terms: &[String],
+    key_prefix: &str,
+    limit: usize,
+    rank: RankMode,
+) -> std::io::Result<SearchResult> {
     if rank == RankMode::Bm25 {
         let mut lists = Vec::with_capacity(terms.len());
         for term in terms {
             if let Ok(idx) = dict.binary_search_by(|e| e.term.as_slice().cmp(term.as_bytes())) {
-                let list = read_posting_list(&mut post_file, &dict[idx])?;
+                let list = read_posting_list(post_file, &dict[idx])?;
                 for &(doc_id, _) in &list {
                     if (doc_id as usize) >= catalog.entries.len() {
                         return Err(std::io::Error::new(
@@ -1606,7 +1618,7 @@ fn query_on_disk(
                 warnings: Vec::new(),
             });
         };
-        let raw_list = read_posting_list(&mut post_file, &dict[idx])?;
+        let raw_list = read_posting_list(post_file, &dict[idx])?;
         lists.push(raw_list.into_iter().map(|(doc_id, _)| doc_id).collect());
     }
     let matched = intersect_sorted(lists);
@@ -1804,6 +1816,372 @@ pub fn search_ranked(
             };
             Ok(query_in_memory(&built, &terms, key_prefix, limit, rank, warnings))
         }
+    }
+}
+
+/// Reusable in-process reader that verifies `MANIFEST` and index files once per snapshot and
+/// re-verifies whenever the snapshot advances, `MANIFEST` changes, or any index file is replaced
+/// or tampered on disk.
+///
+/// The one-shot [`search`] and [`search_ranked`] functions remain unchanged for CLI use.
+pub struct IndexReader {
+    store_dir: PathBuf,
+    cached: Option<CachedIndex>,
+    verifications: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    mtime: i64,
+    #[cfg(unix)]
+    mtime_nsec: i64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+    #[cfg(not(unix))]
+    modified: Option<std::time::SystemTime>,
+    edges: [u8; 32],
+}
+
+impl FileStamp {
+    fn of_path(path: &Path) -> std::io::Result<Self> {
+        let mut file = File::open(path)?;
+        let meta = file.metadata()?;
+        let len = meta.len();
+        let mut edges = [0u8; 32];
+        let head_len = (len as usize).min(16);
+        if head_len > 0 {
+            file.read_exact(&mut edges[..head_len])?;
+        }
+        if len > 16 {
+            let tail_len = ((len - 16) as usize).min(16);
+            file.seek(SeekFrom::Start(len - tail_len as u64))?;
+            file.read_exact(&mut edges[16..16 + tail_len])?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Ok(Self {
+                len,
+                dev: meta.dev(),
+                ino: meta.ino(),
+                mtime: meta.mtime(),
+                mtime_nsec: meta.mtime_nsec(),
+                ctime: meta.ctime(),
+                ctime_nsec: meta.ctime_nsec(),
+                edges,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(Self {
+                len,
+                modified: meta.modified().ok(),
+                edges,
+            })
+        }
+    }
+}
+
+struct CachedIndex {
+    manifest_bytes: Vec<u8>,
+    manifest_stamp: FileStamp,
+    catalog_stamp: FileStamp,
+    dict_stamp: FileStamp,
+    postings_stamp: FileStamp,
+    catalog: CatalogData,
+    dict: Vec<DictEntry>,
+    postings_file: File,
+}
+
+impl IndexReader {
+    /// Create a reusable index reader bound to `store_dir`.
+    pub fn new(store_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            store_dir: store_dir.into(),
+            cached: None,
+            verifications: 0,
+        }
+    }
+
+    /// Snapshot token of the currently cached verified index, if any.
+    pub fn verified_snapshot(&self) -> Option<String> {
+        self.cached.as_ref().map(|c| c.catalog.token())
+    }
+
+    /// Number of full manifest/SHA-256 verifications performed by this reader.
+    pub fn verification_count(&self) -> u64 {
+        self.verifications
+    }
+
+    /// Exact conjunctive (AND) search reusing the verified index for the current snapshot.
+    pub fn search(
+        &mut self,
+        node: &Node,
+        raw_terms: &[&str],
+        pin: Option<&SnapshotPin<'_>>,
+        key_prefix: &str,
+        limit: usize,
+    ) -> Result<SearchResult> {
+        self.search_ranked(node, raw_terms, pin, key_prefix, limit, RankMode::Exact)
+    }
+
+    /// Search using either `RankMode::Exact` or `RankMode::Bm25`, reusing the verified index
+    /// while the manifest identity, index file stamps, and log head remain unchanged.
+    pub fn search_ranked(
+        &mut self,
+        node: &Node,
+        raw_terms: &[&str],
+        pin: Option<&SnapshotPin<'_>>,
+        key_prefix: &str,
+        limit: usize,
+        rank: RankMode,
+    ) -> Result<SearchResult> {
+        let terms = parse_query_terms(raw_terms)?;
+
+        if let Some(pin) = pin {
+            if self.cache_matches_disk() {
+                if let Some(cached) = self.cached.as_mut() {
+                    let pin_matches = cached.catalog.snapshot_count == pin.count
+                        && sha256::hex(&cached.catalog.snapshot_chain) == pin.hash;
+                    if pin_matches {
+                        if let Ok(result) = query_on_disk_file(
+                            &mut cached.postings_file,
+                            &cached.catalog,
+                            &cached.dict,
+                            &terms,
+                            key_prefix,
+                            limit,
+                            rank,
+                        ) {
+                            return Ok(result);
+                        }
+                    }
+                }
+            }
+            let before = self.read_disk_stamps();
+            self.verifications += 1;
+            if let LoadedState::Current(catalog, dict) = load_verified_index(node, &self.store_dir)? {
+                let matches_pin =
+                    catalog.snapshot_count == pin.count && sha256::hex(&catalog.snapshot_chain) == pin.hash;
+                self.capture_verified_cache(before, catalog, dict);
+                if matches_pin {
+                    if let Some(cached) = self.cached.as_mut() {
+                        if let Ok(result) = query_on_disk_file(
+                            &mut cached.postings_file,
+                            &cached.catalog,
+                            &cached.dict,
+                            &terms,
+                            key_prefix,
+                            limit,
+                            rank,
+                        ) {
+                            return Ok(result);
+                        }
+                    }
+                }
+            } else {
+                self.cached = None;
+            }
+            return search_at_pinned_snapshot(node, pin, &terms, key_prefix, limit, rank);
+        }
+
+        if self.cache_is_current(node)? {
+            if let Some(cached) = self.cached.as_mut() {
+                if let Ok(result) = query_on_disk_file(
+                    &mut cached.postings_file,
+                    &cached.catalog,
+                    &cached.dict,
+                    &terms,
+                    key_prefix,
+                    limit,
+                    rank,
+                ) {
+                    return Ok(result);
+                }
+            }
+        }
+
+        self.cached = None;
+        let before = self.read_disk_stamps();
+        self.verifications += 1;
+        ensure_segment_filters(&self.store_dir);
+
+        match load_verified_index(node, &self.store_dir)? {
+            LoadedState::Current(catalog, dict) => {
+                self.capture_verified_cache(before, catalog, dict);
+                if let Some(cached) = self.cached.as_mut() {
+                    if let Ok(result) = query_on_disk_file(
+                        &mut cached.postings_file,
+                        &cached.catalog,
+                        &cached.dict,
+                        &terms,
+                        key_prefix,
+                        limit,
+                        rank,
+                    ) {
+                        return Ok(result);
+                    }
+                }
+                self.cached = None;
+                self.rebuild_and_query(node, &terms, key_prefix, limit, rank)
+            }
+            LoadedState::Behind(old_catalog, old_dict) => {
+                let built = match catch_up_index(node, &self.store_dir, old_catalog, &old_dict)? {
+                    Some(b) => b,
+                    None => build_full_index(node, &self.store_dir)?,
+                };
+                self.write_cache_and_query(node, built, &terms, key_prefix, limit, rank)
+            }
+            LoadedState::Invalid => self.rebuild_and_query(node, &terms, key_prefix, limit, rank),
+        }
+    }
+
+    fn read_disk_stamps(&self) -> Option<(Vec<u8>, FileStamp, FileStamp, FileStamp, FileStamp, File)> {
+        let dir = index_dir_path(&self.store_dir);
+        let manifest_stamp = FileStamp::of_path(&dir.join(MANIFEST_FILE)).ok()?;
+        let manifest_bytes = fs::read(dir.join(MANIFEST_FILE)).ok()?;
+        let catalog_stamp = FileStamp::of_path(&dir.join(CATALOG_FILE)).ok()?;
+        let dict_stamp = FileStamp::of_path(&dir.join(DICT_FILE)).ok()?;
+        let postings_stamp = FileStamp::of_path(&dir.join(POSTINGS_FILE)).ok()?;
+        let postings_file = File::open(dir.join(POSTINGS_FILE)).ok()?;
+        // Confirm postings.bin did not rotate between stamping and opening.
+        let opened_stamp = FileStamp::of_path(&dir.join(POSTINGS_FILE)).ok()?;
+        if opened_stamp != postings_stamp {
+            return None;
+        }
+        Some((
+            manifest_bytes,
+            manifest_stamp,
+            catalog_stamp,
+            dict_stamp,
+            postings_stamp,
+            postings_file,
+        ))
+    }
+
+    fn cache_matches_disk(&self) -> bool {
+        let Some(cached) = self.cached.as_ref() else {
+            return false;
+        };
+        let dir = index_dir_path(&self.store_dir);
+        let Ok(manifest_stamp) = FileStamp::of_path(&dir.join(MANIFEST_FILE)) else {
+            return false;
+        };
+        if manifest_stamp != cached.manifest_stamp {
+            return false;
+        }
+        let Ok(manifest_bytes) = fs::read(dir.join(MANIFEST_FILE)) else {
+            return false;
+        };
+        if manifest_bytes != cached.manifest_bytes {
+            return false;
+        }
+        let Ok(catalog_stamp) = FileStamp::of_path(&dir.join(CATALOG_FILE)) else {
+            return false;
+        };
+        let Ok(dict_stamp) = FileStamp::of_path(&dir.join(DICT_FILE)) else {
+            return false;
+        };
+        let Ok(postings_stamp) = FileStamp::of_path(&dir.join(POSTINGS_FILE)) else {
+            return false;
+        };
+        catalog_stamp == cached.catalog_stamp
+            && dict_stamp == cached.dict_stamp
+            && postings_stamp == cached.postings_stamp
+    }
+
+    fn cache_is_current(&self, node: &Node) -> Result<bool> {
+        if !self.cache_matches_disk() {
+            return Ok(false);
+        }
+        let Some(cached) = self.cached.as_ref() else {
+            return Ok(false);
+        };
+        let partition = Partition::new(TOPIC, 0);
+        let context = Context::background();
+        match node.read(&context, &partition, cached.catalog.snapshot_count as i64, false) {
+            Ok(_) => Ok(false),
+            Err(e) if e.is(Kind::Empty) => Ok(true),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn capture_verified_cache(
+        &mut self,
+        before: Option<(Vec<u8>, FileStamp, FileStamp, FileStamp, FileStamp, File)>,
+        catalog: CatalogData,
+        dict: Vec<DictEntry>,
+    ) {
+        let Some((manifest_bytes, manifest_stamp, catalog_stamp, dict_stamp, postings_stamp, postings_file)) = before
+        else {
+            self.cached = None;
+            return;
+        };
+        let Some((after_bytes, after_man, after_cat, after_dict, after_post, _)) = self.read_disk_stamps() else {
+            self.cached = None;
+            return;
+        };
+        if after_bytes != manifest_bytes
+            || after_man != manifest_stamp
+            || after_cat != catalog_stamp
+            || after_dict != dict_stamp
+            || after_post != postings_stamp
+        {
+            self.cached = None;
+            return;
+        }
+        self.cached = Some(CachedIndex {
+            manifest_bytes,
+            manifest_stamp,
+            catalog_stamp,
+            dict_stamp,
+            postings_stamp,
+            catalog,
+            dict,
+            postings_file,
+        });
+    }
+
+    fn rebuild_and_query(
+        &mut self,
+        node: &Node,
+        terms: &[String],
+        key_prefix: &str,
+        limit: usize,
+        rank: RankMode,
+    ) -> Result<SearchResult> {
+        let built = build_full_index(node, &self.store_dir)?;
+        self.write_cache_and_query(node, built, terms, key_prefix, limit, rank)
+    }
+
+    fn write_cache_and_query(
+        &mut self,
+        node: &Node,
+        built: BuiltIndex,
+        terms: &[String],
+        key_prefix: &str,
+        limit: usize,
+        rank: RankMode,
+    ) -> Result<SearchResult> {
+        let warnings = match write_index_dir(&self.store_dir, &built) {
+            Ok(_) => {
+                let before = self.read_disk_stamps();
+                if let Ok(LoadedState::Current(catalog, dict)) = load_verified_index(node, &self.store_dir) {
+                    self.capture_verified_cache(before, catalog, dict);
+                }
+                Vec::new()
+            }
+            Err(_) => vec!["full-scan", "index-not-written"],
+        };
+        Ok(query_in_memory(&built, terms, key_prefix, limit, rank, warnings))
     }
 }
 
@@ -2459,6 +2837,146 @@ mod tests {
         )
         .unwrap();
         assert_eq!(before_wipe, after_wipe);
+
+        node.close().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn index_reader_verifies_once_per_snapshot_and_re_verifies_on_change() {
+        let dir = temp_store_dir("index-reader-snap");
+        let node = crate::open(&dir).unwrap();
+        put_doc(&node, "eng/ir/doc1", b"alpha beta gamma");
+        put_doc(&node, "eng/ir/doc2", b"alpha alpha delta");
+
+        let mut reader = IndexReader::new(&dir);
+        assert_eq!(reader.verification_count(), 0);
+        assert!(reader.verified_snapshot().is_none());
+
+        let r1 = reader
+            .search_ranked(&node, &["alpha"], None, "", 10, RankMode::Bm25)
+            .unwrap();
+        assert_eq!(reader.verification_count(), 1);
+        let snap1 = reader.verified_snapshot().expect("cached snapshot");
+        assert_eq!(r1.snapshot, snap1);
+        assert_eq!(r1.results[0].key, "eng/ir/doc2");
+
+        // Subsequent queries on the same snapshot reuse the verified index without re-verifying.
+        let r2 = reader.search(&node, &["alpha", "gamma"], None, "", 10).unwrap();
+        let r3 = reader
+            .search_ranked(&node, &["alpha", "beta"], None, "", 10, RankMode::Bm25)
+            .unwrap();
+        assert_eq!(reader.verification_count(), 1);
+        assert_eq!(r2.results.len(), 1);
+        assert_eq!(r2.results[0].key, "eng/ir/doc1");
+        let oneshot = search_ranked(&node, &dir, &["alpha", "beta"], None, "", 10, RankMode::Bm25).unwrap();
+        assert_eq!(r3, oneshot);
+
+        // Appending a record advances the snapshot and forces re-verification + catch-up.
+        put_doc(&node, "eng/ir/doc3", b"alpha epsilon zeta");
+        let r4 = reader
+            .search_ranked(&node, &["epsilon"], None, "", 10, RankMode::Bm25)
+            .unwrap();
+        assert_eq!(reader.verification_count(), 2);
+        assert_eq!(r4.results.len(), 1);
+        assert_eq!(r4.results[0].key, "eng/ir/doc3");
+        let snap2 = reader.verified_snapshot().expect("updated snapshot");
+        assert_ne!(snap1, snap2);
+
+        // Repeated query on the new snapshot does not re-verify again.
+        let r5 = reader.search(&node, &["epsilon"], None, "", 10).unwrap();
+        assert_eq!(reader.verification_count(), 2);
+        assert_eq!(r5.results[0].key, "eng/ir/doc3");
+
+        // Pinned query matching cached snapshot reuses cache; historical pin falls back without corrupting cache.
+        let current_pin = SnapshotPin::parse(&snap2).unwrap();
+        let r6 = reader.search(&node, &["epsilon"], Some(&current_pin), "", 10).unwrap();
+        assert_eq!(reader.verification_count(), 2);
+        assert_eq!(r6.results.len(), 1);
+
+        let old_pin = SnapshotPin::parse(&snap1).unwrap();
+        let r7 = reader.search(&node, &["epsilon"], Some(&old_pin), "", 10).unwrap();
+        assert_eq!(r7.total, 0);
+        assert!(r7.warnings.contains(&"full-scan"));
+
+        node.close().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn index_reader_catches_replaced_and_tampered_catalog_and_postings() {
+        let dir = temp_store_dir("index-reader-tamper");
+        let node = crate::open(&dir).unwrap();
+        put_doc(&node, "eng/tm/d1", b"quorum consensus raft leader");
+        put_doc(&node, "eng/tm/d2", b"quorum quorum heartbeat timeout");
+
+        let mut reader = IndexReader::new(&dir);
+        let baseline = reader
+            .search_ranked(&node, &["quorum"], None, "", 10, RankMode::Bm25)
+            .unwrap();
+        assert_eq!(reader.verification_count(), 1);
+        assert_eq!(baseline.total, 2);
+
+        let idx_dir = index_dir_path(&dir);
+
+        // 1. Replace postings.bin (new inode, same byte length) with corrupted bytes.
+        let post_path = idx_dir.join(POSTINGS_FILE);
+        let mut post_bytes = fs::read(&post_path).unwrap();
+        post_bytes[0] ^= 0xff;
+        let tmp_post = idx_dir.join("postings.replace");
+        fs::write(&tmp_post, &post_bytes).unwrap();
+        fs::rename(&tmp_post, &post_path).unwrap();
+
+        let after_post_replace = reader
+            .search_ranked(&node, &["quorum"], None, "", 10, RankMode::Bm25)
+            .unwrap();
+        assert_eq!(reader.verification_count(), 2);
+        assert_eq!(after_post_replace, baseline);
+
+        // 2. Tamper postings.bin in-place (same inode, same byte length).
+        let mut post_bytes2 = fs::read(&post_path).unwrap();
+        let last = post_bytes2.len() - 1;
+        post_bytes2[last] ^= 0x55;
+        fs::write(&post_path, &post_bytes2).unwrap();
+
+        let after_post_tamper = reader
+            .search_ranked(&node, &["quorum"], None, "", 10, RankMode::Bm25)
+            .unwrap();
+        assert_eq!(reader.verification_count(), 3);
+        assert_eq!(after_post_tamper, baseline);
+
+        // 3. Replace catalog.bin (new inode, same byte length) with corrupted bytes.
+        let cat_path = idx_dir.join(CATALOG_FILE);
+        let mut cat_bytes = fs::read(&cat_path).unwrap();
+        cat_bytes[0] ^= 0xff;
+        let tmp_cat = idx_dir.join("catalog.replace");
+        fs::write(&tmp_cat, &cat_bytes).unwrap();
+        fs::rename(&tmp_cat, &cat_path).unwrap();
+
+        let after_cat_replace = reader
+            .search_ranked(&node, &["quorum"], None, "", 10, RankMode::Bm25)
+            .unwrap();
+        assert_eq!(reader.verification_count(), 4);
+        assert_eq!(after_cat_replace, baseline);
+
+        // 4. Tamper catalog.bin in-place (same inode, same byte length).
+        let mut cat_bytes2 = fs::read(&cat_path).unwrap();
+        let cat_last = cat_bytes2.len() - 1;
+        cat_bytes2[cat_last] ^= 0xaa;
+        fs::write(&cat_path, &cat_bytes2).unwrap();
+
+        let after_cat_tamper = reader
+            .search_ranked(&node, &["quorum"], None, "", 10, RankMode::Bm25)
+            .unwrap();
+        assert_eq!(reader.verification_count(), 5);
+        assert_eq!(after_cat_tamper, baseline);
+
+        // 5. After recovery, subsequent query reuses the newly verified cache without re-verifying.
+        let steady = reader
+            .search_ranked(&node, &["quorum"], None, "", 10, RankMode::Bm25)
+            .unwrap();
+        assert_eq!(reader.verification_count(), 5);
+        assert_eq!(steady, baseline);
 
         node.close().unwrap();
         let _ = fs::remove_dir_all(&dir);

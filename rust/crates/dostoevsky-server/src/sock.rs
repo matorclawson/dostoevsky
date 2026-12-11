@@ -10,11 +10,15 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::{Duration, Instant};
 
+use crate::tls::Secure;
+
 /// A connection.
 #[derive(Debug)]
 pub enum Sock {
     Tcp(TcpStream),
     Unix(UnixStream),
+    /// One of the two above with a TLS session over it.
+    Tls(Box<Secure>),
 }
 
 /// Whether a read or a write ended because its time was up.
@@ -42,17 +46,30 @@ fn late() -> io::Error {
 }
 
 impl Sock {
+    /// Closes one side or both. With TLS, closing the writing side first tells the other side that the session
+    /// is closed.
     pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
         match self {
             Sock::Tcp(s) => s.shutdown(how),
             Sock::Unix(s) => s.shutdown(how),
+            Sock::Tls(s) => s.shutdown(how),
         }
+    }
+
+    /// Closes both sides and writes nothing, whatever is over the connection. A server that is closing does
+    /// this to each of its connections, as Go's closes the accepted connection and not the session over it.
+    pub fn cut(&self) {
+        let _ = match self {
+            Sock::Tls(s) => s.raw().shutdown(Shutdown::Both),
+            plain => plain.shutdown(Shutdown::Both),
+        };
     }
 
     fn set_read_timeout(&self, after: Duration) -> io::Result<()> {
         set(match self {
             Sock::Tcp(s) => s.set_read_timeout(Some(after)),
             Sock::Unix(s) => s.set_read_timeout(Some(after)),
+            Sock::Tls(s) => return s.raw().set_read_timeout(after),
         })
     }
 
@@ -60,6 +77,7 @@ impl Sock {
         set(match self {
             Sock::Tcp(s) => s.set_write_timeout(Some(after)),
             Sock::Unix(s) => s.set_write_timeout(Some(after)),
+            Sock::Tls(s) => return s.raw().set_write_timeout(after),
         })
     }
 
@@ -67,6 +85,7 @@ impl Sock {
         match self {
             Sock::Tcp(s) => (&*s).read(buf),
             Sock::Unix(s) => (&*s).read(buf),
+            Sock::Tls(s) => s.raw().read_some(buf),
         }
     }
 
@@ -74,6 +93,7 @@ impl Sock {
         match self {
             Sock::Tcp(s) => (&*s).write(buf),
             Sock::Unix(s) => (&*s).write(buf),
+            Sock::Tls(s) => s.raw().write_some(buf),
         }
     }
 
@@ -84,11 +104,15 @@ impl Sock {
         match self {
             Sock::Tcp(s) => s.set_nonblocking(true),
             Sock::Unix(s) => s.set_nonblocking(true),
+            Sock::Tls(s) => s.set_nonblocking(),
         }
     }
 
     /// Reads what is there now. Nothing read means the other side has closed.
     pub(crate) fn read_now(&self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Sock::Tls(s) = self {
+            return s.read_now(buf);
+        }
         loop {
             match self.read_some(buf) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -98,7 +122,12 @@ impl Sock {
     }
 
     /// Writes what there is room for now, and says how much.
+    ///
+    /// Over TLS the session takes the bytes, and they have left only when [`Sock::flush_now`] says so.
     pub(crate) fn write_now(&self, buf: &[u8]) -> io::Result<usize> {
+        if let Sock::Tls(s) = self {
+            return s.write_now(buf);
+        }
         loop {
             match self.write_some(buf) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -107,11 +136,39 @@ impl Sock {
         }
     }
 
+    /// Writes what a session over the connection still has for the other side, as far as there is room now.
+    /// True when nothing is left, which without a session is always.
+    pub(crate) fn flush_now(&self) -> io::Result<bool> {
+        match self {
+            Sock::Tls(s) => s.flush_now(),
+            _ => Ok(true),
+        }
+    }
+
+    /// Whether a session over the connection has something for the other side that has not left.
+    pub(crate) fn unsent(&self) -> bool {
+        match self {
+            Sock::Tls(s) => s.unsent(),
+            _ => false,
+        }
+    }
+
+    /// The loop says whether a reply has been begun and not all of it has left. Only a session asks: its
+    /// closing says nothing to the other side while one is.
+    pub(crate) fn under_way(&self, yes: bool) {
+        if let Sock::Tls(s) = self {
+            s.under_way(yes);
+        }
+    }
+
     /// Reads what is there, waiting for it no longer than `wait`. Nothing read means the other side has closed.
     /// An error for which [`timed_out`] holds means the wait is over and nothing was read.
     pub fn read_within(&self, buf: &mut [u8], wait: Duration) -> io::Result<usize> {
         if wait.is_zero() {
             return Err(late());
+        }
+        if let Sock::Tls(s) = self {
+            return s.read_within(buf, wait);
         }
         // The wait is the system's `poll`, whose time is kept by a clock of its own. The time-out of the socket
         // alone was seen not to end a read on macOS when another holder shut the socket down meanwhile: beside
@@ -168,6 +225,9 @@ impl Sock {
 
     /// Writes all of `buf` by `deadline`.
     pub fn write_all_by(&self, mut buf: &[u8], deadline: Instant) -> io::Result<()> {
+        if let Sock::Tls(s) = self {
+            return s.write_all_by(buf, deadline);
+        }
         while !buf.is_empty() {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -185,22 +245,40 @@ impl Sock {
     }
 
     /// What the other side has done that has not been read, without reading it or waiting.
+    /// Over TLS it is the session that is asked: what has arrived is given to it, so that the other side's
+    /// closing of the session is its end, and bytes that are the session's own business are nothing.
     pub fn pending(&self) -> Pending {
-        sys::pending(self.descriptor())
+        match self {
+            Sock::Tls(s) => s.pending(),
+            plain => sys::pending(plain.descriptor()),
+        }
+    }
+
+    /// What a session over the connection knows already, which nothing that arrives on the connection will
+    /// tell again: bytes it holds for the next read, or the other side's closing of it. `None` without a
+    /// session, and when the session knows neither.
+    pub(crate) fn held(&self) -> Option<Pending> {
+        match self {
+            Sock::Tls(s) => s.held(),
+            _ => None,
+        }
     }
 
     pub(crate) fn descriptor(&self) -> RawFd {
         match self {
             Sock::Tcp(s) => s.as_raw_fd(),
             Sock::Unix(s) => s.as_raw_fd(),
+            Sock::Tls(s) => s.raw().descriptor(),
         }
     }
 
     /// On TCP, has the system throw unsent output away when the connection is closed. Go's `SetLinger(0)`. On a
     /// unix socket it does nothing, as Go does nothing there.
     pub fn discard_unsent(&self) {
-        if let Sock::Tcp(s) = self {
-            sys::linger_zero(s.as_raw_fd());
+        match self {
+            Sock::Tcp(s) => sys::linger_zero(s.as_raw_fd()),
+            Sock::Unix(_) => {}
+            Sock::Tls(s) => s.raw().discard_unsent(),
         }
     }
 }
@@ -562,21 +640,24 @@ mod sys {
 
     pub(super) fn linger_zero(_fd: RawFd) {}
 
-    /// Nothing is waited for here.
-    pub(crate) struct Asked;
+    /// The system is not asked here: whoever asked for something is said to have it after a short sleep, and
+    /// finds out by reading or writing, which do not wait.
+    pub(crate) struct Asked(bool);
 
     impl Asked {
-        pub(crate) fn new(_fd: RawFd, _read: bool, _write: bool) -> Asked {
-            Asked
+        pub(crate) fn new(_fd: RawFd, read: bool, write: bool) -> Asked {
+            Asked(read || write)
         }
 
         pub(crate) fn has(&self) -> bool {
-            false
+            self.0
         }
     }
 
-    pub(super) fn wait_for_many(_asked: &mut [Asked], _wait: Option<std::time::Duration>) -> io::Result<()> {
-        Err(io::ErrorKind::Unsupported.into())
+    pub(super) fn wait_for_many(_asked: &mut [Asked], wait: Option<std::time::Duration>) -> io::Result<()> {
+        let nap = std::time::Duration::from_millis(5);
+        std::thread::sleep(wait.map_or(nap, |wait| wait.min(nap)));
+        Ok(())
     }
 
     /// Nobody is seen to leave here.

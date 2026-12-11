@@ -490,3 +490,199 @@ fn a_read_far_from_the_last_one_loads_no_index_but_that_of_its_segment() {
     log.close();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The identity hint's name is `seg-` and 16 lower-case hex digits and `.ident`, and nothing else is one: the
+/// differential and the vector listing leave out exactly these names, so they must never match a file that holds
+/// the store's data.
+#[test]
+fn an_identity_hint_is_named_by_one_pattern_alone() {
+    use crate::seglayer::{ident_name, parse_ident_name};
+    assert_eq!(ident_name(0xa1), "seg-00000000000000a1.ident");
+    for id in [0, 1, 0xa1, u64::MAX] {
+        assert_eq!(parse_ident_name(&ident_name(id)), Some(id), "{id}");
+    }
+    for name in [
+        "seg-00000000000000A1.ident",
+        "seg-0000000000000a1.ident",
+        "seg-000000000000000a1.ident",
+        "seg-00000000000000a1.ident.tmp",
+        "seg-00000000000000a1.idents",
+        "seg-00000000000000a1.Ident",
+        "xseg-00000000000000a1.ident",
+        "seg-00000000000000a1.log",
+        "seg-00000000000000a1.idx",
+        "seg-00000000000000a1.bloom",
+        "seg-00000000000000a1.tmp",
+        "seg-+0000000000000a1.ident",
+        "seg-.ident",
+        "RANGE",
+        "FORMAT",
+    ] {
+        assert_eq!(parse_ident_name(name), None, "{name}");
+    }
+}
+
+/// A log with filters and `sealed` sealed segments of three records each, the IDs `m<offset>`, closed.
+fn filtered_log(dir: &Path, sealed: u64) {
+    let mut log = open_seg_log(dir).unwrap();
+    log.enable_id_filters();
+    let mut st = state();
+    log.start(&st.snapshot(1, 0)).unwrap();
+    for round in 0..sealed {
+        let frames = records_with_ids(round * 3, round * 3 + 3);
+        let start = log.active().unwrap().end();
+        log.append(&frames).unwrap();
+        let mut at = 0;
+        while at < frames.len() {
+            let (_, body, n) = dostoevsky_format::frame3::read_frame3(&frames[at..]).unwrap();
+            log.observe(
+                &dostoevsky_format::frame3::parse_record3(body).unwrap(),
+                start + at as i64,
+            );
+            at += n;
+        }
+        for offset in round * 3..round * 3 + 3 {
+            st.apply_record(0, offset).unwrap();
+            log.state.apply_record(0, offset).unwrap();
+        }
+        log.roll(&st.snapshot(round + 2, 0)).unwrap();
+    }
+    assert_eq!(log.ids().len() as u64, sealed);
+    log.close();
+}
+
+/// How many full checks of a filter against its segment `f` makes.
+fn full_checks<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    use std::sync::atomic::Ordering;
+    let before = crate::seglayer::FILTER_FULL_CHECKS.load(Ordering::Relaxed);
+    let value = f();
+    (
+        value,
+        crate::seglayer::FILTER_FULL_CHECKS.load(Ordering::Relaxed) - before,
+    )
+}
+
+/// A filter is trusted without opening its segment only while its identity hint names the segment's file as it is
+/// and that very filter. A changed segment, a damaged or borrowed hint and another segment's filter are each checked
+/// in full, and a filter that does not describe its segment is refused as before.
+#[test]
+fn a_filter_is_trusted_by_its_identity_hint_only_while_the_hint_names_its_segment() {
+    use crate::seglayer::ident_name;
+    use dostoevsky_format::idfilter::filter_name;
+    let _turn = crate::seam::test_turn();
+    let dir = scratch("filter-ident");
+    filtered_log(&dir, 4);
+    for id in 1..=4 {
+        assert!(
+            dir.join(ident_name(id)).exists(),
+            "segment {id} has its hint, written at the seal"
+        );
+    }
+    let log = open_seg_log(&dir).unwrap();
+    let (read, checks) = full_checks(|| (1..=4).map(|id| log.read_filter(id).is_ok()).collect::<Vec<_>>());
+    assert_eq!(
+        (read, checks),
+        (vec![true; 4], 0),
+        "every hint stands: no segment is opened"
+    );
+
+    // Segment 1's file is touched: same bytes, another time. Checked in full, it passes, and the hint is written
+    // again, so the next read trusts it.
+    let seg1 = std::fs::OpenOptions::new()
+        .write(true)
+        .open(dir.join(seg_name(1)))
+        .unwrap();
+    seg1.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
+        .unwrap();
+    drop(seg1);
+    let (ok, checks) = full_checks(|| log.read_filter(1).is_ok());
+    assert_eq!((ok, checks), (true, 1));
+    let (ok, checks) = full_checks(|| log.read_filter(1).is_ok());
+    assert_eq!(
+        (ok, checks),
+        (true, 0),
+        "the hint was written again after the check passed"
+    );
+
+    // A damaged hint, and one borrowed from another segment, match nothing.
+    std::fs::write(dir.join(ident_name(2)), b"not a hint").unwrap();
+    std::fs::copy(dir.join(ident_name(4)), dir.join(ident_name(3))).unwrap();
+    let (read, checks) = full_checks(|| [2, 3].map(|id| log.read_filter(id).is_ok()));
+    assert_eq!((read, checks), ([true, true], 2));
+
+    // Segment 4's filter is replaced by segment 3's: the hint names another filter, the full check is made, and
+    // it refuses a filter that describes another segment.
+    std::fs::copy(dir.join(filter_name(3)), dir.join(filter_name(4))).unwrap();
+    let (ok, checks) = full_checks(|| log.read_filter(4).is_ok());
+    assert_eq!((ok, checks), (false, 1), "another segment's filter is refused");
+
+    // Segment 3 grows behind its filter's back: the hint no longer names it, and the stale filter is refused.
+    let mut seg3 = std::fs::read(dir.join(seg_name(3))).unwrap();
+    seg3.extend_from_slice(&[0; 64]);
+    std::fs::write(dir.join(seg_name(3)), &seg3).unwrap();
+    let (ok, checks) = full_checks(|| log.read_filter(3).is_ok());
+    assert_eq!((ok, checks), (false, 1), "a stale filter is refused");
+    log.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With every hint trusted, a lookup still finds each ID in its segment and no other; retention takes a segment's
+/// hint with it; opening removes a hint whose segment is gone and keeps the others.
+#[test]
+fn lookups_retention_and_opening_see_every_segment_with_hints() {
+    use crate::seglayer::ident_name;
+    use crate::segmented_node::{retire_segment, write_segment_range};
+    let _turn = crate::seam::test_turn();
+    const SEALED: u64 = 5;
+    let dir = scratch("filter-ident-life");
+    filtered_log(&dir, SEALED);
+    // A hint left by a segment that is gone (Go's retention does not know it).
+    std::fs::write(dir.join(ident_name(0x99)), b"left behind").unwrap();
+    let mut log = open_seg_log(&dir).unwrap();
+    assert!(
+        !dir.join(ident_name(0x99)).exists(),
+        "opening removes a hint whose segment is gone"
+    );
+    for id in 1..=SEALED {
+        assert!(dir.join(ident_name(id)).exists(), "segment {id} keeps its hint");
+    }
+    log.enable_id_filters();
+    let (found, checks) = full_checks(|| {
+        (0..SEALED * 3)
+            .map(|offset| {
+                let mut found = Vec::new();
+                log.find_ids(
+                    0,
+                    format!("m{offset}").as_bytes(),
+                    SEALED as usize,
+                    &mut |segment, _, _, _| {
+                        found.push(segment);
+                        false
+                    },
+                )
+                .unwrap();
+                found
+            })
+            .collect::<Vec<_>>()
+    });
+    let want: Vec<Vec<u64>> = (0..SEALED * 3).map(|offset| vec![offset / 3 + 1]).collect();
+    assert_eq!(
+        (found, checks),
+        (want, 0),
+        "each ID in its own segment, no segment opened for its filter"
+    );
+
+    // Retention: segment 1 holds offsets 0 to 2, below a floor of 3.
+    write_segment_range(&log, 1).unwrap();
+    log.state.part_mut(0).unwrap().base = 3;
+    assert!(retire_segment(&mut log, 1).unwrap().is_some());
+    let left: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("seg-0000000000000001"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    assert!(dir.join(ident_name(2)).exists());
+    log.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}

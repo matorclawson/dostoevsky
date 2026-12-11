@@ -216,7 +216,32 @@ def main():
             good = (stores(label, layout) == one) == same
             failed += not good
             print("%s  backup directories with %s: %s" % ("ok  " if good else "FAIL", label, "the same tree" if same else "another tree"))
-    print("%d cases, %d failed" % (len(CASES) + 15, failed))
+        # A segment's identity hint is left out of a tree, and nothing but a file of exactly that name is.
+        hint = "store/segments/seg-00000000000000a1.ident"
+        one = stores("c", {"store/segments/seg-00000000000000a1.log": b"s"})
+        for label, layout, same in (("a hint", {hint: b"x"}, True),
+                                    ("another hint's bytes", {hint: b"y"}, True),
+                                    ("a hint for a segment that is gone", {"store/segments/seg-00000000000000b2.ident": b"x"}, True),
+                                    ("upper-case digits", {"store/segments/seg-00000000000000A1.ident": b"x"}, False),
+                                    ("fifteen digits", {"store/segments/seg-0000000000000a1.ident": b"x"}, False),
+                                    ("its staging file", {hint + ".tmp": b"x"}, False),
+                                    ("another suffix", {"store/segments/seg-00000000000000a1.idents": b"x"}, False),
+                                    ("a prefix", {"store/segments/xseg-00000000000000a1.ident": b"x"}, False),
+                                    ("a filter", {"store/segments/seg-00000000000000a1.bloom": b"x"}, False),
+                                    ("a directory of that name", {hint: None}, False)):
+            layout = dict(layout, **{"store/segments/seg-00000000000000a1.log": b"s"})
+            good = (stores("c-" + label, layout) == one) == same
+            failed += not good
+            print("%s  identity hints, %s: %s" % ("ok  " if good else "FAIL", label, "the same tree" if same else "another tree"))
+        root = os.path.join(top, "c-link")
+        os.makedirs(os.path.join(root, "store", "segments"))
+        with open(os.path.join(root, "store", "segments", "seg-00000000000000a1.log"), "wb") as f:
+            f.write(b"s")
+        os.symlink("seg-00000000000000a1.log", os.path.join(root, hint))
+        good = runner.tree(root) != one
+        failed += not good
+        print("%s  identity hints, a link of that name: %s" % ("ok  " if good else "FAIL", "another tree"))
+    print("%d cases, %d failed" % (len(CASES) + 26, failed))
     sys.exit(1 if failed else 0)
 
 

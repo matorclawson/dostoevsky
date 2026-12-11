@@ -233,6 +233,9 @@ impl Seal {
             seg_name(next),
             format!("seg-{next:016x}.idx"),
             format!("seg-{next:016x}.bloom"),
+            // Not in Go: the Rust engine's identity hint of the filter. The segment's ID is used again after this,
+            // so its hint goes with it.
+            crate::seglayer::ident_name(next),
         ] {
             let name = join(path, name);
             match crate::journal::remove(&name) {

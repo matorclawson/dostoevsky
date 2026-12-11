@@ -29,7 +29,11 @@ Compared, against the first engine named:
             it is a string, because the suite compares error codes and never their text. Nothing is parsed into
             numbers, booleans or maps, so true against 1, the order of members, the escaping of a string and a member
             given twice all count as differences. The number of lines identical without the mask is reported too.
-  trees     the set of paths, each file's bytes, and each symbolic link's target
+  trees     the set of paths, each file's bytes, and each symbolic link's target, but for one kind of file, named in
+            IDENTITY_HINT: a segment's identity hint (seg-<16 hex digits>.ident), which the Rust engine writes beside a
+            sealed segment's filter and Go does not. It records the segment file's inode, size and modification time,
+            which no two runs share, so it can never be the same bytes in two trees; it is a hint, read only to skip a
+            check, and the Rust tests prove each one valid. Nothing else is left out.
   status    for a stream, the exit status of each driver
 
 Every read from a driver and every write to it has a deadline (--deadline, 120 seconds unless given): a driver that
@@ -388,6 +392,9 @@ def masked(line):
 # Names that end in a number drawn at random, in every engine, so that a process killed part of the way leaves an
 # entry whose name no two runs share: the file a legacy retention writes beside the journal before it renames it into
 # place, and the hidden directory a backup or a migration builds beside its destination.
+# The one kind of file left out of a tree: a segment's identity hint (see "trees" above). Only regular files of exactly
+# this name are left out, never a directory or a link, and differential_selftest.py checks that nothing else matches.
+IDENTITY_HINT = re.compile(r"seg-[0-9a-f]{16}\.ident")
 STAGING = re.compile(r"\.retention-[0-9]+")
 BACKUP_STAGE = re.compile(r"(\..+\.backup-)[0-9]+")
 
@@ -400,6 +407,11 @@ def staged_as(name, is_directory):
     return built.group(1) + "*" if built else None
 
 
+def left_out(path, name):
+    """Whether the entry is a segment's identity hint, the one kind of file no tree holds."""
+    return bool(IDENTITY_HINT.fullmatch(name)) and os.path.isfile(path) and not os.path.islink(path)
+
+
 def tree(root):
     """Every path under root: 'dir', ('link', target) or ('file', bytes). A staging entry goes by its name with "*"
     for the number and, when a directory holds several of one kind, a number in the order of their contents."""
@@ -407,6 +419,8 @@ def tree(root):
         here, groups = {}, {}
         for entry in sorted(os.listdir(directory)):
             path = os.path.join(directory, entry)
+            if left_out(path, entry):
+                continue
             if os.path.islink(path):
                 item, below = ("link", os.readlink(path)), {}
             elif os.path.isdir(path):

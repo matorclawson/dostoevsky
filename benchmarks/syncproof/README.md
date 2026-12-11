@@ -59,8 +59,10 @@ requests and to the read-back are `not synced` for every engine.
 ## Test
 
 ```sh
-cd benchmarks/syncproof && python3 -m unittest test_sync_proof.py
+make syncproof-test
 ```
+
+It is part of `make verify`.
 
 The test writes its own traces: a connection with three publishes and then ten reads of old records, so that the
 read-back's sizes are the most frequent on the connection, once with the sync before each reply and once after.

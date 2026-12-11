@@ -8,14 +8,16 @@ mod mail_sync;
 mod mcp_server;
 #[path = "resume/packet.rs"]
 mod resume;
+#[path = "spill/mod.rs"]
+mod spill;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem search TERM... [--snapshot N:H] [--key-prefix P] [--limit K] [--rank exact|bm25] [--live-only] [--format json|text] | mem reindex | mem probe [TAG...] [--from-offset N] [--to-offset N] | mem intersect [TAG...] [--from-offset N] [--to-offset N] [--limit K] | mem walk-causal OFFSET [--depth D] | mem fetch-slice OFFSET... [--max-bytes N] | mem live-head [TAG...] [--state-prefix PREFIX] [--as-of OFFSET] [--limit K] | mem role-manifest ROLE [--task TASK] [--as-of OFFSET] [--max-pointers N] [--max-bytes N] | mem mcp | mem reconcile --manifest FILE [--dry-run] | mem mail-sync --agent AGENT --client PROGRAM [--from-start] [--client-timeout-ms MS] [--close-lost POST_ID_SHA256]... (all accept --store DIR, --domain NAME, and --reader NAME)";
+const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem search TERM... [--snapshot N:H] [--key-prefix P] [--limit K] [--rank exact|bm25] [--live-only] [--format json|text] | mem reindex | mem probe [TAG...] [--from-offset N] [--to-offset N] | mem intersect [TAG...] [--from-offset N] [--to-offset N] [--limit K] | mem walk-causal OFFSET [--depth D] | mem fetch-slice OFFSET... [--max-bytes N] | mem live-head [TAG...] [--state-prefix PREFIX] [--as-of OFFSET] [--limit K] | mem role-manifest ROLE [--task TASK] [--as-of OFFSET] [--max-pointers N] [--max-bytes N] | mem mcp | mem spill [--tool NAME] [--session NAME] [--key KEY] [--input FILE] [--threshold BYTES] [--on-secret refuse|redact] | mem reconcile --manifest FILE [--dry-run] | mem mail-sync --agent AGENT --client PROGRAM [--from-start] [--client-timeout-ms MS] [--close-lost POST_ID_SHA256]... (all accept --store DIR, --domain NAME, and --reader NAME)";
 type Failure = (u8, String);
 
 fn usage() -> Failure {
@@ -36,7 +38,7 @@ fn report(e: Error) -> Failure {
 }
 
 fn is_write_command(command: &str, dry_run: bool) -> bool {
-    matches!(command, "put" | "mail-sync" | "reindex") || (command == "reconcile" && !dry_run)
+    matches!(command, "put" | "mail-sync" | "reindex" | "spill") || (command == "reconcile" && !dry_run)
 }
 
 fn list_allows(path: &Path, domain: &str) -> Result<bool, Failure> {
@@ -111,6 +113,12 @@ struct Options<'a> {
     close_lost: Vec<&'a str>,
     order: Option<u64>,
     repo_path: Option<&'a str>,
+    spill_tool: Option<&'a str>,
+    spill_session: Option<&'a str>,
+    spill_key: Option<&'a str>,
+    spill_input: Option<&'a Path>,
+    spill_threshold: Option<usize>,
+    spill_policy: Option<spill::SecretPolicy>,
 }
 
 fn options<'a>(args: &'a [OsString], command: &str) -> Result<Options<'a>, Failure> {
@@ -330,6 +338,34 @@ fn options<'a>(args: &'a [OsString], command: &str) -> Result<Options<'a>, Failu
                         .ok_or_else(|| invalid("expected a nonnegative integer order"))?,
                 );
             }
+            Some("--tool") if command == "spill" && opts.spill_tool.is_none() => {
+                opts.spill_tool = Some(value.to_str().ok_or_else(|| invalid("tool must be UTF-8"))?);
+            }
+            Some("--session") if command == "spill" && opts.spill_session.is_none() => {
+                opts.spill_session = Some(value.to_str().ok_or_else(|| invalid("session must be UTF-8"))?);
+            }
+            Some("--key") if command == "spill" && opts.spill_key.is_none() => {
+                opts.spill_key = Some(value.to_str().ok_or_else(|| invalid("key must be UTF-8"))?);
+            }
+            Some("--input") if command == "spill" && opts.spill_input.is_none() && !value.is_empty() => {
+                opts.spill_input = Some(Path::new(value));
+            }
+            Some("--threshold") if command == "spill" && opts.spill_threshold.is_none() => {
+                opts.spill_threshold = Some(
+                    value
+                        .to_str()
+                        .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
+                        .and_then(|n| n.parse().ok())
+                        .ok_or_else(|| invalid("expected a nonnegative integer threshold"))?,
+                );
+            }
+            Some("--on-secret") if command == "spill" && opts.spill_policy.is_none() => {
+                opts.spill_policy = Some(match value.to_str() {
+                    Some("refuse") => spill::SecretPolicy::Refuse,
+                    Some("redact") => spill::SecretPolicy::Redact,
+                    _ => return Err(invalid("expected --on-secret refuse or redact")),
+                });
+            }
             _ => return Err(usage()),
         }
     }
@@ -338,6 +374,22 @@ fn options<'a>(args: &'a [OsString], command: &str) -> Result<Options<'a>, Failu
 
 fn run() -> Result<u8, Failure> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    run_with(
+        &args,
+        env::var_os("ZEO_ROOT").map(PathBuf::from),
+        env::var_os("DOSTOEVSKY_MEM_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from),
+        env::var_os("DOSTOEVSKY_MEM_DOMAIN").filter(|s| !s.is_empty()),
+    )
+}
+
+fn run_with(
+    args: &[OsString],
+    zeo_root: Option<PathBuf>,
+    env_mem_dir: Option<PathBuf>,
+    env_mem_domain: Option<OsString>,
+) -> Result<u8, Failure> {
     if args.first().map(OsString::as_os_str) != Some(OsStr::new("mem")) {
         return Err(usage());
     }
@@ -352,7 +404,7 @@ fn run() -> Result<u8, Failure> {
             .skip(2)
             .find(|(_, a)| a.to_str().is_some_and(|s| s.starts_with("--")))
             .map_or(args.len(), |(i, _)| i),
-        "ids" | "keys" | "snapshot" | "reconcile" | "findings" | "mail-sync" | "reindex" | "mcp" => 2,
+        "ids" | "keys" | "snapshot" | "reconcile" | "findings" | "mail-sync" | "reindex" | "mcp" | "spill" => 2,
         _ => return Err(usage()),
     };
     let opts = options(&args[first_option..], command).map_err(|error| {
@@ -366,31 +418,21 @@ fn run() -> Result<u8, Failure> {
             error
         }
     })?;
-    let explicit = opts.store.map(PathBuf::from).or_else(|| {
-        env::var_os("DOSTOEVSKY_MEM_DIR")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    });
-    let domain = opts
-        .domain
-        .map(OsStr::to_owned)
-        .or_else(|| env::var_os("DOSTOEVSKY_MEM_DOMAIN").filter(|s| !s.is_empty()));
+    let explicit = opts.store.map(PathBuf::from).or(env_mem_dir);
+    let domain = opts.domain.map(OsStr::to_owned).or(env_mem_domain);
     let directory = match explicit {
         Some(_) if domain.is_some() => return Err(invalid("cannot combine a store path with a memory domain")),
         Some(path) if path.as_os_str().is_empty() => return Err(usage()),
         Some(path) => path,
         None => {
-            let root = env::var_os("ZEO_ROOT")
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-                .ok_or_else(usage)?;
+            let root = zeo_root.filter(|p| p.is_absolute()).ok_or_else(usage)?;
             let domain = domain
                 .as_deref()
                 .ok_or_else(usage)?
                 .to_str()
                 .filter(|s| memory::valid_component(s))
                 .ok_or_else(|| invalid("expected a single domain component"))?;
-            if !is_write_command(command, opts.dry_run) {
+            if !is_write_command(command, opts.dry_run) || command == "spill" {
                 check_domain_access(&root, domain, opts.reader)?;
             }
             root.join("state/dostoevsky-memory").join(domain)
@@ -415,6 +457,37 @@ fn run() -> Result<u8, Failure> {
         node.close().map_err(report)?;
         write_output(&output)?;
         return Ok(status);
+    }
+    if command == "spill" {
+        let mut payload = Vec::new();
+        match opts.spill_input {
+            Some(path) => {
+                let file = fs::File::open(path).map_err(|e| (3, format!("io: {e}")))?;
+                file.take((spill::MAX_SPILL_BYTES as u64) + 1)
+                    .read_to_end(&mut payload)
+                    .map_err(|e| (3, format!("io: {e}")))?;
+            }
+            None => {
+                io::stdin()
+                    .take((spill::MAX_SPILL_BYTES as u64) + 1)
+                    .read_to_end(&mut payload)
+                    .map_err(|e| (3, format!("io: {e}")))?;
+            }
+        }
+        let result = spill::execute_spill(
+            &directory,
+            None,
+            &spill::SpillRequest {
+                tool: opts.spill_tool.unwrap_or("tool"),
+                session: opts.spill_session.unwrap_or("default"),
+                explicit_key: opts.spill_key,
+                threshold: opts.spill_threshold.unwrap_or(spill::DEFAULT_SPILL_THRESHOLD),
+                policy: opts.spill_policy.unwrap_or(spill::SecretPolicy::Refuse),
+                payload: &payload,
+            },
+        )?;
+        write_output(&encode_line(&result))?;
+        return Ok(0);
     }
     if command == "put" {
         let id = args[2].to_str().ok_or_else(|| invalid("id must be UTF-8"))?;
@@ -893,6 +966,53 @@ mod tests {
         assert!(error.is(Kind::JournalFull));
         assert_eq!(report(error).0, 3);
         node.close().unwrap();
+    }
+
+    #[test]
+    fn spill_enforces_caller_domain_allow_list() {
+        testing::limit();
+        let scratch = temp_dir::TempDir::new("memory-cli-spill-acl");
+        let root = &scratch.0;
+        let readers_dir = root.join("config/dostoevsky-memory/readers");
+        fs::create_dir_all(&readers_dir).unwrap();
+        fs::write(readers_dir.join("alice.list"), "eng\n").unwrap();
+        let payload_file = root.join("tool.out");
+        fs::write(&payload_file, b"tool output exceeding threshold\n").unwrap();
+
+        let make_args = |domain: &str, reader: &str| -> Vec<OsString> {
+            vec![
+                "mem".into(),
+                "spill".into(),
+                "--domain".into(),
+                domain.into(),
+                "--reader".into(),
+                reader.into(),
+                "--tool".into(),
+                "bash".into(),
+                "--session".into(),
+                "s1".into(),
+                "--threshold".into(),
+                "4".into(),
+                "--input".into(),
+                payload_file.as_os_str().to_owned(),
+            ]
+        };
+
+        // Unauthorized caller (alice -> finance) denied at CLI layer with exit 2 and store untouched.
+        let denied = run_with(&make_args("finance", "alice"), Some(root.to_path_buf()), None, None).unwrap_err();
+        assert_eq!(denied.0, 2);
+        assert!(denied.1.contains("access denied"));
+        assert!(!root.join("state/dostoevsky-memory/finance").exists());
+
+        // Unknown caller (bob -> eng) denied at CLI layer with exit 2 and store untouched.
+        let denied_bob = run_with(&make_args("eng", "bob"), Some(root.to_path_buf()), None, None).unwrap_err();
+        assert_eq!(denied_bob.0, 2);
+        assert!(!root.join("state/dostoevsky-memory/eng").exists());
+
+        // Authorized caller (alice -> eng) succeeds and creates the store.
+        let ok = run_with(&make_args("eng", "alice"), Some(root.to_path_buf()), None, None).unwrap();
+        assert_eq!(ok, 0);
+        assert!(root.join("state/dostoevsky-memory/eng").exists());
     }
 }
 

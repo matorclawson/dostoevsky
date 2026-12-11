@@ -25,7 +25,7 @@ const CATALOG_FILE: &str = "catalog.bin";
 const DICT_FILE: &str = "dict.bin";
 const POSTINGS_FILE: &str = "postings.bin";
 
-const CATALOG_MAGIC: &[u8; 8] = b"DMICAT02";
+const CATALOG_MAGIC: &[u8; 8] = b"DMICAT03";
 const DICT_MAGIC: &[u8; 8] = b"DMIDIC01";
 const POSTINGS_MAGIC: &[u8; 8] = b"DMIPST01";
 
@@ -167,11 +167,22 @@ struct Anchor {
     sha256: String,
 }
 
+const IDX_FOOTER_SIZE: usize = 40;
+const IDX_END_MAGIC: &[u8; 8] = b"IDXEND01";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SegmentProof {
+    /// Sealed segment bound by the core's 40-byte `.idx` footer (id, size, last frame pos/CRC, whole-idx CRC).
+    SealedIdxFooter([u8; IDX_FOOTER_SIZE]),
+    /// Active (or unindexed) segment bound by the SHA-256 of its indexed byte prefix `0..prefix_len`.
+    ActivePrefixSha256([u8; 32]),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SegmentPin {
     rel_path: String,
     prefix_len: u64,
-    sha256: [u8; 32],
+    proof: SegmentProof,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -323,7 +334,16 @@ fn encode_catalog(cat: &CatalogData) -> Vec<u8> {
     for seg in &cat.segments {
         write_str(&mut out, &seg.rel_path);
         write_u64(&mut out, seg.prefix_len);
-        out.extend_from_slice(&seg.sha256);
+        match &seg.proof {
+            SegmentProof::SealedIdxFooter(footer) => {
+                out.push(1);
+                out.extend_from_slice(footer);
+            }
+            SegmentProof::ActivePrefixSha256(digest) => {
+                out.push(2);
+                out.extend_from_slice(digest);
+            }
+        }
     }
     write_u32(&mut out, cat.entries.len() as u32);
     for e in &cat.entries {
@@ -351,11 +371,15 @@ fn decode_catalog(bytes: &[u8]) -> Option<CatalogData> {
     for _ in 0..seg_count {
         let rel_path = c.str()?;
         let prefix_len = c.u64()?;
-        let sha256: [u8; 32] = c.take(32)?.try_into().ok()?;
+        let proof = match c.u8()? {
+            1 => SegmentProof::SealedIdxFooter(c.take(IDX_FOOTER_SIZE)?.try_into().ok()?),
+            2 => SegmentProof::ActivePrefixSha256(c.take(32)?.try_into().ok()?),
+            _ => return None,
+        };
         segments.push(SegmentPin {
             rel_path,
             prefix_len,
-            sha256,
+            proof,
         });
     }
     let count = c.u32()? as usize;
@@ -516,16 +540,41 @@ fn sha256_prefix(path: &Path, limit: u64) -> std::io::Result<[u8; 32]> {
     Ok(hasher.sum())
 }
 
+fn read_idx_footer(seg_log_path: &Path) -> Option<[u8; IDX_FOOTER_SIZE]> {
+    let idx_path = seg_log_path.with_extension("idx");
+    let mut file = File::open(&idx_path).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len < IDX_FOOTER_SIZE as u64 {
+        return None;
+    }
+    file.seek(SeekFrom::End(-(IDX_FOOTER_SIZE as i64))).ok()?;
+    let mut footer = [0u8; IDX_FOOTER_SIZE];
+    file.read_exact(&mut footer).ok()?;
+    if &footer[IDX_FOOTER_SIZE - 8..] != IDX_END_MAGIC {
+        return None;
+    }
+    Some(footer)
+}
+
 fn collect_segment_pins(store_dir: &Path) -> std::io::Result<Vec<SegmentPin>> {
     let logs = list_segment_logs(store_dir)?;
     let mut pins = Vec::with_capacity(logs.len());
     for (rel_path, path) in logs {
         let prefix_len = fs::metadata(&path)?.len();
-        let digest = sha256_prefix(&path, prefix_len)?;
+        let proof = if let Some(footer) = read_idx_footer(&path) {
+            let footer_size = u64::from_le_bytes(footer[8..16].try_into().unwrap());
+            if footer_size == prefix_len {
+                SegmentProof::SealedIdxFooter(footer)
+            } else {
+                SegmentProof::ActivePrefixSha256(sha256_prefix(&path, prefix_len)?)
+            }
+        } else {
+            SegmentProof::ActivePrefixSha256(sha256_prefix(&path, prefix_len)?)
+        };
         pins.push(SegmentPin {
             rel_path,
             prefix_len,
-            sha256: digest,
+            proof,
         });
     }
     Ok(pins)
@@ -545,12 +594,25 @@ fn verify_segment_pins(store_dir: &Path, pins: &[SegmentPin]) -> bool {
         let Ok(meta) = fs::metadata(path) else {
             return false;
         };
-        if meta.len() < pin.prefix_len {
-            return false;
-        }
-        match sha256_prefix(path, pin.prefix_len) {
-            Ok(digest) if digest == pin.sha256 => {}
-            _ => return false,
+        match &pin.proof {
+            SegmentProof::SealedIdxFooter(want_footer) => {
+                if meta.len() != pin.prefix_len {
+                    return false;
+                }
+                match read_idx_footer(path) {
+                    Some(got_footer) if got_footer == *want_footer => {}
+                    _ => return false,
+                }
+            }
+            SegmentProof::ActivePrefixSha256(want_digest) => {
+                if meta.len() < pin.prefix_len {
+                    return false;
+                }
+                match sha256_prefix(path, pin.prefix_len) {
+                    Ok(digest) if digest == *want_digest => {}
+                    _ => return false,
+                }
+            }
         }
     }
     true

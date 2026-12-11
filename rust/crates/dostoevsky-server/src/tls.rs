@@ -1113,6 +1113,76 @@ pub(crate) mod tests {
         }
     }
 
+    /// The rewrite of a key's scalar for P-384 (no certificate: the reader is looked at alone, so the keys are
+    /// made of bytes) and a scalar too long to be one: SEC1 and PKCS #8 alike.
+    #[test]
+    fn a_p384_scalar_is_written_at_its_size_and_one_too_long_is_left_alone() {
+        crate::testing::limit();
+        const P384_OID: &[u8] = &[0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22];
+        let mut public = vec![0x04];
+        public.extend_from_slice(&[0x5a; 96]);
+        let sec1 = |scalar: &[u8]| {
+            der(
+                0x30,
+                &[
+                    &[0x02, 0x01, 0x01],
+                    &der(0x04, &[scalar]),
+                    &der(0xa0, &[P384_OID]),
+                    &der(0xa1, &[&der(0x03, &[&[0], &public])]),
+                ],
+            )
+        };
+        let pkcs8 = |scalar: &[u8]| {
+            let inner = der(
+                0x30,
+                &[
+                    &[0x02, 0x01, 0x01],
+                    &der(0x04, &[scalar]),
+                    &der(0xa1, &[&der(0x03, &[&[0], &public])]),
+                ],
+            );
+            der(
+                0x30,
+                &[
+                    &[0x02, 0x01, 0x00],
+                    &der(0x30, &[EC_PUBLIC_KEY_OID, P384_OID]),
+                    &der(0x04, &[&inner]),
+                ],
+            )
+        };
+        let full: Vec<u8> = (1..=48).collect();
+        let short = &full[1..];
+        let mut zeroed = full.clone();
+        zeroed[0] = 0;
+        let mut padded = vec![0];
+        padded.extend_from_slice(&full);
+        let mut too_long = vec![1];
+        too_long.extend_from_slice(&full);
+        // A 47-byte scalar and a 49-byte one with a leading zero come out as the 48-byte one.
+        let mut at_size = vec![0];
+        at_size.extend_from_slice(short);
+        assert_eq!(ec_private_key_at_size(&sec1(short), None), Some(sec1(&at_size)));
+        assert_eq!(ec_private_key_at_size(&sec1(&padded), None), Some(sec1(&full)));
+        assert_eq!(pkcs8_ec_key_at_size(&pkcs8(short)), Some(pkcs8(&at_size)));
+        assert_eq!(pkcs8_ec_key_at_size(&pkcs8(&padded)), Some(pkcs8(&full)));
+        // At the size already, and too long with a scalar that does not begin with zero: left as it was.
+        for key in [sec1(&full), sec1(&zeroed)] {
+            assert_eq!(ec_private_key_at_size(&key, None), None);
+        }
+        for key in [pkcs8(&full), pkcs8(&zeroed)] {
+            assert_eq!(pkcs8_ec_key_at_size(&key), None);
+        }
+        assert_eq!(ec_private_key_at_size(&sec1(&too_long), None), None);
+        assert_eq!(pkcs8_ec_key_at_size(&pkcs8(&too_long)), None);
+        // The same for P-256: a 33-byte scalar that does not begin with zero is not a scalar of the curve.
+        let mut p256_public = vec![0x04];
+        p256_public.extend_from_slice(&[0x5a; 64]);
+        let mut long256 = vec![1];
+        long256.extend(1..=32u8);
+        assert_eq!(ec_private_key_at_size(&ec_private_key(&long256, &p256_public, true), None), None);
+        assert_eq!(pkcs8_ec_key_at_size(&pkcs8_of(&long256, &p256_public)), None);
+    }
+
     #[test]
     fn http_is_offered_to_a_client_that_names_protocols() {
         crate::testing::limit();

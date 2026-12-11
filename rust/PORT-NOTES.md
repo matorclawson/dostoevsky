@@ -23,7 +23,7 @@ Go behavior the port keeps on purpose, each it changes, and what is not yet know
 | 12 | The mesh of peers, the HTTP API for clients, and the gateway command, without TLS | Done (notes 119 to 125) |
 | 13 | The sketches | Done (notes 126 to 128) |
 | 11a | The wire server on one loop: no thread for a connection or for a read that waits | Done (notes 112, 113 and 115) |
-| 14a | The Python binding | Not started |
+| 14a | The Python binding | Done (notes 135 to 140) |
 | 14b | The Node addon and the WebAssembly module | Done (see "The Node addon") |
 | 15 | TLS in the server, on its loop, the gateway and their commands | Done (notes 129 to 134) |
 
@@ -99,8 +99,8 @@ says so in its first line and names its row.
 | 11 | `cmd/dostoevsky-server` | `dostoevsky-cli` | binary of the same name (`server_tool`) | ported (notes 116, 117); TLS in row 15 (notes 129 to 134) |
 | 12 | Go's `net/http` as the handlers, the mesh and the gateway use it | `dostoevsky-core`, `dostoevsky-server` | `gohttp`, `http` | ported (notes 119, 120) |
 | 12 | `cmd/dostoevsky-gateway` | `dostoevsky-cli` | binary of the same name (`gateway_tool`) | ported (note 124); TLS in row 15 (notes 129 to 134) |
-| 14 | (none) | `dostoevsky-py`, `dostoevsky-node` | | empty |
-| 14b | (none: the Go engine through `cmd/dost-conform`) | `dostoevsky-node` | `addon`, `napi`; `index.js` | written (see "The Node addon") |
+| 14a | (none: no Go binding; the reference is `cmd/dost-conform`) | `dostoevsky-py` | the Python module `dostoevsky_engine` | written (notes 135 to 140) |
+| 14b | (none: the Go engine through `cmd/dost-conform`) | `dostoevsky-node` | `addon`, `napi`, `stores`; `index.js` | written (see "The Node addon") |
 
 `peers` and the `sketch` package are in `dostoevsky-core`. `clienthttp` is in `dostoevsky-server`, and the gateway
 binary in `dostoevsky-cli`, beside the server's. Not ported in phase 1: `cmd/plots`, `cmd/sketchreport`, `examples/`, `benchmarks/`, the existing
@@ -1294,6 +1294,57 @@ engine through its conformance driver. `rust/crates/dostoevsky-node/README.md` h
     contract's two TLS cases beside them. Go's client has not been run against the Rust server over TLS. The tests make a P-256 key and sign a certificate for it with `ring`, which is a
     dependency of the server crate's tests for that; no key is kept in the repository. Loading an RSA key is
     run by no test of the crate, only by that case of the scripts.
+
+## The Python binding
+
+135. **There is no Go binding, so the reference is the Go engine.** `dostoevsky-py` is the node of
+    `dostoevsky-core` as the Python module `dostoevsky_engine`, built on `pyo3` for Python's stable ABI: one file,
+    `dostoevsky_engine.abi3.so`, for every CPython from 3.10 on. Its calls are in the crate's `README.md`. To compare it
+    with Go, `rust/crates/dostoevsky-py/tests/driver.py` is the conformance driver written over the module: it
+    reads the driver's request lines, makes each request through `import dostoevsky_engine`, and writes the reply as
+    Go's `encoding/json` writes it (the order of a struct's members, a map's keys in order, base64 for bytes,
+    Go's escapes for a string). The checks come in the Go driver's order. `scripts/python_binding_compare.py`
+    (`make python-binding-test`, Linux) then compares the two drivers, in the legacy and in the segmented format:
+    - `scripts/differential.py`, unchanged, on the stock traces `publish-read-commit` and `node-edges`, with the
+      five `retain` requests of `node-edges` taken out for both engines, since the module has no retention.
+      Every reply must be the same bytes but for the text of an error's message, and the trees the same bytes;
+    - three rounds in which both write a store from the same requests, each then opens the store the other wrote,
+      reads all of it, finds the committed positions and states and writes more, and each then opens its own
+      again. After each round the replies and the two trees must be the same bytes.
+136. **What the module exposes, and what it does not.** Exposed: `Open` and `OpenSegmented`, `Publish` with a key
+    and an ID, `PublishBatch`, `Read` and `ReadBatch` without waiting, `Position`, `Commit`, `CommitBatch`,
+    `VerifySegments`, `Truncated`, `Close`. **Not exposed:** retention (`Retain`); `Backup` and
+    `MigrateSegmented`; `InspectJournal`, `RepairJournal` and `UpgradeJournal`; a read that waits, `WaitFor`,
+    `AtEnd` and `OnChange`; `read_by_id`, which Go has not either; a deadline or a cancellation for a call (every
+    call runs with Go's `context.Background()`); the size cap (`SetJournalCap`); the workflow store; the server, the peers and the
+    gateway; the sketches. A value and a state must be `bytes`: a `bytearray` or a `memoryview` is refused.
+137. **An error keeps its code.** The engine's `Error` becomes `dostoevsky_engine.Error`, whose `code` is
+    `errors::Error::code`, the name the conformance driver reports, and whose text is the engine's message. The
+    module has one exception class and no class for each code: a Go error can wrap several sentinels (note 8),
+    and the code is the one answer both drivers give. An argument of the wrong type never reaches the engine:
+    it is Python's `TypeError`, `ValueError` or `OverflowError`. A topic, a key, an ID or a group that is not
+    valid Unicode (a lone surrogate) is refused there too; Go would be given its bytes.
+138. **The interpreter is released around every call into the engine,** so other Python threads run while a
+    publish waits for its sync, and publishes made from several threads share a write as they do in the engine. A
+    value is copied once on its way in and a record's value once on its way out. `Node` and `Record` are frozen
+    classes: the node's own locks are the only ones. A node that Python frees without `close` is closed then (a
+    `Drop` that calls `close`): the journal or the segment log is let go of under the node's write lock, which
+    closes the descriptor that holds the directory's lock, so an `open` of the same directory that follows
+    succeeds at once. Without it the descriptor closed only when the engine's last `Arc` of the node went, and a
+    thread finishing a group of publishes can hold one a moment longer. `close` syncs nothing and has nothing to
+    sync: what was acknowledged is on disk. It runs with the interpreter held.
+139. **The seam is a feature of the build.** Go's `internal/seam` cannot be reached from outside the module, and the
+    Go driver reaches it for the tests. Here the cargo feature `seam` adds `dostoevsky_engine._seam` with `fix` and
+    `restore`; it is off unless asked for, and `make python-binding-test` builds the module both ways, runs the
+    Python tests against each, and compares with Go using the build that has it. The named points (`arm`,
+    `disarm`) and `advance` are not exposed: the traces that kill or fail a process at a point are the Rust
+    driver's.
+140. **The module is built with the profile `addon`,** which the Node addon shares: the release profile
+    without the strip of the finished library. Cargo strips a release build after it is linked, and on macOS 27.2 with Xcode's tools of
+    that release the loader then refuses the library: `mis-aligned LINKEDIT string pool`. Measured on one
+    machine: the library loaded from a debug build and from a release build with `strip = "none"`, and was
+    refused from a release build as it stands, with `strip = "symbols"`, and without link-time optimization.
+    The workspace's commands are release builds and are not touched: a command is not loaded by `dlopen`.
 
 ## Not yet known
 

@@ -233,6 +233,13 @@ differential: rust-driver ## Compare the bytes both engines write for the same r
 python-binding-test: ## Build the Python binding of the Rust engine, run its tests (Python 3.10+), and on Linux compare it with the Go engine
 	@PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" scripts/python_binding_test.py --cargo "$(CARGO)" --go "$(GO)"
 
+# The package of that module (install name dostoevsky-engine): nothing here uploads anything.
+.PHONY: python-wheel python-wheel-test
+python-wheel: ## Build the wheel and the source distribution of the Python module into dist/python
+	@PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" scripts/python_wheel.py --cargo "$(CARGO)" build
+python-wheel-test: ## Install what python-wheel built into fresh virtual environments and run the module's tests there
+	@PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" scripts/python_wheel.py test
+
 # The Node addon (rust/crates/dostoevsky-node/README.md), built with its test seam into .dev/node.
 .PHONY: node-binding-test
 NODE ?= node

@@ -1,0 +1,451 @@
+#!/usr/bin/env python3
+"""Builds the package of the Python module of the Rust engine: a wheel for this platform and a source distribution.
+
+  python_wheel.py [--cargo CARGO] [--out DIR] build          the wheel and the source distribution, into DIR
+  python_wheel.py [--cargo CARGO] [--out DIR] wheel | sdist  one of the two
+  python_wheel.py check FILE                                 read a wheel or a source distribution back
+  python_wheel.py [--out DIR] test                           install what `build` wrote and run the module's tests
+
+The install name is dostoevsky-engine, the import name dostoevsky_engine, the version the one in VERSION. Only the
+standard library is used. Nothing here uploads anything.
+
+The wheel holds one file per platform, for every CPython from 3.10 on (the stable ABI): the module, built with the
+profile `addon` of rust/Cargo.toml with the lock as it is, the license and three files of metadata. The platform
+tag is read from the built file and checked, not assumed:
+  Linux   the newest GLIBC symbol version the file asks for gives manylinux_2_NN; the libraries it needs must be
+          the few a manylinux wheel may need. Both are read from the ELF file itself.
+  macOS   the deployment target the file was built for (LC_BUILD_VERSION) must be the one asked for, 11.0.
+
+The source distribution holds the Rust workspace's manifests, lock and crates, the license, VERSION and this script,
+which is also its build backend (PEP 517, no build requirement): `pip install` of it needs cargo and, unless the
+crates are already there, the network. A wheel built that way carries the plain tag of the machine that built it.
+
+Entries of both archives are sorted and carry one fixed time and fixed modes, so the same input gives the same
+bytes from the same Python.
+
+`test` makes a virtual environment with the interpreter that runs this script, installs the wheel into it with pip
+(no index), and runs the module's tests from a directory outside the checkout; then it builds a wheel from the
+source distribution with pip, installs that into a second environment, and runs the tests again.
+
+Exit status: 0 done and sound, 1 otherwise.
+"""
+import argparse
+import base64
+import gzip
+import hashlib
+import io
+import json
+import os
+import platform
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import sysconfig
+import tarfile
+import tempfile
+import zipfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DISTRIBUTION = "dostoevsky_engine"  # the archives' file names and the dist-info: the install name, normalized
+PROJECT = "dostoevsky-engine"
+MODULE = "dostoevsky_engine.abi3.so"
+PYTHON_TAG, ABI_TAG = "cp310", "abi3"
+MACOS_TARGET = (11, 0)
+# What a manylinux wheel may ask the system for, of the libraries a Rust library with no C dependency links.
+LINUX_ALLOWED = {"libc.so.6", "libm.so.6", "libgcc_s.so.1", "libpthread.so.0", "libdl.so.2", "librt.so.1",
+                 "ld-linux-aarch64.so.1"}
+# 1 January 1980, the earliest time a zip entry can carry; the source distribution's entries carry it too.
+FIXED_TIME = (1980, 1, 1, 0, 0, 0)
+FIXED_SECONDS = 315532800
+# The source distribution: these, as git lists them in a checkout, and as they lie in an unpacked distribution.
+SOURCES = ["LICENSE", "VERSION", "scripts/python_wheel.py", "rust/Cargo.toml", "rust/Cargo.lock",
+           "rust/rust-toolchain.toml", "rust/.cargo/config.toml", "rust/crates"]
+README = "rust/crates/dostoevsky-py/README.md"
+TESTS = "rust/crates/dostoevsky-py/tests/test_binding.py"
+PYPROJECT = """[build-system]
+requires = []
+build-backend = "python_wheel"
+backend-path = ["scripts"]
+"""
+
+
+class Unsound(Exception):
+    pass
+
+
+def version():
+    with open(os.path.join(ROOT, "VERSION")) as f:
+        text = f.read().strip()
+    if not re.fullmatch(r"\d+\.\d+\.\d+((a|b|rc)\d+)?", text):
+        raise Unsound("VERSION holds %r, which is not a version a package can carry" % text)
+    return text
+
+
+def metadata():
+    """The core metadata, the same bytes in the wheel's METADATA and the source distribution's PKG-INFO."""
+    with open(os.path.join(ROOT, README), encoding="utf-8") as f:
+        readme = f.read()
+    return "\n".join([
+        "Metadata-Version: 2.4",
+        "Name: %s" % PROJECT,
+        "Version: %s" % version(),
+        "Summary: The Dostoevsky durable log engine, embedded in a Python process",
+        "Project-URL: Homepage, https://github.com/rodriveracom/dostoevsky",
+        "Project-URL: Source, https://github.com/rodriveracom/dostoevsky/tree/main/rust/crates/dostoevsky-py",
+        "License-Expression: MIT",
+        "License-File: LICENSE",
+        "Requires-Python: >=3.10",
+        "Classifier: Programming Language :: Python :: 3",
+        "Classifier: Programming Language :: Python :: 3 :: Only",
+        "Classifier: Programming Language :: Rust",
+        "Classifier: Operating System :: POSIX :: Linux",
+        "Classifier: Operating System :: MacOS",
+        "Description-Content-Type: text/markdown",
+        "",
+        readme,
+    ]).encode("utf-8")
+
+
+def built_module(cargo, offline):
+    """Builds the library and returns the path Cargo reports for it."""
+    command = [cargo, "build", "--profile", "addon", "--locked", "--message-format=json", "-p", "dostoevsky-py"]
+    if offline:
+        command.append("--offline")
+    environment = dict(os.environ)
+    if sys.platform == "darwin" and offline:
+        environment["MACOSX_DEPLOYMENT_TARGET"] = "%d.%d" % MACOS_TARGET
+    try:
+        done = subprocess.run(command, cwd=os.path.join(ROOT, "rust"), stdout=subprocess.PIPE, env=environment)
+    except OSError as e:
+        raise Unsound("cargo could not be run (%s): the module is built from Rust source, see %s" % (e, README))
+    if done.returncode != 0:
+        raise Unsound("cargo build failed")
+    built = []
+    for line in done.stdout.splitlines():
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        if (message.get("reason") == "compiler-artifact" and message["target"]["name"] == "dostoevsky_py"
+                and "cdylib" in message["target"]["kind"]):
+            built += [f for f in message["filenames"] if f.endswith((".so", ".dylib"))]
+    if len(built) != 1:
+        raise Unsound("cargo reported %d libraries for dostoevsky-py: %s" % (len(built), built))
+    return built[0]
+
+
+def linux_floor(module):
+    """The glibc floor of a 64-bit little-endian ELF file and the libraries it needs, read from its sections."""
+    with open(module, "rb") as f:
+        data = f.read()
+    if data[:6] != b"\x7fELF\x02\x01":
+        raise Unsound("%s is not a 64-bit little-endian ELF file" % module)
+    section_at, = struct.unpack_from("<Q", data, 0x28)
+    entry_size, count = struct.unpack_from("<HH", data, 0x3A)
+    if section_at == 0 or count == 0 or entry_size != 64:
+        raise Unsound("%s has no section table to read" % module)
+    sections = [struct.unpack_from("<IIQQQQIIQQ", data, section_at + i * 64) for i in range(count)]
+
+    def name(table, at):
+        start = sections[table][4] + at
+        return data[start:data.index(b"\0", start)].decode()
+
+    needed, versions = set(), set()
+    for _, kind, _, _, offset, size, link, info, _, _ in sections:
+        if kind == 6:  # SHT_DYNAMIC: pairs of tag and value; tag 1 is DT_NEEDED
+            for at in range(offset, offset + size, 16):
+                tag, value = struct.unpack_from("<qQ", data, at)
+                if tag == 1:
+                    needed.add(name(link, value))
+        elif kind == 0x6FFFFFFE:  # SHT_GNU_verneed: for each library, the symbol versions asked of it
+            at = offset
+            for _ in range(info):
+                _, aux_count, _, aux, following = struct.unpack_from("<HHIII", data, at)
+                aux_at = at + aux
+                for _ in range(aux_count):
+                    _, _, _, version_name, aux_following = struct.unpack_from("<IHHII", data, aux_at)
+                    versions.add(name(link, version_name))
+                    aux_at += aux_following
+                at += following
+    glibc = [(int(m.group(1)), int(m.group(2))) for m in (re.fullmatch(r"GLIBC_(\d+)\.(\d+)(\.\d+)?", v) for v in versions) if m]
+    if not glibc:
+        raise Unsound("%s asks for no GLIBC symbol version: not linked against glibc" % module)
+    other = sorted(needed - LINUX_ALLOWED)
+    if other:
+        raise Unsound("%s needs libraries a manylinux wheel may not need: %s" % (module, ", ".join(other)))
+    return max(glibc), sorted(needed)
+
+
+def macos_target(module):
+    """The deployment target in the Mach-O file's LC_BUILD_VERSION, for a thin 64-bit little-endian file."""
+    with open(module, "rb") as f:
+        data = f.read()
+    if data[:4] != b"\xcf\xfa\xed\xfe":
+        raise Unsound("%s is not a thin 64-bit Mach-O file" % module)
+    cputype, commands = struct.unpack_from("<I", data, 4)[0], struct.unpack_from("<I", data, 16)[0]
+    if cputype != 0x0100000C:
+        raise Unsound("%s is not built for arm64" % module)
+    at = 32
+    for _ in range(commands):
+        command, size = struct.unpack_from("<II", data, at)
+        if command == 0x32:  # LC_BUILD_VERSION: platform, minos, sdk, ntools
+            target, minos = struct.unpack_from("<II", data, at + 8)
+            if target != 1:
+                raise Unsound("%s is built for platform %d, not macOS" % (module, target))
+            return (minos >> 16, (minos >> 8) & 0xFF)
+        at += size
+    raise Unsound("%s has no LC_BUILD_VERSION" % module)
+
+
+def platform_tag(module):
+    """The tag of a wheel that is to be given to others: read from the file, for the two platforms built here."""
+    machine = platform.machine()
+    if sys.platform.startswith("linux"):
+        if machine != "aarch64":
+            raise Unsound("a wheel for others is built here for Linux aarch64 only, and this is %s" % machine)
+        (major, minor), needed = linux_floor(module)
+        print("glibc floor %d.%d; needs %s" % (major, minor, ", ".join(needed)), flush=True)
+        return "manylinux_%d_%d_aarch64" % (major, minor)
+    if sys.platform == "darwin":
+        if machine != "arm64":
+            raise Unsound("a wheel for others is built here for macOS arm64 only, and this is %s" % machine)
+        found = macos_target(module)
+        if found != MACOS_TARGET:
+            raise Unsound("the module is built for macOS %d.%d, and %d.%d was asked for" % (found + MACOS_TARGET))
+        print("macOS deployment target %d.%d" % found, flush=True)
+        return "macosx_%d_%d_arm64" % MACOS_TARGET
+    raise Unsound("no wheel is built on %s" % sys.platform)
+
+
+def local_tag():
+    """The tag of a wheel built from the source distribution, for the machine and the interpreter that build it."""
+    if sys.platform == "win32":
+        raise Unsound("the module is not built for Windows")
+    return re.sub(r"[-.]", "_", sysconfig.get_platform())
+
+
+def record_line(name, data):
+    digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
+    return "%s,sha256=%s,%d" % (name, digest, len(data))
+
+
+def write_wheel(module, tag, out):
+    v = version()
+    info = "%s-%s.dist-info" % (DISTRIBUTION, v)
+    with open(module, "rb") as f:
+        library = f.read()
+    with open(os.path.join(ROOT, "LICENSE"), "rb") as f:
+        license_text = f.read()
+    wheel = "\n".join([
+        "Wheel-Version: 1.0",
+        "Generator: scripts/python_wheel.py",
+        "Root-Is-Purelib: false",
+        "Tag: %s-%s-%s" % (PYTHON_TAG, ABI_TAG, tag),
+        "",
+    ]).encode()
+    files = {
+        MODULE: library,
+        info + "/METADATA": metadata(),
+        info + "/WHEEL": wheel,
+        info + "/licenses/LICENSE": license_text,
+    }
+    record = info + "/RECORD"
+    files[record] = ("\n".join([record_line(name, files[name]) for name in sorted(files)] + [record + ",,", ""])).encode()
+    os.makedirs(out, exist_ok=True)
+    path = os.path.join(out, "%s-%s-%s-%s-%s.whl" % (DISTRIBUTION, v, PYTHON_TAG, ABI_TAG, tag))
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for name in sorted(files):
+            entry = zipfile.ZipInfo(name, FIXED_TIME)
+            entry.compress_type = zipfile.ZIP_DEFLATED
+            entry.create_system = 3  # Unix, whatever system writes it
+            entry.external_attr = (0o100755 if name == MODULE else 0o100644) << 16
+            z.writestr(entry, files[name])
+    return path
+
+
+def check_wheel(path):
+    """Reads a wheel back: every file is in RECORD with its hash and size, and nothing else is in the archive."""
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+        records = [n for n in names if n.endswith(".dist-info/RECORD")]
+        if len(records) != 1:
+            raise Unsound("%s has %d RECORD files" % (path, len(records)))
+        listed = {}
+        for line in z.read(records[0]).decode().splitlines():
+            name, digest, size = line.rsplit(",", 2)
+            listed[name] = (digest, size)
+        if sorted(listed) != sorted(names):
+            raise Unsound("%s: RECORD lists %s and the archive holds %s" % (path, sorted(listed), sorted(names)))
+        for name in names:
+            if name != records[0] and record_line(name, z.read(name)) != "%s,%s,%s" % ((name,) + listed[name]):
+                raise Unsound("%s: %s is not what RECORD says" % (path, name))
+        if MODULE not in names:
+            raise Unsound("%s holds no %s" % (path, MODULE))
+        return [(name, z.getinfo(name).file_size) for name in names]
+
+
+def source_files():
+    """The files of the source distribution, as paths under ROOT with forward slashes, sorted."""
+    if os.path.exists(os.path.join(ROOT, ".git")):
+        listed = subprocess.run(["git", "ls-files", "-z", "--"] + SOURCES, cwd=ROOT, stdout=subprocess.PIPE)
+        if listed.returncode != 0:
+            raise Unsound("git ls-files failed")
+        names = [n for n in listed.stdout.decode().split("\0") if n]
+    else:
+        names = []
+        for source in SOURCES:
+            path = os.path.join(ROOT, source)
+            if os.path.isfile(path):
+                names.append(source)
+            for directory, directories, files in os.walk(path):
+                directories[:] = [d for d in directories if d != "__pycache__"]
+                names += [os.path.relpath(os.path.join(directory, f), ROOT).replace(os.sep, "/") for f in files]
+    missing = [s for s in SOURCES if not any(n == s or n.startswith(s + "/") for n in names)]
+    if missing:
+        raise Unsound("the source distribution would lack %s" % ", ".join(missing))
+    return sorted(names)
+
+
+def write_sdist(out):
+    base = "%s-%s" % (DISTRIBUTION, version())
+    files = {"PKG-INFO": metadata(), "pyproject.toml": PYPROJECT.encode()}
+    for name in source_files():
+        with open(os.path.join(ROOT, name), "rb") as f:
+            files[name] = f.read()
+    os.makedirs(out, exist_ok=True)
+    path = os.path.join(out, base + ".tar.gz")
+    with open(path, "wb") as raw:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw, compresslevel=9, mtime=0) as packed:
+            with tarfile.open(fileobj=packed, mode="w", format=tarfile.PAX_FORMAT) as archive:
+                for name in sorted(files):
+                    entry = tarfile.TarInfo(base + "/" + name)
+                    entry.size, entry.mtime, entry.mode = len(files[name]), FIXED_SECONDS, 0o644
+                    archive.addfile(entry, io.BytesIO(files[name]))
+    return path
+
+
+def check_sdist(path):
+    """Reads a source distribution back: one directory, regular files only, the metadata and every source in it."""
+    base = os.path.basename(path)[:-len(".tar.gz")]
+    with tarfile.open(path, "r:gz") as archive:
+        members = archive.getmembers()
+        for member in members:
+            if not member.isfile() or not member.name.startswith(base + "/") or ".." in member.name.split("/"):
+                raise Unsound("%s: %s is not a regular file under %s/" % (path, member.name, base))
+        names = [m.name[len(base) + 1:] for m in members]
+        for wanted in ["PKG-INFO", "pyproject.toml"] + [s for s in SOURCES if s != "rust/crates"] + [README]:
+            if wanted not in names:
+                raise Unsound("%s holds no %s" % (path, wanted))
+        return [(m.name, m.size) for m in members]
+
+
+def sha256(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def report(path, contents):
+    print("%s  %s  (%d bytes, %d files)" % (sha256(path), os.path.basename(path), os.path.getsize(path), len(contents)))
+    for name, size in contents:
+        print("    %10d  %s" % (size, name))
+    sys.stdout.flush()
+
+
+def check(path):
+    return check_wheel(path) if path.endswith(".whl") else check_sdist(path)
+
+
+# The build backend of the source distribution (PEP 517). pip calls these with the unpacked distribution as the
+# current directory, and ROOT is that directory.
+
+def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
+    return os.path.basename(write_wheel(built_module("cargo", False), local_tag(), wheel_directory))
+
+
+def build_sdist(sdist_directory, config_settings=None):
+    return os.path.basename(write_sdist(sdist_directory))
+
+
+def run(command, **kw):
+    print("+ " + " ".join(command), flush=True)
+    return subprocess.run(command, **kw).returncode == 0
+
+
+def installed_tests(wheel, work, label, environment):
+    """Installs one wheel into a new virtual environment and runs the module's tests there, outside the checkout."""
+    venv, away = os.path.join(work, label + "-venv"), os.path.join(work, label + "-tests")
+    python = os.path.join(venv, "bin", "python")
+    os.makedirs(away)
+    shutil.copy(os.path.join(ROOT, TESTS), away)
+    where = "import dostoevsky_engine, sys; print(dostoevsky_engine.__file__); sys.exit(0 if sys.prefix in dostoevsky_engine.__file__ else 1)"
+    if not (run([sys.executable, "-m", "venv", venv])
+            and run([python, "-m", "pip", "--version"])
+            and run([python, "-m", "pip", "install", "--no-index", "--no-deps", "--disable-pip-version-check", wheel], env=environment)
+            and run([python, "-c", where], cwd=away, env=environment)):
+        raise Unsound("the wheel %s could not be installed and found (%s)" % (os.path.basename(wheel), label))
+    print("== the tests against the installed module (%s), Python %s" % (label, sys.version.split()[0]), flush=True)
+    if not run([python, "-m", "unittest", "discover", "-s", away, "-p", "test_*.py", "-v"], cwd=away, env=environment):
+        raise Unsound("the tests failed against the installed module (%s)" % label)
+
+
+def test(out):
+    v = version()
+    wheels = [f for f in sorted(os.listdir(out)) if f.startswith("%s-%s-" % (DISTRIBUTION, v)) and f.endswith(".whl")]
+    sdist = os.path.join(out, "%s-%s.tar.gz" % (DISTRIBUTION, v))
+    if len(wheels) != 1 or not os.path.exists(sdist):
+        raise Unsound("%s wants one wheel and the source distribution of %s: run `build` first" % (out, v))
+    environment = {k: w for k, w in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME")}
+    environment["PYTHONDONTWRITEBYTECODE"] = "1"
+    work = tempfile.mkdtemp(prefix="dostoevsky-wheel-test.")
+    try:
+        installed_tests(os.path.join(out, wheels[0]), work, "wheel", environment)
+        rebuilt = os.path.join(work, "from-sdist")
+        builder = os.path.join(work, "wheel-venv", "bin", "python")
+        if not run([builder, "-m", "pip", "wheel", "--no-index", "--no-deps", "--disable-pip-version-check",
+                    "--wheel-dir", rebuilt, sdist], cwd=work, env=environment):
+            raise Unsound("pip could not build a wheel from %s" % os.path.basename(sdist))
+        built = [os.path.join(rebuilt, f) for f in os.listdir(rebuilt)]
+        if len(built) != 1:
+            raise Unsound("pip built %d files from the source distribution" % len(built))
+        report(built[0], check_wheel(built[0]))
+        installed_tests(built[0], work, "sdist", environment)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--cargo", default="cargo")
+    parser.add_argument("--out", default=os.path.join(ROOT, "dist", "python"))
+    parser.add_argument("--online", action="store_true", help="let cargo use the network (the default is --offline)")
+    parser.add_argument("action", choices=["build", "wheel", "sdist", "check", "test"])
+    parser.add_argument("file", nargs="?", help="for check: the wheel or the source distribution")
+    args = parser.parse_args()
+    if sys.version_info < (3, 10):
+        print("python_wheel.py: wants Python 3.10 or later, and %s is %s" % (sys.executable, sys.version.split()[0]), file=sys.stderr)
+        return 1
+    try:
+        if args.action == "check":
+            if not args.file:
+                parser.error("check wants a file")
+            report(args.file, check(args.file))
+        elif args.action == "test":
+            test(args.out)
+        else:
+            if args.action in ("build", "wheel"):
+                module = built_module(args.cargo, not args.online)
+                path = write_wheel(module, platform_tag(module), args.out)
+                report(path, check_wheel(path))
+            if args.action in ("build", "sdist"):
+                path = write_sdist(args.out)
+                report(path, check_sdist(path))
+        return 0
+    except Unsound as e:
+        print("python_wheel.py: %s" % e, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

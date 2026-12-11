@@ -44,6 +44,7 @@ mod tests {
     /// in what it shows of the process; a second call changes nothing. Elsewhere there is nothing to turn off.
     #[test]
     fn the_system_says_huge_pages_are_off_after_settling() {
+        crate::testing::limit();
         super::settle();
         #[cfg(target_os = "linux")]
         {

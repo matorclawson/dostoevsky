@@ -177,6 +177,44 @@ class Binding(Store):
                     self.assertEqual(again.read("t", 0, 0).value, b"kept")
                     self.assertEqual(again.publish("t", b"more").offset, 1)
 
+    def test_a_read_at_the_end_is_refused_one_record_or_a_batch(self):
+        for segmented in FORMATS:
+            with self.subTest(segmented=segmented):
+                n = self.open("end-%s" % segmented, segmented)
+                limits = dict(records=10, bytes=1 << 20)
+                # A log with nothing in it, and one read to its end: the batch is refused as the one record is,
+                # and is not an empty list.
+                self.refused("empty", n.read_batch, "t", 0, 0, **limits)
+                n.publish("t", b"one")
+                records, following = n.read_batch("t", 0, 0, **limits)
+                self.assertEqual((len(records), following), (1, 1))
+                self.refused("empty", n.read_batch, "t", 0, following, **limits)
+                self.refused("empty", n.read, "t", 0, following)
+
+    @unittest.skipUnless(hasattr(os, "fork"), "this system has no fork")
+    def test_a_child_that_closes_its_copy_leaves_the_parent_its_store(self):
+        for segmented in FORMATS:
+            with self.subTest(segmented=segmented):
+                path = os.path.join(self.holder.name, "fork-%s" % segmented)
+                settings = dict(node="a", nodes=["a"], topics={"t": 1}, segmented=segmented)
+                n = dostoevsky_engine.open(path, **settings)
+                self.opened.append(n)
+                n.publish("t", b"before")
+                child = os.fork()
+                if child == 0:
+                    # The child has a copy of the node and must not write through it. It closes the copy and goes.
+                    status = 1
+                    try:
+                        n.close()
+                        status = 0
+                    finally:
+                        os._exit(status)
+                self.assertEqual(os.waitpid(child, 0)[1], 0)
+                # The parent's node is as it was, and the directory is still its own.
+                self.assertEqual(n.publish("t", b"after").offset, 1)
+                self.assertEqual(n.read("t", 0, 0).value, b"before")
+                self.refused("other", dostoevsky_engine.open, path, **settings)
+
     def test_threads_publish_at_once(self):
         for segmented in FORMATS:
             with self.subTest(segmented=segmented):

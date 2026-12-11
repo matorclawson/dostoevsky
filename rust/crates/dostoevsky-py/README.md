@@ -69,8 +69,9 @@ epoch), and cannot be changed.
   `TypeError`, `ValueError` or `OverflowError`, raised before the engine is called.
 - **Threads.** Every call releases the interpreter while the engine works, and a node may be used from several
   threads at once: publishes made together share a sync, as in the engine.
-- **Nothing waits.** A read at the end of the log is refused with `empty`. A call cannot be interrupted; none of
-  them blocks on anything but the disk.
+- **Nothing waits.** A read at the end of the log is refused with `empty`, and so is `read_batch`: it does not
+  return an empty list. A loop that consumes catches that refusal to know it has caught up. A call cannot be
+  interrupted; none of them blocks on anything but the disk.
 - **Close a node when done with it;** `with` does. A directory has one open writer, and an open node keeps the
   directory. A node that is let go of without `close` is closed when Python frees it, which CPython does as soon as
   the last reference to it is gone; a node caught in a reference cycle, or still alive when the interpreter exits,

@@ -98,13 +98,16 @@ SHORT_TRIES = 4096
 
 def short_scalar_key(full, short):
     """Writes two files: a P-256 key whose private scalar begins with a zero byte (found by making keys until one
-    does, about one in 256), and the same key with that byte left out, so that the scalar is 31 bytes long, as the
-    openssl command of macOS writes it. The certificate is made from the first; the server is given the second."""
+    does, about one in 256), at 32 bytes, and the same key with that byte left out, so that the scalar is 31 bytes
+    long, as the openssl command of macOS writes it. Whichever way the openssl command writes such a key, with the
+    zero or without, both files are made here from the scalar. The certificate is made from the first; the server
+    is given the second."""
     import base64
     for _ in range(SHORT_TRIES):
         try:
-            made = subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout"],
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+            made = subprocess.run(
+                ["openssl", "ecparam", "-name", "prime256v1", "-param_enc", "named_curve", "-genkey", "-noout"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
         except (OSError, subprocess.TimeoutExpired) as e:
             raise CannotCompare("no key could be made: %s" % e)
         if made.returncode != 0:
@@ -113,12 +116,25 @@ def short_scalar_key(full, short):
         if len(lines) < 3 or lines[0] != "-----BEGIN EC PRIVATE KEY-----" or lines[-1] != "-----END EC PRIVATE KEY-----":
             raise CannotCompare("the key is not written as an EC PRIVATE KEY: %r" % made.stdout[:60])
         der = base64.b64decode("".join(lines[1:-1]))
-        # SEC1: SEQUENCE (one-byte length) { INTEGER 1, OCTET STRING (32 bytes), ... }
-        if der[:7] != bytes([0x30, der[1], 0x02, 0x01, 0x01, 0x04, 0x20]) or der[1] >= 0x80:
+        # SEC1: SEQUENCE (one-byte length) { INTEGER 1, OCTET STRING (the scalar), ... }. OpenSSL writes the scalar at
+        # 32 bytes; LibreSSL, the openssl command of macOS, leaves the leading zero out and writes 31.
+        if len(der) < 8 or der[0] != 0x30 or der[1] >= 0x80 or der[2:6] != bytes([0x02, 0x01, 0x01, 0x04]) or der[6] > 0x20:
             raise CannotCompare("the key is not written as a P-256 SEC1 key: %r" % der[:8])
-        if der[7] != 0:
+        size = der[6]
+        if size == 0x1F:
+            scalar = der[7:38]
+        elif size == 0x20 and der[7] == 0:
+            scalar = der[8:39]
+        else:
             continue
-        cut = der[:1] + bytes([der[1] - 1]) + der[2:5] + bytes([0x04, 0x1F]) + der[8:]
+        rest = der[7 + size:]
+        parts = []
+        for at in (0x20, 0x1F):
+            inner = bytes([0x02, 0x01, 0x01, 0x04, at]) + (b"\0" if at == 0x20 else b"") + scalar + rest
+            if len(inner) >= 0x80:
+                raise CannotCompare("the key is longer than this case reads: %d bytes" % len(inner))
+            parts.append(bytes([0x30, len(inner)]) + inner)
+        der, cut = parts
         for path, body in ((full, der), (short, cut)):
             b64 = base64.b64encode(body).decode()
             with open(path, "w") as f:

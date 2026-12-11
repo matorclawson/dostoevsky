@@ -181,15 +181,32 @@ fn schema_prop(typ: &str, desc: &str) -> Value {
     ])
 }
 
-fn schema_string_array(desc: &str) -> Value {
-    Value::Object(vec![
+fn schema_string_array_bounded(
+    desc: &str,
+    min_items: Option<usize>,
+    max_items: Option<usize>,
+    item_max_len: Option<usize>,
+) -> Value {
+    let mut item_schema = vec![("type".into(), Value::text("string"))];
+    if let Some(max_len) = item_max_len {
+        item_schema.push(("maxLength".into(), Value::Number(max_len.to_string())));
+    }
+    let mut props = vec![
         ("type".into(), Value::text("array")),
-        (
-            "items".into(),
-            Value::Object(vec![("type".into(), Value::text("string"))]),
-        ),
+        ("items".into(), Value::Object(item_schema)),
         ("description".into(), Value::text(desc)),
-    ])
+    ];
+    if let Some(min) = min_items {
+        props.push(("minItems".into(), Value::Number(min.to_string())));
+    }
+    if let Some(max) = max_items {
+        props.push(("maxItems".into(), Value::Number(max.to_string())));
+    }
+    Value::Object(props)
+}
+
+fn schema_string_array(desc: &str) -> Value {
+    schema_string_array_bounded(desc, None, None, None)
 }
 
 fn schema_int_array(desc: &str) -> Value {
@@ -222,20 +239,46 @@ fn tool_def(name: &str, description: &str, props: Vec<(String, Value)>, required
     ])
 }
 
+fn tool_def_with_one_of(name: &str, description: &str, props: Vec<(String, Value)>, one_of_required: &[&str]) -> Value {
+    let one_of = one_of_required
+        .iter()
+        .map(|req| Value::Object(vec![("required".into(), Value::Array(vec![Value::text(*req)]))]))
+        .collect();
+    let schema = vec![
+        ("type".into(), Value::text("object")),
+        ("properties".into(), Value::Object(props)),
+        ("additionalProperties".into(), Value::Bool(false)),
+        ("oneOf".into(), Value::Array(one_of)),
+    ];
+    Value::Object(vec![
+        ("name".into(), Value::text(name)),
+        ("description".into(), Value::text(description)),
+        ("inputSchema".into(), Value::Object(schema)),
+    ])
+}
+
 fn tools_list_result() -> Value {
     let tools = vec![
-        tool_def(
+        tool_def_with_one_of(
             "mem_search",
-            "Read-only search over current memory records using the persistent verified index. Pass either terms (single query) or queries (1..=8 caller-supplied phrasings fused by Reciprocal Rank Fusion, k=60). Defaults to BM25 ranking and live_only=true (excluding superseded records).",
+            "Read-only search over current memory records using the persistent verified index. Pass either terms (single query) or queries (1..=8 caller-supplied phrasings fused by Reciprocal Rank Fusion, k=60, evaluating up to max(200, limit) hits per phrasing so ranking and candidate-pool total are invariant for limit<=200). Defaults to BM25 ranking and live_only=true (excluding superseded records).",
             vec![
                 (
                     "terms".into(),
-                    schema_string_array("Non-empty list of search terms (mutually exclusive with queries)."),
+                    schema_string_array_bounded(
+                        "Non-empty list of search terms (mutually exclusive with queries).",
+                        Some(1),
+                        None,
+                        None,
+                    ),
                 ),
                 (
                     "queries".into(),
-                    schema_string_array(
+                    schema_string_array_bounded(
                         "Optional 1..=8 caller-supplied query phrasings (each <= 1024 bytes) fused via Reciprocal Rank Fusion (mutually exclusive with terms).",
+                        Some(1),
+                        Some(memory::index::MAX_MULTI_QUERIES),
+                        Some(memory::index::MAX_QUERY_PHRASING_BYTES),
                     ),
                 ),
                 (
@@ -262,7 +305,7 @@ fn tools_list_result() -> Value {
                     schema_prop("string", "Optional snapshot token N:H for repeatable reads."),
                 ),
             ],
-            &[],
+            &["terms", "queries"],
         ),
         tool_def(
             "mem_probe",
@@ -1057,6 +1100,7 @@ mod tests {
         let huge = "x".repeat(1025);
         let reqs = format!(
             concat!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"tools/list\"}}\n",
                 "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"mem_search\",\"arguments\":{{\"queries\":[\"database wait deadline\",\"postgresql connection pool\",\"acquire timeout sockets\"]}}}}}}\n",
                 "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"mem_search\",\"arguments\":{{}}}}}}\n",
                 "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"mem_search\",\"arguments\":{{\"terms\":[\"pool\"],\"queries\":[\"pool\"]}}}}}}\n",
@@ -1067,15 +1111,23 @@ mod tests {
             huge = huge,
         );
         let resps = rpc(&store, &reqs);
-        assert_eq!(resps.len(), 6);
+        assert_eq!(resps.len(), 7);
 
-        let (is_err, payload) = extract_tool_payload(&resps[0]);
+        let list_json = String::from_utf8(encode_line(&resps[0])).unwrap();
+        assert!(
+            list_json.contains("\"oneOf\":[{\"required\":[\"terms\"]},{\"required\":[\"queries\"]}]"),
+            "{list_json}"
+        );
+        assert!(list_json.contains("\"minItems\":1"), "{list_json}");
+        assert!(list_json.contains("\"maxItems\":8"), "{list_json}");
+
+        let (is_err, payload) = extract_tool_payload(&resps[1]);
         assert!(!is_err, "{payload}");
         assert!(payload.contains("\"fusion\":\"rrf\""), "{payload}");
         assert!(payload.contains("\"key\":\"ops/db/v2\""), "{payload}");
         assert!(!payload.contains("\"key\":\"ops/db/v1\""), "stale leak: {payload}");
 
-        for r in &resps[1..6] {
+        for r in &resps[2..7] {
             let (is_err, _) = extract_tool_payload(r);
             assert!(is_err);
         }

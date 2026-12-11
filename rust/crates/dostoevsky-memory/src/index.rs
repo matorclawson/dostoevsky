@@ -42,6 +42,9 @@ const BM25_B: f64 = 0.75;
 const BM25_DERIVED_WEIGHT: f64 = 0.75;
 /// Reciprocal Rank Fusion constant (`score = sum_i 1 / (RRF_K + rank_i)` with 1-based rank).
 pub const RRF_K: f64 = 60.0;
+/// Fixed per-phrasing candidate depth for multi-query RRF so ranking and candidate-pool
+/// `total` remain invariant across display `limit` values up to 200.
+pub const RRF_CANDIDATE_DEPTH: usize = 200;
 /// Maximum number of caller-supplied query phrasings accepted by multi-query RRF search.
 pub const MAX_MULTI_QUERIES: usize = 8;
 /// Maximum UTF-8 byte length of each individual phrasing in multi-query RRF search.
@@ -2704,9 +2707,12 @@ impl IndexReader {
     /// snapshot and fuse the per-phrasing rankings via Reciprocal Rank Fusion (`k = 60`).
     ///
     /// Each phrasing must be non-empty, at most [`MAX_QUERY_PHRASING_BYTES`] bytes, and
-    /// tokenize into at least one valid search term. When `pin` is `None`, the snapshot
-    /// returned by the first phrasing pins all remaining phrasings so concurrent writers
-    /// cannot split a multi-query fusion across snapshots.
+    /// tokenize into at least one valid search term. Each phrasing evaluates up to
+    /// `max(RRF_CANDIDATE_DEPTH, limit)` top hits (`RRF_CANDIDATE_DEPTH = 200`), so for
+    /// all display limits `<= 200` the fused ranking, scores, and `total` (the unique
+    /// fused candidate-pool count) are invariant to `limit`. When `pin` is `None`, the
+    /// snapshot returned by the first phrasing pins all remaining phrasings so concurrent
+    /// writers cannot split a multi-query fusion across snapshots.
     pub fn search_multi_query_rrf(
         &mut self,
         node: &Node,
@@ -2729,11 +2735,7 @@ impl IndexReader {
             }
         }
 
-        let per_query_limit = if limit == 0 {
-            40
-        } else {
-            limit.saturating_mul(4).clamp(40, 200).max(limit)
-        };
+        let per_query_limit = RRF_CANDIDATE_DEPTH.max(limit);
 
         struct RrfAccum {
             hit: SearchHit,
@@ -4188,6 +4190,72 @@ mod tests {
         assert!(reader
             .search_multi_query_rrf(&node, &["alpha", "   "], None, "", 10, opts)
             .is_err());
+
+        node.close().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multi_query_rrf_ranking_and_total_invariant_across_display_limits() {
+        let dir = temp_store_dir("multi_query_rrf_limit_invariance");
+        let node = crate::open(&dir).unwrap();
+        for i in 0..60usize {
+            let key = format!("doc/item_{i:03}");
+            let body = if i == 42 {
+                format!("shared_token_a shared_token_b target record {i}\n")
+            } else if i % 2 == 0 {
+                format!("shared_token_a filler record {i}\n")
+            } else {
+                format!("shared_token_b filler record {i}\n")
+            };
+            put_doc(&node, &key, body.as_bytes());
+        }
+
+        let opts = SearchOptions {
+            rank: RankMode::Bm25,
+            live_only: true,
+        };
+        let mut reader = IndexReader::new(&dir);
+        let qs = &["shared_token_a", "shared_token_b"];
+        let small = reader.search_multi_query_rrf(&node, qs, None, "", 3, opts).unwrap();
+        let large = reader.search_multi_query_rrf(&node, qs, None, "", 20, opts).unwrap();
+
+        assert_eq!(small.total, large.total);
+        assert_eq!(small.total, 60);
+        assert_eq!(small.results.len(), 3);
+        assert_eq!(large.results.len(), 20);
+        assert_eq!(small.results, large.results[..3]);
+        assert_eq!(small.results[0].key, "doc/item_042");
+
+        node.close().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multi_query_rrf_explicit_historical_pin_excludes_newer_records() {
+        let dir = temp_store_dir("multi_query_rrf_historical_pin");
+        let node = crate::open(&dir).unwrap();
+        put_doc(&node, "hist/v1", b"alpha baseline record\n");
+        let snap1 = crate::snapshot(&node).unwrap();
+        let pin1 = SnapshotPin::parse(&snap1).unwrap();
+
+        // Advance head after snap1 with a record matching both phrasings.
+        put_doc(&node, "hist/v2", b"alpha beta newer record after pin\n");
+
+        let opts = SearchOptions {
+            rank: RankMode::Bm25,
+            live_only: true,
+        };
+        let mut reader = IndexReader::new(&dir);
+        let res = reader
+            .search_multi_query_rrf(&node, &["alpha", "beta"], Some(&pin1), "", 10, opts)
+            .unwrap();
+
+        assert_eq!(res.snapshot, snap1);
+        assert_eq!(res.total, 1);
+        assert_eq!(res.results.len(), 1);
+        assert_eq!(res.results[0].key, "hist/v1");
+        assert!(res.results.iter().all(|h| h.key != "hist/v2"));
 
         node.close().unwrap();
         let _ = fs::remove_dir_all(&dir);

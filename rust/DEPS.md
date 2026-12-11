@@ -45,6 +45,35 @@ days old when it is pinned.
 too. Each was at least 14 days old on 2026-12-05, when the list was pinned, and each archive is checked against the
 checksum crates.io gives, which `Cargo.lock` holds.
 
+The Python binding (`dostoevsky-py`) is built on `pyo3`, with its default features off and three on: `macros`,
+`abi3-py310` (one build for every CPython from 3.10 on) and `extension-module` (the library is not linked to an
+interpreter). `pyo3` brings twelve crates: the ten below it, and `libc` and `once_cell`, which the crates of TLS bring
+too. Nine of the twelve run only while the crate is compiled (the build scripts and the procedural macros) and no code
+of theirs is in the module. No other crate of the workspace depends on `pyo3` or on the ten.
+
+| Crate | Version | Released | License | Registry | Why |
+| --- | --- | --- | --- | --- | --- |
+| `pyo3` | =0.30.1 | 2026-10-14 | MIT OR Apache-2.0 | <https://crates.io/crates/pyo3/0.30.1> | the Python module: classes, argument conversion, exceptions, releasing the interpreter around a call |
+| `pyo3-ffi` | 0.30.1 | 2026-10-14 | MIT OR Apache-2.0 | <https://crates.io/crates/pyo3-ffi/0.30.1> | `pyo3`'s declarations of Python's C interface |
+| `pyo3-build-config` | =0.30.1 | 2026-10-14 | MIT OR Apache-2.0 | <https://crates.io/crates/pyo3-build-config/0.30.1> | build time: `pyo3`'s build scripts, and ours for the link arguments an extension module needs on macOS |
+| `pyo3-macros` | 0.30.1 | 2026-10-14 | MIT OR Apache-2.0 | <https://crates.io/crates/pyo3-macros/0.30.1> | build time: `#[pyclass]`, `#[pymethods]`, `#[pyfunction]`, `#[pymodule]` |
+| `pyo3-macros-backend` | 0.30.1 | 2026-10-14 | MIT OR Apache-2.0 | <https://crates.io/crates/pyo3-macros-backend/0.30.1> | build time: the code behind those macros |
+| `target-lexicon` | 0.13.6 | 2026-11-13 | Apache-2.0 WITH LLVM-exception | <https://crates.io/crates/target-lexicon/0.13.6> | build time: `pyo3-build-config` reads the target with it |
+| `proc-macro2` | 1.0.107 | 2026-07-19 | MIT OR Apache-2.0 | <https://crates.io/crates/proc-macro2/1.0.107> | build time: the macros |
+| `quote` | 1.0.47 | 2026-07-19 | MIT OR Apache-2.0 | <https://crates.io/crates/quote/1.0.47> | build time: the macros |
+| `syn` | 3.0.10 | 2026-11-09 | MIT OR Apache-2.0 | <https://crates.io/crates/syn/3.0.10> | build time: the macros |
+| `heck` | 0.5.0 | 2024-03-12 | MIT OR Apache-2.0 | <https://crates.io/crates/heck/0.5.0> | build time: the macros |
+| `unicode-ident` | 1.0.27 | 2026-10-12 | (MIT OR Apache-2.0) AND Unicode-3.0 | <https://crates.io/crates/unicode-ident/1.0.27> | build time: `proc-macro2` |
+
+Also used by `pyo3`: `libc` (C types, for `pyo3` and `pyo3-ffi`) and `once_cell` (its values made once), listed above
+with the crates of TLS.
+
+`pyo3` and `pyo3-build-config` are pinned with `=` in the binding's manifest, and `pyo3` pins its own three with `=`.
+The others are the versions `Cargo.lock` holds, each over 14 days old when it was locked (10 December 2026).
+`portable-atomic` is named in `Cargo.lock` for targets without 64-bit atomic integers and is not compiled on any
+target this workspace is built for. A build with a Python older than 3.10 on its path, or with none, still makes the
+same module: `pyo3` then builds for the stable ABI without asking an interpreter.
+
 Memory uses the workspace's storage node, SHA-256 implementation, and JSON encoder. Its put and ids commands add no registry packages.
 
 Everything else builds from the standard library and the workspace's own crates.
@@ -57,7 +86,6 @@ release date, when it is first needed.
 | Crate | Needed for | First row |
 | --- | --- | ---: |
 | `sha2` | SHA-256 in the wire handshake, the test seam and the workflow log's witness; replaces `dostoevsky-format::sha256` | now |
-| `pyo3` | the Python binding | 14 |
 
 `tokio` was expected for the server's network I/O (row 11) and was not added: the server runs on threads and
 blocking sockets of the standard library (`PORT-NOTES.md`, note 112).

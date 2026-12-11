@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +27,10 @@ type Proc struct {
 
 	mu   sync.Mutex
 	peak map[int]uint64 // pid -> highest reading seen, in KiB (see Source for what a reading is)
+
+	// resident holds, for every sample since the last MarkSteady, the tree's CURRENT resident size in KiB
+	// (the sum of VmRSS on Linux, of `ps -o rss=` elsewhere). About 20 numbers a second.
+	resident []uint64
 }
 
 // Start runs bin with args, in its own process group, with stdout and stderr
@@ -240,13 +245,44 @@ func (p *Proc) sampleOnce() {
 	if err != nil {
 		return // a missed sample; PeakKiB fails if the server was never measured
 	}
+	now := residentNow(readings, Source())
 	p.mu.Lock()
 	for pid, kib := range readings {
 		if kib > p.peak[pid] {
 			p.peak[pid] = kib
 		}
 	}
+	if now > 0 {
+		p.resident = append(p.resident, now)
+	}
 	p.mu.Unlock()
+}
+
+// MarkSteady forgets the resident-size samples taken so far. Call it once the server is ready, so that
+// SteadyKiB speaks about the server at work and not about its start.
+func (p *Proc) MarkSteady() {
+	p.mu.Lock()
+	p.resident = nil
+	p.mu.Unlock()
+}
+
+// SteadyKiB is the median of the tree's current resident size over every sample since MarkSteady (or since
+// the start), and how many samples that is. It is what the server held while it worked, beside PeakKiB, which
+// is the most each process ever held. Zero samples means it was never measured.
+func (p *Proc) SteadyKiB() (kib uint64, samples int) {
+	p.mu.Lock()
+	sorted := append([]uint64(nil), p.resident...)
+	p.mu.Unlock()
+	return median(sorted), len(sorted)
+}
+
+// median sorts its argument and returns the middle value (the lower of the two middle values of an even count).
+func median(v []uint64) uint64 {
+	if len(v) == 0 {
+		return 0
+	}
+	sort.Slice(v, func(i, j int) bool { return v[i] < v[j] })
+	return v[(len(v)-1)/2]
 }
 
 // Sample takes one reading now, on the caller's goroutine. Call it right after readiness and

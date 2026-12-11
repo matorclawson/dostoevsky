@@ -19,13 +19,17 @@ help: ## List development, release and deployment commands
 # The differential test runs on Linux only (rust/differential/README.md).
 RUST_DIFFERENTIAL = $(if $(filter Linux,$(shell uname -s)),differential)
 
-verify: dev terms rust-install-test contracts rust-verify ## Run every check, Go and Rust (needs Go, cargo and Python 3)
+verify: dev terms syncproof-test rust-install-test contracts rust-verify ## Run every check, Go and Rust (needs Go, cargo and Python 3)
 
 .PHONY: rust-verify
 rust-verify: rust-check conformance-rust tools-compare server-compare gateway-compare $(RUST_DIFFERENTIAL) ## Rust tests and every comparison with Go (the differential on Linux)
 
 terms: ## Fail on retired names in user documentation (Python 3)
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/retired_terms.py
+
+.PHONY: syncproof-test
+syncproof-test: ## Test the tool that reads a server's system-call trace, on traces the test writes (Python 3, standard library)
+	@cd benchmarks/syncproof && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -q test_sync_proof.py
 
 build: dev-build ## Build the examples under .dev/bin
 
@@ -161,6 +165,7 @@ contracts: rust-driver ## Run the contracts/v1 cases of every area against both 
 
 # The Rust engine (rust/README.md). Its build output goes to .dev/rust-target.
 CARGO ?= cargo
+PYTHON ?= python3
 RUST_DRIVER = .dev/rust-target/release/dost-conform
 
 .PHONY: rust-check rust-driver conformance-rust differential tools-compare server-compare server-load gateway-compare gateway-clients
@@ -224,6 +229,10 @@ differential: rust-driver ## Compare the bytes both engines write for the same r
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/differential_selftest.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/differential.py --engine go=.dev/bin/dost-conform --engine rust=$(RUST_DRIVER)
 
+.PHONY: python-binding-test
+python-binding-test: ## Build the Python binding of the Rust engine, run its tests (Python 3.10+), and on Linux compare it with the Go engine
+	@PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" scripts/python_binding_test.py --cargo "$(CARGO)" --go "$(GO)"
+
 # The Node addon (rust/crates/dostoevsky-node/README.md), built with its test seam into .dev/node.
 .PHONY: node-binding-test
 NODE ?= node
@@ -233,11 +242,20 @@ node-binding-test: rust-driver ## Test the Node addon: its calls, each engine op
 	@mkdir -p .dev/bin
 	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dost-conform ./cmd/dost-conform
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/node_addon_built.py --cargo "$(CARGO)" --features test-seam --into .dev/node
-	@$(NODE_BINDING_ENV) DOSTOEVSKY_GO_DRIVER_REQUIRED=1 "$(NODE)" --test $(NODE_BINDING)/test/binding.test.js $(NODE_BINDING)/test/cross.test.js
+	@$(NODE_BINDING_ENV) DOSTOEVSKY_GO_DRIVER_REQUIRED=1 "$(NODE)" --test $(NODE_BINDING)/test/binding.test.js $(NODE_BINDING)/test/cross.test.js $(NODE_BINDING)/test/example.test.js
 	@if [ "$$(uname -s)" = Linux ]; then \
 		$(NODE_BINDING_ENV) PYTHONDONTWRITEBYTECODE=1 python3 scripts/differential.py --traces $(NODE_BINDING)/traces \
 			--engine go=.dev/bin/dost-conform --engine node=$(NODE_BINDING)/test/driver.js --engine rust=$(RUST_DRIVER); \
 	else echo "node-binding-test: the comparison of bytes with the Go engine runs on Linux only"; fi
+
+# The npm package of the Node addon: its library built without the test seam into .dev/node-package, then laid
+# out, packed and installed from the tarball with no network. Nothing is published and no registry is asked.
+.PHONY: node-package-test
+NPM ?= npm
+node-package-test: ## Pack the npm package of the Node addon, install the tarball offline into an empty directory and run the quickstart from it (Node 18+, npm)
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/node_addon_built.py --cargo "$(CARGO)" --into .dev/node-package
+	@DOSTOEVSKY_NODE_PACKAGE_ADDON="$(CURDIR)/.dev/node-package/dostoevsky.node" DOSTOEVSKY_NODE_PACKAGE_REQUIRED=1 NPM="$(NPM)" \
+		"$(NODE)" --test $(NODE_BINDING)/test/package.test.js
 
 # The WebAssembly module (rust/crates/dostoevsky-wasm/README.md). The target is added once with
 # `rustup target add wasm32-unknown-unknown`.

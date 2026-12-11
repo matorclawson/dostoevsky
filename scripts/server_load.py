@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """Puts the server of each engine under the same load, at its default limits, and reports its threads and memory.
 
-  server_load.py --go BIN --rust BIN [--connections 1024] [--publishes 16] [--waits 4] [--wait-ms 30000]
-                 [--window 3] [--closes 64] [--settle 1] [--server-waits 4096]
+  server_load.py [--go BIN] [--rust BIN] [--connections 1024] [--publishes 16] [--waits 4] [--wait-ms 30000]
+                 [--window 3] [--closes 64] [--settle 1] [--server-waits 4096] [--tls]
+                 [--large-connections 64] [--large-bytes 16384] [--large-after 60] [--dir DIR]
 
 Each engine's dostoevsky-server is started on a new directory and a unix socket of its own, with no limit set, so
-every limit is the default. The load is the same for both and has five parts:
+every limit is the default. One engine alone may be given. The load is the same for both and has five parts:
 
-  1. every connection is opened and greeted, and each sends its publishes in one write and reads the replies;
+  1. every connection is opened and greeted, and each sends its publishes in one write and reads the replies.
+     Then, with all of them open, some of them (--large-connections) each send one record of --large-bytes
+     bytes and after it --large-after records of 200 bytes, a write each, and only then read the replies: more
+     arrives on each than the server takes at once, and over TLS more than a session keeps deciphered (16 KiB),
+     so that what was deciphered and not yet read must be kept in its order;
   2. every connection sends reads of the offset after the last record, each of which waits, and a ping after them;
   3. at rest: for a window of time nothing is sent, and the processor time the server takes is what waiting costs;
   4. cancellation: connections are closed with their reads still waiting, and then nothing is sent for the settling
@@ -27,6 +32,12 @@ and each must be refused with `limit`: at both moments every wait was held, and 
 was there to read at either moment, by the same reads. A read that was only queued, taken from the connection and
 not yet waiting, leaves a wait free, and the extra read is then not refused. The same extra read is sent after the
 reconnection: every wait a close freed has been taken again.
+
+Each server's directory, its store and its socket, is made in --dir: by default in the directory
+DOSTOEVSKY_TEST_SHORT_DIR names, or in /tmp. The path must be short, since the socket's name must fit a unix
+address. The file system of that directory is printed, because the seconds the publishes take depend on it: the
+servers sync every publish before they answer it, and where /tmp is kept in memory a sync costs nothing. Those
+seconds are then no rate of a disk. The threads, the memory and the processor time are what the load is for.
 
 Nothing is tried again. A connection in a closed one's place that is not greeted, or one of its reads that is
 refused, means that the server had not finished with the closes within the settling time; the cancellation's cost
@@ -154,7 +165,9 @@ def readable(conns):
     for c in conns:
         poll.register(c, select.POLLIN)
         by[c.fileno()] = c
-    return [by[fd] for fd, _ in poll.poll(0)]
+    ready = [by[fd] for fd, _ in poll.poll(0)]
+    # Over TLS a session may hold bytes it has taken from its connection already, which the system no longer shows.
+    return ready + [c for c in conns if c not in ready and getattr(c, "pending", lambda: 0)() > 0]
 
 
 def greeted(welcome):
@@ -195,7 +208,7 @@ def all_held(c, request_id, end, over, when):
 
 
 def load(binary, root, o):
-    server = sc.Server(binary, root)
+    server = sc.Server(binary, root, ["+tls"] if o.tls else [])
     pid = server.process.pid
     watch = Watch(pid)
     watch.start()
@@ -223,8 +236,22 @@ def load(binary, root, o):
         after_publish = (watch.threads, watch.resident)
         cpu["published"] = cpu_seconds(pid)
 
+        # The large records. Every write is a record of the session's own over TLS, and none is read before all
+        # are sent: the server has the first, of more than it reads at once, and the small ones behind it.
         begun = time.monotonic()
-        end = o.connections * o.publishes
+        large = conns[:o.large_connections]
+        first = sc.publish(100, b"load", b"L" * o.large_bytes)
+        for c in large:
+            c.sendall(first)
+            for i in range(o.large_after):
+                c.sendall(sc.publish(101 + i, b"load", b"s" * 200))
+        for c in large:
+            frames(c, 1 + o.large_after, PUBLISH_OK, "publish of a large record and those after it")
+        took["large"] = time.monotonic() - begun
+        cpu["large"] = cpu_seconds(pid)
+
+        begun = time.monotonic()
+        end = o.connections * o.publishes + len(large) * (1 + o.large_after)
         # No wait can end before this, by this clock: the server starts a read's time when it takes the read.
         over = begun + o.wait_ms / 1000
         for c in conns:
@@ -313,8 +340,8 @@ def load(binary, root, o):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--go", required=True)
-    parser.add_argument("--rust", required=True)
+    parser.add_argument("--go")
+    parser.add_argument("--rust")
     parser.add_argument("--connections", type=int, default=1024)
     parser.add_argument("--publishes", type=int, default=16)
     parser.add_argument("--waits", type=int, default=4)
@@ -324,8 +351,22 @@ def main():
     parser.add_argument("--settle", type=float, default=1, help="seconds in which nothing is sent: after the reads are taken, and after the closes")
     parser.add_argument("--server-waits", type=int, default=4096, help="the server's limit of waiting reads; its default")
     parser.add_argument("--value-bytes", type=int, default=256)
+    parser.add_argument("--large-connections", type=int, default=64, help="connections that send the large records; 0 for none")
+    parser.add_argument("--large-bytes", type=int, default=16384, help="the first record each of them sends")
+    parser.add_argument("--large-after", type=int, default=60, help="records of 200 bytes each of them sends after it, a write each")
+    parser.add_argument("--dir", help="where each server's directory is made; a short path. Default: the directory "
+                                      "DOSTOEVSKY_TEST_SHORT_DIR names, or /tmp")
+    parser.add_argument("--tls", action="store_true",
+                        help="every connection over TLS: each server is started with a certificate made for the run, "
+                             "as server_compare.py makes its own (needs the openssl command)")
     o = parser.parse_args()
 
+    if not (o.go or o.rust):
+        print("cannot load: no server was given (--go, --rust)")
+        return 2
+    if not 0 <= o.large_connections <= o.connections or o.large_bytes < 1 or o.large_after < 0:
+        print("cannot load: the large records are sent by none or some of the %d connections, and have a byte at least" % o.connections)
+        return 2
     if o.connections * o.waits != o.server_waits:
         print("cannot load: %d connections with %d waiting reads each are %d, and the server has %d waits; the two "
               "must be equal for the waits to be shown held" % (o.connections, o.waits, o.connections * o.waits, o.server_waits))
@@ -343,13 +384,27 @@ def main():
             return 2
         resource.setrlimit(resource.RLIMIT_NOFILE, (need, hard))
 
-    print("load: %d connections, each %d publishes of %d bytes, then %d reads waiting %d ms; %g s at rest, %d closes, "
-          "%g s to settle" % (o.connections, o.publishes, o.value_bytes, o.waits, o.wait_ms, o.window, o.closes, o.settle))
+    print("load: %d connections%s, each %d publishes of %d bytes, then %d reads waiting %d ms; %g s at rest, %d closes, "
+          "%g s to settle" % (o.connections, " over TLS" if o.tls else "", o.publishes, o.value_bytes, o.waits, o.wait_ms,
+                              o.window, o.closes, o.settle))
+    # In /tmp, or in the short directory DOSTOEVSKY_TEST_SHORT_DIR names, as the socket tests of the Rust command
+    # take it, when no directory is given.
+    parent = o.dir or os.environ.get("DOSTOEVSKY_TEST_SHORT_DIR", "/tmp")
+    kind = "not known"
+    try:
+        said = subprocess.run(["stat", "-f", "-c", "%T", parent], capture_output=True, text=True, timeout=10)
+        if said.returncode == 0 and said.stdout.strip():
+            kind = said.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    print("stores: each server's directory is made in %s, file system %s; the seconds of the publishes are that file "
+          "system's and not a disk's unless it is one" % (parent, kind))
     failed = False
     for name, binary in (("go", o.go), ("rust", o.rust)):
-        # A short path: the socket's name must fit a unix address. In /tmp, or in the short directory
-        # DOSTOEVSKY_TEST_SHORT_DIR names, as the socket tests of the Rust command take it.
-        root = tempfile.mkdtemp(prefix="dsl", dir=os.environ.get("DOSTOEVSKY_TEST_SHORT_DIR", "/tmp"))
+        if not binary:
+            continue
+        # A short path: the socket's name must fit a unix address.
+        root = tempfile.mkdtemp(prefix="dsl", dir=parent)
         try:
             got = load(binary, root, o)
         except sc.CannotCompare as e:
@@ -371,10 +426,15 @@ def main():
             name, got["took"]["connect"], got["took"]["publish"], got["took"]["admit"], got["took"]["wait"]))
         cpu = got["cpu"]
         after, before, seconds = cpu["idle"]
-        if None in (cpu["start"], cpu["published"], cpu["end"], after, before, *cpu["cancel"][:2], *cpu["tail"][:2], *cpu["reconnect"][:2]):
+        if None in (cpu["start"], cpu["published"], cpu["large"], cpu["end"], after, before, *cpu["cancel"][:2], *cpu["tail"][:2], *cpu["reconnect"][:2]):
             print("cannot load: the processor time of %s could not be read" % name)
             return 2
-        print("%-4s processor seconds: connect and publish %.2f, the whole wait %.2f" % (name, cpu["published"] - cpu["start"], cpu["end"] - cpu["published"]))
+        print("%-4s processor seconds: connect and publish %.2f, the whole wait %.2f" % (name, cpu["published"] - cpu["start"], cpu["end"] - cpu["large"]))
+        if o.large_connections:
+            print("%-4s large records: %d connections each sent one record of %d bytes and then %d of 200 bytes, a write "
+                  "each, and read nothing before; all %d were answered; %.2f seconds, %.2f processor seconds" % (
+                      name, o.large_connections, o.large_bytes, o.large_after, o.large_connections * (1 + o.large_after),
+                      got["took"]["large"], cpu["large"] - cpu["published"]))
         sent = o.connections * o.waits
         rate = (after - before) / seconds
         print("%-4s at rest: all %d waits were held before the window and after it, and %d of %d reads were seen to wait "

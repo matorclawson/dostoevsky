@@ -44,6 +44,9 @@ use std::sync::Arc;
 pub const SEG_HEADER_SIZE: usize = 16;
 pub const SEG_SIGNATURE: &[u8; 8] = b"DOST0003";
 pub const SEG_VERSION: u16 = 3;
+/// How many sealed segments' filters are read at the same time when a lookup finds them not in memory. The reads
+/// wait for the disk, not for a processor, so there are more of them than processors.
+const FILTER_READERS: usize = 8;
 /// How many sealed segments' indexes the cache holds at most.
 pub const IDX_CACHE_SIZE: usize = 32;
 /// The bytes of ID tables the index cache may hold.
@@ -743,6 +746,9 @@ pub struct SegLog {
     pub(crate) id_probes: u64,
     /// Indexes loaded because they were not in the cache.
     pub(crate) index_loads: u64,
+    /// Filters read at the same time as others, before a lookup goes through the sealed segments
+    /// (`read_filters_at_once`).
+    pub(crate) filters_read_at_once: u64,
     pub(crate) dir: PathBuf,
     /// Sealed segment IDs, ascending. The active segment is not among them.
     pub(crate) ids: Vec<u64>,
@@ -754,6 +760,10 @@ pub struct SegLog {
     /// Set by a failed write or roll: the log refuses further writes until it is opened again.
     failed: Option<Arc<SegError>>,
     cache: HashMap<u64, Arc<SegIndex>>,
+    /// For each sealed segment whose index this process has had in hand, the first offset of every partition
+    /// in it ([`first_offsets`]). The search for the segment that holds an offset reads these and no index. They
+    /// are kept apart from the cache and are not pushed out of it: a partition is sixteen bytes a segment.
+    firsts: HashMap<u64, Box<[(u32, u64)]>>,
     frequency: Option<IndexFrequency>,
     cache_id_bytes: usize,
     cache_order: Vec<u64>,
@@ -766,6 +776,16 @@ pub struct SegLog {
 
 fn id_table_bytes(x: &SegIndex) -> usize {
     x.ids.slots() * 16
+}
+
+/// What the search for a segment asks of an index, [`SegIndex::first`] of each partition it can answer for: the
+/// partition's first record in the segment, or with none there its next offset when the segment began. Sorted by
+/// partition. A partition that is not in it has the answer `first` gives for one it does not know, zero.
+fn first_offsets(x: &SegIndex) -> Box<[(u32, u64)]> {
+    let mut pids: Vec<u32> = x.start_next.keys().copied().chain(x.partitions()).collect();
+    pids.sort_unstable();
+    pids.dedup();
+    pids.into_iter().map(|pid| (pid, x.first(pid))).collect()
 }
 
 fn start_index(st: &LogState) -> SegIndex {
@@ -808,6 +828,7 @@ pub(crate) fn open_seg_log(dir: &Path) -> Result<SegLog> {
         filters: None,
         id_probes: 0,
         index_loads: 0,
+        filters_read_at_once: 0,
         dir: dir.to_path_buf(),
         ids: Vec::new(),
         active: None,
@@ -815,6 +836,7 @@ pub(crate) fn open_seg_log(dir: &Path) -> Result<SegLog> {
         idx: None,
         failed: None,
         cache: HashMap::new(),
+        firsts: HashMap::new(),
         frequency: None,
         cache_id_bytes: 0,
         cache_order: Vec::new(),
@@ -957,6 +979,7 @@ impl SegLog {
         old_idx.footer = info;
         let old_idx = Arc::new(old_idx);
         self.ids.push(old.id);
+        self.firsts.insert(old.id, first_offsets(&old_idx));
         self.cache_put(old.id, old_idx.clone());
         if self.filters.is_some() {
             if old_idx.ids.is_empty() {
@@ -1099,29 +1122,7 @@ impl SegLog {
 
     /// Whether a hint's footer describes the segment as it is: its ID, its size, and its last frame.
     fn check_index_segment(&self, id: u64, info: IdxFooterInfo) -> Result<()> {
-        let segment = File::open(join(&self.dir, seg_name(id)))?;
-        let size = segment.metadata()?.len();
-        if info.segment != id
-            || info.size != size
-            || info.last_pos < SEG_HEADER_SIZE as u64
-            || info.last_pos >= info.size
-        {
-            return Err(SegError::IdxInvalid(format!(
-                "it describes segment {} of {} bytes, not segment {id} of {size}",
-                info.segment, info.size
-            )));
-        }
-        let mut reader = FrameReader::new(&segment, size as i64, 0);
-        let matches = match reader.next(info.last_pos as i64) {
-            Ok((_, _, n)) => {
-                info.last_pos + n as u64 == size && reader.body_check(info.last_pos as i64) == info.last_crc
-            }
-            Err(_) => false,
-        };
-        if !matches {
-            return Err(SegError::IdxInvalid("the last frame does not match the segment".into()));
-        }
-        Ok(())
+        check_index_segment_in(&self.dir, id, info)
     }
 
     /// Builds a sealed segment's index by replaying the segment, and writes the index file again.
@@ -1145,14 +1146,47 @@ impl SegLog {
         if let Some(x) = self.cache.get(&id) {
             return Ok(x.clone());
         }
+        self.load_sealed(id)
+    }
+
+    /// Loads a sealed segment's index, which the cache has not got: from its file, else rebuilt from the segment.
+    /// The one place where an index is loaded. It is offered to the cache, and the segment's first offsets are
+    /// kept: a sealed index never changes, so what is kept of it once is right for as long as the segment is
+    /// there.
+    fn load_sealed(&mut self, id: u64) -> Result<Arc<SegIndex>> {
         self.index_loads += 1;
         let x = match self.load_idx_file(id) {
             Ok(x) => x,
             Err(_) => self.rebuild_idx(id)?,
         };
         let x = Arc::new(x);
+        self.firsts.entry(id).or_insert_with(|| first_offsets(&x));
         self.cache_put(id, x.clone());
         Ok(x)
+    }
+
+    /// Whether the first offsets of a sealed segment are kept.
+    #[cfg(test)]
+    pub(crate) fn first_offsets_kept(&self, id: u64) -> bool {
+        self.firsts.contains_key(&id)
+    }
+
+    /// [`SegIndex::first`] of a sealed segment's index, without the index when the segment's first offsets are
+    /// kept. They are kept from the moment the segment was sealed, or from the first time its index was loaded:
+    /// so a segment sealed before this process opened the log costs one load here, once.
+    fn sealed_first(&mut self, id: u64, pid: u32) -> Result<u64> {
+        if !self.firsts.contains_key(&id) {
+            // The frequency of the index's use is not counted for this: nothing was looked up in it.
+            let x = match self.cache.get(&id) {
+                Some(x) => x.clone(),
+                None => self.load_sealed(id)?,
+            };
+            self.firsts.entry(id).or_insert_with(|| first_offsets(&x));
+        }
+        let firsts = &self.firsts[&id];
+        Ok(firsts
+            .binary_search_by_key(&pid, |(p, _)| *p)
+            .map_or(0, |at| firsts[at].1))
     }
 
     /// The segment that holds the record and where to start reading for it: the position of the nearest indexed
@@ -1164,12 +1198,15 @@ impl SegLog {
                 None => Err(SegError::NotFound),
             };
         }
-        let ids = self.ids.clone();
-        // Go's sort.Search: the first sealed segment whose first offset for the partition is beyond `off`.
-        let (mut low, mut high) = (0, ids.len());
+        // Go's sort.Search: the first sealed segment whose first offset for the partition is beyond `off`. Go asks
+        // each segment's index for that offset, and so loads the indexes its search passes through; with more
+        // sealed segments than the cache holds, a read of an offset far from the last one loaded several and
+        // pushed out as many. Here the first offsets are kept for every sealed segment (`sealed_first`), and the
+        // one index a read needs is that of the segment it lands in.
+        let (mut low, mut high) = (0, self.ids.len());
         while low < high {
             let middle = (low + high) / 2;
-            if self.sealed_index(ids[middle])?.first(pid) > off {
+            if self.sealed_first(self.ids[middle], pid)? > off {
                 high = middle;
             } else {
                 low = middle + 1;
@@ -1178,8 +1215,9 @@ impl SegLog {
         let Some(i) = low.checked_sub(1) else {
             return Err(SegError::NotFound);
         };
-        match self.sealed_index(ids[i])?.find(pid, off) {
-            Some(pos) => Ok((ids[i], pos)),
+        let id = self.ids[i];
+        match self.sealed_index(id)?.find(pid, off) {
+            Some(pos) => Ok((id, pos)),
             None => Err(SegError::NotFound),
         }
     }
@@ -1208,6 +1246,7 @@ impl SegLog {
             filters.remove(id);
         }
         self.ids.retain(|k| *k != id);
+        self.firsts.remove(&id);
         if let Some(x) = self.cache.remove(&id) {
             self.cache_id_bytes -= id_table_bytes(&x);
         }
@@ -1258,27 +1297,70 @@ impl SegLog {
 
     /// Reads a sealed segment's filter file and checks it against the segment. Go's `readFilter`.
     pub fn read_filter(&self, id: u64) -> Result<IdFilter> {
-        let file = File::open(join(&self.dir, filter_name(id)))?;
-        let size = file.metadata()?.len() as usize;
-        if !(40..=MAX_FILTER_BYTES + 40).contains(&size) {
-            return Err(SegError::IdxInvalid(String::new()));
-        }
-        let mut b = vec![0u8; size];
-        if read_full_at(&file, &mut b, 0)? != size {
-            return Err(SegError::Io(io::ErrorKind::UnexpectedEof.into()));
-        }
-        let end = size - 4;
-        if &b[..8] != b"DOSTBLM2" || le32(&b[end..]) != crc32c::checksum(&b[..end]) {
-            return Err(SegError::IdxInvalid(String::new()));
-        }
-        let info = IdxFooterInfo {
-            segment: le64(&b[8..]),
-            size: le64(&b[16..]),
-            last_pos: le64(&b[24..]),
-            last_crc: le32(&b[32..]),
+        read_filter_in(&self.dir, id)
+    }
+
+    /// Reads the filters of `ids` that are not in memory, several at the same time, and keeps them, the newest
+    /// first and no more than the cache holds. After a start none is in memory, and the first lookup of an ID
+    /// goes through every sealed segment: read one after the other, their files cost a wait for the disk each,
+    /// which grows with the number of segments. A filter that cannot be read is left to the lookup, which reads
+    /// it again and else uses the segment's index, as it did before. Not in Go, which reads them one by one.
+    fn read_filters_at_once(&mut self, ids: &[u64]) {
+        let Some(filters) = self.filters.as_ref() else {
+            return;
         };
-        self.check_index_segment(id, info)?;
-        Ok(IdFilter(b[36..end].to_vec()))
+        let missing: Vec<u64> = ids
+            .iter()
+            .rev()
+            .copied()
+            .filter(|id| filters.get(*id).is_none())
+            .collect();
+        if missing.len() < 2 {
+            return;
+        }
+        let next = AtomicUsize::new(0);
+        let read_bytes = AtomicUsize::new(0);
+        let dir = self.dir.as_path();
+        let mut read: Vec<Option<IdFilter>> = (0..missing.len()).map(|_| None).collect();
+        std::thread::scope(|scope| {
+            let reader = || {
+                let mut got = Vec::new();
+                // Past the cache's size a reader takes no other segment: what it would read would push out
+                // what was read here.
+                while read_bytes.load(Ordering::Relaxed) < FILTER_CACHE_BYTES {
+                    let k = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(id) = missing.get(k) else { break };
+                    if let Ok(f) = read_filter_in(dir, *id) {
+                        read_bytes.fetch_add(f.0.len(), Ordering::Relaxed);
+                        got.push((k, f));
+                    }
+                }
+                got
+            };
+            // A reader that cannot be started is not needed: those that started take its segments, and with
+            // none started the lookup reads them itself.
+            let readers: Vec<_> = (0..FILTER_READERS.min(missing.len()))
+                .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, reader).ok())
+                .collect();
+            for r in readers {
+                if let Ok(got) = r.join() {
+                    for (k, f) in got {
+                        read[k] = Some(f);
+                    }
+                }
+            }
+        });
+        let filters = self.filters.as_mut().expect("checked above");
+        let mut kept = 0;
+        for (id, f) in missing.iter().zip(read) {
+            let Some(f) = f else { continue };
+            kept += f.0.len();
+            if kept > FILTER_CACHE_BYTES {
+                break;
+            }
+            filters.put(*id, f);
+            self.filters_read_at_once += 1;
+        }
     }
 
     /// Loads every sealed segment's filter, from its file or else from its index, writing the file then. Before
@@ -1333,6 +1415,9 @@ impl SegLog {
             .filters
             .as_mut()
             .is_some_and(|filters| filters.ordered_filters(&ids));
+        if !all_resident && self.filters.is_some() {
+            self.read_filters_at_once(&ids[ids.len().saturating_sub(window)..]);
+        }
         for k in (ids.len().saturating_sub(window)..ids.len()).rev() {
             if all_resident {
                 let filters = self.filters.as_ref().expect("checked above");
@@ -1444,4 +1529,51 @@ impl From<ReplayError> for SegError {
             ReplayError::Log(e) | ReplayError::Disagrees(e) => SegError::Log(e),
         }
     }
+}
+
+/// Whether a hint's footer describes segment `id` in `dir` as it is: its ID, its size, and its last frame. A
+/// function of the directory alone, so that filters can be read on several threads (`read_filters_at_once`).
+fn check_index_segment_in(dir: &Path, id: u64, info: IdxFooterInfo) -> Result<()> {
+    let segment = File::open(join(dir, seg_name(id)))?;
+    let size = segment.metadata()?.len();
+    if info.segment != id || info.size != size || info.last_pos < SEG_HEADER_SIZE as u64 || info.last_pos >= info.size {
+        return Err(SegError::IdxInvalid(format!(
+            "it describes segment {} of {} bytes, not segment {id} of {size}",
+            info.segment, info.size
+        )));
+    }
+    let mut reader = FrameReader::new(&segment, size as i64, 0);
+    let matches = match reader.next(info.last_pos as i64) {
+        Ok((_, _, n)) => info.last_pos + n as u64 == size && reader.body_check(info.last_pos as i64) == info.last_crc,
+        Err(_) => false,
+    };
+    if !matches {
+        return Err(SegError::IdxInvalid("the last frame does not match the segment".into()));
+    }
+    Ok(())
+}
+
+/// Reads segment `id`'s filter file in `dir` and checks it against the segment. Go's `readFilter`.
+fn read_filter_in(dir: &Path, id: u64) -> Result<IdFilter> {
+    let file = File::open(join(dir, filter_name(id)))?;
+    let size = file.metadata()?.len() as usize;
+    if !(40..=MAX_FILTER_BYTES + 40).contains(&size) {
+        return Err(SegError::IdxInvalid(String::new()));
+    }
+    let mut b = vec![0u8; size];
+    if read_full_at(&file, &mut b, 0)? != size {
+        return Err(SegError::Io(io::ErrorKind::UnexpectedEof.into()));
+    }
+    let end = size - 4;
+    if &b[..8] != b"DOSTBLM2" || le32(&b[end..]) != crc32c::checksum(&b[..end]) {
+        return Err(SegError::IdxInvalid(String::new()));
+    }
+    let info = IdxFooterInfo {
+        segment: le64(&b[8..]),
+        size: le64(&b[16..]),
+        last_pos: le64(&b[24..]),
+        last_crc: le32(&b[32..]),
+    };
+    check_index_segment_in(dir, id, info)?;
+    Ok(IdFilter(b[36..end].to_vec()))
 }

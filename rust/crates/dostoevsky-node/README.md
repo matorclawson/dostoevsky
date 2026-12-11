@@ -52,6 +52,8 @@ It builds the library with the `test-seam` feature into `.dev/node/dostoevsky.no
 - `test/binding.test.js`: every call and every refusal, in both storage formats;
 - `test/cross.test.js`: the Go engine (through `cmd/dost-conform`) opens a store the addon wrote and the addon
   opens it again, and the other way around, with records, IDs and group state compared at each step;
+- `test/example.test.js`: the example of [the users' page](../../../docs/node.md) runs, prints what the page says,
+  and is shown there as it is in the file;
 - on Linux, `scripts/differential.py` with `test/driver.js`, a conformance driver written over this interface,
   beside the Go driver and the Rust driver on `traces/binding-surface.json`: the bytes of every reply and of
   every file the three write must be the same.
@@ -62,6 +64,27 @@ loads, or name it in `DOSTOEVSKY_NODE_ADDON`:
 ```sh
 python3 scripts/node_addon_built.py --into rust/crates/dostoevsky-node
 ```
+
+## The package
+
+`package.json` beside `index.js` describes an npm package of the addon: `index.js`, `index.d.ts` and one compiled
+library for each system it was built for, under `prebuilds/<platform>-<arch>/dostoevsky.node`. It has no
+dependency and no install script, and installing it downloads nothing. **It is not published:** the manifest is
+marked `private` and its name is a placeholder until a name on a registry is decided.
+
+`index.js` looks for the library in this order: the file `DOSTOEVSKY_NODE_ADDON` names; `dostoevsky.node` beside
+`index.js`, where the build command above puts it; the package's `prebuilds` directory. On a system the package
+has no library for, and on Linux without glibc (Alpine), loading throws an `Error` that names the system, the
+systems the package has, and the build command.
+
+```sh
+make node-package-test     # needs cargo, python3, node and npm; no network
+```
+
+It builds the library without the test seam, lays the package out (`scripts/node_package_staged.py`), packs it
+with `npm pack`, installs the tarball into an empty directory with npm's `offline` setting, and there: checks that
+the tarball holds the six files and nothing else, runs `examples/node-addon/quickstart.js` against the installed
+copy, imports it from an ES module, and takes the library away to see the error.
 
 The `test-seam` feature adds `testSeam.fixInputs(start, step, seed)` and `testSeam.advance(nanoseconds)`, which set
 the engine's clock and random source for the whole process. They exist so that two engines can be made to write
@@ -76,4 +99,4 @@ the same bytes; a library built without the feature does not have them.
 - Offsets beyond 2^53 - 1: an offset is a JavaScript number.
 - Asynchronous calls. Nothing here returns a promise.
 - Windows: the engine is not built there, and the library is linked as Linux and macOS link one.
-- A published package: nothing is sent to a registry.
+- A published package: nothing is sent to a registry, and the package of this directory is marked private.

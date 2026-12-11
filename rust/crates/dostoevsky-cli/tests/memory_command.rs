@@ -756,9 +756,13 @@ fn resume_attributes_invalid_handover_and_replays_selected_get() {
         sha256::hex(&sha256::digest(hand))
     )));
     let cli = Path::new(env!("CARGO_BIN_EXE_dostoevsky"));
+    let readers_dir = domain_root.join("config/dostoevsky-memory/readers");
+    fs::create_dir_all(&readers_dir).unwrap();
+    fs::write(readers_dir.join("alpha.list"), format!("{domain}\n")).unwrap();
     for (flag, value) in [("--domain", domain), ("--store", store.to_str().unwrap())] {
         let result = Command::new(cli)
             .env("ZEO_ROOT", &domain_root)
+            .env("ZEO_SEAT", "alpha")
             .env_remove("DOSTOEVSKY_MEM_DOMAIN")
             .env_remove("DOSTOEVSKY_MEM_DIR")
             .args([
@@ -785,6 +789,7 @@ fn resume_attributes_invalid_handover_and_replays_selected_get() {
         let replay = Command::new("/bin/sh")
             .env("PATH", cli.parent().unwrap())
             .env("ZEO_ROOT", &domain_root)
+            .env("ZEO_SEAT", "alpha")
             .env_remove("DOSTOEVSKY_MEM_DIR")
             .env_remove("DOSTOEVSKY_MEM_DOMAIN")
             .args(["-c", command])
@@ -836,6 +841,9 @@ fn lookup_scope_requires_an_explicit_domain_flag() {
     let dir = TempDir::new("lookup-scope");
     let store = dir.0.join("state/dostoevsky-memory/mail");
     open(&store).unwrap().close().unwrap();
+    let readers_dir = dir.0.join("config/dostoevsky-memory/readers");
+    fs::create_dir_all(&readers_dir).unwrap();
+    fs::write(readers_dir.join("tester.list"), "mail\n").unwrap();
     for (flags, expected) in [
         (vec![], r#""scope":null"#),
         (vec!["--domain", "mail"], r#""scope":"mail""#),
@@ -843,6 +851,7 @@ fn lookup_scope_requires_an_explicit_domain_flag() {
         let output = Command::new(env!("CARGO_BIN_EXE_dostoevsky"))
             .env_remove("DOSTOEVSKY_MEM_DIR")
             .env("ZEO_ROOT", &dir.0)
+            .env("ZEO_SEAT", "tester")
             .env("DOSTOEVSKY_MEM_DOMAIN", "mail")
             .args(["mem", "lookup", "d-0aaaaaaaaaaaaaaaaaaaaaaaaa"])
             .args(flags)
@@ -1245,4 +1254,164 @@ fn mail_sync_close_lost_keeps_the_reason_a_record_was_refused() {
         text.contains("post-id-too-long") && text.contains("close-lost-not-lost"),
         "{text}"
     );
+}
+
+#[test]
+fn search_rank_bm25_exact_and_invalid_option() {
+    testing::limit();
+    let dir = TempDir::new("search-rank");
+    let store = dir.0.join("store");
+    let file = dir.0.join("source");
+    let docs = [
+        ("p/s/alpha", "cache eviction eviction eviction policy"),
+        ("p/s/beta", "cache eviction note with unrelated extra filler words"),
+    ];
+    for (key, body) in docs {
+        fs::write(&file, body).unwrap();
+        let hash = sha256::hex(&sha256::digest(body.as_bytes()));
+        ok(
+            &store,
+            &[
+                "put",
+                &format!("{key}/r1/{hash}"),
+                &hash,
+                file.to_str().unwrap(),
+                "--order",
+                "1",
+                "--repo-path",
+                "doc.md",
+            ],
+        );
+    }
+
+    // --rank exact omits score and requires all terms (AND).
+    let exact = ok(&store, &["search", "cache", "eviction", "--rank", "exact"]);
+    assert!(exact.contains(r#""total":2"#), "{exact}");
+    assert!(!exact.contains(r#""score""#), "{exact}");
+    let exact_miss = ok(&store, &["search", "cache", "missingterm", "--rank", "exact"]);
+    assert!(exact_miss.contains(r#""total":0"#), "{exact_miss}");
+
+    // --rank bm25 matches partial overlap, emits score, and ranks higher-TF doc first.
+    let bm25 = ok(
+        &store,
+        &["search", "cache", "eviction", "missingterm", "--rank", "bm25"],
+    );
+    assert!(bm25.contains(r#""total":2"#), "{bm25}");
+    assert!(bm25.contains(r#""score":"#), "{bm25}");
+    let alpha_pos = bm25.find(r#""key":"p/s/alpha""#).expect("alpha hit");
+    let beta_pos = bm25.find(r#""key":"p/s/beta""#).expect("beta hit");
+    assert!(alpha_pos < beta_pos, "{bm25}");
+
+    // Invalid --rank value exits 2 before opening the store.
+    let bad = call(&store, &["search", "cache", "--rank", "bogus"]);
+    assert_eq!(bad.status.code(), Some(2));
+}
+
+#[test]
+fn domain_access_allow_list_controls_reads() {
+    testing::limit();
+    let scratch = TempDir::new("domain-access");
+    let root = scratch.0.join("root");
+    let input = scratch.0.join("input");
+    fs::write(&input, b"record").unwrap();
+    let hash = sha256::hex(&sha256::digest(b"record"));
+    let id = format!("p/s/SOW-1/a/{hash}");
+    let run = |args: &[&str], seat: Option<&str>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_dostoevsky"));
+        cmd.env_remove("DOSTOEVSKY_MEM_DIR")
+            .env_remove("DOSTOEVSKY_MEM_DOMAIN")
+            .env_remove("ZEO_SEAT")
+            .env("ZEO_ROOT", &root);
+        if let Some(seat) = seat {
+            cmd.env("ZEO_SEAT", seat);
+        }
+        cmd.arg("mem").args(args).output().unwrap()
+    };
+
+    // Writes need no reader.
+    for domain in ["org-a", "org-ab"] {
+        let put = run(
+            &[
+                "put",
+                &id,
+                &hash,
+                input.to_str().unwrap(),
+                "--order",
+                "1",
+                "--repo-path",
+                "docs/a.md",
+                "--domain",
+                domain,
+            ],
+            None,
+        );
+        assert!(put.status.success(), "{}", String::from_utf8_lossy(&put.stderr));
+    }
+
+    // Missing or empty reader exits 64; invalid reader exits 2.
+    assert_eq!(run(&["ids", "--domain", "org-a"], None).status.code(), Some(64));
+    assert_eq!(run(&["ids", "--domain", "org-a"], Some("")).status.code(), Some(64));
+    for bad in ["", "../alpha", "a/b", ".."] {
+        let out = run(&["ids", "--domain", "org-a", "--reader", bad], None);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+    }
+
+    // Default deny names domain and both list paths, and creates no store.
+    let denied = run(&["ids", "--domain", "org-none"], Some("alpha"));
+    assert_eq!(denied.status.code(), Some(2));
+    assert!(denied.stdout.is_empty());
+    let err = String::from_utf8_lossy(&denied.stderr);
+    let readers_path = root.join("config/dostoevsky-memory/readers/alpha.list");
+    let grants_path = root.join("config/dostoevsky-memory/grants/alpha.list");
+    assert!(err.contains("org-none"), "{err}");
+    assert!(err.contains(&readers_path.display().to_string()), "{err}");
+    assert!(err.contains(&grants_path.display().to_string()), "{err}");
+    assert!(!root.join("state/dostoevsky-memory/org-none").exists());
+
+    // Readers list and grants list both authorize exact domain matches only.
+    fs::create_dir_all(readers_path.parent().unwrap()).unwrap();
+    fs::create_dir_all(grants_path.parent().unwrap()).unwrap();
+    fs::write(&readers_path, "# mandate\norg-a\n\n").unwrap();
+    assert!(run(&["ids", "--domain", "org-a"], Some("alpha")).status.success());
+    let override_ok = run(&["ids", "--domain", "org-a", "--reader", "alpha"], Some("nobody"));
+    assert!(override_ok.status.success());
+    let unlisted = run(&["ids", "--domain", "org-ab"], Some("alpha"));
+    assert_eq!(unlisted.status.code(), Some(2));
+
+    // reconcile --dry-run is a read and requires an authorized reader.
+    let manifest = scratch.0.join("empty.jsonl");
+    fs::write(&manifest, b"").unwrap();
+    let dry_no_reader = run(
+        &[
+            "reconcile",
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "--dry-run",
+            "--domain",
+            "org-a",
+        ],
+        None,
+    );
+    assert_eq!(dry_no_reader.status.code(), Some(64));
+    let dry_denied = run(
+        &[
+            "reconcile",
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "--dry-run",
+            "--domain",
+            "org-ab",
+        ],
+        Some("alpha"),
+    );
+    assert_eq!(dry_denied.status.code(), Some(2));
+
+    fs::write(&grants_path, "# hand grant\norg-ab\n").unwrap();
+    assert!(run(&["ids", "--domain", "org-ab"], Some("alpha")).status.success());
+
+    // Explicit --store reads without a reader or list.
+    let store = root.join("state/dostoevsky-memory/org-ab");
+    let direct = run(&["ids", "--store", store.to_str().unwrap()], None);
+    assert!(direct.status.success(), "{}", String::from_utf8_lossy(&direct.stderr));
 }

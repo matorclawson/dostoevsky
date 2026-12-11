@@ -107,14 +107,25 @@ impl Tls {
 /// A session with what it has read. `rustls` holds at most 16 KiB of bytes that were deciphered and not yet read,
 /// and refuses to be given more of what arrived while it holds that much ("received plaintext buffer full"). What
 /// arrives is not cut where the reader's turns are: one piece of it can end a full record and begin the next ones.
-/// So the deciphered bytes are taken out of the session each time it has been given something, and are kept here
-/// until they are read; the session is then always empty when it is given more.
+/// So what the session still holds deciphered is taken out of it before it is given more, and is kept here until
+/// it is read; the session is then always empty when it is given more.
+///
+/// A reader that keeps up is given its bytes by the session itself, and nothing is kept here for it: a session
+/// costs no buffer of its own while each request is read before the next arrives. What was kept for a reader
+/// that fell behind is given back when it has been read, but for [`KEPT`] bytes.
 struct Session {
     conn: ServerConnection,
-    /// Deciphered and not yet read: the bytes from `read` on.
+    /// Deciphered, taken out of the session and not yet read: the bytes from `read` on. Older than anything the
+    /// session holds.
     plain: Vec<u8>,
     read: usize,
 }
+
+/// The most a session keeps of the room its kept bytes had, once they have all been read. Requests that arrive
+/// several in one piece, each of a few hundred bytes, are kept and read again and again in that room without
+/// asking for memory each time; what a large record needed is given back. A thousand sessions that have nothing
+/// to read hold four megabytes at the very most, and none if their readers always kept up.
+const KEPT: usize = 4 << 10;
 
 impl std::ops::Deref for Session {
     type Target = ServerConnection;
@@ -130,14 +141,17 @@ impl std::ops::DerefMut for Session {
 }
 
 impl Session {
-    /// Gives the session bytes that arrived on the connection, all of them, and takes out what it deciphered.
-    /// An error is the session's refusal of them: it is broken, and what it has to say about that is its to send.
+    /// Gives the session bytes that arrived on the connection, all of them. Each time it is given some, what it
+    /// still holds deciphered is taken out first, so that it is empty then; what it deciphers of the last it was
+    /// given stays in it for the reader. An error is the session's refusal of the bytes: it is broken, and what
+    /// it has to say about that is its to send.
     fn feed(&mut self, mut arrived: &[u8]) -> io::Result<()> {
         #[cfg(test)]
         if self.conn.is_handshaking() {
             tests::agreeing_here();
         }
         while !arrived.is_empty() {
+            self.take_plain()?;
             if self.conn.read_tls(&mut arrived)? == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -145,36 +159,36 @@ impl Session {
                 ));
             }
             self.conn.process_new_packets().map_err(broken)?;
-            self.take_plain()?;
         }
         Ok(())
     }
 
-    /// Moves what the session has deciphered behind what is kept for the reader.
+    /// Moves what the session holds deciphered behind what is kept for the reader. It asks for no more room than
+    /// those bytes need, and for none when the session holds nothing.
     fn take_plain(&mut self) -> io::Result<()> {
-        if self.read == self.plain.len() {
-            self.plain.clear();
+        if self.read > 0 && self.read >= self.plain.len() / 2 {
+            // What was read is at least as much as what is left: the room is used again from its start.
+            self.plain.drain(..self.read);
             self.read = 0;
         }
-        loop {
-            let held = self.plain.len();
-            self.plain.resize(held + (16 << 10), 0);
-            match self.conn.reader().read(&mut self.plain[held..]) {
-                Ok(n) => {
-                    self.plain.truncate(held + n);
-                    if n == 0 {
-                        return Ok(());
-                    }
-                }
-                Err(e) => {
-                    self.plain.truncate(held);
-                    // Nothing more now, or the end without the session's closing: the next read finds either.
-                    return match e.kind() {
-                        io::ErrorKind::WouldBlock | io::ErrorKind::UnexpectedEof => Ok(()),
-                        _ => Err(e),
-                    };
-                }
-            }
+        match self.conn.reader().read_to_end(&mut self.plain) {
+            // The other side has closed the session: the reader finds that after the bytes.
+            Ok(_) => Ok(()),
+            // Nothing more now, or the end without the session's closing: the next read finds either. What was
+            // taken before it is kept.
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::UnexpectedEof) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Everything kept has been read: the room is kept for the next time up to [`KEPT`] bytes, and given back
+    /// beyond that.
+    fn emptied(&mut self) {
+        self.read = 0;
+        if self.plain.capacity() > KEPT {
+            self.plain = Vec::new();
+        } else {
+            self.plain.clear();
         }
     }
 
@@ -185,6 +199,9 @@ impl Session {
             let n = buf.len().min(self.plain.len() - self.read);
             buf[..n].copy_from_slice(&self.plain[self.read..self.read + n]);
             self.read += n;
+            if self.read == self.plain.len() {
+                self.emptied();
+            }
             return Ok(n);
         }
         self.conn.reader().read(buf)
@@ -991,6 +1008,11 @@ pub(crate) mod tests {
                 ready(&sock, false, true);
             }
             assert!(!sock.unsent());
+            // The loop's connection says the closing notice only if there is room for it now, and the last of
+            // the megabyte may have filled the connection while the client is still reading: so the closing
+            // waits here for room. Without the notice the client's read to the end is an error, rightly, and
+            // this test failed by it once on a Linux worker.
+            ready(&sock, false, true);
             sock.shutdown(Shutdown::Write).unwrap();
             let got = client.join().unwrap();
             assert_eq!(got.len(), 1 << 20);
@@ -1058,6 +1080,39 @@ pub(crate) mod tests {
         c.sock.write_all(&wire).unwrap();
     }
 
+    /// A client and a session of the server that have agreed, with no connection between them: what one writes
+    /// is given to the other here.
+    fn agreed(made: &Made, versions: &[&'static SupportedProtocolVersion]) -> (ClientConnection, Session) {
+        let name = ServerName::try_from("localhost").unwrap();
+        let mut client = ClientConnection::new(Arc::new(made.config(versions)), name).unwrap();
+        let mut session = Session {
+            conn: ServerConnection::new(made.tls().0).unwrap(),
+            plain: Vec::new(),
+            read: 0,
+        };
+        let mut turns = 0;
+        while client.is_handshaking() || session.is_handshaking() {
+            turns += 1;
+            assert!(turns < 10, "the session is not agreed");
+            let mut wire = Vec::new();
+            while client.wants_write() {
+                client.write_tls(&mut wire).unwrap();
+            }
+            session.feed(&wire).unwrap();
+            wire.clear();
+            while session.wants_write() {
+                session.write_tls(&mut wire).unwrap();
+            }
+            let mut answer = &wire[..];
+            while !answer.is_empty() {
+                client.read_tls(&mut answer).unwrap();
+                client.process_new_packets().unwrap();
+            }
+        }
+        assert!(!session.holds_plain());
+        (client, session)
+    }
+
     /// No connection, so the same on every system: a full record and sixty small ones are given to the session
     /// in pieces of 16 KiB, as a read of the connection gives them. The second piece ends the full record and
     /// holds the small ones, which is more than a session keeps deciphered; all of it is read, in its order.
@@ -1066,33 +1121,7 @@ pub(crate) mod tests {
         crate::testing::limit();
         let made = made();
         for versions in [&[&rustls::version::TLS13][..], &[&rustls::version::TLS12][..]] {
-            let name = ServerName::try_from("localhost").unwrap();
-            let mut client = ClientConnection::new(Arc::new(made.config(versions)), name).unwrap();
-            let mut session = Session {
-                conn: ServerConnection::new(made.tls().0).unwrap(),
-                plain: Vec::new(),
-                read: 0,
-            };
-            let mut turns = 0;
-            while client.is_handshaking() || session.is_handshaking() {
-                turns += 1;
-                assert!(turns < 10, "the session is not agreed");
-                let mut wire = Vec::new();
-                while client.wants_write() {
-                    client.write_tls(&mut wire).unwrap();
-                }
-                session.feed(&wire).unwrap();
-                wire.clear();
-                while session.wants_write() {
-                    session.write_tls(&mut wire).unwrap();
-                }
-                let mut answer = &wire[..];
-                while !answer.is_empty() {
-                    client.read_tls(&mut answer).unwrap();
-                    client.process_new_packets().unwrap();
-                }
-            }
-            assert!(!session.holds_plain());
+            let (mut client, mut session) = agreed(&made, versions);
 
             let sent: Vec<u8> = (0..16384 + 60 * 200).map(|i| (i % 251) as u8).collect();
             let wire = in_records(&mut client, &sent);
@@ -1112,6 +1141,12 @@ pub(crate) mod tests {
             assert_eq!(got.len(), sent.len());
             assert!(got == sent, "the bytes are not in their order");
             assert!(!session.holds_plain());
+            // More than the session keeps was kept for the reader, and its room is given back.
+            assert_eq!(
+                session.plain.capacity(),
+                0,
+                "a session that holds nothing keeps the room of a large record"
+            );
 
             // What comes after is read as before, and the closing after it.
             let mut wire = in_records(&mut client, &sent);
@@ -1127,6 +1162,102 @@ pub(crate) mod tests {
             }
             assert!(again == sent, "the bytes are not in their order");
             assert_eq!(session.read_plain(&mut some).unwrap(), 0);
+            assert!(session.plain.capacity() <= KEPT);
+        }
+    }
+
+    /// The session's form of `bytes`, in records as full as they come. The session is agreed already.
+    fn sealed(conn: &mut ClientConnection, bytes: &[u8]) -> Vec<u8> {
+        let mut wire = Vec::new();
+        for piece in bytes.chunks(16384) {
+            conn.writer().write_all(piece).unwrap();
+            while conn.wants_write() {
+                conn.write_tls(&mut wire).unwrap();
+            }
+        }
+        wire
+    }
+
+    /// What a session costs when nothing is to be read. A reader that keeps up, each request read before the
+    /// next arrives, is given its bytes by the session itself and nothing is ever kept for it. Requests that
+    /// arrive before the one before them was read are kept, and when they have been read the session keeps at
+    /// most `KEPT` bytes of room, however much it kept.
+    #[test]
+    fn a_session_that_has_read_everything_keeps_no_more_than_a_little_room() {
+        crate::testing::limit();
+        let made = made();
+        for versions in [&[&rustls::version::TLS13][..], &[&rustls::version::TLS12][..]] {
+            let (mut client, mut session) = agreed(&made, versions);
+            let read_all = |session: &mut Session| {
+                let (mut got, mut some) = (Vec::new(), [0u8; 700]);
+                loop {
+                    match session.read_plain(&mut some) {
+                        Ok(n) => got.extend_from_slice(&some[..n]),
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => return got,
+                        Err(e) => panic!("{e}"),
+                    }
+                }
+            };
+
+            // One request at a time, each read before the next: nothing is kept, at any moment.
+            let request: Vec<u8> = (0..512).map(|i| (i % 251) as u8).collect();
+            for _ in 0..100 {
+                session.feed(&sealed(&mut client, &request)).unwrap();
+                assert!(!session.holds_plain());
+                assert_eq!(
+                    session.plain.capacity(),
+                    0,
+                    "a reader that keeps up had bytes kept for it"
+                );
+                assert!(read_all(&mut session) == request);
+            }
+            assert_eq!(session.plain.capacity(), 0);
+
+            // Requests that arrive before the one before them was read: kept, in their order, and then little
+            // of their room.
+            let mut sent = Vec::new();
+            for i in 0..40u8 {
+                let one = vec![i; 300];
+                session.feed(&sealed(&mut client, &one)).unwrap();
+                sent.extend_from_slice(&one);
+            }
+            assert!(session.holds_plain());
+            assert!(read_all(&mut session) == sent, "the bytes are not in their order");
+            assert!(!session.holds_plain());
+            assert!(
+                session.plain.capacity() <= KEPT,
+                "a session that holds nothing keeps {} bytes of room",
+                session.plain.capacity()
+            );
+
+            // A megabyte that arrives while nothing is read, and is then read: the same.
+            let large: Vec<u8> = (0..1 << 20).map(|i| (i % 249) as u8).collect();
+            for piece in sealed(&mut client, &large).chunks(16 << 10) {
+                session.feed(piece).unwrap();
+            }
+            assert!(session.plain.capacity() > KEPT);
+            assert!(read_all(&mut session) == large, "the bytes are not in their order");
+            assert_eq!(
+                session.plain.capacity(),
+                0,
+                "the room of a megabyte is kept by a session that holds nothing"
+            );
+
+            // A reader that takes half of what is kept, again and again while more arrives, does not make the
+            // room grow with all that ever arrived.
+            let piece = vec![7u8; 1000];
+            let mut some = [0u8; 600];
+            for _ in 0..2000 {
+                session.feed(&sealed(&mut client, &piece)).unwrap();
+                while session.plain.len() - session.read > 2000 {
+                    session.read_plain(&mut some).unwrap();
+                }
+            }
+            assert!(
+                session.plain.capacity() <= 64 << 10,
+                "two megabytes passed through, about 2 KiB were ever kept at once, and the room is {} bytes",
+                session.plain.capacity()
+            );
         }
     }
 }

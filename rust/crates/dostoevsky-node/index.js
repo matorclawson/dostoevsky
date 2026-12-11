@@ -8,10 +8,61 @@
 // An argument of the wrong type is a TypeError and never reaches the engine, and so is a string that holds half
 // of a surrogate pair.
 
+const fs = require('node:fs');
 const path = require('node:path');
 
-// The compiled library. DOSTOEVSKY_NODE_ADDON names it when it is not beside this file.
-const native = require(process.env.DOSTOEVSKY_NODE_ADDON || path.join(__dirname, 'dostoevsky.node'));
+// True on a Linux whose C library is not glibc (musl, as on Alpine): a library built against glibc does not
+// load there. Node's own report names the glibc it runs on, and names none on any other C library.
+function withoutGlibc() {
+  if (process.platform !== 'linux') {
+    return false;
+  }
+  try {
+    return !process.report.getReport().header.glibcVersionRuntime;
+  } catch {
+    return false; // No report to ask: the load itself will say.
+  }
+}
+
+// Where the compiled library is, looked for in this order:
+//   1. the file DOSTOEVSKY_NODE_ADDON names;
+//   2. dostoevsky.node beside this file, where a build from the repository puts it;
+//   3. prebuilds/<platform>-<arch>/dostoevsky.node, which the package carries for the systems it was built for.
+// On a system the package has no library for, the error says so, names the systems it has, and says how to build.
+function library() {
+  if (process.env.DOSTOEVSKY_NODE_ADDON) {
+    return process.env.DOSTOEVSKY_NODE_ADDON;
+  }
+  const beside = path.join(__dirname, 'dostoevsky.node');
+  if (fs.existsSync(beside)) {
+    return beside;
+  }
+  const prebuilds = path.join(__dirname, 'prebuilds');
+  const musl = withoutGlibc();
+  const system = `${process.platform}-${process.arch}`;
+  const prebuilt = path.join(prebuilds, system, 'dostoevsky.node');
+  if (!musl && fs.existsSync(prebuilt)) {
+    return prebuilt;
+  }
+  let carried = [];
+  try {
+    carried = fs.readdirSync(prebuilds).sort();
+  } catch {
+    // No prebuilds at all: a checkout of the repository in which nothing was built yet.
+  }
+  let has = 'it has none';
+  if (carried.length) {
+    const glibc = carried.some((name) => name.startsWith('linux-')) ? ' (Linux with glibc)' : '';
+    has = `it has ${carried.join(', ')}${glibc}`;
+  }
+  throw new Error(
+    `dostoevsky: no compiled library for ${system}${musl ? ' without glibc' : ''} here: ${has}. ` +
+      'Build one from the repository (python3 scripts/node_addon_built.py --into DIRECTORY) ' +
+      'and name the file in DOSTOEVSKY_NODE_ADDON.',
+  );
+}
+
+const native = require(library());
 
 // Half of a surrogate pair with no other half beside it. Such a string has no UTF-8 form: an encoder writes
 // U+FFFD in its place, and two strings that differ only there become the same bytes.

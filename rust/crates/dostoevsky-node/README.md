@@ -91,6 +91,10 @@ with no network, uses it once, and writes `TARBALLS.txt` there: each tarball's S
 file it holds, the tools' versions and the newest glibc symbol version the Linux library needs. It publishes
 nothing, asks no registry and reads no token.
 
+`make npm-tarballs-test` runs `test/tarballs.test.js` on the script behind it: the record with names and without,
+checked against the files, and each refusal (one name without the other, a name npm does not take, two names the
+same, a directory that is not empty, a library or a module that is not one, a version unlike `VERSION`).
+
 The `test-seam` feature adds `testSeam.fixInputs(start, step, seed)` and `testSeam.advance(nanoseconds)`, which set
 the engine's clock and random source for the whole process. They exist so that two engines can be made to write
 the same bytes; a library built without the feature does not have them.

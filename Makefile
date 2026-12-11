@@ -297,6 +297,15 @@ npm-tarballs: ## Pack the two npm tarballs (Node addon, WebAssembly module) into
 		--addon "$$("$(NODE)" -p 'process.platform + "-" + process.arch')=.dev/npm/addon/dostoevsky.node" \
 		--module "$(WASM_BUILT)" $(NPM_NAMES)
 
+# What scripts/npm_tarballs_built.py writes down, with names and without, and each thing it refuses. make verify
+# does not reach this (it needs Node and npm): the Linux gate of a change to the script runs it by name.
+.PHONY: npm-tarballs-test
+npm-tarballs-test: ## Test the script behind npm-tarballs: its record with names and without, and every refusal (cargo, Node 18+, npm)
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/node_addon_built.py --cargo "$(CARGO)" --into .dev/npm/addon
+	@cd rust && "$(CARGO)" build --release --target $(WASM_TARGET) --package dostoevsky-wasm
+	@DOSTOEVSKY_NPM_TARBALLS_ADDON="$(CURDIR)/.dev/npm/addon/dostoevsky.node" DOSTOEVSKY_NPM_TARBALLS_MODULE="$(WASM_BUILT)" \
+		DOSTOEVSKY_NPM_TARBALLS_REQUIRED=1 NPM="$(NPM)" "$(NODE)" --test $(NODE_BINDING)/test/tarballs.test.js
+
 tools-compare: ## Compare dost-repair and dost-storage of both engines: status, output and files, case by case
 	@mkdir -p .dev/bin
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/cargo_built.py --cargo "$(CARGO)" --into .dev/bin dost-repair dost-storage

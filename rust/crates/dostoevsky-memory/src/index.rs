@@ -29,26 +29,39 @@ const POSTINGS_FILE: &str = "postings.bin";
 const STATE_FILE: &str = "state.bin";
 const TAGS_FILE: &str = "tags.bin";
 
-const CATALOG_MAGIC: &[u8; 8] = b"DMICAT05";
+const CATALOG_MAGIC: &[u8; 8] = b"DMICAT06";
 const DICT_MAGIC: &[u8; 8] = b"DMIDIC01";
-const POSTINGS_MAGIC: &[u8; 8] = b"DMIPST01";
+const POSTINGS_MAGIC: &[u8; 8] = b"DMIPST02";
 const TAGS_MAGIC: &[u8; 8] = b"DMITAG01";
 
 const MAX_TERM_BYTES: usize = 64;
 const SEG_HEADER_SIZE: usize = 16;
+const BM25_K1: f64 = 1.2;
+const BM25_B: f64 = 0.75;
+
+/// Ranking mode for `mem search`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RankMode {
+    /// Exact conjunctive (AND) match sorted by key bytes (default).
+    #[default]
+    Exact,
+    /// Okapi BM25 (`k1 = 1.2`, `b = 0.75`) over matching query terms, sorted by score descending.
+    Bm25,
+}
 
 /// One matching document returned by `mem search`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SearchHit {
     pub key: String,
     pub revision_id: String,
     pub order: u64,
     pub path: String,
     pub sha256: String,
+    pub score: Option<f64>,
 }
 
 /// Complete answer from `mem search`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SearchResult {
     pub snapshot: String,
     pub terms: Vec<String>,
@@ -217,6 +230,7 @@ struct CatalogEntry {
     revision_id: String,
     sha256: String,
     repo_path: String,
+    doc_len: u32,
     parent_offset: Option<u64>,
     state_key: Option<String>,
     supersedes_offset: Option<u64>,
@@ -225,13 +239,14 @@ struct CatalogEntry {
 }
 
 impl CatalogEntry {
-    fn to_hit(&self) -> SearchHit {
+    fn to_hit(&self, score: Option<f64>) -> SearchHit {
         SearchHit {
             key: self.key.clone(),
             revision_id: self.revision_id.clone(),
             order: self.order,
             path: self.repo_path.clone(),
             sha256: self.sha256.clone(),
+            score,
         }
     }
 
@@ -277,10 +292,13 @@ struct DictEntry {
 }
 
 type TagIndex = BTreeMap<String, Vec<u32>>;
+type Posting = (u32, u32);
+type PostingsMap = BTreeMap<Vec<u8>, Vec<Posting>>;
+type TermFreqs = BTreeMap<Vec<u8>, u32>;
 
 struct BuiltIndex {
     catalog: CatalogData,
-    postings: BTreeMap<Vec<u8>, Vec<u32>>,
+    postings: PostingsMap,
     tags: TagIndex,
     state: StateIndex,
 }
@@ -403,6 +421,7 @@ fn encode_catalog(cat: &CatalogData) -> Vec<u8> {
         write_str(&mut out, &e.revision_id);
         write_str(&mut out, &e.sha256);
         write_str(&mut out, &e.repo_path);
+        write_u32(&mut out, e.doc_len);
         match e.parent_offset {
             None => out.push(0),
             Some(po) => {
@@ -467,6 +486,7 @@ fn decode_catalog(bytes: &[u8]) -> Option<CatalogData> {
         let revision_id = c.str()?;
         let sha256 = c.str()?;
         let repo_path = c.str()?;
+        let doc_len = c.u32()?;
         let parent_offset = match c.u8()? {
             0 => None,
             1 => Some(c.u64()?),
@@ -495,6 +515,7 @@ fn decode_catalog(bytes: &[u8]) -> Option<CatalogData> {
             revision_id,
             sha256,
             repo_path,
+            doc_len,
             parent_offset,
             state_key,
             supersedes_offset,
@@ -512,21 +533,22 @@ fn decode_catalog(bytes: &[u8]) -> Option<CatalogData> {
     })
 }
 
-fn encode_dict_and_postings(postings: &BTreeMap<Vec<u8>, Vec<u32>>) -> (Vec<u8>, Vec<u8>) {
+fn encode_dict_and_postings(postings: &PostingsMap) -> (Vec<u8>, Vec<u8>) {
     let mut dict_bytes = Vec::with_capacity(16 + postings.len() * 32);
-    let mut post_bytes = Vec::with_capacity(16 + postings.len() * 8);
+    let mut post_bytes = Vec::with_capacity(16 + postings.len() * 16);
     dict_bytes.extend_from_slice(DICT_MAGIC);
     write_u32(&mut dict_bytes, postings.len() as u32);
     post_bytes.extend_from_slice(POSTINGS_MAGIC);
-    for (term, doc_ids) in postings {
+    for (term, doc_tfs) in postings {
         let offset = post_bytes.len() as u64;
-        for &doc_id in doc_ids {
+        for &(doc_id, tf) in doc_tfs {
             write_u32(&mut post_bytes, doc_id);
+            write_u32(&mut post_bytes, tf);
         }
         dict_bytes.push(term.len() as u8);
         dict_bytes.extend_from_slice(term);
         write_u64(&mut dict_bytes, offset);
-        write_u32(&mut dict_bytes, doc_ids.len() as u32);
+        write_u32(&mut dict_bytes, doc_tfs.len() as u32);
     }
     (dict_bytes, post_bytes)
 }
@@ -555,13 +577,15 @@ fn decode_dict(bytes: &[u8]) -> Option<Vec<DictEntry>> {
     c.finished().then_some(entries)
 }
 
-fn read_posting_list(file: &mut File, entry: &DictEntry) -> std::io::Result<Vec<u32>> {
+fn read_posting_list(file: &mut File, entry: &DictEntry) -> std::io::Result<Vec<Posting>> {
     file.seek(SeekFrom::Start(entry.postings_offset))?;
-    let mut raw = vec![0u8; entry.doc_freq as usize * 4];
+    let mut raw = vec![0u8; entry.doc_freq as usize * 8];
     file.read_exact(&mut raw)?;
     let mut out = Vec::with_capacity(entry.doc_freq as usize);
-    for chunk in raw.chunks_exact(4) {
-        out.push(u32::from_le_bytes(chunk.try_into().unwrap()));
+    for chunk in raw.chunks_exact(8) {
+        let doc_id = u32::from_le_bytes(chunk[0..4].try_into().unwrap());
+        let tf = u32::from_le_bytes(chunk[4..8].try_into().unwrap());
+        out.push((doc_id, tf));
     }
     Ok(out)
 }
@@ -599,7 +623,7 @@ fn decode_tags(bytes: &[u8]) -> Option<BTreeMap<String, Vec<u32>>> {
     c.finished().then_some(map)
 }
 
-fn read_all_postings(index_dir: &Path, dict: &[DictEntry]) -> Option<BTreeMap<Vec<u8>, Vec<u32>>> {
+fn read_all_postings(index_dir: &Path, dict: &[DictEntry]) -> Option<PostingsMap> {
     let raw = fs::read(index_dir.join(POSTINGS_FILE)).ok()?;
     if raw.len() < 8 || &raw[..8] != POSTINGS_MAGIC {
         return None;
@@ -607,16 +631,18 @@ fn read_all_postings(index_dir: &Path, dict: &[DictEntry]) -> Option<BTreeMap<Ve
     let mut map = BTreeMap::new();
     for entry in dict {
         let start = entry.postings_offset as usize;
-        let byte_len = (entry.doc_freq as usize).checked_mul(4)?;
+        let byte_len = (entry.doc_freq as usize).checked_mul(8)?;
         let end = start.checked_add(byte_len)?;
         if end > raw.len() {
             return None;
         }
-        let mut ids = Vec::with_capacity(entry.doc_freq as usize);
-        for chunk in raw[start..end].chunks_exact(4) {
-            ids.push(u32::from_le_bytes(chunk.try_into().unwrap()));
+        let mut postings = Vec::with_capacity(entry.doc_freq as usize);
+        for chunk in raw[start..end].chunks_exact(8) {
+            let doc_id = u32::from_le_bytes(chunk[0..4].try_into().unwrap());
+            let tf = u32::from_le_bytes(chunk[4..8].try_into().unwrap());
+            postings.push((doc_id, tf));
         }
-        map.insert(entry.term.clone(), ids);
+        map.insert(entry.term.clone(), postings);
     }
     Some(map)
 }
@@ -961,8 +987,8 @@ fn build_full_index(node: &Node, store_dir: &Path) -> Result<BuiltIndex> {
     let mut snapshot = Snapshot::default();
     let mut first_anchor = None;
     let mut last_anchor = None;
-    // key -> (highest_order, Vec<(CatalogEntry, BTreeSet<Vec<u8>>)>)
-    let mut streams = BTreeMap::<String, Vec<(CatalogEntry, BTreeSet<Vec<u8>>)>>::new();
+    // key -> Vec<(CatalogEntry, TermFreqs)>
+    let mut streams = BTreeMap::<String, Vec<(CatalogEntry, TermFreqs)>>::new();
     let mut state = StateIndex::default();
 
     let partition = Partition::new(TOPIC, 0);
@@ -1018,9 +1044,15 @@ fn build_full_index(node: &Node, store_dir: &Path) -> Result<BuiltIndex> {
                 std::cmp::Ordering::Equal => {}
             }
         }
-        let mut terms = BTreeSet::new();
+        let mut term_freqs = TermFreqs::new();
+        let mut doc_len = 0u32;
         tokenize(bytes, |t| {
-            terms.insert(t.to_vec());
+            doc_len = doc_len.saturating_add(1);
+            if let Some(cnt) = term_freqs.get_mut(t) {
+                *cnt = cnt.saturating_add(1);
+            } else {
+                term_freqs.insert(t.to_vec(), 1);
+            }
         });
         candidates.push((
             CatalogEntry {
@@ -1030,29 +1062,30 @@ fn build_full_index(node: &Node, store_dir: &Path) -> Result<BuiltIndex> {
                 revision_id: id.into(),
                 sha256: hash.into(),
                 repo_path: path.into(),
+                doc_len,
                 parent_offset: meta.parent_offset,
                 state_key: meta.state_key,
                 supersedes_offset: meta.supersedes_offset,
                 tags: meta.tags,
                 summary: meta.summary,
             },
-            terms,
+            term_freqs,
         ));
     }
 
     let mut entries = Vec::new();
-    let mut postings = BTreeMap::<Vec<u8>, Vec<u32>>::new();
+    let mut postings = PostingsMap::new();
     let mut tags = BTreeMap::<String, Vec<u32>>::new();
     for (_, mut candidates) in streams {
         candidates.sort_unstable_by(|a, b| a.0.revision_id.cmp(&b.0.revision_id));
-        for (entry, terms) in candidates {
+        for (entry, term_freqs) in candidates {
             let doc_id = entries.len() as u32;
             for tag in &entry.tags {
                 tags.entry(tag.clone()).or_default().push(doc_id);
             }
             entries.push(entry);
-            for term in terms {
-                postings.entry(term).or_default().push(doc_id);
+            for (term, tf) in term_freqs {
+                postings.entry(term).or_default().push((doc_id, tf));
             }
         }
     }
@@ -1097,7 +1130,7 @@ fn catch_up_index(
 
     enum Source {
         Old(u32),
-        New(BTreeSet<Vec<u8>>),
+        New(TermFreqs),
     }
 
     // Seed streams with existing catalog entries and their old doc_id indices.
@@ -1162,9 +1195,15 @@ fn catch_up_index(
                 std::cmp::Ordering::Equal => {}
             }
         }
-        let mut terms = BTreeSet::new();
+        let mut term_freqs = TermFreqs::new();
+        let mut doc_len = 0u32;
         tokenize(bytes, |t| {
-            terms.insert(t.to_vec());
+            doc_len = doc_len.saturating_add(1);
+            if let Some(cnt) = term_freqs.get_mut(t) {
+                *cnt = cnt.saturating_add(1);
+            } else {
+                term_freqs.insert(t.to_vec(), 1);
+            }
         });
         candidates.push((
             CatalogEntry {
@@ -1174,20 +1213,21 @@ fn catch_up_index(
                 revision_id: id.into(),
                 sha256: hash.into(),
                 repo_path: path.into(),
+                doc_len,
                 parent_offset: meta.parent_offset,
                 state_key: meta.state_key,
                 supersedes_offset: meta.supersedes_offset,
                 tags: meta.tags,
                 summary: meta.summary,
             },
-            Source::New(terms),
+            Source::New(term_freqs),
         ));
     }
 
     // Reassign dense doc_ids in key-byte order and build old_id -> new_id remap.
     let mut entries = Vec::new();
     let mut old_to_new = BTreeMap::<u32, u32>::new();
-    let mut new_doc_terms = Vec::<(u32, BTreeSet<Vec<u8>>)>::new();
+    let mut new_doc_terms = Vec::<(u32, TermFreqs)>::new();
     let mut tags = BTreeMap::<String, Vec<u32>>::new();
     for (_, mut candidates) in streams {
         candidates.sort_unstable_by(|a, b| a.0.revision_id.cmp(&b.0.revision_id));
@@ -1201,35 +1241,35 @@ fn catch_up_index(
                 Source::Old(old_id) => {
                     old_to_new.insert(old_id, new_id);
                 }
-                Source::New(terms) => {
-                    new_doc_terms.push((new_id, terms));
+                Source::New(term_freqs) => {
+                    new_doc_terms.push((new_id, term_freqs));
                 }
             }
         }
     }
 
     // Remap surviving old postings and merge new postings.
-    let mut postings = BTreeMap::<Vec<u8>, Vec<u32>>::new();
-    for (term, old_ids) in old_postings {
+    let mut postings = PostingsMap::new();
+    for (term, old_list) in old_postings {
         let mut remapped = Vec::new();
-        for old_id in old_ids {
+        for (old_id, tf) in old_list {
             if let Some(&new_id) = old_to_new.get(&old_id) {
-                remapped.push(new_id);
+                remapped.push((new_id, tf));
             }
         }
         if !remapped.is_empty() {
-            remapped.sort_unstable();
+            remapped.sort_unstable_by_key(|&(doc_id, _)| doc_id);
             postings.insert(term, remapped);
         }
     }
-    for (new_id, terms) in new_doc_terms {
-        for term in terms {
-            postings.entry(term).or_default().push(new_id);
+    for (new_id, term_freqs) in new_doc_terms {
+        for (term, tf) in term_freqs {
+            postings.entry(term).or_default().push((new_id, tf));
         }
     }
-    for ids in postings.values_mut() {
-        ids.sort_unstable();
-        ids.dedup();
+    for list in postings.values_mut() {
+        list.sort_unstable_by_key(|&(doc_id, _)| doc_id);
+        list.dedup_by_key(|p| p.0);
     }
 
     let segments = collect_segment_pins(store_dir).unwrap_or_default();
@@ -1398,17 +1438,85 @@ fn intersect_sorted(mut lists: Vec<Vec<u32>>) -> Vec<u32> {
     acc
 }
 
+fn score_bm25_postings(
+    entries: &[CatalogEntry],
+    term_postings: &[Vec<Posting>],
+    key_prefix: &str,
+    limit: usize,
+) -> (usize, Vec<SearchHit>) {
+    let n_docs = entries.len() as f64;
+    if n_docs == 0.0 || term_postings.is_empty() {
+        return (0, Vec::new());
+    }
+    let total_len: u64 = entries.iter().map(|e| e.doc_len as u64).sum();
+    let avgdl = (total_len as f64 / n_docs).max(1.0);
+    let mut scores = BTreeMap::<u32, f64>::new();
+    for postings in term_postings {
+        if postings.is_empty() {
+            continue;
+        }
+        let df = postings.len() as f64;
+        let idf = (((n_docs - df + 0.5) / (df + 0.5)) + 1.0).ln();
+        for &(doc_id, tf) in postings {
+            let Some(entry) = entries.get(doc_id as usize) else {
+                continue;
+            };
+            if !matches_prefix(&entry.key, key_prefix) {
+                continue;
+            }
+            let tf_f = tf as f64;
+            let dl = entry.doc_len as f64;
+            let denom = tf_f + BM25_K1 * (1.0 - BM25_B + BM25_B * (dl / avgdl));
+            let contrib = idf * (tf_f * (BM25_K1 + 1.0)) / denom;
+            *scores.entry(doc_id).or_insert(0.0) += contrib;
+        }
+    }
+    let mut ranked: Vec<(f64, u32)> = scores.into_iter().filter(|&(_, s)| s > 0.0).map(|(d, s)| (s, d)).collect();
+    ranked.sort_by(|a, b| {
+        b.0.total_cmp(&a.0)
+            .then_with(|| entries[a.1 as usize].key.cmp(&entries[b.1 as usize].key))
+            .then_with(|| entries[a.1 as usize].revision_id.cmp(&entries[b.1 as usize].revision_id))
+    });
+    let total = ranked.len();
+    let hits = ranked
+        .into_iter()
+        .take(limit)
+        .map(|(score, doc_id)| {
+            let rounded = (score * 1_000_000.0).round() / 1_000_000.0;
+            entries[doc_id as usize].to_hit(Some(rounded))
+        })
+        .collect();
+    (total, hits)
+}
+
 fn query_in_memory(
     built: &BuiltIndex,
     terms: &[String],
     key_prefix: &str,
     limit: usize,
+    rank: RankMode,
     warnings: Vec<&'static str>,
 ) -> SearchResult {
+    if rank == RankMode::Bm25 {
+        let mut lists = Vec::with_capacity(terms.len());
+        for term in terms {
+            if let Some(p) = built.postings.get(term.as_bytes()) {
+                lists.push(p.clone());
+            }
+        }
+        let (total, results) = score_bm25_postings(&built.catalog.entries, &lists, key_prefix, limit);
+        return SearchResult {
+            snapshot: built.catalog.token(),
+            terms: terms.to_vec(),
+            total,
+            results,
+            warnings,
+        };
+    }
     let mut lists = Vec::with_capacity(terms.len());
     for term in terms {
         match built.postings.get(term.as_bytes()) {
-            Some(ids) => lists.push(ids.clone()),
+            Some(postings) => lists.push(postings.iter().map(|&(doc_id, _)| doc_id).collect()),
             None => {
                 return SearchResult {
                     snapshot: built.catalog.token(),
@@ -1432,7 +1540,7 @@ fn query_in_memory(
         }
         total += 1;
         if hits.len() < limit {
-            hits.push(entry.to_hit());
+            hits.push(entry.to_hit(None));
         }
     }
     SearchResult {
@@ -1451,8 +1559,34 @@ fn query_on_disk(
     terms: &[String],
     key_prefix: &str,
     limit: usize,
+    rank: RankMode,
 ) -> std::io::Result<SearchResult> {
     let mut post_file = File::open(index_dir_path(store_dir).join(POSTINGS_FILE))?;
+    if rank == RankMode::Bm25 {
+        let mut lists = Vec::with_capacity(terms.len());
+        for term in terms {
+            if let Ok(idx) = dict.binary_search_by(|e| e.term.as_slice().cmp(term.as_bytes())) {
+                let list = read_posting_list(&mut post_file, &dict[idx])?;
+                for &(doc_id, _) in &list {
+                    if (doc_id as usize) >= catalog.entries.len() {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "posting doc_id out of bounds",
+                        ));
+                    }
+                }
+                lists.push(list);
+            }
+        }
+        let (total, results) = score_bm25_postings(&catalog.entries, &lists, key_prefix, limit);
+        return Ok(SearchResult {
+            snapshot: catalog.token(),
+            terms: terms.to_vec(),
+            total,
+            results,
+            warnings: Vec::new(),
+        });
+    }
     let mut lists = Vec::with_capacity(terms.len());
     for term in terms {
         let Ok(idx) = dict.binary_search_by(|e| e.term.as_slice().cmp(term.as_bytes())) else {
@@ -1464,7 +1598,8 @@ fn query_on_disk(
                 warnings: Vec::new(),
             });
         };
-        lists.push(read_posting_list(&mut post_file, &dict[idx])?);
+        let raw_list = read_posting_list(&mut post_file, &dict[idx])?;
+        lists.push(raw_list.into_iter().map(|(doc_id, _)| doc_id).collect());
     }
     let matched = intersect_sorted(lists);
     let mut hits = Vec::new();
@@ -1481,7 +1616,7 @@ fn query_on_disk(
         }
         total += 1;
         if hits.len() < limit {
-            hits.push(entry.to_hit());
+            hits.push(entry.to_hit(None));
         }
     }
     Ok(SearchResult {
@@ -1499,8 +1634,9 @@ fn search_at_pinned_snapshot(
     terms: &[String],
     key_prefix: &str,
     limit: usize,
+    rank: RankMode,
 ) -> Result<SearchResult> {
-    let mut streams = BTreeMap::<String, Vec<(CatalogEntry, bool)>>::new();
+    let mut streams = BTreeMap::<String, Vec<(CatalogEntry, Vec<u32>)>>::new();
     let term_bytes: Vec<&[u8]> = terms.iter().map(String::as_bytes).collect();
     let snapshot = visit_snapshot(node, Some(pin), |record, version, path, bytes| {
         let candidates = streams.entry(record.key.clone()).or_default();
@@ -1511,16 +1647,13 @@ fn search_at_pinned_snapshot(
                 std::cmp::Ordering::Equal => {}
             }
         }
-        let mut found = vec![false; term_bytes.len()];
-        let mut remaining = term_bytes.len();
+        let mut counts = vec![0u32; term_bytes.len()];
+        let mut doc_len = 0u32;
         tokenize(bytes, |t| {
-            if remaining == 0 {
-                return;
-            }
+            doc_len = doc_len.saturating_add(1);
             for (idx, want) in term_bytes.iter().enumerate() {
-                if !found[idx] && t == *want {
-                    found[idx] = true;
-                    remaining -= 1;
+                if t == *want {
+                    counts[idx] = counts[idx].saturating_add(1);
                 }
             }
         });
@@ -1532,15 +1665,41 @@ fn search_at_pinned_snapshot(
                 revision_id: version.id,
                 sha256: version.sha256,
                 repo_path: path.into(),
+                doc_len,
                 parent_offset: None,
                 state_key: None,
                 supersedes_offset: None,
                 tags: Vec::new(),
                 summary: String::new(),
             },
-            remaining == 0,
+            counts,
         ));
     })?;
+
+    if rank == RankMode::Bm25 {
+        let mut entries = Vec::new();
+        let mut term_postings: Vec<Vec<Posting>> = vec![Vec::new(); term_bytes.len()];
+        for (_, mut candidates) in streams {
+            candidates.sort_unstable_by(|a, b| a.0.revision_id.cmp(&b.0.revision_id));
+            for (entry, counts) in candidates {
+                let doc_id = entries.len() as u32;
+                for (idx, &tf) in counts.iter().enumerate() {
+                    if tf > 0 {
+                        term_postings[idx].push((doc_id, tf));
+                    }
+                }
+                entries.push(entry);
+            }
+        }
+        let (total, results) = score_bm25_postings(&entries, &term_postings, key_prefix, limit);
+        return Ok(SearchResult {
+            snapshot,
+            terms: terms.to_vec(),
+            total,
+            results,
+            warnings: vec!["full-scan"],
+        });
+    }
 
     let mut hits = Vec::new();
     let mut total = 0usize;
@@ -1549,11 +1708,11 @@ fn search_at_pinned_snapshot(
             continue;
         }
         candidates.sort_unstable_by(|a, b| a.0.revision_id.cmp(&b.0.revision_id));
-        for (entry, matched) in candidates {
-            if matched {
+        for (entry, counts) in candidates {
+            if counts.iter().all(|&c| c > 0) {
                 total += 1;
                 if hits.len() < limit {
-                    hits.push(entry.to_hit());
+                    hits.push(entry.to_hit(None));
                 }
             }
         }
@@ -1577,6 +1736,20 @@ pub fn search(
     key_prefix: &str,
     limit: usize,
 ) -> Result<SearchResult> {
+    search_ranked(node, store_dir, raw_terms, pin, key_prefix, limit, RankMode::Exact)
+}
+
+/// Search current versions using either `RankMode::Exact` (AND, key-byte order) or
+/// `RankMode::Bm25` (Okapi BM25 over matching query terms, score-descending order).
+pub fn search_ranked(
+    node: &Node,
+    store_dir: &Path,
+    raw_terms: &[&str],
+    pin: Option<&SnapshotPin<'_>>,
+    key_prefix: &str,
+    limit: usize,
+    rank: RankMode,
+) -> Result<SearchResult> {
     let terms = parse_query_terms(raw_terms)?;
     ensure_segment_filters(store_dir);
 
@@ -1584,17 +1757,17 @@ pub fn search(
         // If a verified index on disk already matches the requested snapshot, use it.
         if let LoadedState::Current(catalog, dict) = load_verified_index(node, store_dir)? {
             if catalog.snapshot_count == pin.count && sha256::hex(&catalog.snapshot_chain) == pin.hash {
-                if let Ok(result) = query_on_disk(store_dir, &catalog, &dict, &terms, key_prefix, limit) {
+                if let Ok(result) = query_on_disk(store_dir, &catalog, &dict, &terms, key_prefix, limit, rank) {
                     return Ok(result);
                 }
             }
         }
-        return search_at_pinned_snapshot(node, pin, &terms, key_prefix, limit);
+        return search_at_pinned_snapshot(node, pin, &terms, key_prefix, limit, rank);
     }
 
     match load_verified_index(node, store_dir)? {
         LoadedState::Current(catalog, dict) => {
-            if let Ok(result) = query_on_disk(store_dir, &catalog, &dict, &terms, key_prefix, limit) {
+            if let Ok(result) = query_on_disk(store_dir, &catalog, &dict, &terms, key_prefix, limit, rank) {
                 return Ok(result);
             }
             let built = build_full_index(node, store_dir)?;
@@ -1602,7 +1775,7 @@ pub fn search(
                 Ok(_) => Vec::new(),
                 Err(_) => vec!["full-scan", "index-not-written"],
             };
-            Ok(query_in_memory(&built, &terms, key_prefix, limit, warnings))
+            Ok(query_in_memory(&built, &terms, key_prefix, limit, rank, warnings))
         }
         LoadedState::Behind(old_catalog, old_dict) => {
             let built = match catch_up_index(node, store_dir, old_catalog, &old_dict)? {
@@ -1613,7 +1786,7 @@ pub fn search(
                 Ok(_) => Vec::new(),
                 Err(_) => vec!["full-scan", "index-not-written"],
             };
-            Ok(query_in_memory(&built, &terms, key_prefix, limit, warnings))
+            Ok(query_in_memory(&built, &terms, key_prefix, limit, rank, warnings))
         }
         LoadedState::Invalid => {
             let built = build_full_index(node, store_dir)?;
@@ -1621,7 +1794,7 @@ pub fn search(
                 Ok(_) => Vec::new(),
                 Err(_) => vec!["full-scan", "index-not-written"],
             };
-            Ok(query_in_memory(&built, &terms, key_prefix, limit, warnings))
+            Ok(query_in_memory(&built, &terms, key_prefix, limit, rank, warnings))
         }
     }
 }
@@ -2043,6 +2216,148 @@ mod tests {
         assert_eq!(i2.total, 2);
         assert_eq!(i2.results[0].offset, 0);
         assert_eq!(i2.results[1].offset, 2);
+
+        node.close().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bm25_35_query_ranking_catchup_and_pinned_snapshot_parity() {
+        let dir = temp_store_dir("bm25-35");
+        let node = crate::open(&dir).unwrap();
+
+        let corpus: [(&str, &str); 25] = [
+            ("eng/id/d01", "SPEC-101 segmented log footer checksum crc32c specification"),
+            ("eng/id/d02", "commit 9a8b7c6d5e4f fixed segment rotation boundary off by one"),
+            ("eng/id/d03", "error ERR_CORRUPT_FRAME_42 raised when frame length exceeds limit"),
+            ("eng/id/d04", "config flag max_segment_bytes_64m sets sealed log threshold"),
+            ("eng/id/d05", "RFC-2045 base64 lossless binary payload encoding for fetch slice"),
+            ("eng/id/d06", "magic header DMICAT06 stores document token lengths for bm25"),
+            ("eng/id/d07", "magic header DMIPST02 stores doc_id and term frequency pairs"),
+            ("eng/id/d08", "port 19422 reserved for tls replication listener health probe"),
+            ("eng/id/d09", "ticket ISSUE-8841 tracks lockfile contention on shared runner"),
+            ("eng/id/d10", "digest deadbeef01234567 verified before atomic manifest swap"),
+            ("eng/op/d11", "host lock serializes concurrent rust builds on shared build server"),
+            ("eng/op/d12", "umask 0077 prevents world writable temp directory permission errors"),
+            ("eng/op/d13", "merge base calculation pins receipt base_sha to upstream main"),
+            ("eng/op/d14", "standing rules are never silently dropped when role manifest overflows"),
+            ("eng/op/d15", "causal parent_offset walk detects cycles and missing parent offsets"),
+            ("eng/op/d16", "bloom filter sidecars live under dot dostoevsky memory filters only"),
+            ("eng/op/d17", "incremental index catchup reads only new offsets after snapshot count"),
+            ("eng/op/d18", "point in time as_of queries evaluate history without deleting records"),
+            ("eng/op/d19", "compact handles avoid flooding context window with raw document bodies"),
+            ("eng/op/d20", "release profile benchmark measures warm query latency on one gigabyte"),
+            ("eng/mv/d21", "cache eviction policy alpha lru eviction eviction eviction"),
+            (
+                "eng/mv/d22",
+                "cache eviction policy beta mentions eviction once in long background note with extra filler words",
+            ),
+            ("eng/mv/d23", "tls certificate rotation schedule for broker listeners"),
+            ("eng/mv/d24", "snapshot chain hashes offset key producer id and stored value"),
+            ("eng/mv/d25", "deterministic tie breaking orders equal bm25 scores by stream key"),
+        ];
+
+        for (key, body) in corpus {
+            put_doc(&node, key, body.as_bytes());
+        }
+        let snap_before_catchup = crate::snapshot(&node).unwrap();
+
+        // 10 exact/identifier queries -> BM25 top-1 must match target.
+        let exact_queries: [(&[&str], &str); 10] = [
+            (&["SPEC", "101"], "eng/id/d01"),
+            (&["9a8b7c6d5e4f"], "eng/id/d02"),
+            (&["ERR_CORRUPT_FRAME_42"], "eng/id/d03"),
+            (&["max_segment_bytes_64m"], "eng/id/d04"),
+            (&["RFC", "2045"], "eng/id/d05"),
+            (&["DMICAT06"], "eng/id/d06"),
+            (&["DMIPST02"], "eng/id/d07"),
+            (&["19422"], "eng/id/d08"),
+            (&["ISSUE", "8841"], "eng/id/d09"),
+            (&["deadbeef01234567"], "eng/id/d10"),
+        ];
+        for (terms, want) in exact_queries {
+            let res = search_ranked(&node, &dir, terms, None, "", 5, RankMode::Bm25).unwrap();
+            assert_eq!(res.results[0].key, want);
+            assert!(res.results[0].score.unwrap() > 0.0);
+        }
+
+        // 10 multi-term operational queries -> BM25 top-1 must match target.
+        let op_queries: [(&[&str], &str); 10] = [
+            (&["host", "lock", "rust", "builds"], "eng/op/d11"),
+            (&["umask", "0077", "permission", "errors"], "eng/op/d12"),
+            (&["merge", "base", "receipt", "base_sha"], "eng/op/d13"),
+            (&["standing", "rules", "role", "manifest"], "eng/op/d14"),
+            (&["causal", "parent_offset", "cycles"], "eng/op/d15"),
+            (&["bloom", "filter", "sidecars"], "eng/op/d16"),
+            (&["incremental", "catchup", "snapshot"], "eng/op/d17"),
+            (&["as_of", "history", "deleting"], "eng/op/d18"),
+            (&["compact", "handles", "context", "window"], "eng/op/d19"),
+            (&["release", "benchmark", "latency", "gigabyte"], "eng/op/d20"),
+        ];
+        for (terms, want) in op_queries {
+            let res = search_ranked(&node, &dir, terms, None, "", 5, RankMode::Bm25).unwrap();
+            assert_eq!(res.results[0].key, want);
+        }
+
+        // 10 partial-overlap / paraphrase queries: exact AND returns 0, BM25 recovers target in top-3.
+        let partial_queries: [(&[&str], &str); 10] = [
+            (&["serializes", "compilation", "builds", "runner"], "eng/op/d11"),
+            (&["umask", "0077", "writable", "sandbox"], "eng/op/d12"),
+            (&["receipt", "base_sha", "git", "ancestor"], "eng/op/d13"),
+            (&["standing", "rules", "overflow", "refusal"], "eng/op/d14"),
+            (&["parent_offset", "traversal", "loops"], "eng/op/d15"),
+            (&["bloom", "sidecars", "rebuildable"], "eng/op/d16"),
+            (&["catchup", "append", "offsets"], "eng/op/d17"),
+            (&["as_of", "historical", "immutable"], "eng/op/d18"),
+            (&["handles", "token", "budget", "window"], "eng/op/d19"),
+            (&["benchmark", "warm", "p99", "latency"], "eng/op/d20"),
+        ];
+        for (terms, want) in partial_queries {
+            let exact = search_ranked(&node, &dir, terms, None, "", 5, RankMode::Exact).unwrap();
+            assert_eq!(exact.total, 0);
+            let bm25 = search_ranked(&node, &dir, terms, None, "", 5, RankMode::Bm25).unwrap();
+            assert!(
+                bm25.results.iter().take(3).any(|h| h.key == want),
+                "expected {want} in top-3 for {terms:?}, got {:?}",
+                bm25.results.iter().map(|h| &h.key).collect::<Vec<_>>()
+            );
+            for pair in bm25.results.windows(2) {
+                assert!(pair[0].score.unwrap() >= pair[1].score.unwrap());
+            }
+        }
+
+        // 5 ranking, prefix, catch-up, pinned-snapshot, and rebuild parity checks (queries 31..=35).
+        // Q31: higher TF + shorter doc beats lower TF + longer doc.
+        let q31 = search_ranked(&node, &dir, &["cache", "eviction"], None, "", 5, RankMode::Bm25).unwrap();
+        assert_eq!(q31.results[0].key, "eng/mv/d21");
+        assert_eq!(q31.results[1].key, "eng/mv/d22");
+        assert!(q31.results[0].score.unwrap() > q31.results[1].score.unwrap());
+
+        // Q32: key_prefix scoping.
+        let q32 = search_ranked(&node, &dir, &["magic", "header"], None, "eng/id", 5, RankMode::Bm25).unwrap();
+        assert_eq!(q32.total, 2);
+
+        // Append a 26th record to exercise incremental catch-up and pinned-snapshot BM25.
+        put_doc(&node, "eng/mv/d26", b"tls certificate renewal automation");
+
+        // Q33: catch-up finds newly appended record alongside existing record.
+        let q33 = search_ranked(&node, &dir, &["tls", "certificate", "automation"], None, "", 5, RankMode::Bm25)
+            .unwrap();
+        assert_eq!(q33.results[0].key, "eng/mv/d26");
+
+        // Q34: pinned snapshot before d26 matches pre-catchup results and excludes d26.
+        let pin = SnapshotPin::parse(&snap_before_catchup).unwrap();
+        let q34 = search_ranked(&node, &dir, &["cache", "eviction"], Some(&pin), "", 5, RankMode::Bm25).unwrap();
+        assert_eq!(q34.results, q31.results);
+        assert!(q34.warnings.contains(&"full-scan"));
+
+        // Q35: deleting .dostoevsky-memory/ and rebuilding yields identical BM25 results.
+        let before_wipe = search_ranked(&node, &dir, &["snapshot", "chain", "hashes"], None, "", 5, RankMode::Bm25)
+            .unwrap();
+        fs::remove_dir_all(dir.join(".dostoevsky-memory")).unwrap();
+        let after_wipe = search_ranked(&node, &dir, &["snapshot", "chain", "hashes"], None, "", 5, RankMode::Bm25)
+            .unwrap();
+        assert_eq!(before_wipe, after_wipe);
 
         node.close().unwrap();
         let _ = fs::remove_dir_all(&dir);

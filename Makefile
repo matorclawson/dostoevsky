@@ -19,13 +19,17 @@ help: ## List development, release and deployment commands
 # The differential test runs on Linux only (rust/differential/README.md).
 RUST_DIFFERENTIAL = $(if $(filter Linux,$(shell uname -s)),differential)
 
-verify: dev terms rust-install-test contracts rust-verify ## Run every check, Go and Rust (needs Go, cargo and Python 3)
+verify: dev terms syncproof-test rust-install-test contracts rust-verify ## Run every check, Go and Rust (needs Go, cargo and Python 3)
 
 .PHONY: rust-verify
 rust-verify: rust-check conformance-rust tools-compare server-compare gateway-compare $(RUST_DIFFERENTIAL) ## Rust tests and every comparison with Go (the differential on Linux)
 
 terms: ## Fail on retired names in user documentation (Python 3)
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/retired_terms.py
+
+.PHONY: syncproof-test
+syncproof-test: ## Test the tool that reads a server's system-call trace, on traces the test writes (Python 3, standard library)
+	@cd benchmarks/syncproof && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -q test_sync_proof.py
 
 build: dev-build ## Build the examples under .dev/bin
 

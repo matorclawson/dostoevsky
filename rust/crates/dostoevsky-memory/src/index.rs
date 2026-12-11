@@ -1626,87 +1626,250 @@ fn build_live_mask(entries: &[CatalogEntry], state: &StateIndex) -> Vec<bool> {
     entries.iter().map(|e| state.is_offset_live_at_head(e.offset)).collect()
 }
 
+#[derive(Clone, Copy)]
+struct CorpusStats {
+    n_docs: u64,
+    total_len: u64,
+}
+
+fn compute_corpus_stats(entries: &[CatalogEntry], live_mask: Option<&[bool]>) -> CorpusStats {
+    match live_mask {
+        None => CorpusStats {
+            n_docs: entries.len() as u64,
+            total_len: entries.iter().map(|e| e.doc_len as u64).sum(),
+        },
+        Some(mask) => {
+            let mut n_docs = 0u64;
+            let mut total_len = 0u64;
+            for (idx, e) in entries.iter().enumerate() {
+                if mask.get(idx).copied().unwrap_or(false) {
+                    n_docs += 1;
+                    total_len += e.doc_len as u64;
+                }
+            }
+            CorpusStats { n_docs, total_len }
+        }
+    }
+}
+
+fn merge_derived_lists(lists: &[Vec<Posting>], live_mask: Option<&[bool]>) -> Vec<Posting> {
+    let is_live = |doc_id: u32| live_mask.is_none_or(|m| m.get(doc_id as usize).copied().unwrap_or(false));
+    let mut acc: Vec<Posting> = Vec::new();
+    for list in lists {
+        if list.is_empty() {
+            continue;
+        }
+        if acc.is_empty() {
+            acc.reserve(list.len());
+            for &(doc_id, tf) in list {
+                if is_live(doc_id) {
+                    acc.push((doc_id, tf));
+                }
+            }
+            continue;
+        }
+        let mut next = Vec::with_capacity(acc.len() + list.len());
+        let (mut i, mut j) = (0usize, 0usize);
+        while i < acc.len() && j < list.len() {
+            let (d_b, tf_b) = list[j];
+            if !is_live(d_b) {
+                j += 1;
+                continue;
+            }
+            let (d_a, tf_a) = acc[i];
+            match d_a.cmp(&d_b) {
+                std::cmp::Ordering::Less => {
+                    next.push((d_a, tf_a));
+                    i += 1;
+                }
+                std::cmp::Ordering::Greater => {
+                    next.push((d_b, tf_b));
+                    j += 1;
+                }
+                std::cmp::Ordering::Equal => {
+                    next.push((d_a, tf_a.max(tf_b)));
+                    i += 1;
+                    j += 1;
+                }
+            }
+        }
+        if i < acc.len() {
+            next.extend_from_slice(&acc[i..]);
+        }
+        while j < list.len() {
+            let (d_b, tf_b) = list[j];
+            if is_live(d_b) {
+                next.push((d_b, tf_b));
+            }
+            j += 1;
+        }
+        acc = next;
+    }
+    acc
+}
+
+fn merge_exact_and_derived(exact: &[Posting], derived: &[Posting], live_mask: Option<&[bool]>) -> Vec<(u32, u32, f64)> {
+    let is_live = |doc_id: u32| live_mask.is_none_or(|m| m.get(doc_id as usize).copied().unwrap_or(false));
+    let mut out = Vec::with_capacity(exact.len() + derived.len());
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < exact.len() && j < derived.len() {
+        let (d_e, tf_e) = exact[i];
+        if !is_live(d_e) {
+            i += 1;
+            continue;
+        }
+        let (d_d, tf_d) = derived[j];
+        match d_e.cmp(&d_d) {
+            std::cmp::Ordering::Less => {
+                out.push((d_e, tf_e, 1.0));
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                out.push((d_d, tf_d, BM25_DERIVED_WEIGHT));
+                j += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                out.push((d_e, tf_e, 1.0));
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    while i < exact.len() {
+        let (d_e, tf_e) = exact[i];
+        if is_live(d_e) {
+            out.push((d_e, tf_e, 1.0));
+        }
+        i += 1;
+    }
+    while j < derived.len() {
+        let (d_d, tf_d) = derived[j];
+        out.push((d_d, tf_d, BM25_DERIVED_WEIGHT));
+        j += 1;
+    }
+    out
+}
+
+fn accumulate_sorted_scores(scores: &mut Vec<(u32, f64)>, group_scores: &[(u32, f64)]) {
+    if group_scores.is_empty() {
+        return;
+    }
+    if scores.is_empty() {
+        scores.extend_from_slice(group_scores);
+        return;
+    }
+    let mut next = Vec::with_capacity(scores.len() + group_scores.len());
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < scores.len() && j < group_scores.len() {
+        let (da, sa) = scores[i];
+        let (db, sb) = group_scores[j];
+        match da.cmp(&db) {
+            std::cmp::Ordering::Less => {
+                next.push((da, sa));
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                next.push((db, sb));
+                j += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                next.push((da, sa + sb));
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    if i < scores.len() {
+        next.extend_from_slice(&scores[i..]);
+    }
+    if j < group_scores.len() {
+        next.extend_from_slice(&group_scores[j..]);
+    }
+    *scores = next;
+}
+
 fn score_bm25_groups(
     entries: &[CatalogEntry],
     groups: &[GroupPostings],
     key_prefix: &str,
     limit: usize,
     live_mask: Option<&[bool]>,
+    precomputed_stats: Option<CorpusStats>,
 ) -> (usize, Vec<SearchHit>) {
     let is_live = |doc_id: usize| live_mask.is_none_or(|m| m.get(doc_id).copied().unwrap_or(false));
-    let (n_docs_count, total_len) = match live_mask {
-        None => (
-            entries.len() as u64,
-            entries.iter().map(|e| e.doc_len as u64).sum::<u64>(),
-        ),
-        Some(_) => {
-            let mut count = 0u64;
-            let mut len_sum = 0u64;
-            for (idx, e) in entries.iter().enumerate() {
-                if is_live(idx) {
-                    count += 1;
-                    len_sum += e.doc_len as u64;
-                }
-            }
-            (count, len_sum)
-        }
-    };
-    let n_docs = n_docs_count as f64;
+    let stats = precomputed_stats.unwrap_or_else(|| compute_corpus_stats(entries, live_mask));
+    let n_docs = stats.n_docs as f64;
     if n_docs == 0.0 || groups.is_empty() {
         return (0, Vec::new());
     }
-    let avgdl = (total_len as f64 / n_docs).max(1.0);
-    let mut scores = BTreeMap::<u32, f64>::new();
+    let avgdl = (stats.total_len as f64 / n_docs).max(1.0);
+    let mut scores: Vec<(u32, f64)> = Vec::new();
+    let mut group_buf: Vec<(u32, f64)> = Vec::new();
     for group in groups {
-        let mut merged = BTreeMap::<u32, (u32, f64)>::new();
-        for &(doc_id, tf) in &group.exact {
-            if is_live(doc_id as usize) {
-                merged.insert(doc_id, (tf, 1.0));
+        group_buf.clear();
+        if group.derived.is_empty() {
+            let df_count = if live_mask.is_some() {
+                group.exact.iter().filter(|&&(d, _)| is_live(d as usize)).count()
+            } else {
+                group.exact.len()
+            };
+            if df_count == 0 {
+                continue;
             }
-        }
-        for derived_list in &group.derived {
-            for &(doc_id, tf) in derived_list {
+            let df = df_count as f64;
+            let idf = (((n_docs - df + 0.5) / (df + 0.5)) + 1.0).ln();
+            group_buf.reserve(df_count);
+            for &(doc_id, tf) in &group.exact {
                 if !is_live(doc_id as usize) {
                     continue;
                 }
-                match merged.get_mut(&doc_id) {
-                    Some((_, w)) if *w >= 1.0 => {}
-                    Some((cur_tf, _)) => {
-                        if tf > *cur_tf {
-                            *cur_tf = tf;
-                        }
-                    }
-                    None => {
-                        merged.insert(doc_id, (tf, BM25_DERIVED_WEIGHT));
-                    }
+                let Some(entry) = entries.get(doc_id as usize) else {
+                    continue;
+                };
+                if !matches_prefix(&entry.key, key_prefix) {
+                    continue;
                 }
+                let tf_f = tf as f64;
+                let dl = entry.doc_len as f64;
+                let denom = tf_f + BM25_K1 * (1.0 - BM25_B + BM25_B * (dl / avgdl));
+                let contrib = idf * (tf_f * (BM25_K1 + 1.0)) / denom;
+                group_buf.push((doc_id, contrib));
             }
-        }
-        if merged.is_empty() {
-            continue;
-        }
-        let df = merged.len() as f64;
-        let idf = (((n_docs - df + 0.5) / (df + 0.5)) + 1.0).ln();
-        for (doc_id, (tf, weight)) in merged {
-            let Some(entry) = entries.get(doc_id as usize) else {
-                continue;
-            };
-            if !matches_prefix(&entry.key, key_prefix) {
+        } else {
+            let derived_merged = merge_derived_lists(&group.derived, live_mask);
+            let merged = merge_exact_and_derived(&group.exact, &derived_merged, live_mask);
+            if merged.is_empty() {
                 continue;
             }
-            let tf_f = tf as f64;
-            let dl = entry.doc_len as f64;
-            let denom = tf_f + BM25_K1 * (1.0 - BM25_B + BM25_B * (dl / avgdl));
-            let contrib = weight * idf * (tf_f * (BM25_K1 + 1.0)) / denom;
-            *scores.entry(doc_id).or_insert(0.0) += contrib;
+            let df = merged.len() as f64;
+            let idf = (((n_docs - df + 0.5) / (df + 0.5)) + 1.0).ln();
+            group_buf.reserve(merged.len());
+            for (doc_id, tf, weight) in merged {
+                let Some(entry) = entries.get(doc_id as usize) else {
+                    continue;
+                };
+                if !matches_prefix(&entry.key, key_prefix) {
+                    continue;
+                }
+                let tf_f = tf as f64;
+                let dl = entry.doc_len as f64;
+                let denom = tf_f + BM25_K1 * (1.0 - BM25_B + BM25_B * (dl / avgdl));
+                let contrib = weight * idf * (tf_f * (BM25_K1 + 1.0)) / denom;
+                group_buf.push((doc_id, contrib));
+            }
         }
+        accumulate_sorted_scores(&mut scores, &group_buf);
     }
     let mut ranked: Vec<(f64, u32)> = scores
         .into_iter()
         .filter(|&(_, s)| s > 0.0)
         .map(|(d, s)| (s, d))
         .collect();
-    ranked.sort_by(|a, b| {
+    let total = ranked.len();
+    if limit == 0 || ranked.is_empty() {
+        return (total, Vec::new());
+    }
+    let cmp = |a: &(f64, u32), b: &(f64, u32)| {
         b.0.total_cmp(&a.0)
             .then_with(|| entries[a.1 as usize].key.cmp(&entries[b.1 as usize].key))
             .then_with(|| {
@@ -1714,11 +1877,15 @@ fn score_bm25_groups(
                     .revision_id
                     .cmp(&entries[b.1 as usize].revision_id)
             })
-    });
-    let total = ranked.len();
+            .then_with(|| a.1.cmp(&b.1))
+    };
+    if ranked.len() > limit {
+        ranked.select_nth_unstable_by(limit, cmp);
+        ranked.truncate(limit);
+    }
+    ranked.sort_by(cmp);
     let hits = ranked
         .into_iter()
-        .take(limit)
         .map(|(score, doc_id)| {
             let rounded = (score * 1_000_000.0).round() / 1_000_000.0;
             entries[doc_id as usize].to_hit(Some(rounded))
@@ -1758,6 +1925,7 @@ fn query_in_memory(
             key_prefix,
             limit,
             live_mask.as_deref(),
+            None,
         );
         return SearchResult {
             snapshot: built.catalog.token(),
@@ -1839,6 +2007,7 @@ fn query_on_disk(
         limit,
         opts.rank,
         live_mask.as_deref(),
+        None,
     )
 }
 
@@ -1873,6 +2042,7 @@ fn query_on_disk_file(
     limit: usize,
     rank: RankMode,
     live_mask: Option<&[bool]>,
+    precomputed_stats: Option<CorpusStats>,
 ) -> std::io::Result<SearchResult> {
     if rank == RankMode::Bm25 {
         let mut group_postings = Vec::with_capacity(query.groups.len());
@@ -1888,7 +2058,14 @@ fn query_on_disk_file(
                 group_postings.push(GroupPostings { exact, derived });
             }
         }
-        let (total, results) = score_bm25_groups(&catalog.entries, &group_postings, key_prefix, limit, live_mask);
+        let (total, results) = score_bm25_groups(
+            &catalog.entries,
+            &group_postings,
+            key_prefix,
+            limit,
+            live_mask,
+            precomputed_stats,
+        );
         return Ok(SearchResult {
             snapshot: catalog.token(),
             terms: query.terms.clone(),
@@ -2064,7 +2241,7 @@ fn search_at_pinned_snapshot(
                 entries.push(entry);
             }
         }
-        let (total, results) = score_bm25_groups(&entries, &group_postings, key_prefix, limit, None);
+        let (total, results) = score_bm25_groups(&entries, &group_postings, key_prefix, limit, None, None);
         return Ok(SearchResult {
             snapshot,
             terms: query.terms.clone(),
@@ -2305,6 +2482,8 @@ struct CachedIndex {
     dict: Vec<DictEntry>,
     postings_file: File,
     live_mask: Vec<bool>,
+    all_stats: CorpusStats,
+    live_stats: CorpusStats,
 }
 
 impl IndexReader {
@@ -2395,7 +2574,11 @@ impl IndexReader {
                     let pin_matches = cached.catalog.snapshot_count == pin.count
                         && sha256::hex(&cached.catalog.snapshot_chain) == pin.hash;
                     if pin_matches {
-                        let mask = opts.live_only.then_some(cached.live_mask.as_slice());
+                        let (mask, stats) = if opts.live_only {
+                            (Some(cached.live_mask.as_slice()), Some(cached.live_stats))
+                        } else {
+                            (None, Some(cached.all_stats))
+                        };
                         if let Ok(result) = query_on_disk_file(
                             &mut cached.postings_file,
                             &cached.catalog,
@@ -2405,6 +2588,7 @@ impl IndexReader {
                             limit,
                             opts.rank,
                             mask,
+                            stats,
                         ) {
                             return Ok(result);
                         }
@@ -2419,7 +2603,11 @@ impl IndexReader {
                 self.capture_verified_cache(before, catalog, dict);
                 if matches_pin {
                     if let Some(cached) = self.cached.as_mut() {
-                        let mask = opts.live_only.then_some(cached.live_mask.as_slice());
+                        let (mask, stats) = if opts.live_only {
+                            (Some(cached.live_mask.as_slice()), Some(cached.live_stats))
+                        } else {
+                            (None, Some(cached.all_stats))
+                        };
                         if let Ok(result) = query_on_disk_file(
                             &mut cached.postings_file,
                             &cached.catalog,
@@ -2429,6 +2617,7 @@ impl IndexReader {
                             limit,
                             opts.rank,
                             mask,
+                            stats,
                         ) {
                             return Ok(result);
                         }
@@ -2442,7 +2631,11 @@ impl IndexReader {
 
         if self.cache_is_current(node)? {
             if let Some(cached) = self.cached.as_mut() {
-                let mask = opts.live_only.then_some(cached.live_mask.as_slice());
+                let (mask, stats) = if opts.live_only {
+                    (Some(cached.live_mask.as_slice()), Some(cached.live_stats))
+                } else {
+                    (None, Some(cached.all_stats))
+                };
                 if let Ok(result) = query_on_disk_file(
                     &mut cached.postings_file,
                     &cached.catalog,
@@ -2452,6 +2645,7 @@ impl IndexReader {
                     limit,
                     opts.rank,
                     mask,
+                    stats,
                 ) {
                     return Ok(result);
                 }
@@ -2467,7 +2661,11 @@ impl IndexReader {
             LoadedState::Current(catalog, dict) => {
                 self.capture_verified_cache(before, catalog, dict);
                 if let Some(cached) = self.cached.as_mut() {
-                    let mask = opts.live_only.then_some(cached.live_mask.as_slice());
+                    let (mask, stats) = if opts.live_only {
+                        (Some(cached.live_mask.as_slice()), Some(cached.live_stats))
+                    } else {
+                        (None, Some(cached.all_stats))
+                    };
                     if let Ok(result) = query_on_disk_file(
                         &mut cached.postings_file,
                         &cached.catalog,
@@ -2477,6 +2675,7 @@ impl IndexReader {
                         limit,
                         opts.rank,
                         mask,
+                        stats,
                     ) {
                         return Ok(result);
                     }
@@ -2596,6 +2795,8 @@ impl IndexReader {
             return;
         }
         let live_mask = build_live_mask(&catalog.entries, &state);
+        let all_stats = compute_corpus_stats(&catalog.entries, None);
+        let live_stats = compute_corpus_stats(&catalog.entries, Some(&live_mask));
         self.cached = Some(CachedIndex {
             manifest_bytes: before.manifest_bytes,
             manifest_stamp: before.manifest_stamp,
@@ -2607,6 +2808,8 @@ impl IndexReader {
             dict,
             postings_file: before.postings_file,
             live_mask,
+            all_stats,
+            live_stats,
         });
     }
 

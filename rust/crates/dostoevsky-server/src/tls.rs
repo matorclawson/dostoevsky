@@ -599,13 +599,18 @@ pub(crate) mod tests {
     /// A new P-256 key and a certificate for `localhost` and 127.0.0.1 that it signs itself, good from 2026 to
     /// the end of 2049. Go's tests take theirs from `httptest`.
     pub(crate) fn made() -> Made {
+        let rng = SystemRandom::new();
+        made_from(&EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap())
+    }
+
+    /// `made`, for a key given as ring writes it (PKCS #8).
+    fn made_from(key: &ring::pkcs8::Document) -> Made {
         const ECDSA_SHA256: &[u8] = &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
         const EC_KEY: &[u8] = &[0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
         const P256: &[u8] = &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
         const COMMON_NAME: &[u8] = &[0x06, 0x03, 0x55, 0x04, 0x03];
         const ALT_NAME: &[u8] = &[0x06, 0x03, 0x55, 0x1d, 0x11];
         let rng = SystemRandom::new();
-        let key = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
         let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, key.as_ref(), &rng).unwrap();
         let signed_with = der(0x30, &[ECDSA_SHA256]);
         let name = der(
@@ -873,6 +878,82 @@ pub(crate) mod tests {
             Tls::load(Path::new("/nonexistent/cert.pem"), Path::new("/nonexistent/key.pem")).unwrap_err(),
             "open /nonexistent/cert.pem: no such file or directory"
         );
+    }
+
+    const EC_PUBLIC_KEY_OID: &[u8] = &[0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+    const P256_OID: &[u8] = &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+
+    /// A P-256 key whose private scalar begins with a zero byte (one key in 256), with the certificate made for
+    /// it, its scalar (32 bytes) and its public key (65). Written by a program that drops leading zeros, as
+    /// OpenSSL once did and the `openssl` command of macOS still does, the scalar takes 31 bytes.
+    fn made_with_a_leading_zero() -> (Made, Vec<u8>, Vec<u8>) {
+        let rng = SystemRandom::new();
+        loop {
+            let key = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+            let bytes = key.as_ref();
+            // ring's own PKCS #8 for P-256: the 32-byte scalar follows `04 20` at byte 36.
+            assert_eq!(&bytes[34..36], &[0x04, 0x20], "ring's PKCS #8 layout");
+            if bytes[36] == 0 {
+                let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, bytes, &rng).unwrap();
+                return (made_from(&key), bytes[36..68].to_vec(), pair.public_key().as_ref().to_vec());
+            }
+        }
+    }
+
+    /// An `ECPrivateKey` (RFC 5915), with the curve named inside it or not (inside a PKCS #8 it is named outside).
+    fn ec_private_key(scalar: &[u8], public: &[u8], named: bool) -> Vec<u8> {
+        let mut parts = vec![vec![0x02, 0x01, 0x01], der(0x04, &[scalar])];
+        if named {
+            parts.push(der(0xa0, &[P256_OID]));
+        }
+        parts.push(der(0xa1, &[&der(0x03, &[&[0], public])]));
+        der(0x30, &parts.iter().map(|p| &p[..]).collect::<Vec<_>>())
+    }
+
+    /// The same key wrapped as PKCS #8 (RFC 5208).
+    fn pkcs8_of(scalar: &[u8], public: &[u8]) -> Vec<u8> {
+        let algorithm = der(0x30, &[EC_PUBLIC_KEY_OID, P256_OID]);
+        der(
+            0x30,
+            &[&[0x02, 0x01, 0x00], &algorithm, &der(0x04, &[&ec_private_key(scalar, public, false)])],
+        )
+    }
+
+    /// Go reads a private scalar written shorter than the curve's size (OpenSSL used to drop its leading zeros)
+    /// or with leading zeros past it, and so does this server: `x509.ParseECPrivateKey` pads or strips them. A
+    /// key that `openssl` of macOS writes one time in 256 has the short form, in both of its wrappers.
+    #[test]
+    fn a_key_with_a_short_or_padded_scalar_is_read_as_go_reads_it() {
+        crate::testing::limit();
+        let (made, scalar, public) = made_with_a_leading_zero();
+        assert_eq!((scalar.len(), scalar[0]), (32, 0));
+        let short = &scalar[1..];
+        let mut padded = vec![0];
+        padded.extend_from_slice(&scalar);
+        let cases = [
+            // The forms that were read before, as the controls.
+            ("PKCS #8 as ring writes it", made.key_pem.clone()),
+            ("SEC1 with the 32-byte scalar", pem_of("EC PRIVATE KEY", &ec_private_key(&scalar, &public, true))),
+            ("PKCS #8 with the 32-byte scalar", pem_of("PRIVATE KEY", &pkcs8_of(&scalar, &public))),
+            // The forms Go reads and this server did not.
+            ("SEC1 with a 31-byte scalar", pem_of("EC PRIVATE KEY", &ec_private_key(short, &public, true))),
+            ("PKCS #8 with a 31-byte scalar", pem_of("PRIVATE KEY", &pkcs8_of(short, &public))),
+            ("SEC1 with a 33-byte scalar", pem_of("EC PRIVATE KEY", &ec_private_key(&padded, &public, true))),
+            ("PKCS #8 with a 33-byte scalar", pem_of("PRIVATE KEY", &pkcs8_of(&padded, &public))),
+        ];
+        for (what, key) in &cases {
+            let read = Tls::from_pem(&made.cert_pem, key);
+            assert!(read.is_ok(), "{what}: {:?}", read.err());
+        }
+        // The key must still belong to the certificate: another scalar of the same short length is refused.
+        let mut other = short.to_vec();
+        other[30] ^= 1;
+        for key in [
+            pem_of("EC PRIVATE KEY", &ec_private_key(&other, &public, true)),
+            pem_of("PRIVATE KEY", &pkcs8_of(&other, &public)),
+        ] {
+            assert!(Tls::from_pem(&made.cert_pem, &key).is_err());
+        }
     }
 
     #[test]

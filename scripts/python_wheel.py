@@ -20,8 +20,9 @@ The source distribution holds the Rust workspace's manifests, lock and crates, t
 which is also its build backend (PEP 517, no build requirement): `pip install` of it needs cargo and, unless the
 crates are already there, the network. A wheel built that way carries the plain tag of the machine that built it.
 
-Entries of both archives are sorted and carry one fixed time and fixed modes, so the same input gives the same
-bytes from the same Python.
+Entries of both archives are sorted and carry one fixed time and fixed modes, and the module is compiled with the
+directories of the build replaced in the paths it keeps, so the same source gives the same bytes from the same
+toolchain and Python, wherever it is built.
 
 `test` makes a virtual environment with the interpreter that runs this script, installs the wheel into it with pip
 (no index), and runs the module's tests from a directory outside the checkout; then it builds a wheel from the
@@ -108,12 +109,34 @@ def metadata():
     ]).encode("utf-8")
 
 
+def path_remaps(cargo):
+    """Compiler flags that replace the directories of this build in the paths the library keeps (of panic messages).
+
+    Without them the file that is given to others names the directories of whoever built it, and is other bytes
+    for each place it is built in. Where two prefixes match a path, the compiler takes the one given last.
+    """
+    listed = subprocess.run([cargo, "metadata", "--format-version", "1", "--locked", "--offline"],
+                            cwd=os.path.join(ROOT, "rust"), stdout=subprocess.PIPE)
+    if listed.returncode != 0:
+        raise Unsound("cargo metadata failed")
+    workspace = json.loads(listed.stdout)
+    remaps = [(ROOT, "dostoevsky"), (workspace["target_directory"], "target")]
+    members = set(workspace["workspace_members"])
+    crates = {os.path.dirname(os.path.dirname(p["manifest_path"])) for p in workspace["packages"] if p["id"] not in members}
+    remaps += [(directory, "crates") for directory in sorted(crates)]
+    return ["--remap-path-prefix=%s=%s" % remap for remap in remaps]
+
+
 def built_module(cargo, offline):
-    """Builds the library and returns the path Cargo reports for it."""
+    """Builds the library and returns the path Cargo reports for it. `offline` is the build of a wheel for others."""
     command = [cargo, "build", "--profile", "addon", "--locked", "--message-format=json", "-p", "dostoevsky-py"]
+    environment = dict(os.environ)
     if offline:
         command.append("--offline")
-    environment = dict(os.environ)
+        flags = environment.pop("RUSTFLAGS", "").split()
+        if environment.get("CARGO_ENCODED_RUSTFLAGS"):
+            flags = environment["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")
+        environment["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags + path_remaps(cargo))
     if sys.platform == "darwin" and offline:
         environment["MACOSX_DEPLOYMENT_TARGET"] = "%d.%d" % MACOS_TARGET
     try:

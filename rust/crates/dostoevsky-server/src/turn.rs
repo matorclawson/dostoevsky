@@ -165,8 +165,7 @@ fn one_round(s: &Arc<Server>, round: &mut Round) {
         again,
     } = round;
     let wait = if again.is_empty() {
-        by.first()
-            .map(|(at, _)| at.saturating_duration_since(Instant::now()))
+        by.first().map(|(at, _)| at.saturating_duration_since(Instant::now()))
     } else {
         Some(Duration::ZERO)
     };

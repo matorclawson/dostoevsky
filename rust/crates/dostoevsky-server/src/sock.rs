@@ -585,7 +585,11 @@ mod sys {
             };
             if ready < 0 {
                 let e = io::Error::last_os_error();
-                return if e.kind() == io::ErrorKind::Interrupted { Ok(()) } else { Err(e) };
+                return if e.kind() == io::ErrorKind::Interrupted {
+                    Ok(())
+                } else {
+                    Err(e)
+                };
             }
             for event in &events[..ready as usize] {
                 // A copy: the field of a packed structure has no address to borrow.
@@ -738,7 +742,11 @@ mod sys {
             };
             if ready < 0 {
                 let e = io::Error::last_os_error();
-                return if e.kind() == io::ErrorKind::Interrupted { Ok(()) } else { Err(e) };
+                return if e.kind() == io::ErrorKind::Interrupted {
+                    Ok(())
+                } else {
+                    Err(e)
+                };
             }
             into.extend(events[..ready as usize].iter().map(|event| event.udata as usize as u64));
             Ok(())

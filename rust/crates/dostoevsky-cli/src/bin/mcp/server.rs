@@ -1086,6 +1086,7 @@ mod tests {
 
     #[test]
     fn mcp_search_multi_query_rrf_and_validation() {
+        crate::testing::limit();
         let scratch = crate::temp_dir::TempDir::new("mcp-rrf");
         let store = scratch.0.join("store");
         let node = memory::open(&store).unwrap();

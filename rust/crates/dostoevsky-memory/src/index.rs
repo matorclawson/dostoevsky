@@ -4199,7 +4199,7 @@ mod tests {
     fn multi_query_rrf_ranking_and_total_invariant_across_display_limits() {
         let dir = temp_store_dir("multi_query_rrf_limit_invariance");
         let node = crate::open(&dir).unwrap();
-        for i in 0..60usize {
+        for i in 0..100usize {
             let key = format!("doc/item_{i:03}");
             let body = if i == 42 {
                 format!("shared_token_a shared_token_b target record {i}\n")
@@ -4221,7 +4221,7 @@ mod tests {
         let large = reader.search_multi_query_rrf(&node, qs, None, "", 20, opts).unwrap();
 
         assert_eq!(small.total, large.total);
-        assert_eq!(small.total, 60);
+        assert_eq!(small.total, 100);
         assert_eq!(small.results.len(), 3);
         assert_eq!(large.results.len(), 20);
         assert_eq!(small.results, large.results[..3]);

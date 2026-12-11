@@ -49,6 +49,15 @@ pub enum RankMode {
     Bm25,
 }
 
+/// Options controlling `mem search` ranking and live-state filtering.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SearchOptions {
+    pub rank: RankMode,
+    /// When `true`, mask out records invalidated in `state.bin` (via `supersedes_offset`
+    /// or a newer record sharing the same `state_key`) before scoring and ranking.
+    pub live_only: bool,
+}
+
 /// One matching document returned by `mem search`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchHit {
@@ -1438,26 +1447,59 @@ fn intersect_sorted(mut lists: Vec<Vec<u32>>) -> Vec<u32> {
     acc
 }
 
+fn build_live_mask(entries: &[CatalogEntry], state: &StateIndex) -> Vec<bool> {
+    entries.iter().map(|e| state.is_offset_live_at_head(e.offset)).collect()
+}
+
 fn score_bm25_postings(
     entries: &[CatalogEntry],
     term_postings: &[Vec<Posting>],
     key_prefix: &str,
     limit: usize,
+    live_mask: Option<&[bool]>,
 ) -> (usize, Vec<SearchHit>) {
-    let n_docs = entries.len() as f64;
+    let is_live = |doc_id: usize| live_mask.is_none_or(|m| m.get(doc_id).copied().unwrap_or(false));
+    let (n_docs_count, total_len) = match live_mask {
+        None => (
+            entries.len() as u64,
+            entries.iter().map(|e| e.doc_len as u64).sum::<u64>(),
+        ),
+        Some(_) => {
+            let mut count = 0u64;
+            let mut len_sum = 0u64;
+            for (idx, e) in entries.iter().enumerate() {
+                if is_live(idx) {
+                    count += 1;
+                    len_sum += e.doc_len as u64;
+                }
+            }
+            (count, len_sum)
+        }
+    };
+    let n_docs = n_docs_count as f64;
     if n_docs == 0.0 || term_postings.is_empty() {
         return (0, Vec::new());
     }
-    let total_len: u64 = entries.iter().map(|e| e.doc_len as u64).sum();
     let avgdl = (total_len as f64 / n_docs).max(1.0);
     let mut scores = BTreeMap::<u32, f64>::new();
     for postings in term_postings {
         if postings.is_empty() {
             continue;
         }
-        let df = postings.len() as f64;
+        let df_count = if live_mask.is_some() {
+            postings.iter().filter(|&&(doc_id, _)| is_live(doc_id as usize)).count()
+        } else {
+            postings.len()
+        };
+        if df_count == 0 {
+            continue;
+        }
+        let df = df_count as f64;
         let idf = (((n_docs - df + 0.5) / (df + 0.5)) + 1.0).ln();
         for &(doc_id, tf) in postings {
+            if !is_live(doc_id as usize) {
+                continue;
+            }
             let Some(entry) = entries.get(doc_id as usize) else {
                 continue;
             };
@@ -1502,17 +1544,21 @@ fn query_in_memory(
     terms: &[String],
     key_prefix: &str,
     limit: usize,
-    rank: RankMode,
+    opts: SearchOptions,
     warnings: Vec<&'static str>,
 ) -> SearchResult {
-    if rank == RankMode::Bm25 {
+    let live_mask = opts
+        .live_only
+        .then(|| build_live_mask(&built.catalog.entries, &built.state));
+    if opts.rank == RankMode::Bm25 {
         let mut lists = Vec::with_capacity(terms.len());
         for term in terms {
             if let Some(p) = built.postings.get(term.as_bytes()) {
                 lists.push(p.clone());
             }
         }
-        let (total, results) = score_bm25_postings(&built.catalog.entries, &lists, key_prefix, limit);
+        let (total, results) =
+            score_bm25_postings(&built.catalog.entries, &lists, key_prefix, limit, live_mask.as_deref());
         return SearchResult {
             snapshot: built.catalog.token(),
             terms: terms.to_vec(),
@@ -1540,6 +1586,11 @@ fn query_in_memory(
     let mut hits = Vec::new();
     let mut total = 0usize;
     for doc_id in matched {
+        if let Some(ref mask) = live_mask {
+            if !mask.get(doc_id as usize).copied().unwrap_or(false) {
+                continue;
+            }
+        }
         let Some(entry) = built.catalog.entries.get(doc_id as usize) else {
             continue;
         };
@@ -1567,12 +1618,31 @@ fn query_on_disk(
     terms: &[String],
     key_prefix: &str,
     limit: usize,
-    rank: RankMode,
+    opts: SearchOptions,
 ) -> std::io::Result<SearchResult> {
-    let mut post_file = File::open(index_dir_path(store_dir).join(POSTINGS_FILE))?;
-    query_on_disk_file(&mut post_file, catalog, dict, terms, key_prefix, limit, rank)
+    let dir = index_dir_path(store_dir);
+    let live_mask = if opts.live_only {
+        let state_bytes = fs::read(dir.join(STATE_FILE))?;
+        let state = decode_state(&state_bytes)
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid state index"))?;
+        Some(build_live_mask(&catalog.entries, &state))
+    } else {
+        None
+    };
+    let mut post_file = File::open(dir.join(POSTINGS_FILE))?;
+    query_on_disk_file(
+        &mut post_file,
+        catalog,
+        dict,
+        terms,
+        key_prefix,
+        limit,
+        opts.rank,
+        live_mask.as_deref(),
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn query_on_disk_file(
     post_file: &mut File,
     catalog: &CatalogData,
@@ -1581,6 +1651,7 @@ fn query_on_disk_file(
     key_prefix: &str,
     limit: usize,
     rank: RankMode,
+    live_mask: Option<&[bool]>,
 ) -> std::io::Result<SearchResult> {
     if rank == RankMode::Bm25 {
         let mut lists = Vec::with_capacity(terms.len());
@@ -1598,7 +1669,7 @@ fn query_on_disk_file(
                 lists.push(list);
             }
         }
-        let (total, results) = score_bm25_postings(&catalog.entries, &lists, key_prefix, limit);
+        let (total, results) = score_bm25_postings(&catalog.entries, &lists, key_prefix, limit, live_mask);
         return Ok(SearchResult {
             snapshot: catalog.token(),
             terms: terms.to_vec(),
@@ -1631,6 +1702,11 @@ fn query_on_disk_file(
                 "posting doc_id out of bounds",
             ));
         };
+        if let Some(mask) = live_mask {
+            if !mask.get(doc_id as usize).copied().unwrap_or(false) {
+                continue;
+            }
+        }
         if !matches_prefix(&entry.key, key_prefix) {
             continue;
         }
@@ -1654,11 +1730,29 @@ fn search_at_pinned_snapshot(
     terms: &[String],
     key_prefix: &str,
     limit: usize,
-    rank: RankMode,
+    opts: SearchOptions,
 ) -> Result<SearchResult> {
     let mut streams = BTreeMap::<String, Vec<(CatalogEntry, Vec<u32>)>>::new();
+    let mut state = StateIndex::default();
     let term_bytes: Vec<&[u8]> = terms.iter().map(String::as_bytes).collect();
     let snapshot = visit_snapshot(node, Some(pin), |record, version, path, bytes| {
+        if opts.live_only {
+            let meta = extract_meta(bytes);
+            state.push(StateEntry {
+                offset: record.offset,
+                order: version.order,
+                key: record.key.clone(),
+                revision_id: version.id.clone(),
+                sha256: version.sha256.clone(),
+                repo_path: path.into(),
+                parent_offset: meta.parent_offset,
+                state_key: meta.state_key,
+                supersedes_offset: meta.supersedes_offset,
+                tags: meta.tags,
+                summary: meta.summary,
+                superseded_at: None,
+            });
+        }
         let candidates = streams.entry(record.key.clone()).or_default();
         if let Some((current, _)) = candidates.first() {
             match version.order.cmp(&current.order) {
@@ -1696,12 +1790,15 @@ fn search_at_pinned_snapshot(
         ));
     })?;
 
-    if rank == RankMode::Bm25 {
+    if opts.rank == RankMode::Bm25 {
         let mut entries = Vec::new();
         let mut term_postings: Vec<Vec<Posting>> = vec![Vec::new(); term_bytes.len()];
         for (_, mut candidates) in streams {
             candidates.sort_unstable_by(|a, b| a.0.revision_id.cmp(&b.0.revision_id));
             for (entry, counts) in candidates {
+                if opts.live_only && !state.is_offset_live_at_head(entry.offset) {
+                    continue;
+                }
                 let doc_id = entries.len() as u32;
                 for (idx, &tf) in counts.iter().enumerate() {
                     if tf > 0 {
@@ -1711,7 +1808,7 @@ fn search_at_pinned_snapshot(
                 entries.push(entry);
             }
         }
-        let (total, results) = score_bm25_postings(&entries, &term_postings, key_prefix, limit);
+        let (total, results) = score_bm25_postings(&entries, &term_postings, key_prefix, limit, None);
         return Ok(SearchResult {
             snapshot,
             terms: terms.to_vec(),
@@ -1729,6 +1826,9 @@ fn search_at_pinned_snapshot(
         }
         candidates.sort_unstable_by(|a, b| a.0.revision_id.cmp(&b.0.revision_id));
         for (entry, counts) in candidates {
+            if opts.live_only && !state.is_offset_live_at_head(entry.offset) {
+                continue;
+            }
             if counts.iter().all(|&c| c > 0) {
                 total += 1;
                 if hits.len() < limit {
@@ -1756,7 +1856,18 @@ pub fn search(
     key_prefix: &str,
     limit: usize,
 ) -> Result<SearchResult> {
-    search_ranked(node, store_dir, raw_terms, pin, key_prefix, limit, RankMode::Exact)
+    search_with_options(
+        node,
+        store_dir,
+        raw_terms,
+        pin,
+        key_prefix,
+        limit,
+        SearchOptions {
+            rank: RankMode::Exact,
+            live_only: false,
+        },
+    )
 }
 
 /// Search current versions using either `RankMode::Exact` (AND, key-byte order) or
@@ -1770,6 +1881,27 @@ pub fn search_ranked(
     limit: usize,
     rank: RankMode,
 ) -> Result<SearchResult> {
+    search_with_options(
+        node,
+        store_dir,
+        raw_terms,
+        pin,
+        key_prefix,
+        limit,
+        SearchOptions { rank, live_only: false },
+    )
+}
+
+/// Search current versions with explicit [`SearchOptions`] (ranking mode and `state.bin` live-only masking).
+pub fn search_with_options(
+    node: &Node,
+    store_dir: &Path,
+    raw_terms: &[&str],
+    pin: Option<&SnapshotPin<'_>>,
+    key_prefix: &str,
+    limit: usize,
+    opts: SearchOptions,
+) -> Result<SearchResult> {
     let terms = parse_query_terms(raw_terms)?;
     ensure_segment_filters(store_dir);
 
@@ -1777,17 +1909,17 @@ pub fn search_ranked(
         // If a verified index on disk already matches the requested snapshot, use it.
         if let LoadedState::Current(catalog, dict) = load_verified_index(node, store_dir)? {
             if catalog.snapshot_count == pin.count && sha256::hex(&catalog.snapshot_chain) == pin.hash {
-                if let Ok(result) = query_on_disk(store_dir, &catalog, &dict, &terms, key_prefix, limit, rank) {
+                if let Ok(result) = query_on_disk(store_dir, &catalog, &dict, &terms, key_prefix, limit, opts) {
                     return Ok(result);
                 }
             }
         }
-        return search_at_pinned_snapshot(node, pin, &terms, key_prefix, limit, rank);
+        return search_at_pinned_snapshot(node, pin, &terms, key_prefix, limit, opts);
     }
 
     match load_verified_index(node, store_dir)? {
         LoadedState::Current(catalog, dict) => {
-            if let Ok(result) = query_on_disk(store_dir, &catalog, &dict, &terms, key_prefix, limit, rank) {
+            if let Ok(result) = query_on_disk(store_dir, &catalog, &dict, &terms, key_prefix, limit, opts) {
                 return Ok(result);
             }
             let built = build_full_index(node, store_dir)?;
@@ -1795,7 +1927,7 @@ pub fn search_ranked(
                 Ok(_) => Vec::new(),
                 Err(_) => vec!["full-scan", "index-not-written"],
             };
-            Ok(query_in_memory(&built, &terms, key_prefix, limit, rank, warnings))
+            Ok(query_in_memory(&built, &terms, key_prefix, limit, opts, warnings))
         }
         LoadedState::Behind(old_catalog, old_dict) => {
             let built = match catch_up_index(node, store_dir, old_catalog, &old_dict)? {
@@ -1806,7 +1938,7 @@ pub fn search_ranked(
                 Ok(_) => Vec::new(),
                 Err(_) => vec!["full-scan", "index-not-written"],
             };
-            Ok(query_in_memory(&built, &terms, key_prefix, limit, rank, warnings))
+            Ok(query_in_memory(&built, &terms, key_prefix, limit, opts, warnings))
         }
         LoadedState::Invalid => {
             let built = build_full_index(node, store_dir)?;
@@ -1814,7 +1946,7 @@ pub fn search_ranked(
                 Ok(_) => Vec::new(),
                 Err(_) => vec!["full-scan", "index-not-written"],
             };
-            Ok(query_in_memory(&built, &terms, key_prefix, limit, rank, warnings))
+            Ok(query_in_memory(&built, &terms, key_prefix, limit, opts, warnings))
         }
     }
 }
@@ -1890,15 +2022,27 @@ impl FileStamp {
     }
 }
 
+struct DiskStamps {
+    manifest_bytes: Vec<u8>,
+    manifest_stamp: FileStamp,
+    catalog_stamp: FileStamp,
+    dict_stamp: FileStamp,
+    postings_stamp: FileStamp,
+    state_stamp: FileStamp,
+    postings_file: File,
+}
+
 struct CachedIndex {
     manifest_bytes: Vec<u8>,
     manifest_stamp: FileStamp,
     catalog_stamp: FileStamp,
     dict_stamp: FileStamp,
     postings_stamp: FileStamp,
+    state_stamp: FileStamp,
     catalog: CatalogData,
     dict: Vec<DictEntry>,
     postings_file: File,
+    live_mask: Vec<bool>,
 }
 
 impl IndexReader {
@@ -1930,7 +2074,17 @@ impl IndexReader {
         key_prefix: &str,
         limit: usize,
     ) -> Result<SearchResult> {
-        self.search_ranked(node, raw_terms, pin, key_prefix, limit, RankMode::Exact)
+        self.search_with_options(
+            node,
+            raw_terms,
+            pin,
+            key_prefix,
+            limit,
+            SearchOptions {
+                rank: RankMode::Exact,
+                live_only: false,
+            },
+        )
     }
 
     /// Search using either `RankMode::Exact` or `RankMode::Bm25`, reusing the verified index
@@ -1944,6 +2098,27 @@ impl IndexReader {
         limit: usize,
         rank: RankMode,
     ) -> Result<SearchResult> {
+        self.search_with_options(
+            node,
+            raw_terms,
+            pin,
+            key_prefix,
+            limit,
+            SearchOptions { rank, live_only: false },
+        )
+    }
+
+    /// Search with explicit [`SearchOptions`] (ranking mode and `state.bin` live-only masking),
+    /// reusing the verified index and precomputed live mask while the snapshot and index files remain unchanged.
+    pub fn search_with_options(
+        &mut self,
+        node: &Node,
+        raw_terms: &[&str],
+        pin: Option<&SnapshotPin<'_>>,
+        key_prefix: &str,
+        limit: usize,
+        opts: SearchOptions,
+    ) -> Result<SearchResult> {
         let terms = parse_query_terms(raw_terms)?;
 
         if let Some(pin) = pin {
@@ -1952,6 +2127,7 @@ impl IndexReader {
                     let pin_matches = cached.catalog.snapshot_count == pin.count
                         && sha256::hex(&cached.catalog.snapshot_chain) == pin.hash;
                     if pin_matches {
+                        let mask = opts.live_only.then_some(cached.live_mask.as_slice());
                         if let Ok(result) = query_on_disk_file(
                             &mut cached.postings_file,
                             &cached.catalog,
@@ -1959,7 +2135,8 @@ impl IndexReader {
                             &terms,
                             key_prefix,
                             limit,
-                            rank,
+                            opts.rank,
+                            mask,
                         ) {
                             return Ok(result);
                         }
@@ -1974,6 +2151,7 @@ impl IndexReader {
                 self.capture_verified_cache(before, catalog, dict);
                 if matches_pin {
                     if let Some(cached) = self.cached.as_mut() {
+                        let mask = opts.live_only.then_some(cached.live_mask.as_slice());
                         if let Ok(result) = query_on_disk_file(
                             &mut cached.postings_file,
                             &cached.catalog,
@@ -1981,7 +2159,8 @@ impl IndexReader {
                             &terms,
                             key_prefix,
                             limit,
-                            rank,
+                            opts.rank,
+                            mask,
                         ) {
                             return Ok(result);
                         }
@@ -1990,11 +2169,12 @@ impl IndexReader {
             } else {
                 self.cached = None;
             }
-            return search_at_pinned_snapshot(node, pin, &terms, key_prefix, limit, rank);
+            return search_at_pinned_snapshot(node, pin, &terms, key_prefix, limit, opts);
         }
 
         if self.cache_is_current(node)? {
             if let Some(cached) = self.cached.as_mut() {
+                let mask = opts.live_only.then_some(cached.live_mask.as_slice());
                 if let Ok(result) = query_on_disk_file(
                     &mut cached.postings_file,
                     &cached.catalog,
@@ -2002,7 +2182,8 @@ impl IndexReader {
                     &terms,
                     key_prefix,
                     limit,
-                    rank,
+                    opts.rank,
+                    mask,
                 ) {
                     return Ok(result);
                 }
@@ -2018,6 +2199,7 @@ impl IndexReader {
             LoadedState::Current(catalog, dict) => {
                 self.capture_verified_cache(before, catalog, dict);
                 if let Some(cached) = self.cached.as_mut() {
+                    let mask = opts.live_only.then_some(cached.live_mask.as_slice());
                     if let Ok(result) = query_on_disk_file(
                         &mut cached.postings_file,
                         &cached.catalog,
@@ -2025,46 +2207,49 @@ impl IndexReader {
                         &terms,
                         key_prefix,
                         limit,
-                        rank,
+                        opts.rank,
+                        mask,
                     ) {
                         return Ok(result);
                     }
                 }
                 self.cached = None;
-                self.rebuild_and_query(node, &terms, key_prefix, limit, rank)
+                self.rebuild_and_query(node, &terms, key_prefix, limit, opts)
             }
             LoadedState::Behind(old_catalog, old_dict) => {
                 let built = match catch_up_index(node, &self.store_dir, old_catalog, &old_dict)? {
                     Some(b) => b,
                     None => build_full_index(node, &self.store_dir)?,
                 };
-                self.write_cache_and_query(node, built, &terms, key_prefix, limit, rank)
+                self.write_cache_and_query(node, built, &terms, key_prefix, limit, opts)
             }
-            LoadedState::Invalid => self.rebuild_and_query(node, &terms, key_prefix, limit, rank),
+            LoadedState::Invalid => self.rebuild_and_query(node, &terms, key_prefix, limit, opts),
         }
     }
 
-    fn read_disk_stamps(&self) -> Option<(Vec<u8>, FileStamp, FileStamp, FileStamp, FileStamp, File)> {
+    fn read_disk_stamps(&self) -> Option<DiskStamps> {
         let dir = index_dir_path(&self.store_dir);
         let manifest_stamp = FileStamp::of_path(&dir.join(MANIFEST_FILE)).ok()?;
         let manifest_bytes = fs::read(dir.join(MANIFEST_FILE)).ok()?;
         let catalog_stamp = FileStamp::of_path(&dir.join(CATALOG_FILE)).ok()?;
         let dict_stamp = FileStamp::of_path(&dir.join(DICT_FILE)).ok()?;
         let postings_stamp = FileStamp::of_path(&dir.join(POSTINGS_FILE)).ok()?;
+        let state_stamp = FileStamp::of_path(&dir.join(STATE_FILE)).ok()?;
         let postings_file = File::open(dir.join(POSTINGS_FILE)).ok()?;
         // Confirm postings.bin did not rotate between stamping and opening.
         let opened_stamp = FileStamp::of_path(&dir.join(POSTINGS_FILE)).ok()?;
         if opened_stamp != postings_stamp {
             return None;
         }
-        Some((
+        Some(DiskStamps {
             manifest_bytes,
             manifest_stamp,
             catalog_stamp,
             dict_stamp,
             postings_stamp,
+            state_stamp,
             postings_file,
-        ))
+        })
     }
 
     fn cache_matches_disk(&self) -> bool {
@@ -2093,9 +2278,13 @@ impl IndexReader {
         let Ok(postings_stamp) = FileStamp::of_path(&dir.join(POSTINGS_FILE)) else {
             return false;
         };
+        let Ok(state_stamp) = FileStamp::of_path(&dir.join(STATE_FILE)) else {
+            return false;
+        };
         catalog_stamp == cached.catalog_stamp
             && dict_stamp == cached.dict_stamp
             && postings_stamp == cached.postings_stamp
+            && state_stamp == cached.state_stamp
     }
 
     fn cache_is_current(&self, node: &Node) -> Result<bool> {
@@ -2114,39 +2303,42 @@ impl IndexReader {
         }
     }
 
-    fn capture_verified_cache(
-        &mut self,
-        before: Option<(Vec<u8>, FileStamp, FileStamp, FileStamp, FileStamp, File)>,
-        catalog: CatalogData,
-        dict: Vec<DictEntry>,
-    ) {
-        let Some((manifest_bytes, manifest_stamp, catalog_stamp, dict_stamp, postings_stamp, postings_file)) = before
-        else {
+    fn capture_verified_cache(&mut self, before: Option<DiskStamps>, catalog: CatalogData, dict: Vec<DictEntry>) {
+        let Some(before) = before else {
             self.cached = None;
             return;
         };
-        let Some((after_bytes, after_man, after_cat, after_dict, after_post, _)) = self.read_disk_stamps() else {
+        let state_path = index_dir_path(&self.store_dir).join(STATE_FILE);
+        let Some(state) = fs::read(state_path).ok().and_then(|b| decode_state(&b)) else {
             self.cached = None;
             return;
         };
-        if after_bytes != manifest_bytes
-            || after_man != manifest_stamp
-            || after_cat != catalog_stamp
-            || after_dict != dict_stamp
-            || after_post != postings_stamp
+        let Some(after) = self.read_disk_stamps() else {
+            self.cached = None;
+            return;
+        };
+        if after.manifest_bytes != before.manifest_bytes
+            || after.manifest_stamp != before.manifest_stamp
+            || after.catalog_stamp != before.catalog_stamp
+            || after.dict_stamp != before.dict_stamp
+            || after.postings_stamp != before.postings_stamp
+            || after.state_stamp != before.state_stamp
         {
             self.cached = None;
             return;
         }
+        let live_mask = build_live_mask(&catalog.entries, &state);
         self.cached = Some(CachedIndex {
-            manifest_bytes,
-            manifest_stamp,
-            catalog_stamp,
-            dict_stamp,
-            postings_stamp,
+            manifest_bytes: before.manifest_bytes,
+            manifest_stamp: before.manifest_stamp,
+            catalog_stamp: before.catalog_stamp,
+            dict_stamp: before.dict_stamp,
+            postings_stamp: before.postings_stamp,
+            state_stamp: before.state_stamp,
             catalog,
             dict,
-            postings_file,
+            postings_file: before.postings_file,
+            live_mask,
         });
     }
 
@@ -2156,10 +2348,10 @@ impl IndexReader {
         terms: &[String],
         key_prefix: &str,
         limit: usize,
-        rank: RankMode,
+        opts: SearchOptions,
     ) -> Result<SearchResult> {
         let built = build_full_index(node, &self.store_dir)?;
-        self.write_cache_and_query(node, built, terms, key_prefix, limit, rank)
+        self.write_cache_and_query(node, built, terms, key_prefix, limit, opts)
     }
 
     fn write_cache_and_query(
@@ -2169,7 +2361,7 @@ impl IndexReader {
         terms: &[String],
         key_prefix: &str,
         limit: usize,
-        rank: RankMode,
+        opts: SearchOptions,
     ) -> Result<SearchResult> {
         let warnings = match write_index_dir(&self.store_dir, &built) {
             Ok(_) => {
@@ -2181,7 +2373,7 @@ impl IndexReader {
             }
             Err(_) => vec!["full-scan", "index-not-written"],
         };
-        Ok(query_in_memory(&built, terms, key_prefix, limit, rank, warnings))
+        Ok(query_in_memory(&built, terms, key_prefix, limit, opts, warnings))
     }
 }
 
@@ -2977,6 +3169,204 @@ mod tests {
             .unwrap();
         assert_eq!(reader.verification_count(), 5);
         assert_eq!(steady, baseline);
+
+        node.close().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn live_only_masks_superseded_records_with_zero_stale_leak() {
+        let dir = temp_store_dir("live_only_zero_stale_leak");
+        let node = crate::open(&dir).unwrap();
+
+        // Offset 0: v1 has high term frequency for "friday" so naive BM25 would rank it above v2.
+        put_doc(
+            &node,
+            "policy/deploy/v1",
+            b"---\nstate_key: policy/deploy\n---\nfriday friday friday deploy window allowed\n",
+        );
+        // Offset 1: v2 supersedes offset 0 across a different stream key.
+        put_doc(
+            &node,
+            "policy/deploy/v2",
+            b"---\nstate_key: policy/deploy\nsupersedes_offset: 0\n---\nfriday deploy window frozen\n",
+        );
+        // Offset 2 & 3: implicit supersession via shared state_key (no explicit supersedes_offset).
+        put_doc(
+            &node,
+            "policy/tls/v1",
+            b"---\nstate_key: policy/tls\n---\ntls telemetry cipher legacy\n",
+        );
+        put_doc(
+            &node,
+            "policy/tls/v2",
+            b"---\nstate_key: policy/tls\n---\ntls telemetry cipher strict\n",
+        );
+        put_doc(&node, "ops/note/live1", b"routine compaction metrics ok\n");
+
+        // Default (live_only: false) keeps both stream keys visible for backwards compatibility.
+        let default_bm25 = search_ranked(&node, &dir, &["friday", "deploy"], None, "", 10, RankMode::Bm25).unwrap();
+        assert_eq!(default_bm25.total, 2);
+
+        let stale_keys = ["policy/deploy/v1", "policy/tls/v1"];
+        let mut reader = IndexReader::new(&dir);
+
+        for rank in [RankMode::Exact, RankMode::Bm25] {
+            let opts = SearchOptions { rank, live_only: true };
+            // 1. One-shot search_with_options (on-disk verified path).
+            let res_deploy = search_with_options(&node, &dir, &["friday", "deploy"], None, "", 10, opts).unwrap();
+            assert_eq!(res_deploy.total, 1);
+            assert_eq!(res_deploy.results[0].key, "policy/deploy/v2");
+            assert!(res_deploy.results.iter().all(|h| !stale_keys.contains(&h.key.as_str())));
+
+            let res_tls = search_with_options(&node, &dir, &["tls", "telemetry"], None, "", 10, opts).unwrap();
+            assert_eq!(res_tls.total, 1);
+            assert_eq!(res_tls.results[0].key, "policy/tls/v2");
+            assert!(res_tls.results.iter().all(|h| !stale_keys.contains(&h.key.as_str())));
+
+            // 2. IndexReader cached path matches one-shot exactly.
+            let r_deploy = reader
+                .search_with_options(&node, &["friday", "deploy"], None, "", 10, opts)
+                .unwrap();
+            assert_eq!(r_deploy, res_deploy);
+            let r_tls = reader
+                .search_with_options(&node, &["tls", "telemetry"], None, "", 10, opts)
+                .unwrap();
+            assert_eq!(r_tls, res_tls);
+        }
+        // IndexReader verified the snapshot once across all four live-only queries.
+        assert_eq!(reader.verification_count(), 1);
+
+        // 3. Rebuild (in-memory) path after deleting index dir matches on-disk live-only BM25 score.
+        let expected_bm25 = search_with_options(
+            &node,
+            &dir,
+            &["friday", "deploy"],
+            None,
+            "",
+            10,
+            SearchOptions {
+                rank: RankMode::Bm25,
+                live_only: true,
+            },
+        )
+        .unwrap();
+        fs::remove_dir_all(index_dir_path(&dir)).unwrap();
+        let rebuilt_bm25 = search_with_options(
+            &node,
+            &dir,
+            &["friday", "deploy"],
+            None,
+            "",
+            10,
+            SearchOptions {
+                rank: RankMode::Bm25,
+                live_only: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(rebuilt_bm25, expected_bm25);
+
+        // 4. BM25 score with live_only matches a fresh store containing only the live records
+        //    (proving superseded records are masked before N, avgdl, and df calculation).
+        let clean_dir = temp_store_dir("live_only_clean_parity");
+        let clean_node = crate::open(&clean_dir).unwrap();
+        put_doc(
+            &clean_node,
+            "policy/deploy/v2",
+            b"---\nstate_key: policy/deploy\nsupersedes_offset: 0\n---\nfriday deploy window frozen\n",
+        );
+        put_doc(
+            &clean_node,
+            "policy/tls/v2",
+            b"---\nstate_key: policy/tls\n---\ntls telemetry cipher strict\n",
+        );
+        put_doc(&clean_node, "ops/note/live1", b"routine compaction metrics ok\n");
+        let clean_bm25 = search_ranked(
+            &clean_node,
+            &clean_dir,
+            &["friday", "deploy"],
+            None,
+            "",
+            10,
+            RankMode::Bm25,
+        )
+        .unwrap();
+        assert_eq!(expected_bm25.results[0].score, clean_bm25.results[0].score);
+
+        clean_node.close().unwrap();
+        let _ = fs::remove_dir_all(&clean_dir);
+        node.close().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn live_only_pinned_snapshot_parity_and_state_tamper_detection() {
+        let dir = temp_store_dir("live_only_pin_and_tamper");
+        let node = crate::open(&dir).unwrap();
+
+        put_doc(
+            &node,
+            "policy/chunk/v1",
+            b"---\nstate_key: policy/chunk\n---\ndefault segment size four mib\n",
+        );
+        let snap_v1 = crate::snapshot(&node).unwrap();
+
+        put_doc(
+            &node,
+            "policy/chunk/v2",
+            b"---\nstate_key: policy/chunk\nsupersedes_offset: 0\n---\ndefault segment size sixteen mib\n",
+        );
+        let snap_v2 = crate::snapshot(&node).unwrap();
+
+        let pin_v1 = SnapshotPin::parse(&snap_v1).unwrap();
+        let pin_v2 = SnapshotPin::parse(&snap_v2).unwrap();
+        let mut reader = IndexReader::new(&dir);
+
+        for rank in [RankMode::Exact, RankMode::Bm25] {
+            let opts = SearchOptions { rank, live_only: true };
+            // At snap_v1, v1 is not yet superseded so it is returned.
+            let at_v1 = search_with_options(&node, &dir, &["segment", "size"], Some(&pin_v1), "", 10, opts).unwrap();
+            assert_eq!(at_v1.total, 1);
+            assert_eq!(at_v1.results[0].key, "policy/chunk/v1");
+            let r_at_v1 = reader
+                .search_with_options(&node, &["segment", "size"], Some(&pin_v1), "", 10, opts)
+                .unwrap();
+            assert_eq!(r_at_v1.results, at_v1.results);
+
+            // At snap_v2, v1 is superseded so stale_leak == 0 and only v2 is returned.
+            let at_v2 = search_with_options(&node, &dir, &["segment", "size"], Some(&pin_v2), "", 10, opts).unwrap();
+            assert_eq!(at_v2.total, 1);
+            assert_eq!(at_v2.results[0].key, "policy/chunk/v2");
+            let r_at_v2 = reader
+                .search_with_options(&node, &["segment", "size"], Some(&pin_v2), "", 10, opts)
+                .unwrap();
+            assert_eq!(r_at_v2.results, at_v2.results);
+        }
+
+        // Prime IndexReader cache at HEAD, then tamper state.bin in-place.
+        let opts_bm25 = SearchOptions {
+            rank: RankMode::Bm25,
+            live_only: true,
+        };
+        let baseline = reader
+            .search_with_options(&node, &["segment", "size"], None, "", 10, opts_bm25)
+            .unwrap();
+        let verifs_before = reader.verification_count();
+
+        let state_path = index_dir_path(&dir).join(STATE_FILE);
+        let mut state_bytes = fs::read(&state_path).unwrap();
+        let last = state_bytes.len() - 1;
+        state_bytes[last] ^= 0xff;
+        fs::write(&state_path, &state_bytes).unwrap();
+
+        let after_tamper = reader
+            .search_with_options(&node, &["segment", "size"], None, "", 10, opts_bm25)
+            .unwrap();
+        assert_eq!(reader.verification_count(), verifs_before + 1);
+        assert_eq!(after_tamper, baseline);
+        assert_eq!(after_tamper.total, 1);
+        assert_eq!(after_tamper.results[0].key, "policy/chunk/v2");
 
         node.close().unwrap();
         let _ = fs::remove_dir_all(&dir);

@@ -89,6 +89,14 @@ impl StateIndex {
         }
     }
 
+    /// Evaluate whether the record at `offset` is live (not invalidated) at `HEAD`.
+    pub(crate) fn is_offset_live_at_head(&self, offset: i64) -> bool {
+        match self.entries.binary_search_by_key(&offset, |e| e.offset) {
+            Ok(idx) => !self.is_invalidated_at_head(idx),
+            Err(_) => true,
+        }
+    }
+
     /// Append one record in strict offset order and update invalidation bits for any
     /// prior offset it supersedes (via explicit `supersedes_offset` or matching `state_key`).
     pub(crate) fn push(&mut self, mut entry: StateEntry) {

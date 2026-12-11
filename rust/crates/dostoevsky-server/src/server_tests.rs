@@ -931,6 +931,16 @@ fn deadlines() {
     // The time is counted from the reply, though the reader had begun to wait without an end before it.
     assert!(answered.elapsed() < Duration::from_secs(5));
 
+    // A publish that comes alone is answered by the thread that applied it, and the loop is not told of the
+    // reply: the wait between frames that the reply starts still ends the connection.
+    let run = start("idle-after-publish", |c| c.idle_timeout = Duration::from_millis(200));
+    let c = run.dial();
+    let p = c.call(&publish(1, "jobs", "", b"value"));
+    assert!(p.typ == Type::PUBLISH_OK, "{p:?}");
+    let answered = Instant::now();
+    c.ended();
+    assert!(answered.elapsed() < Duration::from_secs(5));
+
     let run = start("frame-deadline", |c| c.frame_timeout = Duration::from_millis(200));
     let c = run.dial();
     c.write(&[1, 0, 0]);
@@ -1067,11 +1077,13 @@ impl Store for Memory {
     }
 }
 
-/// A store that panics when the position of the group `boom` is asked for, and is `Memory` otherwise.
+/// A store that panics when the position of the group `boom` is asked for or the topic `boom` is published
+/// to, and is `Memory` otherwise.
 struct Panics;
 
 impl Publisher for Panics {
     fn publish(&self, ctx: &Context, topic: &str, m: Message) -> StoreResult<Record> {
+        assert!(topic != "boom", "the store of this test panics here");
         Memory.publish(ctx, topic, m)
     }
 }
@@ -1129,6 +1141,51 @@ fn a_store_that_panics_under_a_task_costs_its_connection_and_no_thread() {
         c.ended();
         let p = steady.call(&position_of(round + 1, "g"));
         assert!(p.typ == Type::POSITION_OK, "{p:?}");
+    }
+    run.srv.close();
+}
+
+/// A store that panics under a publish ends that publish's connection and nothing else, whichever thread was
+/// applying it: the loop's own, for a write that came alone, or the one that takes the groups. The next publish
+/// of another connection is answered each time, so no thread was lost and no later write waits for the one
+/// that never ended, and the server's close returns.
+///
+/// The store of this test panics by topic and holds no lock when it does. A real store that panics under its
+/// own lock has usually poisoned it: then every later write panics too and costs its connection in turn, and
+/// the server stays up for reads. This test does not say that writes go on after such a panic.
+#[test]
+fn a_store_that_panics_under_a_publish_costs_its_connection_and_no_thread() {
+    crate::testing::limit();
+    let run = start_with(Arc::new(Panics), None, |_| {});
+    let steady = run.dial();
+    for round in 0..4u32 {
+        let c = run.dial();
+        c.send(&publish(1, "boom", "", b"v"));
+        c.ended();
+        let p = steady.call(&publish(round + 1, "jobs", "", b"v"));
+        assert!(p.typ == Type::PUBLISH_OK, "{p:?}");
+    }
+    run.srv.close();
+}
+
+/// A write the store panicked under gives its frame's bytes back to the request pool. The pool of this test
+/// holds exactly two of the frames that panic, so with their bytes kept out it would be empty after two of
+/// them, and the read that follows, which takes from that pool as every request does, would wait and never be
+/// answered. It is answered after each of four.
+#[test]
+fn a_write_the_store_panicked_under_gives_its_bytes_back_to_the_request_pool() {
+    crate::testing::limit();
+    let value = vec![b'x'; 600 << 10];
+    let size = frame_of(&publish(1, "boom", "", &value)).len();
+    assert!(2 * size >= MAX_FRAME, "{size}");
+    let run = start_with(Arc::new(Panics), None, |c| c.request_pool = 2 * size);
+    let steady = run.dial();
+    for round in 0..4u32 {
+        let c = run.dial();
+        c.send(&publish(1, "boom", "", &value));
+        c.ended();
+        let p = steady.call(&read(round + 1, "jobs", 0, 0));
+        assert!(p.typ == Type::READ_OK && !p.found, "{p:?}");
     }
     run.srv.close();
 }

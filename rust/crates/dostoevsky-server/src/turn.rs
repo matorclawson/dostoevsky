@@ -79,7 +79,8 @@ impl Turns {
     /// after that until a connection had something of its own.
     fn told(&self, woken: bool) -> Vec<u64> {
         if woken {
-            while matches!((&self.far).read(&mut [0u8; 64]), Ok(n) if n > 0) {}
+            // A read that did not fill its buffer took all there was: nothing more is asked of the system.
+            while matches!((&self.far).read(&mut [0u8; 64]), Ok(64)) {}
             self.woken.store(false, Ordering::SeqCst);
         }
         std::mem::take(&mut *self.due.lock().unwrap())
@@ -94,81 +95,118 @@ struct Slot {
     wants: Wants,
 }
 
-/// Runs the loop until [`Turns::stop`].
+/// What the loop knows from one wait to the next. The thread that holds it is the loop.
+#[derive(Default)]
+struct Round {
+    slots: Vec<Slot>,
+    place: HashMap<u64, usize>,
+    asked: Vec<Asked>,
+    /// Those that gave way in their last turn.
+    again: Vec<u64>,
+}
+
+/// Runs the loop until [`Turns::stop`]. Two threads take it in turns: the one that read a write that came
+/// alone leaves the loop to the other and applies the write itself (`Sequencer::settle`), so that the write
+/// waits for no sleeping thread and the connections wait for no disk.
 pub(crate) fn run(s: &Arc<Server>) {
-    let turns = s.turns.clone();
-    let mut slots: Vec<Slot> = Vec::new();
-    let mut place: HashMap<u64, usize> = HashMap::new();
-    let mut asked: Vec<Asked> = Vec::new();
-    // Those that gave way in their last turn.
-    let mut again: Vec<u64> = Vec::new();
-    while !turns.stopped.load(Ordering::SeqCst) {
-        let now = Instant::now();
-        let mut wait = (!again.is_empty()).then_some(Duration::ZERO);
-        asked.clear();
-        asked.push(Asked::new(turns.far.as_raw_fd(), true, false));
-        for slot in &slots {
-            asked.push(Asked::new(slot.fd, slot.wants.read, slot.wants.write));
-            if let Some(by) = slot.wants.by {
-                let left = by.saturating_duration_since(now);
-                wait = Some(wait.map_or(left, |wait| wait.min(left)));
+    let round = Mutex::new(Round::default());
+    std::thread::scope(|both| {
+        // Without the second thread the loop is still whole: it waits for the disk while a kept write is
+        // applied, and for nothing else.
+        let _ = std::thread::Builder::new()
+            .name("dostoevsky-loop".into())
+            .spawn_scoped(both, || rounds(s, &round));
+        rounds(s, &round);
+    });
+}
+
+/// Is the loop while it holds `round`, and gives it up to apply a write it kept.
+fn rounds(s: &Arc<Server>, round: &Mutex<Round>) {
+    let mut mine = round.lock().unwrap();
+    while !s.turns.stopped.load(Ordering::SeqCst) {
+        one_round(s, &mut mine);
+        if let Some(kept) = s.writes.settle() {
+            drop(mine);
+            s.writes.apply_kept(kept);
+            mine = round.lock().unwrap();
+        }
+    }
+}
+
+/// One wait, and the turns that are due after it.
+fn one_round(s: &Arc<Server>, round: &mut Round) {
+    let turns = &s.turns;
+    let Round {
+        slots,
+        place,
+        asked,
+        again,
+    } = round;
+    let now = Instant::now();
+    let mut wait = (!again.is_empty()).then_some(Duration::ZERO);
+    asked.clear();
+    asked.push(Asked::new(turns.far.as_raw_fd(), true, false));
+    for slot in slots.iter() {
+        asked.push(Asked::new(slot.fd, slot.wants.read, slot.wants.write));
+        if let Some(by) = slot.wants.by {
+            let left = by.saturating_duration_since(now);
+            wait = Some(wait.map_or(left, |wait| wait.min(left)));
+        }
+    }
+    if wait_for_many(asked, wait).is_err() {
+        // The system could not wait at all. Nothing is known to be ready; the deadlines still hold.
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let now = Instant::now();
+    let mut due = std::mem::take(again);
+    due.append(&mut turns.told(asked[0].has()));
+    for (slot, asked) in slots.iter().zip(&asked[1..]) {
+        if asked.has() || slot.wants.by.is_some_and(|by| now >= by) {
+            due.push(slot.id);
+        }
+    }
+    due.sort_unstable();
+    due.dedup();
+    for id in due {
+        let at = match place.get(&id) {
+            Some(at) => *at,
+            None => {
+                // A connection that was accepted since, or one that has gone and was told of late.
+                let Some(conn) = s.conn(id) else { continue };
+                slots.push(Slot {
+                    id,
+                    fd: conn.descriptor(),
+                    conn,
+                    wants: Wants::default(),
+                });
+                place.insert(id, slots.len() - 1);
+                slots.len() - 1
             }
-        }
-        if wait_for_many(&mut asked, wait).is_err() {
-            // The system could not wait at all. Nothing is known to be ready; the deadlines still hold.
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let now = Instant::now();
-        let mut due = std::mem::take(&mut again);
-        due.append(&mut turns.told(asked[0].has()));
-        for (slot, asked) in slots.iter().zip(&asked[1..]) {
-            if asked.has() || slot.wants.by.is_some_and(|by| now >= by) {
-                due.push(slot.id);
+        };
+        // A turn that panics must not end the loop: the connection is closed and let go as one that has
+        // ended, and what its reading held of the pools is not given back. In Go a panic in a goroutine ends
+        // the process, and the command has it end this one.
+        let conn = slots[at].conn.clone();
+        let turned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| conn.turn()));
+        let turned = turned.unwrap_or_else(|_| {
+            conn.close();
+            None
+        });
+        match turned {
+            Some(wants) => {
+                if wants.again {
+                    again.push(id);
+                }
+                slots[at].wants = wants;
             }
-        }
-        due.sort_unstable();
-        due.dedup();
-        for id in due {
-            let at = match place.get(&id) {
-                Some(at) => *at,
-                None => {
-                    // A connection that was accepted since, or one that has gone and was told of late.
-                    let Some(conn) = s.conn(id) else { continue };
-                    slots.push(Slot {
-                        id,
-                        fd: conn.descriptor(),
-                        conn,
-                        wants: Wants::default(),
-                    });
-                    place.insert(id, slots.len() - 1);
-                    slots.len() - 1
+            None => {
+                let gone = slots.swap_remove(at);
+                place.remove(&id);
+                if let Some(moved) = slots.get(at) {
+                    place.insert(moved.id, at);
                 }
-            };
-            // A turn that panics must not end the loop, which is the only one: the connection is closed and
-            // let go as one that has ended, and what its reading held of the pools is not given back. In Go a
-            // panic in a goroutine ends the process, and the command has it end this one.
-            let conn = slots[at].conn.clone();
-            let turned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| conn.turn()));
-            let turned = turned.unwrap_or_else(|_| {
-                conn.close();
-                None
-            });
-            match turned {
-                Some(wants) => {
-                    if wants.again {
-                        again.push(id);
-                    }
-                    slots[at].wants = wants;
-                }
-                None => {
-                    let gone = slots.swap_remove(at);
-                    place.remove(&id);
-                    if let Some(moved) = slots.get(at) {
-                        place.insert(moved.id, at);
-                    }
-                    s.left(id);
-                    drop(gone);
-                }
+                s.left(id);
+                drop(gone);
             }
         }
     }

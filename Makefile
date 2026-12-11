@@ -269,9 +269,18 @@ node-package-test: ## Pack the npm package of the Node addon, install the tarbal
 # `rustup target add wasm32-unknown-unknown`.
 .PHONY: wasm-test
 WASM_TARGET = wasm32-unknown-unknown
+WASM_BUILT = $(CURDIR)/.dev/rust-target/$(WASM_TARGET)/release/dostoevsky_wasm.wasm
 wasm-test: ## Build the WebAssembly module of the codec and the frame format, and replay the Go-written vectors through it in Node
 	@cd rust && "$(CARGO)" build --release --target $(WASM_TARGET) --package dostoevsky-wasm
-	@DOSTOEVSKY_WASM="$(CURDIR)/.dev/rust-target/$(WASM_TARGET)/release/dostoevsky_wasm.wasm" "$(NODE)" --test rust/crates/dostoevsky-wasm/test/vectors.test.js
+	@DOSTOEVSKY_WASM="$(WASM_BUILT)" "$(NODE)" --test rust/crates/dostoevsky-wasm/test/vectors.test.js rust/crates/dostoevsky-wasm/test/wrapper.test.mjs
+
+# The npm package of the WebAssembly module: laid out, packed and installed from the tarball with no network.
+# Nothing is published and no registry is asked.
+.PHONY: wasm-package-test
+wasm-package-test: ## Pack the npm package of the WebAssembly module, install the tarball offline into an empty directory and use it from there (Node 18+, npm)
+	@cd rust && "$(CARGO)" build --release --target $(WASM_TARGET) --package dostoevsky-wasm
+	@DOSTOEVSKY_WASM_PACKAGE_MODULE="$(WASM_BUILT)" DOSTOEVSKY_WASM_PACKAGE_REQUIRED=1 NPM="$(NPM)" \
+		"$(NODE)" --test rust/crates/dostoevsky-wasm/test/package.test.mjs
 
 tools-compare: ## Compare dost-repair and dost-storage of both engines: status, output and files, case by case
 	@mkdir -p .dev/bin

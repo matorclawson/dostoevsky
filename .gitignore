@@ -6,3 +6,4 @@ __pycache__/
 /rust/crates/dostoevsky-node/dostoevsky.node
 /rust/crates/dostoevsky-node/dostoevsky.node.new
 /rust/crates/dostoevsky-node/prebuilds/
+/rust/crates/dostoevsky-wasm/dostoevsky_wasm.wasm

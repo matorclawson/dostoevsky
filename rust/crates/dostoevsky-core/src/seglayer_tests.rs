@@ -742,14 +742,15 @@ fn a_hint_that_cannot_be_trusted_costs_one_index_load_and_is_written_again() {
         .unwrap();
     drop(seg5);
     let mut log = open_seg_log(&dir).unwrap();
+    let before = log.counters().1;
     for id in 1..=6u64 {
         let offset = (id - 1) * 3 + 1;
-        let before = log.counters().1;
         assert_eq!(log.locate(0, offset).unwrap().0, id, "offset {offset}");
-        let loaded = log.counters().1 - before;
-        // A read loads its own segment's index; the spoiled hints are met by the search too, each once.
-        assert!(loaded >= 1, "segment {id}: {loaded} loads");
     }
+    // Each of the four spoiled hints is met once, by the search or by the read that lands there, and an index that
+    // a search has loaded is in the cache for the read after it: so the count is of all six reads together.
+    let loaded = log.counters().1 - before;
+    assert!(loaded >= 4, "{loaded} loads for four spoiled hints");
     for id in 1..=6u64 {
         let b = std::fs::read(hint(id)).unwrap();
         assert_eq!(&b[..8], b"DOSTIDN2", "segment {id}");

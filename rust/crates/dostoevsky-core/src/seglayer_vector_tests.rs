@@ -360,7 +360,7 @@ fn the_segment_layer_matches_go() {
             }
         };
         assert!(
-            got == line,
+            same_but_fewer_loads(&line, &got),
             "Go:   {}\nRust: {}",
             &line[..line.len().min(900)],
             &got[..got.len().min(900)]
@@ -405,4 +405,21 @@ fn the_segment_layer_matches_go() {
         rebuilt >= 2 && found_ids > 200,
         "{rebuilt} indexes rebuilt in one life, {found_ids} IDs found"
     );
+}
+
+/// Whether Rust's line is Go's. A `find` line ends with three counters (ID probes, index loads, rebuilds), and the
+/// index loads are the one place where Rust is meant to differ: it reads a sealed segment's first offsets from the
+/// segment's identity hint where Go loads the segment's index, so it may load fewer, never more.
+fn same_but_fewer_loads(go: &str, rust: &str) -> bool {
+    if go == rust {
+        return true;
+    }
+    let (g, r): (Vec<&str>, Vec<&str>) = (go.split(' ').collect(), rust.split(' ').collect());
+    if g.len() != r.len() || g.len() < 3 || g[0] != "find" {
+        return false;
+    }
+    let n = g.len();
+    g[..n - 2] == r[..n - 2]
+        && g[n - 1] == r[n - 1]
+        && matches!((g[n - 2].parse::<u64>(), r[n - 2].parse::<u64>()), (Ok(a), Ok(b)) if b <= a)
 }

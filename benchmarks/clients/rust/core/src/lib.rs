@@ -253,7 +253,7 @@ pub fn run_workload_batched(adapter: Arc<dyn Adapter>, workers: usize, target: u
                 }
                 if let Some((text, ambiguous)) = failure {
                     let mut s = lock(&shared);
-                    if s.stop.as_ref().map_or(true, |(k, _)| k != FAILED) {
+                    if s.stop.as_ref().is_none_or(|(k, _)| k != FAILED) {
                         s.stop = Some((FAILED.to_string(), text));
                     }
                     s.ambiguous |= ambiguous;
@@ -270,7 +270,7 @@ pub fn run_workload_batched(adapter: Arc<dyn Adapter>, workers: usize, target: u
                 }
                 Err(e) => {
                     let mut s = lock(&shared);
-                    if s.stop.as_ref().map_or(true, |(k, _)| k != FAILED) {
+                    if s.stop.as_ref().is_none_or(|(k, _)| k != FAILED) {
                         s.stop = Some((FAILED.to_string(), format!("publish {i}: {}", reason(&e))));
                     }
                     s.ambiguous |= e.kind == Kind::AmbiguousTimeout;

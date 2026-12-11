@@ -6,6 +6,7 @@
 pub mod conform;
 pub mod gateway_tool;
 pub mod goflag;
+pub mod memory;
 pub mod repair_tool;
 pub mod server_tool;
 pub mod storage_tool;

@@ -273,10 +273,7 @@ fn the_segment_layer_matches_go() {
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                             missing_idx += 1;
-                            differing.push(format!(
-                                "row {}: badidx on an index that is not there: {line}",
-                                row + 1
-                            ));
+                            differing.push(format!("row {}: badidx on an index that is not there: {line}", row + 1));
                         }
                         Err(e) => panic!("badidx: {e}"),
                     }

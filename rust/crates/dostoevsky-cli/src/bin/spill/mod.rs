@@ -1,10 +1,9 @@
 //! Oversized tool-output spill helper (`dostoevsky mem spill`) with deterministic
 //! zero-dependency secret scanning (refuse or redact) before writing to the store.
-use dostoevsky_core::node::Node;
+use dostoevsky_core::node::{Context, Node, Partition};
 use dostoevsky_format::gojson::Value;
 use dostoevsky_format::sha256;
 use dostoevsky_memory as memory;
-use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
@@ -397,36 +396,34 @@ pub fn execute_spill(
         }
     };
 
-    let tmp_path = store_dir.join(format!(".spill-{}-{}.tmp", std::process::id(), now_nanos));
-    let write_res = (|| -> Result<memory::PutResult, (u8, String)> {
-        let mut f = fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&tmp_path)
-            .map_err(|e| (3, format!("io: {e}")))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
-        }
-        f.write_all(&doc).map_err(|e| (3, format!("io: {e}")))?;
-        drop(f);
-        memory::put(target, &id, &hash, &tmp_path, order.max(1), &repo_path)
-            .map_err(|e| (3, format!("{}: {e}", e.code())))
-    })();
-    let _ = fs::remove_file(&tmp_path);
-    let put = write_res?;
+    let order_val = order.max(1);
+    let producer_id = format!("{id}/{order_val}");
+    let prepared = memory::PreparedPut::from_bytes(&id, &hash, &doc, order_val, &repo_path)
+        .map_err(|e| (2, format!("{}: {e}", e.code())))?;
+    let publish_res = prepared.publish(target).map_err(|e| (3, format!("{}: {e}", e.code())));
+    let offset_res = publish_res.and_then(|()| {
+        target
+            .read_by_id(&Context::background(), &Partition::new("memory", 0), &producer_id)
+            .map_err(|e| (3, format!("{}: {e}", e.code())))?
+            .map(|r| r.offset)
+            .ok_or_else(|| (3, "io: published spill record missing from index".to_owned()))
+    });
     if node.is_none() {
-        target.close().map_err(|e| (3, format!("{}: {e}", e.code())))?;
+        let close_res = target.close().map_err(|e| (3, format!("{}: {e}", e.code())));
+        if offset_res.is_ok() {
+            close_res?;
+        }
     }
+    let offset = offset_res?;
+    let handle = memory::handles::format_handle(offset, &rev, order_val);
 
     Ok(Value::Object(vec![
         ("spilled".into(), Value::Bool(true)),
-        ("handle".into(), Value::text(format!("h:{}", put.offset))),
-        ("offset".into(), Value::Number(put.offset.to_string())),
+        ("handle".into(), Value::text(&handle)),
+        ("offset".into(), Value::Number(offset.to_string())),
         ("key".into(), Value::text(&key)),
         ("revision_id".into(), Value::text(&rev)),
-        ("order".into(), Value::Number(order.max(1).to_string())),
+        ("order".into(), Value::Number(order_val.to_string())),
         ("sha256".into(), Value::text(&hash)),
         ("bytes".into(), Value::Number(scanned.bytes.len().to_string())),
         ("redacted".into(), Value::Number(scanned.matches.len().to_string())),
@@ -525,7 +522,8 @@ mod tests {
         .unwrap();
         let json = String::from_utf8(dostoevsky_format::gojson::encode_line(&res)).unwrap();
         assert!(json.contains("\"spilled\":true"), "{json}");
-        assert!(json.contains("\"handle\":\"h:0\""), "{json}");
+        assert!(json.contains("\"handle\":\"mem://0/"), "{json}");
+        assert!(json.contains("\"offset\":0"), "{json}");
         assert!(json.contains("\"redacted\":0"), "{json}");
 
         let node = memory::open_existing(&store).unwrap().unwrap();

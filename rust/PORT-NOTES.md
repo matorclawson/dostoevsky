@@ -1319,6 +1319,15 @@ engine through its conformance driver. `rust/crates/dostoevsky-node/README.md` h
     and what it pushes out are as in Go: a reader of scattered offsets over more segments than it holds still
     loads the index it lands in when that one is not there.
 
+141. **The sealed segments' filters are read together at the first lookup of an ID.** After a start no filter
+    is in memory, and the first publish with an ID looks through every sealed segment for it. Go reads each
+    segment's filter file, and checks it against the segment, one after the other as it goes; then the time to
+    the first publish grows with the number of sealed segments (a cold start over 128 of them was 6 to 9 times
+    as long as over one, in Go and in Rust alike). Here the filters that are not in memory are read by eight
+    threads before the lookup goes, the newest first and no more than the filter cache holds; the lookup itself
+    is Go's, and a filter that cannot be read is read again by it and else the segment's index is used, as in
+    Go. What is found, refused or written is the same; only the order of the reads differs.
+
 ## The Python binding
 
 135. **There is no Go binding, so the reference is the Go engine.** `dostoevsky-py` is the node of

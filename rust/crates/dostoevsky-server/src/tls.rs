@@ -344,7 +344,8 @@ impl Secure {
     /// Agrees the session as far as the bytes that have arrived allow, without a wait: reads the connection,
     /// gives the session what came and writes its answers as far as there is room. Not one byte the client
     /// sent after its part of the agreement is read here: the session keeps what came with it, for the reader.
-    /// The thread that agrees sessions calls it (`agree`), before the loop has seen the connection.
+    /// The thread that agrees sessions calls it (`agree`), before the loop has seen the connection. It holds the
+    /// lock of the reading for all of it and the session's own for each step, as [`Secure::read_now`] does.
     pub(crate) fn agree_now(&self) -> Agreeing {
         let mut arrived = self.reading.lock().unwrap();
         loop {

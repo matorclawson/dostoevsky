@@ -9,7 +9,9 @@
 //! instant it must have authenticated by, and no thread.
 //!
 //! The server's books are not touched here. A connection is booked when it is accepted and let go by the loop;
-//! one whose session fails, or is not agreed in time, is closed (`Conn::close`), which tells the loop.
+//! one whose session fails, or is not agreed in time, is closed (`Conn::close`), which tells the loop. Nothing
+//! else tells the loop of a connection that is not agreed, and once the loop has been told that one is, this
+//! thread does not touch it again: so a turn of the loop and a look of this thread never use a session at once.
 
 use crate::conn::Conn;
 use crate::sock::{wait_for_many, Asked};
@@ -82,8 +84,22 @@ impl Agree {
     }
 
     /// One look at a connection that has bytes or room, or is new. True when it is still this thread's.
+    ///
+    /// A panic in the session's code must not end this thread, or every connection after it would be booked
+    /// and never agreed: the connection is cut and closed, as the loop closes one whose turn panicked. The
+    /// session's locks may be poisoned then and the closing panic in its turn; it has marked the connection
+    /// closed before it touches the session, so the loop is told here and lets the connection go.
     fn look(w: &mut Waiting, turns: &Turns) -> bool {
-        match w.conn.agree_now() {
+        let conn = &w.conn;
+        let looked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| conn.agree_now()));
+        let Ok(looked) = looked else {
+            conn.cut();
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| conn.close())).is_err() {
+                turns.tell(w.id);
+            }
+            return false;
+        };
+        match looked {
             Agreeing::Agreed => {
                 // The loop's from here: it reads what the session holds, a HELLO that came with the last of
                 // the agreement too, as it reads a connection that was just accepted.

@@ -1432,14 +1432,12 @@ fn start_index(st: &LogState) -> SegIndex {
 /// contiguous, and the highest segment is replayed and its torn tail cut. With no segment the log is empty and
 /// waits for `start`. Go's `openSegLog`.
 pub(crate) fn open_seg_log(dir: &Path) -> Result<SegLog> {
-    // Until a store names its format in a file of its own, the environment chooses the format of a NEW log and
-    // when the marks of a version 4 log are moved. An existing log keeps the version its active segment names.
-    let is = |name: &str, value: &str| std::env::var_os(name).is_some_and(|v| v == value);
-    let when = match is("DOSTOEVSKY_SEGMENT_MARK", "trailing") {
-        true => MarkWhen::Trailing,
-        false => MarkWhen::Before,
-    };
-    open_seg_log_as(dir, is("DOSTOEVSKY_SEGMENT_FORMAT", "4"), when)
+    // The environment chooses the format of a NEW log only: a log that has a `FORMAT` file or a segment keeps
+    // what it is. The mark of a version 4 log is moved before the reply, always: a record is never reported
+    // before its mark is on disk. [`MarkWhen::Trailing`] is not offered to a store; it is built and tested, and
+    // what it leaves unseen after a crash changes what a reply means.
+    let new_full = std::env::var_os("DOSTOEVSKY_SEGMENT_FORMAT").is_some_and(|v| v == "4");
+    open_seg_log_as(dir, new_full, MarkWhen::Before)
 }
 
 /// [`open_seg_log`] with the choices spelled out: `new_full` makes a log that is empty a version 4 log, and

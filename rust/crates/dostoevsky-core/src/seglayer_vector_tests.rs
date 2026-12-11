@@ -273,7 +273,6 @@ fn the_segment_layer_matches_go() {
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                             missing_idx += 1;
-                            differing.push(format!("row {}: badidx on an index that is not there: {line}", row + 1));
                         }
                         Err(e) => panic!("badidx: {e}"),
                     }
@@ -373,13 +372,8 @@ fn the_segment_layer_matches_go() {
                 }
             }
         };
-        if !same_but_fewer_loads(line, &got) {
-            differing.push(format!(
-                "row {}:\nGo:   {}\nRust: {}",
-                row + 1,
-                &line[..line.len().min(300)],
-                &got[..got.len().min(300)]
-            ));
+        if !same_as_go_but_lazier(line, &got) {
+            differing.push(format!("row {}: {}", row + 1, how_they_differ(line, &got)));
         }
         let verdict = f.iter().position(|w| *w == "->").map_or("", |at| f[at + 1]);
         let kind = match (f[0], verdict) {
@@ -392,10 +386,13 @@ fn the_segment_layer_matches_go() {
     let _ = std::fs::remove_dir_all(&top);
     assert!(
         differing.is_empty(),
-        "{} rows differ ({missing_idx} damaged indexes missing); the first thirty:\n{}",
+        "{} rows differ; the first thirty:\n{}",
         differing.len(),
         differing.iter().take(30).cloned().collect::<Vec<_>>().join("\n")
     );
+    // A damaged-index step finds nothing to damage when Rust never loaded (so never rebuilt) an index that Go's run did:
+    // two of them in the vector today, and the count may not grow without the vector being looked at.
+    assert!(missing_idx <= 4, "{missing_idx} damaged-index steps found no index");
     for (kind, least) in [
         ("N", 25),
         ("H", 40),
@@ -429,19 +426,44 @@ fn the_segment_layer_matches_go() {
     );
 }
 
-/// Whether Rust's line is Go's. A `find` line ends with three counters (ID probes, index loads, rebuilds), and the
-/// index loads are the one place where Rust is meant to differ: it reads a sealed segment's first offsets from the
-/// segment's identity hint where Go loads the segment's index, so it may load fewer, never more.
-fn same_but_fewer_loads(go: &str, rust: &str) -> bool {
+/// Whether Rust's line is Go's. Rust reads a sealed segment's first offsets from the segment's identity hint where Go
+/// loads the segment's index, so it is lazier about indexes, and three things follow that this accepts and no more:
+/// a `find` line ends with three counters (ID probes, index loads, rebuilds), and its loads may be fewer, never more,
+/// while its rebuilds may differ either way (a damaged or removed index that Go met early is met later or not at
+/// all); a `files` line may differ in its `.idx` entries (an index not yet rebuilt is missing or still damaged).
+/// Every other line, and every other part of these two, must be equal.
+fn same_as_go_but_lazier(go: &str, rust: &str) -> bool {
     if go == rust {
         return true;
     }
     let (g, r): (Vec<&str>, Vec<&str>) = (go.split(' ').collect(), rust.split(' ').collect());
-    if g.len() != r.len() || g.len() < 3 || g[0] != "find" {
-        return false;
+    match g.first() {
+        Some(&"find") if g.len() == r.len() && g.len() >= 4 => {
+            let n = g.len();
+            let loads = |w: &[&str]| w[n - 2].parse::<u64>();
+            let rebuilds = |w: &[&str]| w[n - 1].parse::<u64>();
+            g[..n - 2] == r[..n - 2]
+                && rebuilds(&g).is_ok()
+                && rebuilds(&r).is_ok()
+                && matches!((loads(&g), loads(&r)), (Ok(a), Ok(b)) if b <= a)
+        }
+        Some(&"files") => entries_but_indexes(go) == entries_but_indexes(rust),
+        _ => false,
     }
-    let n = g.len();
-    g[..n - 2] == r[..n - 2]
-        && g[n - 1] == r[n - 1]
-        && matches!((g[n - 2].parse::<u64>(), r[n - 2].parse::<u64>()), (Ok(a), Ok(b)) if b <= a)
+}
+
+/// The words of a `files` line (and its entries, which are separated by commas) without the `.idx` entries.
+fn entries_but_indexes(line: &str) -> Vec<&str> {
+    line.split([' ', ',']).filter(|w| !w.contains(".idx:")).collect()
+}
+
+/// What differs between two lines, short: for `files` lines the entries only one of them has, for the rest the lines.
+fn how_they_differ(go: &str, rust: &str) -> String {
+    if go.starts_with("files ") && rust.starts_with("files ") {
+        let (g, r): (Vec<&str>, Vec<&str>) = (entries_but_indexes(go), entries_but_indexes(rust));
+        let only_go: Vec<&&str> = g.iter().filter(|e| !r.contains(e)).collect();
+        let only_rust: Vec<&&str> = r.iter().filter(|e| !g.contains(e)).collect();
+        return format!("files, not in Rust: {only_go:?}, not in Go: {only_rust:?}");
+    }
+    format!("Go:   {}\nRust: {}", &go[..go.len().min(300)], &rust[..rust.len().min(300)])
 }

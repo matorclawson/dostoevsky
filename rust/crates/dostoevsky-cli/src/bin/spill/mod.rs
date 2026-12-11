@@ -64,44 +64,68 @@ fn scan_prefix_token(data: &[u8], prefix: &[u8], min_rest: usize, rule: &'static
 
 fn scan_pem_private_keys(data: &[u8], out: &mut Vec<SecretMatch>) {
     let begin = b"-----BEGIN ";
-    let priv_marker = b"PRIVATE KEY-----";
     let end_prefix = b"-----END ";
+    let suffix = b"-----";
+    let priv_suffix = b"PRIVATE KEY";
     let mut i = 0;
     while i + begin.len() <= data.len() {
         if &data[i..i + begin.len()] == begin {
-            // Find end of header line within 96 bytes (must not cross a newline).
-            let hdr_limit = (i + 96).min(data.len());
-            let line_end = data[i..hdr_limit]
+            let line_end = data[i..]
                 .iter()
                 .position(|&b| b == b'\n')
-                .map_or(hdr_limit, |rel| i + rel);
-            if let Some(rel) = data[i..line_end]
-                .windows(priv_marker.len())
-                .position(|w| w == priv_marker)
-            {
-                let after_hdr = i + rel + priv_marker.len();
-                // Require a complete matching `-----END ...PRIVATE KEY-----` footer line.
+                .map_or(data.len(), |rel| i + rel);
+            let hdr_line = data[i..line_end].strip_suffix(b"\r").unwrap_or(&data[i..line_end]);
+            // Only inspect lines that mention PRIVATE KEY.
+            if hdr_line.windows(priv_suffix.len()).any(|w| w == priv_suffix) {
+                // Header must be a complete `-----BEGIN <LABEL>-----` delimiter ending with `PRIVATE KEY`.
+                let valid_label = hdr_line
+                    .strip_prefix(begin)
+                    .and_then(|rest| rest.strip_suffix(suffix))
+                    .filter(|label| {
+                        label.len() <= 64
+                            && label.ends_with(priv_suffix)
+                            && label
+                                .iter()
+                                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || matches!(b, b' ' | b'-'))
+                    });
+                let Some(label) = valid_label else {
+                    out.push(SecretMatch {
+                        start: i,
+                        end: data.len(),
+                        rule: "pem-private-key-truncated",
+                    });
+                    return;
+                };
+
+                let mut expected_end = Vec::with_capacity(end_prefix.len() + label.len() + suffix.len());
+                expected_end.extend_from_slice(end_prefix);
+                expected_end.extend_from_slice(label);
+                expected_end.extend_from_slice(suffix);
+
+                // Scan subsequent lines for the exact matching `-----END <LABEL>-----` delimiter line.
                 let mut found_end = None;
-                let mut search = after_hdr;
-                while search + end_prefix.len() <= data.len() {
-                    let Some(end_rel) = data[search..].windows(end_prefix.len()).position(|w| w == end_prefix) else {
-                        break;
-                    };
-                    let end_start = search + end_rel;
-                    let end_limit = (end_start + 96).min(data.len());
-                    let end_line_end = data[end_start..end_limit]
+                let mut pos = if line_end < data.len() {
+                    line_end + 1
+                } else {
+                    data.len()
+                };
+                while pos < data.len() {
+                    let next_nl = data[pos..]
                         .iter()
                         .position(|&b| b == b'\n')
-                        .map_or(end_limit, |r| end_start + r);
-                    if let Some(priv_rel) = data[end_start..end_line_end]
-                        .windows(priv_marker.len())
-                        .position(|w| w == priv_marker)
-                    {
-                        found_end = Some(end_start + priv_rel + priv_marker.len());
+                        .map_or(data.len(), |rel| pos + rel);
+                    let cur_line = data[pos..next_nl].strip_suffix(b"\r").unwrap_or(&data[pos..next_nl]);
+                    if cur_line == expected_end.as_slice() {
+                        found_end = Some(next_nl);
                         break;
                     }
-                    search = end_start + end_prefix.len();
+                    // Mismatched or nested PEM delimiter before matching END: fail closed.
+                    if cur_line.starts_with(end_prefix) || cur_line.starts_with(begin) {
+                        break;
+                    }
+                    pos = if next_nl < data.len() { next_nl + 1 } else { data.len() };
                 }
+
                 match found_end {
                     Some(end) => {
                         out.push(SecretMatch {
@@ -113,7 +137,6 @@ fn scan_pem_private_keys(data: &[u8], out: &mut Vec<SecretMatch>) {
                         continue;
                     }
                     None => {
-                        // Incomplete/truncated PEM private key block: fail closed even under redact.
                         out.push(SecretMatch {
                             start: i,
                             end: data.len(),
@@ -594,6 +617,17 @@ mod tests {
         let truncated = b"prefix\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtmpsecretbody\n";
         let err = apply_secret_policy(truncated, SecretPolicy::Redact).unwrap_err();
         assert!(err.contains("pem-private-key-truncated"), "{err}");
+
+        // Mismatched PEM delimiter labels must also fail closed under Redact.
+        let mismatched = b"-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtmp\n-----END EC PRIVATE KEY-----\n";
+        let err_mismatch = apply_secret_policy(mismatched, SecretPolicy::Redact).unwrap_err();
+        assert!(err_mismatch.contains("pem-private-key-truncated"), "{err_mismatch}");
+
+        // Malformed PEM header with trailing text must fail closed under Redact.
+        let malformed =
+            b"-----BEGIN RSA PRIVATE KEY----- trailing\nMIIEowIBAAKCAQEAtmp\n-----END RSA PRIVATE KEY-----\n";
+        let err_malformed = apply_secret_policy(malformed, SecretPolicy::Redact).unwrap_err();
+        assert!(err_malformed.contains("pem-private-key-truncated"), "{err_malformed}");
 
         // Payload just under MAX_SPILL_BYTES whose YAML frontmatter pushes total > 1_000_000
         // must fail with exit 2 without opening/creating the store.

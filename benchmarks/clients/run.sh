@@ -208,7 +208,11 @@ run_cell() {
   else
     srss=$(field server_rss_KiB "$stopped"); crss=$(field client_rss_KiB "$line")
     case "$srss" in *[!0-9]*|"") RESULT="trial=$n engine=$l-$e workers=$w FAILED server_memory_not_reported"; rc=1 ;; *)
-      RESULT="trial=$n $line server_rss_KiB=$srss server_rss_source=$(field rss_source "$stopped") total_rss_KiB=$((srss + crss)) fresh_ready_ms=$(field fresh_ready_ms "$stopped") boot_peak_KiB=$(field boot_peak_KiB "$stopped")" ;;
+      RESULT="trial=$n $line server_rss_KiB=$srss server_rss_source=$(field rss_source "$stopped") total_rss_KiB=$((srss + crss)) fresh_ready_ms=$(field fresh_ready_ms "$stopped") boot_peak_KiB=$(field boot_peak_KiB "$stopped")"
+      # The server tree's resident size while it worked (the median of the driver's samples between ready and stop),
+      # beside the peak above. Added at the end of the line, and only when the driver reports it.
+      ssteady=$(field steady_rss_KiB "$stopped")
+      case "$ssteady" in *[!0-9]*|"") ;; *) RESULT="$RESULT server_steady_rss_KiB=$ssteady server_steady_samples=$(field steady_samples "$stopped")" ;; esac ;;
     esac
   fi
   cleanup_trial

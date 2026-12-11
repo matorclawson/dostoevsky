@@ -54,7 +54,7 @@ func TestServeReadyThenStoppedWithMemory(t *testing.T) {
 				t.Fatalf("serve: %v", err)
 			}
 			lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-			if len(lines) != 2 || !strings.HasPrefix(lines[1], "STOPPED server_rss_KiB=") || !strings.HasSuffix(lines[1], " verdict=clean") || !strings.Contains(lines[1], " rss_source="+serverproc.Source()+" ") {
+			if len(lines) != 2 || !strings.HasPrefix(lines[1], "STOPPED server_rss_KiB=") || !strings.HasSuffix(lines[1], " verdict=clean") || !strings.Contains(lines[1], " rss_source="+serverproc.Source()+" ") || !strings.Contains(lines[1], " steady_rss_KiB=") || strings.Contains(lines[1], " steady_rss_KiB=0 ") || strings.Contains(lines[1], " steady_samples=0 ") {
 				t.Fatalf("stdout is not exactly READY then STOPPED: %q", out.String())
 			}
 		})

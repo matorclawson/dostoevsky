@@ -1966,11 +1966,12 @@ impl IndexReader {
                     }
                 }
             }
+            let before = self.read_disk_stamps();
             self.verifications += 1;
             if let LoadedState::Current(catalog, dict) = load_verified_index(node, &self.store_dir)? {
                 let matches_pin =
                     catalog.snapshot_count == pin.count && sha256::hex(&catalog.snapshot_chain) == pin.hash;
-                self.capture_verified_cache(catalog, dict);
+                self.capture_verified_cache(before, catalog, dict);
                 if matches_pin {
                     if let Some(cached) = self.cached.as_mut() {
                         if let Ok(result) = query_on_disk_file(
@@ -2009,12 +2010,13 @@ impl IndexReader {
         }
 
         self.cached = None;
+        let before = self.read_disk_stamps();
         self.verifications += 1;
         ensure_segment_filters(&self.store_dir);
 
         match load_verified_index(node, &self.store_dir)? {
             LoadedState::Current(catalog, dict) => {
-                self.capture_verified_cache(catalog, dict);
+                self.capture_verified_cache(before, catalog, dict);
                 if let Some(cached) = self.cached.as_mut() {
                     if let Ok(result) = query_on_disk_file(
                         &mut cached.postings_file,
@@ -2036,10 +2038,33 @@ impl IndexReader {
                     Some(b) => b,
                     None => build_full_index(node, &self.store_dir)?,
                 };
-                self.write_cache_and_query(built, &terms, key_prefix, limit, rank)
+                self.write_cache_and_query(node, built, &terms, key_prefix, limit, rank)
             }
             LoadedState::Invalid => self.rebuild_and_query(node, &terms, key_prefix, limit, rank),
         }
+    }
+
+    fn read_disk_stamps(&self) -> Option<(Vec<u8>, FileStamp, FileStamp, FileStamp, FileStamp, File)> {
+        let dir = index_dir_path(&self.store_dir);
+        let manifest_stamp = FileStamp::of_path(&dir.join(MANIFEST_FILE)).ok()?;
+        let manifest_bytes = fs::read(dir.join(MANIFEST_FILE)).ok()?;
+        let catalog_stamp = FileStamp::of_path(&dir.join(CATALOG_FILE)).ok()?;
+        let dict_stamp = FileStamp::of_path(&dir.join(DICT_FILE)).ok()?;
+        let postings_stamp = FileStamp::of_path(&dir.join(POSTINGS_FILE)).ok()?;
+        let postings_file = File::open(dir.join(POSTINGS_FILE)).ok()?;
+        // Confirm postings.bin did not rotate between stamping and opening.
+        let opened_stamp = FileStamp::of_path(&dir.join(POSTINGS_FILE)).ok()?;
+        if opened_stamp != postings_stamp {
+            return None;
+        }
+        Some((
+            manifest_bytes,
+            manifest_stamp,
+            catalog_stamp,
+            dict_stamp,
+            postings_stamp,
+            postings_file,
+        ))
     }
 
     fn cache_matches_disk(&self) -> bool {
@@ -2089,27 +2114,40 @@ impl IndexReader {
         }
     }
 
-    fn capture_verified_cache(&mut self, catalog: CatalogData, dict: Vec<DictEntry>) {
-        let dir = index_dir_path(&self.store_dir);
-        let loaded = (|| -> std::io::Result<CachedIndex> {
-            let manifest_stamp = FileStamp::of_path(&dir.join(MANIFEST_FILE))?;
-            let manifest_bytes = fs::read(dir.join(MANIFEST_FILE))?;
-            let catalog_stamp = FileStamp::of_path(&dir.join(CATALOG_FILE))?;
-            let dict_stamp = FileStamp::of_path(&dir.join(DICT_FILE))?;
-            let postings_stamp = FileStamp::of_path(&dir.join(POSTINGS_FILE))?;
-            let postings_file = File::open(dir.join(POSTINGS_FILE))?;
-            Ok(CachedIndex {
-                manifest_bytes,
-                manifest_stamp,
-                catalog_stamp,
-                dict_stamp,
-                postings_stamp,
-                catalog,
-                dict,
-                postings_file,
-            })
-        })();
-        self.cached = loaded.ok();
+    fn capture_verified_cache(
+        &mut self,
+        before: Option<(Vec<u8>, FileStamp, FileStamp, FileStamp, FileStamp, File)>,
+        catalog: CatalogData,
+        dict: Vec<DictEntry>,
+    ) {
+        let Some((manifest_bytes, manifest_stamp, catalog_stamp, dict_stamp, postings_stamp, postings_file)) = before
+        else {
+            self.cached = None;
+            return;
+        };
+        let Some((after_bytes, after_man, after_cat, after_dict, after_post, _)) = self.read_disk_stamps() else {
+            self.cached = None;
+            return;
+        };
+        if after_bytes != manifest_bytes
+            || after_man != manifest_stamp
+            || after_cat != catalog_stamp
+            || after_dict != dict_stamp
+            || after_post != postings_stamp
+        {
+            self.cached = None;
+            return;
+        }
+        self.cached = Some(CachedIndex {
+            manifest_bytes,
+            manifest_stamp,
+            catalog_stamp,
+            dict_stamp,
+            postings_stamp,
+            catalog,
+            dict,
+            postings_file,
+        });
     }
 
     fn rebuild_and_query(
@@ -2121,11 +2159,12 @@ impl IndexReader {
         rank: RankMode,
     ) -> Result<SearchResult> {
         let built = build_full_index(node, &self.store_dir)?;
-        self.write_cache_and_query(built, terms, key_prefix, limit, rank)
+        self.write_cache_and_query(node, built, terms, key_prefix, limit, rank)
     }
 
     fn write_cache_and_query(
         &mut self,
+        node: &Node,
         built: BuiltIndex,
         terms: &[String],
         key_prefix: &str,
@@ -2134,12 +2173,9 @@ impl IndexReader {
     ) -> Result<SearchResult> {
         let warnings = match write_index_dir(&self.store_dir, &built) {
             Ok(_) => {
-                let dir = index_dir_path(&self.store_dir);
-                if let (Some(catalog), Some(dict)) = (
-                    fs::read(dir.join(CATALOG_FILE)).ok().and_then(|b| decode_catalog(&b)),
-                    fs::read(dir.join(DICT_FILE)).ok().and_then(|b| decode_dict(&b)),
-                ) {
-                    self.capture_verified_cache(catalog, dict);
+                let before = self.read_disk_stamps();
+                if let Ok(LoadedState::Current(catalog, dict)) = load_verified_index(node, &self.store_dir) {
+                    self.capture_verified_cache(before, catalog, dict);
                 }
                 Vec::new()
             }
@@ -2808,16 +2844,18 @@ mod tests {
 
     #[test]
     fn index_reader_verifies_once_per_snapshot_and_re_verifies_on_change() {
-        let dir = temp_dir("index-reader-snap");
+        let dir = temp_store_dir("index-reader-snap");
         let node = crate::open(&dir).unwrap();
-        put_doc(&node, &dir, "eng/ir/doc1", 1, "alpha beta gamma");
-        put_doc(&node, &dir, "eng/ir/doc2", 1, "alpha alpha delta");
+        put_doc(&node, "eng/ir/doc1", b"alpha beta gamma");
+        put_doc(&node, "eng/ir/doc2", b"alpha alpha delta");
 
         let mut reader = IndexReader::new(&dir);
         assert_eq!(reader.verification_count(), 0);
         assert!(reader.verified_snapshot().is_none());
 
-        let r1 = reader.search_ranked(&node, &["alpha"], None, "", 10, RankMode::Bm25).unwrap();
+        let r1 = reader
+            .search_ranked(&node, &["alpha"], None, "", 10, RankMode::Bm25)
+            .unwrap();
         assert_eq!(reader.verification_count(), 1);
         let snap1 = reader.verified_snapshot().expect("cached snapshot");
         assert_eq!(r1.snapshot, snap1);
@@ -2825,7 +2863,9 @@ mod tests {
 
         // Subsequent queries on the same snapshot reuse the verified index without re-verifying.
         let r2 = reader.search(&node, &["alpha", "gamma"], None, "", 10).unwrap();
-        let r3 = reader.search_ranked(&node, &["alpha", "beta"], None, "", 10, RankMode::Bm25).unwrap();
+        let r3 = reader
+            .search_ranked(&node, &["alpha", "beta"], None, "", 10, RankMode::Bm25)
+            .unwrap();
         assert_eq!(reader.verification_count(), 1);
         assert_eq!(r2.results.len(), 1);
         assert_eq!(r2.results[0].key, "eng/ir/doc1");
@@ -2833,8 +2873,10 @@ mod tests {
         assert_eq!(r3, oneshot);
 
         // Appending a record advances the snapshot and forces re-verification + catch-up.
-        put_doc(&node, &dir, "eng/ir/doc3", 1, "alpha epsilon zeta");
-        let r4 = reader.search_ranked(&node, &["epsilon"], None, "", 10, RankMode::Bm25).unwrap();
+        put_doc(&node, "eng/ir/doc3", b"alpha epsilon zeta");
+        let r4 = reader
+            .search_ranked(&node, &["epsilon"], None, "", 10, RankMode::Bm25)
+            .unwrap();
         assert_eq!(reader.verification_count(), 2);
         assert_eq!(r4.results.len(), 1);
         assert_eq!(r4.results[0].key, "eng/ir/doc3");
@@ -2863,13 +2905,15 @@ mod tests {
 
     #[test]
     fn index_reader_catches_replaced_and_tampered_catalog_and_postings() {
-        let dir = temp_dir("index-reader-tamper");
+        let dir = temp_store_dir("index-reader-tamper");
         let node = crate::open(&dir).unwrap();
-        put_doc(&node, &dir, "eng/tm/d1", 1, "quorum consensus raft leader");
-        put_doc(&node, &dir, "eng/tm/d2", 1, "quorum quorum heartbeat timeout");
+        put_doc(&node, "eng/tm/d1", b"quorum consensus raft leader");
+        put_doc(&node, "eng/tm/d2", b"quorum quorum heartbeat timeout");
 
         let mut reader = IndexReader::new(&dir);
-        let baseline = reader.search_ranked(&node, &["quorum"], None, "", 10, RankMode::Bm25).unwrap();
+        let baseline = reader
+            .search_ranked(&node, &["quorum"], None, "", 10, RankMode::Bm25)
+            .unwrap();
         assert_eq!(reader.verification_count(), 1);
         assert_eq!(baseline.total, 2);
 
@@ -2883,7 +2927,9 @@ mod tests {
         fs::write(&tmp_post, &post_bytes).unwrap();
         fs::rename(&tmp_post, &post_path).unwrap();
 
-        let after_post_replace = reader.search_ranked(&node, &["quorum"], None, "", 10, RankMode::Bm25).unwrap();
+        let after_post_replace = reader
+            .search_ranked(&node, &["quorum"], None, "", 10, RankMode::Bm25)
+            .unwrap();
         assert_eq!(reader.verification_count(), 2);
         assert_eq!(after_post_replace, baseline);
 
@@ -2893,7 +2939,9 @@ mod tests {
         post_bytes2[last] ^= 0x55;
         fs::write(&post_path, &post_bytes2).unwrap();
 
-        let after_post_tamper = reader.search_ranked(&node, &["quorum"], None, "", 10, RankMode::Bm25).unwrap();
+        let after_post_tamper = reader
+            .search_ranked(&node, &["quorum"], None, "", 10, RankMode::Bm25)
+            .unwrap();
         assert_eq!(reader.verification_count(), 3);
         assert_eq!(after_post_tamper, baseline);
 
@@ -2905,7 +2953,9 @@ mod tests {
         fs::write(&tmp_cat, &cat_bytes).unwrap();
         fs::rename(&tmp_cat, &cat_path).unwrap();
 
-        let after_cat_replace = reader.search_ranked(&node, &["quorum"], None, "", 10, RankMode::Bm25).unwrap();
+        let after_cat_replace = reader
+            .search_ranked(&node, &["quorum"], None, "", 10, RankMode::Bm25)
+            .unwrap();
         assert_eq!(reader.verification_count(), 4);
         assert_eq!(after_cat_replace, baseline);
 
@@ -2915,12 +2965,16 @@ mod tests {
         cat_bytes2[cat_last] ^= 0xaa;
         fs::write(&cat_path, &cat_bytes2).unwrap();
 
-        let after_cat_tamper = reader.search_ranked(&node, &["quorum"], None, "", 10, RankMode::Bm25).unwrap();
+        let after_cat_tamper = reader
+            .search_ranked(&node, &["quorum"], None, "", 10, RankMode::Bm25)
+            .unwrap();
         assert_eq!(reader.verification_count(), 5);
         assert_eq!(after_cat_tamper, baseline);
 
         // 5. After recovery, subsequent query reuses the newly verified cache without re-verifying.
-        let steady = reader.search_ranked(&node, &["quorum"], None, "", 10, RankMode::Bm25).unwrap();
+        let steady = reader
+            .search_ranked(&node, &["quorum"], None, "", 10, RankMode::Bm25)
+            .unwrap();
         assert_eq!(reader.verification_count(), 5);
         assert_eq!(steady, baseline);
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measures what new TLS sessions cost the clients a Rust dostoevsky-server already has.
 
-  server_handshakes.py --rust BIN [--before BIN] [--rounds 5] [--rates 50,200] [--producers 1,32]
+  server_handshakes.py --rust BIN [--before BIN] [--again] [--rounds 5] [--rates 50,200] [--producers 1,32]
                        [--counts 2048,16384] [--warm 64] [--value-bytes 512]
   server_handshakes.py --rust BIN --connect [--repeats 3] [--new 64] [--held 880] [--waits 4]
   server_handshakes.py --rust BIN [--go BIN] --idle 0,500,980 [--rounds 5] [--producers 1,32] [--counts 2048,16384]
@@ -40,7 +40,8 @@ publishes were timed with the time one took at p50 and p99, and, on Linux, the p
 server's threads by name with the time its loop was ready to run and had no processor. After the rounds the medians
 are printed for every condition, and beside them the ratio to `none` and to `beside` at the same rate. With
 --before a second program, an earlier build of the server, is run under every condition in the same rounds, and
-each program's ratios are to its own `none` and `beside`.
+each program's ratios are to its own `none` and `beside`. With --again every round runs `none` a second time for
+each program, as `none-again`: how far that lies from `none` is how far two runs of the same thing lie apart.
 
 The second form, --connect, says where the processor time of a new connection goes. A new server is given --held
 connections that each hold --waits waiting reads, or none; then --new connections are opened and greeted and
@@ -431,7 +432,7 @@ def where():
 
 
 def label(condition, rate):
-    return condition if condition == "none" else "%s@%d" % (condition, rate)
+    return condition if condition.startswith("none") else "%s@%d" % (condition, rate)
 
 
 def rounds(o):
@@ -442,6 +443,9 @@ def rounds(o):
         conditions.append((prefix, binary, "none", 0))
         for rate in o.rates:
             conditions += [(prefix, binary, "beside", rate), (prefix, binary, "same", rate)]
+        if o.again:
+            # The control: `none` a second time, which shows how far two runs of the same thing lie apart.
+            conditions.append((prefix, binary, "none-again", 0))
     print("handshakes: %d rounds; each trial %d publishes untimed and then %s timed from %s producers, records of "
           "%d bytes, every connection over TLS on a unix socket; conditions %s; %s" % (
               o.rounds, o.warm, ",".join(str(c) for c in o.counts), ",".join(str(p) for p in o.producers), o.value_bytes,
@@ -453,7 +457,8 @@ def rounds(o):
         for prefix, binary, condition, rate in conditions[turn:] + conditions[:turn]:
             name = prefix + label(condition, rate)
             try:
-                results = trial(binary, condition, rate, o, "r%d%s%s%d" % (n + 1, prefix[:1], condition[0], rate))
+                results = trial(binary, "none" if condition == "none-again" else condition, rate, o,
+                                "r%d%s%s%d" % (n + 1, prefix[:1], "g" if condition == "none-again" else condition[0], rate))
             except sc.CannotCompare as e:
                 print("cannot measure: %s" % e)
                 return 2
@@ -594,6 +599,7 @@ def main():
     parser.add_argument("--rust", required=True)
     parser.add_argument("--before", help="the first form only: an earlier build of the Rust server, measured in the same rounds; "
                         "its conditions are named before:, those of --rust after:")
+    parser.add_argument("--again", action="store_true", help="the first form only: `none` is run a second time in every round, as none-again")
     parser.add_argument("--go", help="the third form only: the Go server, measured beside the Rust one")
     parser.add_argument("--idle", type=numbers, help="the third form: the numbers of connections held, the first the one the others are compared with")
     parser.add_argument("--segmented", action="store_true", help="every server makes a segmented store")

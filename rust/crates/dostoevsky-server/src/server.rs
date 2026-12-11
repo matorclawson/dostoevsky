@@ -390,6 +390,12 @@ impl Server {
         }
     }
 
+    /// Whether sessions are agreed beside the loop: only a server with TLS has the thread for it.
+    #[cfg(test)]
+    pub(crate) fn agrees_beside(&self) -> bool {
+        self.agree.is_some()
+    }
+
     /// The connection of that number, while the server has it.
     pub(crate) fn conn(&self, id: u64) -> Option<Arc<Conn>> {
         self.state.lock().unwrap().conns.get(&id).cloned()

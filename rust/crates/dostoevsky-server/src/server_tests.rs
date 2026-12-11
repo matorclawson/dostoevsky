@@ -287,6 +287,14 @@ fn tls_sessions_are_agreed_beside_the_loop() {
         run.srv.accept(Sock::Unix(far));
         near
     };
+    assert!(run.srv.agrees_beside());
+    // Without TLS nothing is agreed and nothing changes: no such thread, and the acceptor tells the loop of a
+    // connection itself, as it always did.
+    let plain = start("tls-agree-plain", |_| {});
+    assert!(!plain.srv.agrees_beside());
+    let p = plain.dial().call(&publish(1, "jobs", "", b"v"));
+    assert!(p.typ == Type::PUBLISH_OK, "{p:?}");
+    drop(plain);
     let began = Instant::now();
     let mut silent: Vec<UnixStream> = (0..40).map(|_| connect()).collect();
     // The head of a record of 512 bytes of the agreement, and none of them.

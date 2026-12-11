@@ -226,9 +226,18 @@ fn tools_list_result() -> Value {
     let tools = vec![
         tool_def(
             "mem_search",
-            "Read-only search over current memory records using the persistent verified index. Defaults to BM25 ranking and live_only=true (excluding superseded records).",
+            "Read-only search over current memory records using the persistent verified index. Pass either terms (single query) or queries (1..=8 caller-supplied phrasings fused by Reciprocal Rank Fusion, k=60). Defaults to BM25 ranking and live_only=true (excluding superseded records).",
             vec![
-                ("terms".into(), schema_string_array("Non-empty list of search terms.")),
+                (
+                    "terms".into(),
+                    schema_string_array("Non-empty list of search terms (mutually exclusive with queries)."),
+                ),
+                (
+                    "queries".into(),
+                    schema_string_array(
+                        "Optional 1..=8 caller-supplied query phrasings (each <= 1024 bytes) fused via Reciprocal Rank Fusion (mutually exclusive with terms).",
+                    ),
+                ),
                 (
                     "rank".into(),
                     schema_prop("string", "Ranking mode: \"bm25\" (default) or \"exact\"."),
@@ -253,7 +262,7 @@ fn tools_list_result() -> Value {
                     schema_prop("string", "Optional snapshot token N:H for repeatable reads."),
                 ),
             ],
-            &["terms"],
+            &[],
         ),
         tool_def(
             "mem_probe",
@@ -406,10 +415,26 @@ fn call_mem_search(
     index_reader: &mut memory::index::IndexReader,
     args: &[(String, Value)],
 ) -> Result<Value, String> {
-    reject_unknown_keys(args, &["terms", "rank", "live_only", "key_prefix", "limit", "snapshot"])?;
-    let terms = req_string_array(args, "terms")?;
-    let term_refs: Vec<&str> = terms.iter().map(String::as_str).collect();
-    memory::index::parse_query_terms(&term_refs).map_err(|e| e.to_string())?;
+    reject_unknown_keys(
+        args,
+        &[
+            "terms",
+            "queries",
+            "rank",
+            "live_only",
+            "key_prefix",
+            "limit",
+            "snapshot",
+        ],
+    )?;
+    let terms = opt_string_array(args, "terms")?;
+    let queries = opt_string_array(args, "queries")?;
+    if terms.is_some() && queries.is_some() {
+        return Err("specify either terms or queries, not both".into());
+    }
+    if terms.is_none() && queries.is_none() {
+        return Err("missing required field: terms or queries".into());
+    }
 
     let rank = match opt_str(args, "rank")? {
         None | Some("bm25") => memory::index::RankMode::Bm25,
@@ -426,17 +451,23 @@ fn call_mem_search(
         Some(tok) => Some(memory::SnapshotPin::parse(tok).map_err(|e| e.to_string())?),
         None => None,
     };
+    let opts = memory::index::SearchOptions { rank, live_only };
 
-    let result = index_reader
-        .search_with_options(
-            node,
-            &term_refs,
-            pin.as_ref(),
-            key_prefix,
-            limit,
-            memory::index::SearchOptions { rank, live_only },
-        )
-        .map_err(|e| e.to_string())?;
+    let (result, used_rrf) = if let Some(queries) = queries {
+        let query_refs: Vec<&str> = queries.iter().map(String::as_str).collect();
+        let res = index_reader
+            .search_multi_query_rrf(node, &query_refs, pin.as_ref(), key_prefix, limit, opts)
+            .map_err(|e| e.to_string())?;
+        (res, true)
+    } else {
+        let terms = terms.unwrap();
+        let term_refs: Vec<&str> = terms.iter().map(String::as_str).collect();
+        memory::index::parse_query_terms(&term_refs).map_err(|e| e.to_string())?;
+        let res = index_reader
+            .search_with_options(node, &term_refs, pin.as_ref(), key_prefix, limit, opts)
+            .map_err(|e| e.to_string())?;
+        (res, false)
+    };
 
     let rows = result
         .results
@@ -455,7 +486,7 @@ fn call_mem_search(
             Value::Object(fields)
         })
         .collect();
-    Ok(Value::Object(vec![
+    let mut payload = vec![
         ("snapshot".into(), Value::text(&result.snapshot)),
         (
             "terms".into(),
@@ -467,7 +498,11 @@ fn call_mem_search(
             "warnings".into(),
             Value::Array(result.warnings.into_iter().map(Value::text).collect()),
         ),
-    ]))
+    ];
+    if used_rrf {
+        payload.push(("fusion".into(), Value::text("rrf")));
+    }
+    Ok(Value::Object(payload))
 }
 
 fn call_mem_probe(node: &Arc<Node>, store_dir: &Path, args: &[(String, Value)]) -> Result<Value, String> {
@@ -746,14 +781,6 @@ fn opt_string_array(fields: &[(String, Value)], key: &str) -> Result<Option<Vec<
     }
 }
 
-fn req_string_array(fields: &[(String, Value)], key: &str) -> Result<Vec<String>, String> {
-    let arr = opt_string_array(fields, key)?.ok_or_else(|| format!("missing required {key}"))?;
-    if arr.is_empty() {
-        return Err(format!("{key} must be non-empty"));
-    }
-    Ok(arr)
-}
-
 fn req_u64_array(fields: &[(String, Value)], key: &str) -> Result<Vec<u64>, String> {
     match get_field(fields, key) {
         None | Some(Value::Null) => Err(format!("missing required {key}")),
@@ -1009,6 +1036,46 @@ mod tests {
         assert!(is_err && msg.contains("aggregate budget"), "{msg}");
         // L1: core bounds enforced for walk_causal depth and role_manifest max_pointers/max_bytes
         for r in &resps[10..13] {
+            let (is_err, _) = extract_tool_payload(r);
+            assert!(is_err);
+        }
+    }
+
+    #[test]
+    fn mcp_search_multi_query_rrf_and_validation() {
+        let scratch = crate::temp_dir::TempDir::new("mcp-rrf");
+        let store = scratch.0.join("store");
+        let node = memory::open(&store).unwrap();
+        let p0 = b"---\nstate_key: ops/db\n---\nPostgreSQL connection pool exhausted.\n";
+        put_doc(&node, &scratch.0, "ops/db/v1", "rev-1", 1, p0);
+        let p1 = b"---\nstate_key: ops/db\nsupersedes_offset: 0\n---\nPostgreSQL connection pool raised to 128 sockets with acquire timeout.\n";
+        put_doc(&node, &scratch.0, "ops/db/v2", "rev-2", 2, p1);
+        let p2 = b"Redis eviction policy allkeys-lru.\n";
+        put_doc(&node, &scratch.0, "ops/cache/redis", "rev-3", 3, p2);
+        node.close().unwrap();
+
+        let huge = "x".repeat(1025);
+        let reqs = format!(
+            concat!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"mem_search\",\"arguments\":{{\"queries\":[\"database wait deadline\",\"postgresql connection pool\",\"acquire timeout sockets\"]}}}}}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"mem_search\",\"arguments\":{{}}}}}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"mem_search\",\"arguments\":{{\"terms\":[\"pool\"],\"queries\":[\"pool\"]}}}}}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"mem_search\",\"arguments\":{{\"queries\":[]}}}}}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"mem_search\",\"arguments\":{{\"queries\":[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\",\"g\",\"h\",\"i\"]}}}}}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{{\"name\":\"mem_search\",\"arguments\":{{\"queries\":[\"{huge}\"]}}}}}}\n",
+            ),
+            huge = huge,
+        );
+        let resps = rpc(&store, &reqs);
+        assert_eq!(resps.len(), 6);
+
+        let (is_err, payload) = extract_tool_payload(&resps[0]);
+        assert!(!is_err, "{payload}");
+        assert!(payload.contains("\"fusion\":\"rrf\""), "{payload}");
+        assert!(payload.contains("\"key\":\"ops/db/v2\""), "{payload}");
+        assert!(!payload.contains("\"key\":\"ops/db/v1\""), "stale leak: {payload}");
+
+        for r in &resps[1..6] {
             let (is_err, _) = extract_tool_payload(r);
             assert!(is_err);
         }

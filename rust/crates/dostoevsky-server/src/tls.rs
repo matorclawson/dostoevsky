@@ -1179,7 +1179,10 @@ pub(crate) mod tests {
         p256_public.extend_from_slice(&[0x5a; 64]);
         let mut long256 = vec![1];
         long256.extend(1..=32u8);
-        assert_eq!(ec_private_key_at_size(&ec_private_key(&long256, &p256_public, true), None), None);
+        assert_eq!(
+            ec_private_key_at_size(&ec_private_key(&long256, &p256_public, true), None),
+            None
+        );
         assert_eq!(pkcs8_ec_key_at_size(&pkcs8_of(&long256, &p256_public)), None);
     }
 

@@ -465,5 +465,9 @@ fn how_they_differ(go: &str, rust: &str) -> String {
         let only_rust: Vec<&&str> = r.iter().filter(|e| !g.contains(e)).collect();
         return format!("files, not in Rust: {only_go:?}, not in Go: {only_rust:?}");
     }
-    format!("Go:   {}\nRust: {}", &go[..go.len().min(300)], &rust[..rust.len().min(300)])
+    format!(
+        "Go:   {}\nRust: {}",
+        &go[..go.len().min(300)],
+        &rust[..rust.len().min(300)]
+    )
 }

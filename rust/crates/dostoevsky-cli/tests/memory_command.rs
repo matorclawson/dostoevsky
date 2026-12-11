@@ -1374,10 +1374,38 @@ fn domain_access_allow_list_controls_reads() {
     fs::create_dir_all(grants_path.parent().unwrap()).unwrap();
     fs::write(&readers_path, "# mandate\norg-a\n\n").unwrap();
     assert!(run(&["ids", "--domain", "org-a"], Some("alpha")).status.success());
-    assert!(run(&["ids", "--domain", "org-a", "--reader", "alpha"], Some("nobody"))
-        .status
-        .success());
-    assert_eq!(run(&["ids", "--domain", "org-ab"], Some("alpha")).status.code(), Some(2));
+    let override_ok = run(&["ids", "--domain", "org-a", "--reader", "alpha"], Some("nobody"));
+    assert!(override_ok.status.success());
+    let unlisted = run(&["ids", "--domain", "org-ab"], Some("alpha"));
+    assert_eq!(unlisted.status.code(), Some(2));
+
+    // reconcile --dry-run is a read and requires an authorized reader.
+    let manifest = scratch.0.join("empty.jsonl");
+    fs::write(&manifest, b"").unwrap();
+    let dry_no_reader = run(
+        &[
+            "reconcile",
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "--dry-run",
+            "--domain",
+            "org-a",
+        ],
+        None,
+    );
+    assert_eq!(dry_no_reader.status.code(), Some(64));
+    let dry_denied = run(
+        &[
+            "reconcile",
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "--dry-run",
+            "--domain",
+            "org-ab",
+        ],
+        Some("alpha"),
+    );
+    assert_eq!(dry_denied.status.code(), Some(2));
 
     fs::write(&grants_path, "# hand grant\norg-ab\n").unwrap();
     assert!(run(&["ids", "--domain", "org-ab"], Some("alpha")).status.success());

@@ -33,8 +33,8 @@ fn report(e: Error) -> Failure {
     (code, format!("{}: {e}", e.code()))
 }
 
-fn is_write_command(command: &str) -> bool {
-    matches!(command, "put" | "reconcile" | "mail-sync" | "reindex")
+fn is_write_command(command: &str, dry_run: bool) -> bool {
+    matches!(command, "put" | "mail-sync" | "reindex") || (command == "reconcile" && !dry_run)
 }
 
 fn list_allows(path: &Path, domain: &str) -> Result<bool, Failure> {
@@ -383,7 +383,7 @@ fn run() -> Result<u8, Failure> {
                 .to_str()
                 .filter(|s| memory::valid_component(s))
                 .ok_or_else(|| invalid("expected a single domain component"))?;
-            if !is_write_command(command) {
+            if !is_write_command(command, opts.dry_run) {
                 check_domain_access(&root, domain, opts.reader)?;
             }
             root.join("state/dostoevsky-memory").join(domain)

@@ -389,8 +389,11 @@ fn a_read_far_from_the_last_one_loads_no_index_but_that_of_its_segment() {
     let before = log.counters().1;
     assert_eq!(log.locate(0, total + 1).unwrap().0, SEALED + 1);
     assert_eq!(log.counters().1, before);
-    // And a retired segment is forgotten: what it held is not found, and nothing is loaded to say so.
+    // And a retired segment is forgotten, its first offsets with it: what it held is not found, and nothing is
+    // loaded to say so.
+    assert!(log.first_offsets_kept(1) && log.first_offsets_kept(2));
     log.retire(1);
+    assert!(!log.first_offsets_kept(1) && log.first_offsets_kept(2));
     let before = log.counters().1;
     assert!(matches!(log.locate(0, 1), Err(SegError::NotFound)));
     assert_eq!(log.counters().1, before);

@@ -1161,16 +1161,29 @@ impl SegLog {
         if let Some(x) = self.cache.get(&id) {
             return Ok(x.clone());
         }
+        self.load_sealed(id)
+    }
+
+    /// Loads a sealed segment's index, which the cache has not got: from its file, else rebuilt from the segment.
+    /// The one place where an index is loaded. It is offered to the cache, and the segment's first offsets are
+    /// kept: a sealed index never changes, so what is kept of it once is right for as long as the segment is
+    /// there.
+    fn load_sealed(&mut self, id: u64) -> Result<Arc<SegIndex>> {
         self.index_loads += 1;
         let x = match self.load_idx_file(id) {
             Ok(x) => x,
             Err(_) => self.rebuild_idx(id)?,
         };
         let x = Arc::new(x);
-        // A sealed index never changes, so what is kept of it once is right for as long as the segment is there.
         self.firsts.entry(id).or_insert_with(|| first_offsets(&x));
         self.cache_put(id, x.clone());
         Ok(x)
+    }
+
+    /// Whether the first offsets of a sealed segment are kept.
+    #[cfg(test)]
+    pub(crate) fn first_offsets_kept(&self, id: u64) -> bool {
+        self.firsts.contains_key(&id)
     }
 
     /// [`SegIndex::first`] of a sealed segment's index, without the index when the segment's first offsets are
@@ -1181,18 +1194,9 @@ impl SegLog {
             // The frequency of the index's use is not counted for this: nothing was looked up in it.
             let x = match self.cache.get(&id) {
                 Some(x) => x.clone(),
-                None => {
-                    self.index_loads += 1;
-                    let x = match self.load_idx_file(id) {
-                        Ok(x) => x,
-                        Err(_) => self.rebuild_idx(id)?,
-                    };
-                    let x = Arc::new(x);
-                    self.cache_put(id, x.clone());
-                    x
-                }
+                None => self.load_sealed(id)?,
             };
-            self.firsts.insert(id, first_offsets(&x));
+            self.firsts.entry(id).or_insert_with(|| first_offsets(&x));
         }
         let firsts = &self.firsts[&id];
         Ok(firsts

@@ -1294,6 +1294,22 @@ engine through its conformance driver. `rust/crates/dostoevsky-node/README.md` h
     contract's two TLS cases beside them. Go's client has not been run against the Rust server over TLS. The tests make a P-256 key and sign a certificate for it with `ring`, which is a
     dependency of the server crate's tests for that; no key is kept in the repository. Loading an RSA key is
     run by no test of the crate, only by that case of the scripts.
+135. **Finding the segment of an offset reads no index but that segment's.** Go's `locate` searches the sealed
+    segments by halves and asks each one's index for the partition's first offset, so it loads the indexes its
+    search passes through. The cache holds 32 indexes and 8 MiB of ID tables; with more sealed segments than
+    that, a read of an offset far from the one before loaded several indexes, each pushing another out (2.6 a
+    read were counted over 44 sealed segments, and a read took 16 times as long as one in offset order). Here
+    the log keeps the first offset of every partition for each sealed segment, apart from the cache and never
+    pushed out of it: written when the segment is sealed, or the first time its index is loaded for any
+    reason, and dropped when the segment is retired. `locate` searches those, and the one index a read needs
+    is that of the segment it lands in. Nothing is read when the log is opened, so a segment that was sealed
+    before costs one load the first time a search passes it, once. It costs twelve bytes for a partition in a
+    sealed segment: half a kilobyte for 44 segments of one partition, 12 MB for a thousand segments of a
+    thousand partitions. The answers and the errors are Go's. Two things differ beside the loads: the list of
+    sealed IDs is no longer copied for every read, and with admission by frequency on, only the segment a read
+    lands in counts as a use of its index, where Go counts every index its search asks. The size of the cache
+    and what it pushes out are as in Go: a reader of scattered offsets over more segments than it holds still
+    loads the index it lands in when that one is not there.
 
 ## Not yet known
 

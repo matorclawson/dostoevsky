@@ -7,8 +7,10 @@
 //! Go has goroutines where this has a fixed number of threads, whatever the connections: one loop that waits
 //! for every connection (`turn`; two threads take it in turns, and the one that is not the loop applies a write
 //! that came alone), one that applies the writes that come together (`sequencer`), one that looks after the
-//! reads that wait and a few that run reads (`reads`), and the caller's own for each listener.
+//! reads that wait and a few that run reads (`reads`), with TLS one that agrees the sessions (`agree`), and the
+//! caller's own for each listener.
 
+use crate::agree::Agree;
 use crate::conn::Conn;
 use crate::pool::Pool;
 use crate::reads::{Work, READERS};
@@ -237,6 +239,8 @@ pub struct Server {
     pub(crate) wg: WaitGroup,
     /// What the loop is told.
     pub(crate) turns: Arc<Turns>,
+    /// With TLS: where the sessions are agreed, before the loop sees their connections.
+    agree: Option<Arc<Agree>>,
     /// The read and position tasks.
     pub(crate) work: Arc<Work>,
     state: Mutex<State>,
@@ -251,6 +255,10 @@ impl Server {
     pub fn new(store: Arc<dyn Store>, mut c: Config) -> Result<Arc<Server>, Error> {
         c.complete()?;
         let turns = Arc::new(Turns::new().map_err(Error::Io)?);
+        let agree = match &c.tls {
+            Some(_) => Some(Arc::new(Agree::new().map_err(Error::Io)?)),
+            None => None,
+        };
         let s = Arc::new(Server {
             writes: Sequencer::start(store.clone()).map_err(Error::Io)?,
             store,
@@ -260,6 +268,7 @@ impl Server {
             waits: Slots::new(c.max_waits),
             wg: WaitGroup::default(),
             turns,
+            agree,
             work: Arc::new(Work::default()),
             state: Mutex::new(State::default()),
             threads: Mutex::new(Vec::new()),
@@ -283,6 +292,13 @@ impl Server {
             Ok(())
         };
         start("dostoevsky-loop", crate::turn::run)?;
+        if self.agree.is_some() {
+            start("dostoevsky-agree", |s| {
+                if let Some(agree) = &s.agree {
+                    agree.run(&s.turns);
+                }
+            })?;
+        }
         start("dostoevsky-waits", crate::reads::wait)?;
         for _ in 0..READERS {
             start("dostoevsky-read", crate::reads::work)?;
@@ -338,7 +354,7 @@ impl Server {
 
     /// Takes a slot for a new connection and has the loop serve it, or closes it at once.
     pub(crate) fn accept(self: &Arc<Server>, raw: Sock) {
-        // Go's `tls.Server`: nothing is read or written until the connection is first read, in its turn.
+        // Go's `tls.Server`: nothing is read or written until the connection is first read.
         let raw = match &self.cfg.tls {
             Some(tls) => match tls.over(raw) {
                 Ok(secure) => secure,
@@ -349,7 +365,8 @@ impl Server {
         if raw.set_nonblocking().is_err() {
             return;
         }
-        let id = {
+        let by = Instant::now() + self.cfg.auth_timeout;
+        let (id, conn) = {
             let mut state = self.state.lock().unwrap();
             if state.closed
                 || state.conns.len() >= self.cfg.max_connections
@@ -359,13 +376,24 @@ impl Server {
             }
             let id = state.next;
             state.next += 1;
-            let conn = Conn::new(self.clone(), id, raw, Instant::now() + self.cfg.auth_timeout);
-            state.conns.insert(id, conn);
+            let conn = Conn::new(self.clone(), id, raw, by);
+            state.conns.insert(id, conn.clone());
             state.unauth += 1;
             self.wg.add();
-            id
+            (id, conn)
         };
-        self.turns.tell(id);
+        match &self.agree {
+            // The session is agreed beside the loop, which is told of the connection when it is: the
+            // arithmetic of an agreement is not done between the turns of the other connections.
+            Some(agree) => agree.give(id, conn, by),
+            None => self.turns.tell(id),
+        }
+    }
+
+    /// Whether sessions are agreed beside the loop: only a server with TLS has the thread for it.
+    #[cfg(test)]
+    pub(crate) fn agrees_beside(&self) -> bool {
+        self.agree.is_some()
     }
 
     /// The connection of that number, while the server has it.
@@ -411,6 +439,9 @@ impl Server {
         // of a connection that is gone; that is told to nobody.
         drop(self.telling.lock().unwrap().take());
         self.turns.stop();
+        if let Some(agree) = &self.agree {
+            agree.stop();
+        }
         self.work.stop();
         let threads = std::mem::take(&mut *self.threads.lock().unwrap());
         for thread in threads {

@@ -1265,6 +1265,19 @@ engine through its conformance driver. `rust/crates/dostoevsky-node/README.md` h
     none of it yet, in both versions. The loop waits on the connection alone and never on the session: a
     turn reads until the session and the connection both have nothing, so nothing the session holds is left
     behind a wait.
+    **The wire server agrees a session beside its loop** (`agree.rs`). The agreement is arithmetic, some
+    0.6 ms of a processor for each new connection with a P-256 key, and in a turn of the loop every other
+    connection waited for it. So a connection over TLS is booked when it is accepted, as before, and given
+    to one thread, `dostoevsky-agree`, which waits for all the connections whose sessions are not agreed
+    yet and for none alone, reads what came for each and has the session answer (`Secure::agree_now`). The
+    loop is told of a connection when its session is agreed and meets it then for the first time; a HELLO
+    that came with the last of the agreement is in the session and is read in that first turn. A session
+    that fails, or is not agreed by the instant the client must have authenticated by, is closed, which
+    tells the loop, and the loop lets it go: the server's books are the loop's and the acceptor's as before.
+    A client that says nothing costs a place in that thread's wait until that instant, and no thread. The
+    agreements are done one after another on that thread; a second thread, with the connections dealt
+    between them by number, is what more than it can do in a second would need, and is not built. A test
+    holds forty silent connections while two clients are served, and says which thread agreed.
     The HTTP server's watch on a caller asks the session what it holds (`Secure::pending`): bytes for the
     next read come first, so a caller that wrote its next request and then closed its side has not gone, and
     its closing counts once those bytes are read. One look reads the connection once at most, and is made
@@ -1530,7 +1543,8 @@ difference a caller or a certificate can meet, accepted by ruling, not an open q
 - **A request without TLS to a gateway with a certificate** ends with the connection. Go answers it `400 Bad
   Request`.
 - **The closing message of a session is given one second,** where Go gives five.
-- **The server agrees every TLS session on its one loop thread,** the signature with the certificate's key
-  included. Go agrees each on the connection's own goroutine. Connections that only begin sessions, which need no
-  token, therefore delay every other connection of the server while each is agreed, most with an RSA key. How
-  much has not been measured. The gateway gives each connection a thread and is as Go is.
+- **The server agrees every TLS session on one thread of its own,** the signature with the certificate's key
+  included, beside the loop that serves the connections. Go agrees each on the connection's own goroutine.
+  Connections that only begin sessions, which need no token, therefore delay one another, most with an RSA key,
+  and no longer the connections that are being served. The gateway gives each connection a thread and is as Go
+  is.

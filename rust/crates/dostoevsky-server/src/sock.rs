@@ -145,6 +145,15 @@ impl Sock {
         }
     }
 
+    /// Agrees a session over the connection as far as can be done now. Without a session there is nothing to
+    /// agree.
+    pub(crate) fn agree_now(&self) -> crate::tls::Agreeing {
+        match self {
+            Sock::Tls(s) => s.agree_now(),
+            _ => crate::tls::Agreeing::Agreed,
+        }
+    }
+
     /// Whether a session over the connection has something for the other side that has not left.
     pub(crate) fn unsent(&self) -> bool {
         match self {
@@ -300,15 +309,13 @@ pub(crate) fn wait_for_any(socks: &[RawFd], stop: RawFd) -> io::Result<(Vec<bool
     sys::wait_for_any(socks, stop)
 }
 
-// The server's loop waited with this before it had `Many`; the tests still do.
-#[cfg_attr(not(test), allow(unused_imports))]
+// The server's loop waited with this before it had `Many`; the thread that agrees sessions waits with it now.
 pub(crate) use sys::Asked;
 
 /// Waits until one of `asked` has what it was asked for, has ended or has a fault, or until `wait` has passed;
 /// with no `wait`, until one has. What each has is read from it afterwards. A signal ends the wait early.
 /// Every descriptor is named to the system at every wait: for many of them, waited for again and again, there
 /// is [`Many`].
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn wait_for_many(asked: &mut [Asked], wait: Option<Duration>) -> io::Result<()> {
     sys::wait_for_many(asked, wait)
 }
@@ -431,10 +438,8 @@ mod sys {
 
     /// One descriptor of a wait for many, and after the wait what it has.
     #[repr(transparent)]
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) struct Asked(PollFd);
 
-    #[cfg_attr(not(test), allow(dead_code))]
     impl Asked {
         /// Asks whether `fd` can be read, written, both or neither. One that is asked neither is not looked at
         /// at all: the system reports an end or a fault of any descriptor it is given, asked or not, and a
@@ -456,7 +461,6 @@ mod sys {
 
     /// A wait in the whole milliseconds `poll` and `epoll_wait` take: rounded up, so that the wait is never
     /// shorter than asked; -1, which is no limit, for none.
-    #[cfg_attr(target_os = "macos", cfg_attr(not(test), allow(dead_code)))]
     fn milliseconds(wait: Option<std::time::Duration>) -> c_int {
         match wait {
             None => -1,
@@ -467,7 +471,6 @@ mod sys {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn wait_for_many(asked: &mut [Asked], wait: Option<std::time::Duration>) -> io::Result<()> {
         let ms = milliseconds(wait);
         // SAFETY: `Asked` is the system's structure and nothing else, so the slice is `asked.len()` of them; it
@@ -929,10 +932,8 @@ mod sys {
 
     /// The system is not asked here: whoever asked for something is said to have it after a short sleep, and
     /// finds out by reading or writing, which do not wait.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) struct Asked(bool);
 
-    #[cfg_attr(not(test), allow(dead_code))]
     impl Asked {
         pub(crate) fn new(_fd: RawFd, read: bool, write: bool) -> Asked {
             Asked(read || write)
@@ -943,7 +944,6 @@ mod sys {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn wait_for_many(_asked: &mut [Asked], wait: Option<std::time::Duration>) -> io::Result<()> {
         let nap = std::time::Duration::from_millis(5);
         std::thread::sleep(wait.map_or(nap, |wait| wait.min(nap)));

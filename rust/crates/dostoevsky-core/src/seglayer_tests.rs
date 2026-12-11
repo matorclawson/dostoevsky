@@ -309,3 +309,89 @@ fn a_segment_that_may_not_be_retired_keeps_every_file() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The frames of records `from..to` of partition ID 0, each with the message ID `m<offset>`.
+fn records_with_ids(from: u64, to: u64) -> Vec<u8> {
+    let mut frames = Vec::new();
+    for offset in from..to {
+        let id = format!("m{offset}");
+        let record = Record3 {
+            partition: 0,
+            offset,
+            time: 1,
+            key: b"k",
+            id: id.as_bytes(),
+            value: b"some value",
+        };
+        append_record3(&mut frames, &record).unwrap();
+    }
+    frames
+}
+
+/// After a start no filter is in memory, and the first lookup of an ID goes through every sealed segment: their
+/// filters are read together before it goes, and it finds what it found when they were read one by one; a second
+/// lookup reads none again.
+#[test]
+fn the_first_lookup_of_an_id_reads_the_sealed_filters_together() {
+    let _turn = crate::seam::test_turn();
+    const SEALED: u64 = 6;
+    let dir = scratch("filters-at-once");
+    {
+        let mut log = open_seg_log(&dir).unwrap();
+        log.enable_id_filters();
+        let mut st = state();
+        log.start(&st.snapshot(1, 0)).unwrap();
+        for round in 0..SEALED {
+            let frames = records_with_ids(round * 3, round * 3 + 3);
+            let start = log.active().unwrap().end();
+            log.append(&frames).unwrap();
+            let mut at = 0;
+            while at < frames.len() {
+                let (_, body, n) = dostoevsky_format::frame3::read_frame3(&frames[at..]).unwrap();
+                log.observe(
+                    &dostoevsky_format::frame3::parse_record3(body).unwrap(),
+                    start + at as i64,
+                );
+                at += n;
+            }
+            for offset in round * 3..round * 3 + 3 {
+                st.apply_record(0, offset).unwrap();
+                log.state.apply_record(0, offset).unwrap();
+            }
+            log.roll(&st.snapshot(round + 2, 0)).unwrap();
+        }
+        assert_eq!(log.ids().len() as u64, SEALED);
+    }
+    for id in 1..=SEALED {
+        let name = dostoevsky_format::idfilter::filter_name(id);
+        assert!(dir.join(&name).exists(), "segment {id} has its filter file {name}");
+    }
+    // Opened again, as after a start: no filter in memory.
+    let mut log = open_seg_log(&dir).unwrap();
+    log.enable_id_filters();
+    let mut found = Vec::new();
+    log.find_ids(0, b"m4", SEALED as usize, &mut |segment, _, _, _| {
+        found.push(segment);
+        false
+    })
+    .unwrap();
+    assert_eq!(
+        log.filters_read_at_once, SEALED,
+        "every sealed segment's filter read before the lookup went"
+    );
+    // Offset 4 was appended in the second round, so it is in segment 2.
+    assert_eq!(found, [2]);
+    let mut none = Vec::new();
+    log.find_ids(0, b"m99", SEALED as usize, &mut |segment, _, _, _| {
+        none.push(segment);
+        false
+    })
+    .unwrap();
+    assert!(none.is_empty());
+    assert_eq!(
+        log.filters_read_at_once, SEALED,
+        "a second lookup reads no filter again"
+    );
+    assert!(log.failed().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}

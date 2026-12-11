@@ -1294,6 +1294,14 @@ engine through its conformance driver. `rust/crates/dostoevsky-node/README.md` h
     contract's two TLS cases beside them. Go's client has not been run against the Rust server over TLS. The tests make a P-256 key and sign a certificate for it with `ring`, which is a
     dependency of the server crate's tests for that; no key is kept in the repository. Loading an RSA key is
     run by no test of the crate, only by that case of the scripts.
+136. **The sealed segments' filters are read together at the first lookup of an ID.** After a start no filter
+    is in memory, and the first publish with an ID looks through every sealed segment for it. Go reads each
+    segment's filter file, and checks it against the segment, one after the other as it goes; then the time to
+    the first publish grows with the number of sealed segments (a cold start over 128 of them was 6 to 9 times
+    as long as over one, in Go and in Rust alike). Here the filters that are not in memory are read by eight
+    threads before the lookup goes, the newest first and no more than the filter cache holds; the lookup itself
+    is Go's, and a filter that cannot be read is read again by it and else the segment's index is used, as in
+    Go. What is found, refused or written is the same; only the order of the reads differs.
 
 ## Not yet known
 

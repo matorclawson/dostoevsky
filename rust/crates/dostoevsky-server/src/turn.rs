@@ -257,6 +257,7 @@ fn one_round(s: &Arc<Server>, round: &mut Round) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sock::{wait_for_many, Asked};
 
     /// Everyone who tells the loop is heard: threads tell while another listens as the loop does, and the
     /// listener gets every one of them without ever waiting long. With the flag lowered before the byte was
@@ -264,7 +265,6 @@ mod tests {
     /// no byte: a run of the server's tests waited without end for a reply that was ready, once in three.
     #[test]
     fn everyone_who_tells_is_heard() {
-        use crate::sock::{wait_for_many, Asked};
         crate::testing::limit();
         const TELLERS: u64 = 4;
         const EACH: u64 = 50_000;

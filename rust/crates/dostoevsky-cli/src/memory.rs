@@ -18,19 +18,24 @@ pub fn settle() {
 fn huge_pages_off() -> Option<bool> {
     #[cfg(target_os = "linux")]
     {
-        extern "C" {
-            fn prctl(option: i32, ...) -> i32;
-        }
-        const PR_SET_THP_DISABLE: i32 = 41;
-        const PR_GET_THP_DISABLE: i32 = 42;
         let (on, none): (std::ffi::c_ulong, std::ffi::c_ulong) = (1, 0);
-        // SAFETY: two C library calls with integer arguments only; the first changes a flag of this process's
-        // memory map, the second reads it, and neither touches memory of the program.
-        let off = unsafe {
-            let set = prctl(PR_SET_THP_DISABLE, on, none, none, none);
-            set == 0 && prctl(PR_GET_THP_DISABLE, none, none, none, none) == 1
-        };
-        Some(off)
+        // SAFETY: a C library call with integer arguments only; it changes a flag of this process's memory map
+        // and touches no memory of the program.
+        if unsafe { prctl(PR_SET_THP_DISABLE, on, none, none, none) } != 0 {
+            return Some(false);
+        }
+    }
+    huge_pages_are_off()
+}
+
+/// Whether transparent huge pages are off for this process, as the system itself reports it. It asks and
+/// changes nothing. `None` where there is no such switch.
+fn huge_pages_are_off() -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        let none: std::ffi::c_ulong = 0;
+        // SAFETY: a C library call with integer arguments only; it reads a flag of this process's memory map.
+        Some(unsafe { prctl(PR_GET_THP_DISABLE, none, none, none, none) } == 1)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -38,25 +43,38 @@ fn huge_pages_off() -> Option<bool> {
     }
 }
 
+#[cfg(target_os = "linux")]
+extern "C" {
+    fn prctl(option: i32, ...) -> i32;
+}
+#[cfg(target_os = "linux")]
+const PR_SET_THP_DISABLE: i32 = 41;
+#[cfg(target_os = "linux")]
+const PR_GET_THP_DISABLE: i32 = 42;
+
 #[cfg(test)]
 mod tests {
-    /// On Linux the system says afterwards that huge pages are off for the process, in the call's own answer and
-    /// in what it shows of the process; a second call changes nothing. Elsewhere there is nothing to turn off.
+    /// On Linux the system says after `settle` that huge pages are off for the process, in the call's own answer
+    /// and in what it shows of the process; a second call changes nothing. Elsewhere there is nothing to turn
+    /// off. Nothing here but `settle` asks the system to change anything: with a `settle` that did nothing the
+    /// system would say they are on.
     #[test]
     fn the_system_says_huge_pages_are_off_after_settling() {
         crate::testing::limit();
         super::settle();
         #[cfg(target_os = "linux")]
         {
-            assert_eq!(super::huge_pages_off(), Some(true));
-            let status = std::fs::read_to_string("/proc/self/status").unwrap();
-            // The line is there since Linux 5.0.
-            if let Some(line) = status.lines().find(|line| line.starts_with("THP_enabled:")) {
-                assert!(line.ends_with('0'), "{line}");
+            for _ in 0..2 {
+                assert_eq!(super::huge_pages_are_off(), Some(true));
+                let status = std::fs::read_to_string("/proc/self/status").unwrap();
+                // The line is there since Linux 5.0.
+                if let Some(line) = status.lines().find(|line| line.starts_with("THP_enabled:")) {
+                    assert!(line.ends_with('0'), "{line}");
+                }
+                super::settle();
             }
         }
         #[cfg(not(target_os = "linux"))]
-        assert_eq!(super::huge_pages_off(), None);
-        super::settle();
+        assert_eq!(super::huge_pages_are_off(), None);
     }
 }

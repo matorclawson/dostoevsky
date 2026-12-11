@@ -30,14 +30,16 @@ const STATE_FILE: &str = "state.bin";
 const TAGS_FILE: &str = "tags.bin";
 
 const CATALOG_MAGIC: &[u8; 8] = b"DMICAT06";
-const DICT_MAGIC: &[u8; 8] = b"DMIDIC01";
+const DICT_MAGIC: &[u8; 8] = b"DMIDIC02";
 const POSTINGS_MAGIC: &[u8; 8] = b"DMIPST02";
 const TAGS_MAGIC: &[u8; 8] = b"DMITAG01";
 
+const DERIVED_PREFIX: u8 = b'~';
 const MAX_TERM_BYTES: usize = 64;
 const SEG_HEADER_SIZE: usize = 16;
 const BM25_K1: f64 = 1.2;
 const BM25_B: f64 = 0.75;
+const BM25_DERIVED_WEIGHT: f64 = 0.75;
 
 /// Ranking mode for `mem search`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -136,6 +138,13 @@ fn separator_len(bytes: &[u8], i: usize) -> usize {
 /// Split document bytes into 1..=64-byte terms, folding only ASCII uppercase letters.
 /// Runs longer than 64 bytes are skipped without truncation.
 pub fn tokenize(bytes: &[u8], mut emit: impl FnMut(&[u8])) {
+    tokenize_raw(bytes, |raw| {
+        let lowered: Vec<u8> = raw.iter().map(u8::to_ascii_lowercase).collect();
+        emit(&lowered);
+    });
+}
+
+fn tokenize_raw(bytes: &[u8], mut emit: impl FnMut(&[u8])) {
     let mut i = 0;
     let mut buf = Vec::with_capacity(MAX_TERM_BYTES);
     let mut overflow = false;
@@ -151,7 +160,7 @@ pub fn tokenize(bytes: &[u8], mut emit: impl FnMut(&[u8])) {
         } else {
             if !overflow {
                 if buf.len() < MAX_TERM_BYTES {
-                    buf.push(bytes[i].to_ascii_lowercase());
+                    buf.push(bytes[i]);
                 } else {
                     overflow = true;
                 }
@@ -162,6 +171,200 @@ pub fn tokenize(bytes: &[u8], mut emit: impl FnMut(&[u8])) {
     if !overflow && !buf.is_empty() {
         emit(&buf);
     }
+}
+
+fn split_compound_parts(raw: &[u8]) -> Vec<Vec<u8>> {
+    let mut parts = Vec::new();
+    let mut cur = Vec::new();
+    for (i, &b) in raw.iter().enumerate() {
+        if b == b'_' {
+            if !cur.is_empty() {
+                parts.push(std::mem::take(&mut cur));
+            }
+            continue;
+        }
+        if !cur.is_empty() && b.is_ascii_uppercase() {
+            let prev = raw[i - 1];
+            let next_is_lower = raw.get(i + 1).is_some_and(u8::is_ascii_lowercase);
+            let camel_boundary = prev.is_ascii_lowercase() || prev.is_ascii_digit();
+            let acronym_boundary = prev.is_ascii_uppercase() && next_is_lower;
+            if camel_boundary || acronym_boundary {
+                parts.push(std::mem::take(&mut cur));
+            }
+        }
+        cur.push(b.to_ascii_lowercase());
+    }
+    if !cur.is_empty() {
+        parts.push(cur);
+    }
+    parts
+}
+
+fn fold_english_suffix(word: &[u8]) -> Option<Vec<u8>> {
+    if word.len() < 4 || !word.iter().all(u8::is_ascii_lowercase) {
+        return None;
+    }
+    let mut s = word.to_vec();
+
+    // Step 1: plurals and third-person singular.
+    if s.len() > 5 && s.ends_with(b"sses") {
+        s.truncate(s.len() - 2);
+    } else if s.len() > 4 && s.ends_with(b"ies") {
+        let n = s.len();
+        s.truncate(n - 2);
+    } else if s.len() > 4
+        && (s.ends_with(b"ches") || s.ends_with(b"shes") || s.ends_with(b"xes") || s.ends_with(b"zes"))
+    {
+        s.truncate(s.len() - 2);
+    } else if s.len() >= 4 && s.ends_with(b"s") && !s.ends_with(b"ss") && !s.ends_with(b"us") && !s.ends_with(b"is") {
+        s.pop();
+    }
+
+    // Step 2: common English inflectional and derivational suffixes.
+    if s.len() >= 10 && s.ends_with(b"ational") {
+        let n = s.len();
+        s.truncate(n - 5);
+    } else if s.len() >= 10 && s.ends_with(b"ization") {
+        let n = s.len();
+        s.truncate(n - 5);
+    } else if s.len() >= 9 && s.ends_with(b"ation") {
+        s.truncate(s.len() - 5);
+    } else if s.len() >= 9 && s.ends_with(b"ition") {
+        s.truncate(s.len() - 5);
+    } else if s.len() >= 8
+        && (s.ends_with(b"ment") || s.ends_with(b"ness") || s.ends_with(b"able") || s.ends_with(b"ible"))
+    {
+        s.truncate(s.len() - 4);
+    } else if s.len() >= 6 && s.ends_with(b"ing") {
+        s.truncate(s.len() - 3);
+    } else if s.len() >= 6 && s.ends_with(b"ied") {
+        s.truncate(s.len() - 2);
+    } else if s.len() >= 5 && s.ends_with(b"ed") {
+        s.truncate(s.len() - 2);
+    } else if s.len() >= 6 && s.ends_with(b"er") {
+        s.truncate(s.len() - 2);
+    } else if s.len() >= 7 && s.ends_with(b"ion") && matches!(s[s.len() - 4], b's' | b't') {
+        s.truncate(s.len() - 3);
+    } else if s.len() >= 6 && s.ends_with(b"ly") {
+        s.truncate(s.len() - 2);
+    }
+
+    // Step 3: canonicalize trailing y/e and double consonants so base and inflected forms converge.
+    if s.len() >= 4 && s.ends_with(b"y") {
+        let last = s.len() - 1;
+        s[last] = b'i';
+    } else if s.len() >= 4 && s.ends_with(b"e") && !s.ends_with(b"ee") {
+        s.pop();
+    }
+    if s.len() >= 4 {
+        let last = s[s.len() - 1];
+        let prev = s[s.len() - 2];
+        if last == prev && matches!(last, b'b' | b'd' | b'f' | b'g' | b'm' | b'n' | b'p' | b'r' | b't') {
+            s.pop();
+        }
+    }
+
+    (s.len() >= 3 && s.as_slice() != word).then_some(s)
+}
+
+fn expand_raw_token(raw: &[u8], exact: &[u8]) -> Vec<Vec<u8>> {
+    let mut derived = BTreeSet::new();
+    if let Some(stem) = fold_english_suffix(exact) {
+        if stem.len() < MAX_TERM_BYTES && stem.as_slice() != exact {
+            derived.insert(stem);
+        }
+    }
+    let parts = split_compound_parts(raw);
+    if parts.len() > 1 {
+        for part in parts {
+            if part.len() >= 2 && part.len() < MAX_TERM_BYTES && part.as_slice() != exact {
+                derived.insert(part.clone());
+            }
+            if let Some(stem) = fold_english_suffix(&part) {
+                if stem.len() < MAX_TERM_BYTES && stem.as_slice() != exact {
+                    derived.insert(stem);
+                }
+            }
+        }
+    }
+    derived.into_iter().collect()
+}
+
+fn derived_key(term: &[u8]) -> Option<Vec<u8>> {
+    if term.is_empty() || term.len() >= MAX_TERM_BYTES {
+        return None;
+    }
+    let mut out = Vec::with_capacity(1 + term.len());
+    out.push(DERIVED_PREFIX);
+    out.extend_from_slice(term);
+    Some(out)
+}
+
+fn collect_doc_terms(bytes: &[u8]) -> (u32, TermFreqs) {
+    let mut term_freqs = TermFreqs::new();
+    let mut doc_len = 0u32;
+    tokenize_raw(bytes, |raw| {
+        doc_len = doc_len.saturating_add(1);
+        let exact: Vec<u8> = raw.iter().map(u8::to_ascii_lowercase).collect();
+        if let Some(cnt) = term_freqs.get_mut(&exact) {
+            *cnt = cnt.saturating_add(1);
+        } else {
+            term_freqs.insert(exact.clone(), 1);
+        }
+        for derived in expand_raw_token(raw, &exact) {
+            if let Some(dkey) = derived_key(&derived) {
+                if let Some(cnt) = term_freqs.get_mut(&dkey) {
+                    *cnt = cnt.saturating_add(1);
+                } else {
+                    term_freqs.insert(dkey, 1);
+                }
+            }
+        }
+    });
+    (doc_len, term_freqs)
+}
+
+struct QueryGroup {
+    exact: Vec<u8>,
+    derived: Vec<Vec<u8>>,
+}
+
+struct ParsedQuery {
+    terms: Vec<String>,
+    groups: Vec<QueryGroup>,
+}
+
+struct GroupPostings {
+    exact: Vec<Posting>,
+    derived: Vec<Vec<Posting>>,
+}
+
+fn build_query_groups(raw_terms: &[&str]) -> Vec<QueryGroup> {
+    let mut groups = BTreeMap::<Vec<u8>, BTreeSet<Vec<u8>>>::new();
+    for raw_arg in raw_terms {
+        tokenize_raw(raw_arg.as_bytes(), |raw| {
+            let exact: Vec<u8> = raw.iter().map(u8::to_ascii_lowercase).collect();
+            let entry = groups.entry(exact.clone()).or_default();
+            if let Some(dkey) = derived_key(&exact) {
+                entry.insert(dkey);
+            }
+            for derived in expand_raw_token(raw, &exact) {
+                if derived != exact {
+                    entry.insert(derived.clone());
+                }
+                if let Some(dkey) = derived_key(&derived) {
+                    entry.insert(dkey);
+                }
+            }
+        });
+    }
+    groups
+        .into_iter()
+        .map(|(exact, derived)| QueryGroup {
+            exact,
+            derived: derived.into_iter().collect(),
+        })
+        .collect()
 }
 
 /// Parse and validate query `TERM` arguments. Each argument must split into one or more
@@ -1053,16 +1256,7 @@ fn build_full_index(node: &Node, store_dir: &Path) -> Result<BuiltIndex> {
                 std::cmp::Ordering::Equal => {}
             }
         }
-        let mut term_freqs = TermFreqs::new();
-        let mut doc_len = 0u32;
-        tokenize(bytes, |t| {
-            doc_len = doc_len.saturating_add(1);
-            if let Some(cnt) = term_freqs.get_mut(t) {
-                *cnt = cnt.saturating_add(1);
-            } else {
-                term_freqs.insert(t.to_vec(), 1);
-            }
-        });
+        let (doc_len, term_freqs) = collect_doc_terms(bytes);
         candidates.push((
             CatalogEntry {
                 offset: record.offset,
@@ -1204,16 +1398,7 @@ fn catch_up_index(
                 std::cmp::Ordering::Equal => {}
             }
         }
-        let mut term_freqs = TermFreqs::new();
-        let mut doc_len = 0u32;
-        tokenize(bytes, |t| {
-            doc_len = doc_len.saturating_add(1);
-            if let Some(cnt) = term_freqs.get_mut(t) {
-                *cnt = cnt.saturating_add(1);
-            } else {
-                term_freqs.insert(t.to_vec(), 1);
-            }
-        });
+        let (doc_len, term_freqs) = collect_doc_terms(bytes);
         candidates.push((
             CatalogEntry {
                 offset: record.offset,
@@ -1451,9 +1636,9 @@ fn build_live_mask(entries: &[CatalogEntry], state: &StateIndex) -> Vec<bool> {
     entries.iter().map(|e| state.is_offset_live_at_head(e.offset)).collect()
 }
 
-fn score_bm25_postings(
+fn score_bm25_groups(
     entries: &[CatalogEntry],
-    term_postings: &[Vec<Posting>],
+    groups: &[GroupPostings],
     key_prefix: &str,
     limit: usize,
     live_mask: Option<&[bool]>,
@@ -1477,29 +1662,42 @@ fn score_bm25_postings(
         }
     };
     let n_docs = n_docs_count as f64;
-    if n_docs == 0.0 || term_postings.is_empty() {
+    if n_docs == 0.0 || groups.is_empty() {
         return (0, Vec::new());
     }
     let avgdl = (total_len as f64 / n_docs).max(1.0);
     let mut scores = BTreeMap::<u32, f64>::new();
-    for postings in term_postings {
-        if postings.is_empty() {
-            continue;
-        }
-        let df_count = if live_mask.is_some() {
-            postings.iter().filter(|&&(doc_id, _)| is_live(doc_id as usize)).count()
-        } else {
-            postings.len()
-        };
-        if df_count == 0 {
-            continue;
-        }
-        let df = df_count as f64;
-        let idf = (((n_docs - df + 0.5) / (df + 0.5)) + 1.0).ln();
-        for &(doc_id, tf) in postings {
-            if !is_live(doc_id as usize) {
-                continue;
+    for group in groups {
+        let mut merged = BTreeMap::<u32, (u32, f64)>::new();
+        for &(doc_id, tf) in &group.exact {
+            if is_live(doc_id as usize) {
+                merged.insert(doc_id, (tf, 1.0));
             }
+        }
+        for derived_list in &group.derived {
+            for &(doc_id, tf) in derived_list {
+                if !is_live(doc_id as usize) {
+                    continue;
+                }
+                match merged.get_mut(&doc_id) {
+                    Some((_, w)) if *w >= 1.0 => {}
+                    Some((cur_tf, _)) => {
+                        if tf > *cur_tf {
+                            *cur_tf = tf;
+                        }
+                    }
+                    None => {
+                        merged.insert(doc_id, (tf, BM25_DERIVED_WEIGHT));
+                    }
+                }
+            }
+        }
+        if merged.is_empty() {
+            continue;
+        }
+        let df = merged.len() as f64;
+        let idf = (((n_docs - df + 0.5) / (df + 0.5)) + 1.0).ln();
+        for (doc_id, (tf, weight)) in merged {
             let Some(entry) = entries.get(doc_id as usize) else {
                 continue;
             };
@@ -1509,7 +1707,7 @@ fn score_bm25_postings(
             let tf_f = tf as f64;
             let dl = entry.doc_len as f64;
             let denom = tf_f + BM25_K1 * (1.0 - BM25_B + BM25_B * (dl / avgdl));
-            let contrib = idf * (tf_f * (BM25_K1 + 1.0)) / denom;
+            let contrib = weight * idf * (tf_f * (BM25_K1 + 1.0)) / denom;
             *scores.entry(doc_id).or_insert(0.0) += contrib;
         }
     }
@@ -1541,7 +1739,7 @@ fn score_bm25_postings(
 
 fn query_in_memory(
     built: &BuiltIndex,
-    terms: &[String],
+    query: &ParsedQuery,
     key_prefix: &str,
     limit: usize,
     opts: SearchOptions,
@@ -1551,30 +1749,42 @@ fn query_in_memory(
         .live_only
         .then(|| build_live_mask(&built.catalog.entries, &built.state));
     if opts.rank == RankMode::Bm25 {
-        let mut lists = Vec::with_capacity(terms.len());
-        for term in terms {
-            if let Some(p) = built.postings.get(term.as_bytes()) {
-                lists.push(p.clone());
+        let mut group_postings = Vec::with_capacity(query.groups.len());
+        for g in &query.groups {
+            let exact = built.postings.get(&g.exact).cloned().unwrap_or_default();
+            let mut derived = Vec::new();
+            for dterm in &g.derived {
+                if let Some(p) = built.postings.get(dterm) {
+                    derived.push(p.clone());
+                }
+            }
+            if !exact.is_empty() || !derived.is_empty() {
+                group_postings.push(GroupPostings { exact, derived });
             }
         }
-        let (total, results) =
-            score_bm25_postings(&built.catalog.entries, &lists, key_prefix, limit, live_mask.as_deref());
+        let (total, results) = score_bm25_groups(
+            &built.catalog.entries,
+            &group_postings,
+            key_prefix,
+            limit,
+            live_mask.as_deref(),
+        );
         return SearchResult {
             snapshot: built.catalog.token(),
-            terms: terms.to_vec(),
+            terms: query.terms.clone(),
             total,
             results,
             warnings,
         };
     }
-    let mut lists = Vec::with_capacity(terms.len());
-    for term in terms {
+    let mut lists = Vec::with_capacity(query.terms.len());
+    for term in &query.terms {
         match built.postings.get(term.as_bytes()) {
             Some(postings) => lists.push(postings.iter().map(|&(doc_id, _)| doc_id).collect()),
             None => {
                 return SearchResult {
                     snapshot: built.catalog.token(),
-                    terms: terms.to_vec(),
+                    terms: query.terms.clone(),
                     total: 0,
                     results: Vec::new(),
                     warnings,
@@ -1604,7 +1814,7 @@ fn query_in_memory(
     }
     SearchResult {
         snapshot: built.catalog.token(),
-        terms: terms.to_vec(),
+        terms: query.terms.clone(),
         total,
         results: hits,
         warnings,
@@ -1615,7 +1825,7 @@ fn query_on_disk(
     store_dir: &Path,
     catalog: &CatalogData,
     dict: &[DictEntry],
-    terms: &[String],
+    query: &ParsedQuery,
     key_prefix: &str,
     limit: usize,
     opts: SearchOptions,
@@ -1634,7 +1844,7 @@ fn query_on_disk(
         &mut post_file,
         catalog,
         dict,
-        terms,
+        query,
         key_prefix,
         limit,
         opts.rank,
@@ -1642,48 +1852,67 @@ fn query_on_disk(
     )
 }
 
+fn read_checked_postings(
+    post_file: &mut File,
+    catalog: &CatalogData,
+    dict: &[DictEntry],
+    term: &[u8],
+) -> std::io::Result<Option<Vec<Posting>>> {
+    let Ok(idx) = dict.binary_search_by(|e| e.term.as_slice().cmp(term)) else {
+        return Ok(None);
+    };
+    let list = read_posting_list(post_file, &dict[idx])?;
+    for &(doc_id, _) in &list {
+        if (doc_id as usize) >= catalog.entries.len() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "posting doc_id out of bounds",
+            ));
+        }
+    }
+    Ok(Some(list))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn query_on_disk_file(
     post_file: &mut File,
     catalog: &CatalogData,
     dict: &[DictEntry],
-    terms: &[String],
+    query: &ParsedQuery,
     key_prefix: &str,
     limit: usize,
     rank: RankMode,
     live_mask: Option<&[bool]>,
 ) -> std::io::Result<SearchResult> {
     if rank == RankMode::Bm25 {
-        let mut lists = Vec::with_capacity(terms.len());
-        for term in terms {
-            if let Ok(idx) = dict.binary_search_by(|e| e.term.as_slice().cmp(term.as_bytes())) {
-                let list = read_posting_list(post_file, &dict[idx])?;
-                for &(doc_id, _) in &list {
-                    if (doc_id as usize) >= catalog.entries.len() {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::InvalidData,
-                            "posting doc_id out of bounds",
-                        ));
-                    }
+        let mut group_postings = Vec::with_capacity(query.groups.len());
+        for g in &query.groups {
+            let exact = read_checked_postings(post_file, catalog, dict, &g.exact)?.unwrap_or_default();
+            let mut derived = Vec::new();
+            for dterm in &g.derived {
+                if let Some(list) = read_checked_postings(post_file, catalog, dict, dterm)? {
+                    derived.push(list);
                 }
-                lists.push(list);
+            }
+            if !exact.is_empty() || !derived.is_empty() {
+                group_postings.push(GroupPostings { exact, derived });
             }
         }
-        let (total, results) = score_bm25_postings(&catalog.entries, &lists, key_prefix, limit, live_mask);
+        let (total, results) = score_bm25_groups(&catalog.entries, &group_postings, key_prefix, limit, live_mask);
         return Ok(SearchResult {
             snapshot: catalog.token(),
-            terms: terms.to_vec(),
+            terms: query.terms.clone(),
             total,
             results,
             warnings: Vec::new(),
         });
     }
-    let mut lists = Vec::with_capacity(terms.len());
-    for term in terms {
+    let mut lists = Vec::with_capacity(query.terms.len());
+    for term in &query.terms {
         let Ok(idx) = dict.binary_search_by(|e| e.term.as_slice().cmp(term.as_bytes())) else {
             return Ok(SearchResult {
                 snapshot: catalog.token(),
-                terms: terms.to_vec(),
+                terms: query.terms.clone(),
                 total: 0,
                 results: Vec::new(),
                 warnings: Vec::new(),
@@ -1717,7 +1946,7 @@ fn query_on_disk_file(
     }
     Ok(SearchResult {
         snapshot: catalog.token(),
-        terms: terms.to_vec(),
+        terms: query.terms.clone(),
         total,
         results: hits,
         warnings: Vec::new(),
@@ -1727,14 +1956,24 @@ fn query_on_disk_file(
 fn search_at_pinned_snapshot(
     node: &Node,
     pin: &SnapshotPin<'_>,
-    terms: &[String],
+    query: &ParsedQuery,
     key_prefix: &str,
     limit: usize,
     opts: SearchOptions,
 ) -> Result<SearchResult> {
-    let mut streams = BTreeMap::<String, Vec<(CatalogEntry, Vec<u32>)>>::new();
+    let mut streams = BTreeMap::<String, Vec<(CatalogEntry, TermFreqs)>>::new();
     let mut state = StateIndex::default();
-    let term_bytes: Vec<&[u8]> = terms.iter().map(String::as_bytes).collect();
+    let term_bytes: Vec<&[u8]> = query.terms.iter().map(String::as_bytes).collect();
+    let wanted_bm25: BTreeSet<&[u8]> = if opts.rank == RankMode::Bm25 {
+        query
+            .groups
+            .iter()
+            .flat_map(|g| std::iter::once(g.exact.as_slice()).chain(g.derived.iter().map(Vec::as_slice)))
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
+
     let snapshot = visit_snapshot(node, Some(pin), |record, version, path, bytes| {
         if opts.live_only {
             let meta = extract_meta(bytes);
@@ -1761,16 +2000,31 @@ fn search_at_pinned_snapshot(
                 std::cmp::Ordering::Equal => {}
             }
         }
-        let mut counts = vec![0u32; term_bytes.len()];
+        let mut counts = TermFreqs::new();
         let mut doc_len = 0u32;
-        tokenize(bytes, |t| {
-            doc_len = doc_len.saturating_add(1);
-            for (idx, want) in term_bytes.iter().enumerate() {
-                if t == *want {
-                    counts[idx] = counts[idx].saturating_add(1);
+        if opts.rank == RankMode::Bm25 {
+            tokenize_raw(bytes, |raw| {
+                doc_len = doc_len.saturating_add(1);
+                let exact: Vec<u8> = raw.iter().map(u8::to_ascii_lowercase).collect();
+                if wanted_bm25.contains(exact.as_slice()) {
+                    *counts.entry(exact.clone()).or_insert(0) += 1;
                 }
-            }
-        });
+                for derived in expand_raw_token(raw, &exact) {
+                    if let Some(dkey) = derived_key(&derived) {
+                        if wanted_bm25.contains(dkey.as_slice()) {
+                            *counts.entry(dkey).or_insert(0) += 1;
+                        }
+                    }
+                }
+            });
+        } else {
+            tokenize(bytes, |t| {
+                doc_len = doc_len.saturating_add(1);
+                if term_bytes.contains(&t) {
+                    *counts.entry(t.to_vec()).or_insert(0) += 1;
+                }
+            });
+        }
         candidates.push((
             CatalogEntry {
                 offset: record.offset,
@@ -1792,7 +2046,14 @@ fn search_at_pinned_snapshot(
 
     if opts.rank == RankMode::Bm25 {
         let mut entries = Vec::new();
-        let mut term_postings: Vec<Vec<Posting>> = vec![Vec::new(); term_bytes.len()];
+        let mut group_postings: Vec<GroupPostings> = query
+            .groups
+            .iter()
+            .map(|g| GroupPostings {
+                exact: Vec::new(),
+                derived: vec![Vec::new(); g.derived.len()],
+            })
+            .collect();
         for (_, mut candidates) in streams {
             candidates.sort_unstable_by(|a, b| a.0.revision_id.cmp(&b.0.revision_id));
             for (entry, counts) in candidates {
@@ -1800,18 +2061,23 @@ fn search_at_pinned_snapshot(
                     continue;
                 }
                 let doc_id = entries.len() as u32;
-                for (idx, &tf) in counts.iter().enumerate() {
-                    if tf > 0 {
-                        term_postings[idx].push((doc_id, tf));
+                for (gidx, g) in query.groups.iter().enumerate() {
+                    if let Some(&tf) = counts.get(&g.exact) {
+                        group_postings[gidx].exact.push((doc_id, tf));
+                    }
+                    for (didx, dterm) in g.derived.iter().enumerate() {
+                        if let Some(&tf) = counts.get(dterm) {
+                            group_postings[gidx].derived[didx].push((doc_id, tf));
+                        }
                     }
                 }
                 entries.push(entry);
             }
         }
-        let (total, results) = score_bm25_postings(&entries, &term_postings, key_prefix, limit, None);
+        let (total, results) = score_bm25_groups(&entries, &group_postings, key_prefix, limit, None);
         return Ok(SearchResult {
             snapshot,
-            terms: terms.to_vec(),
+            terms: query.terms.clone(),
             total,
             results,
             warnings: vec!["full-scan"],
@@ -1829,7 +2095,7 @@ fn search_at_pinned_snapshot(
             if opts.live_only && !state.is_offset_live_at_head(entry.offset) {
                 continue;
             }
-            if counts.iter().all(|&c| c > 0) {
+            if term_bytes.iter().all(|t| counts.get(*t).copied().unwrap_or(0) > 0) {
                 total += 1;
                 if hits.len() < limit {
                     hits.push(entry.to_hit(None));
@@ -1839,7 +2105,7 @@ fn search_at_pinned_snapshot(
     }
     Ok(SearchResult {
         snapshot,
-        terms: terms.to_vec(),
+        terms: query.terms.clone(),
         total,
         results: hits,
         warnings: vec!["full-scan"],
@@ -1903,23 +2169,29 @@ pub fn search_with_options(
     opts: SearchOptions,
 ) -> Result<SearchResult> {
     let terms = parse_query_terms(raw_terms)?;
+    let groups = if opts.rank == RankMode::Bm25 {
+        build_query_groups(raw_terms)
+    } else {
+        Vec::new()
+    };
+    let query = ParsedQuery { terms, groups };
     ensure_segment_filters(store_dir);
 
     if let Some(pin) = pin {
         // If a verified index on disk already matches the requested snapshot, use it.
         if let LoadedState::Current(catalog, dict) = load_verified_index(node, store_dir)? {
             if catalog.snapshot_count == pin.count && sha256::hex(&catalog.snapshot_chain) == pin.hash {
-                if let Ok(result) = query_on_disk(store_dir, &catalog, &dict, &terms, key_prefix, limit, opts) {
+                if let Ok(result) = query_on_disk(store_dir, &catalog, &dict, &query, key_prefix, limit, opts) {
                     return Ok(result);
                 }
             }
         }
-        return search_at_pinned_snapshot(node, pin, &terms, key_prefix, limit, opts);
+        return search_at_pinned_snapshot(node, pin, &query, key_prefix, limit, opts);
     }
 
     match load_verified_index(node, store_dir)? {
         LoadedState::Current(catalog, dict) => {
-            if let Ok(result) = query_on_disk(store_dir, &catalog, &dict, &terms, key_prefix, limit, opts) {
+            if let Ok(result) = query_on_disk(store_dir, &catalog, &dict, &query, key_prefix, limit, opts) {
                 return Ok(result);
             }
             let built = build_full_index(node, store_dir)?;
@@ -1927,7 +2199,7 @@ pub fn search_with_options(
                 Ok(_) => Vec::new(),
                 Err(_) => vec!["full-scan", "index-not-written"],
             };
-            Ok(query_in_memory(&built, &terms, key_prefix, limit, opts, warnings))
+            Ok(query_in_memory(&built, &query, key_prefix, limit, opts, warnings))
         }
         LoadedState::Behind(old_catalog, old_dict) => {
             let built = match catch_up_index(node, store_dir, old_catalog, &old_dict)? {
@@ -1938,7 +2210,7 @@ pub fn search_with_options(
                 Ok(_) => Vec::new(),
                 Err(_) => vec!["full-scan", "index-not-written"],
             };
-            Ok(query_in_memory(&built, &terms, key_prefix, limit, opts, warnings))
+            Ok(query_in_memory(&built, &query, key_prefix, limit, opts, warnings))
         }
         LoadedState::Invalid => {
             let built = build_full_index(node, store_dir)?;
@@ -1946,7 +2218,7 @@ pub fn search_with_options(
                 Ok(_) => Vec::new(),
                 Err(_) => vec!["full-scan", "index-not-written"],
             };
-            Ok(query_in_memory(&built, &terms, key_prefix, limit, opts, warnings))
+            Ok(query_in_memory(&built, &query, key_prefix, limit, opts, warnings))
         }
     }
 }
@@ -2120,6 +2392,12 @@ impl IndexReader {
         opts: SearchOptions,
     ) -> Result<SearchResult> {
         let terms = parse_query_terms(raw_terms)?;
+        let groups = if opts.rank == RankMode::Bm25 {
+            build_query_groups(raw_terms)
+        } else {
+            Vec::new()
+        };
+        let query = ParsedQuery { terms, groups };
 
         if let Some(pin) = pin {
             if self.cache_matches_disk() {
@@ -2132,7 +2410,7 @@ impl IndexReader {
                             &mut cached.postings_file,
                             &cached.catalog,
                             &cached.dict,
-                            &terms,
+                            &query,
                             key_prefix,
                             limit,
                             opts.rank,
@@ -2156,7 +2434,7 @@ impl IndexReader {
                             &mut cached.postings_file,
                             &cached.catalog,
                             &cached.dict,
-                            &terms,
+                            &query,
                             key_prefix,
                             limit,
                             opts.rank,
@@ -2169,7 +2447,7 @@ impl IndexReader {
             } else {
                 self.cached = None;
             }
-            return search_at_pinned_snapshot(node, pin, &terms, key_prefix, limit, opts);
+            return search_at_pinned_snapshot(node, pin, &query, key_prefix, limit, opts);
         }
 
         if self.cache_is_current(node)? {
@@ -2179,7 +2457,7 @@ impl IndexReader {
                     &mut cached.postings_file,
                     &cached.catalog,
                     &cached.dict,
-                    &terms,
+                    &query,
                     key_prefix,
                     limit,
                     opts.rank,
@@ -2204,7 +2482,7 @@ impl IndexReader {
                         &mut cached.postings_file,
                         &cached.catalog,
                         &cached.dict,
-                        &terms,
+                        &query,
                         key_prefix,
                         limit,
                         opts.rank,
@@ -2214,16 +2492,16 @@ impl IndexReader {
                     }
                 }
                 self.cached = None;
-                self.rebuild_and_query(node, &terms, key_prefix, limit, opts)
+                self.rebuild_and_query(node, &query, key_prefix, limit, opts)
             }
             LoadedState::Behind(old_catalog, old_dict) => {
                 let built = match catch_up_index(node, &self.store_dir, old_catalog, &old_dict)? {
                     Some(b) => b,
                     None => build_full_index(node, &self.store_dir)?,
                 };
-                self.write_cache_and_query(node, built, &terms, key_prefix, limit, opts)
+                self.write_cache_and_query(node, built, &query, key_prefix, limit, opts)
             }
-            LoadedState::Invalid => self.rebuild_and_query(node, &terms, key_prefix, limit, opts),
+            LoadedState::Invalid => self.rebuild_and_query(node, &query, key_prefix, limit, opts),
         }
     }
 
@@ -2345,20 +2623,20 @@ impl IndexReader {
     fn rebuild_and_query(
         &mut self,
         node: &Node,
-        terms: &[String],
+        query: &ParsedQuery,
         key_prefix: &str,
         limit: usize,
         opts: SearchOptions,
     ) -> Result<SearchResult> {
         let built = build_full_index(node, &self.store_dir)?;
-        self.write_cache_and_query(node, built, terms, key_prefix, limit, opts)
+        self.write_cache_and_query(node, built, query, key_prefix, limit, opts)
     }
 
     fn write_cache_and_query(
         &mut self,
         node: &Node,
         built: BuiltIndex,
-        terms: &[String],
+        query: &ParsedQuery,
         key_prefix: &str,
         limit: usize,
         opts: SearchOptions,
@@ -2373,7 +2651,7 @@ impl IndexReader {
             }
             Err(_) => vec!["full-scan", "index-not-written"],
         };
-        Ok(query_in_memory(&built, terms, key_prefix, limit, opts, warnings))
+        Ok(query_in_memory(&built, query, key_prefix, limit, opts, warnings))
     }
 }
 
@@ -3367,6 +3645,153 @@ mod tests {
         assert_eq!(after_tamper, baseline);
         assert_eq!(after_tamper.total, 1);
         assert_eq!(after_tamper.results[0].key, "policy/chunk/v2");
+
+        node.close().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compound_split_and_suffix_folding_recall_with_exact_invariance() {
+        let dir = temp_store_dir("compound_and_suffix_bm25");
+        let node = crate::open(&dir).unwrap();
+
+        put_doc(
+            &node,
+            "eng/comp/d01",
+            b"Configure heartbeat_timeout_ms on WriteAheadLog and HTTPServer workers.\n",
+        );
+        put_doc(
+            &node,
+            "eng/morph/d02",
+            b"Background compaction retried stalled uploads after lease expirations.\n",
+        );
+        put_doc(&node, "eng/exact/d03", b"Direct retry policy note for upload queue.\n");
+
+        let snap = crate::snapshot(&node).unwrap();
+        let pin = SnapshotPin::parse(&snap).unwrap();
+        let mut reader = IndexReader::new(&dir);
+
+        // 1. Exact mode is strictly unchanged: split/stemmed queries do not match compound/inflected tokens.
+        assert_eq!(
+            search(&node, &dir, &["heartbeat", "timeout"], None, "", 10)
+                .unwrap()
+                .total,
+            0
+        );
+        assert_eq!(
+            search(&node, &dir, &["write", "ahead", "log"], None, "", 10)
+                .unwrap()
+                .total,
+            0
+        );
+        assert_eq!(
+            search(&node, &dir, &["compact", "expire"], None, "", 10).unwrap().total,
+            0
+        );
+
+        // 2. BM25 recalls compound (snake_case, PascalCase, acronym) and suffix-folded terms across all paths.
+        for (terms, want) in [
+            (&["heartbeat", "timeout"][..], "eng/comp/d01"),
+            (&["write", "ahead", "log"][..], "eng/comp/d01"),
+            (&["http", "server"][..], "eng/comp/d01"),
+            (&["compact", "expire", "stall"][..], "eng/morph/d02"),
+        ] {
+            let one_shot = search_ranked(&node, &dir, terms, None, "", 10, RankMode::Bm25).unwrap();
+            assert_eq!(one_shot.results[0].key, want, "one-shot mismatch for {terms:?}");
+            let cached = reader
+                .search_ranked(&node, terms, None, "", 10, RankMode::Bm25)
+                .unwrap();
+            assert_eq!(cached, one_shot);
+            let pinned = search_ranked(&node, &dir, terms, Some(&pin), "", 10, RankMode::Bm25).unwrap();
+            assert_eq!(pinned.results, one_shot.results);
+        }
+
+        // 3. Exact match outranks derived-only match ("retry" exact in d03 vs "retried" derived in d02).
+        let retry_res = search_ranked(&node, &dir, &["retry"], None, "", 10, RankMode::Bm25).unwrap();
+        assert_eq!(retry_res.total, 2);
+        assert_eq!(retry_res.results[0].key, "eng/exact/d03");
+        assert_eq!(retry_res.results[1].key, "eng/morph/d02");
+        assert!(retry_res.results[0].score.unwrap() > retry_res.results[1].score.unwrap());
+
+        // 4. Legacy DMIDIC01 magic is rejected even with matching MANIFEST and triggers clean rebuild to DMIDIC02.
+        let idx_dir = index_dir_path(&dir);
+        let dict_path = idx_dir.join(DICT_FILE);
+        let mut dict_bytes = fs::read(&dict_path).unwrap();
+        assert_eq!(&dict_bytes[..8], b"DMIDIC02");
+        dict_bytes[..8].copy_from_slice(b"DMIDIC01");
+        fs::write(&dict_path, &dict_bytes).unwrap();
+        let mut names = vec![CATALOG_FILE, DICT_FILE, POSTINGS_FILE, STATE_FILE, TAGS_FILE];
+        names.sort_unstable();
+        let mut manifest = format!("format 1\nsnapshot {snap}\n");
+        for name in names {
+            let h = sha256::hex(&sha256::digest(&fs::read(idx_dir.join(name)).unwrap()));
+            manifest.push_str(&format!("sha256 {h} {name}\n"));
+        }
+        fs::write(idx_dir.join(MANIFEST_FILE), manifest).unwrap();
+
+        let rebuilt = search_ranked(&node, &dir, &["heartbeat", "timeout"], None, "", 10, RankMode::Bm25).unwrap();
+        assert_eq!(rebuilt.results[0].key, "eng/comp/d01");
+        assert_eq!(&fs::read(&dict_path).unwrap()[..8], b"DMIDIC02");
+
+        // 5. Incremental catch-up indexes derived tokens for newly appended records too.
+        put_doc(
+            &node,
+            "eng/catchup/d04",
+            b"Throttling activates on rateLimiterBurstCap.\n",
+        );
+        let after_catchup = search_ranked(
+            &node,
+            &dir,
+            &["throttle", "rate", "limiter"],
+            None,
+            "",
+            10,
+            RankMode::Bm25,
+        )
+        .unwrap();
+        assert_eq!(after_catchup.results[0].key, "eng/catchup/d04");
+
+        node.close().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn expanded_bm25_live_only_keeps_zero_stale_leak() {
+        let dir = temp_store_dir("expanded_live_only_zero_stale");
+        let node = crate::open(&dir).unwrap();
+
+        // Offset 0: v1 superseded by v2 at offset 1; both match via compound split + suffix folding.
+        put_doc(
+            &node,
+            "policy/backup/v1",
+            b"---\nstate_key: policy/backup\n---\nNightly backup_snapshot_job retrying compaction with gzip.\n",
+        );
+        put_doc(
+            &node,
+            "policy/backup/v2",
+            b"---\nstate_key: policy/backup\nsupersedes_offset: 0\n---\nContinuous backup_snapshot_job retrying compaction with zstd.\n",
+        );
+
+        let snap = crate::snapshot(&node).unwrap();
+        let pin = SnapshotPin::parse(&snap).unwrap();
+        let opts = SearchOptions {
+            rank: RankMode::Bm25,
+            live_only: true,
+        };
+        let terms = &["backup", "snapshot", "retry", "compact"];
+        let mut reader = IndexReader::new(&dir);
+
+        let one_shot = search_with_options(&node, &dir, terms, None, "", 10, opts).unwrap();
+        let cached = reader.search_with_options(&node, terms, None, "", 10, opts).unwrap();
+        let pinned = search_with_options(&node, &dir, terms, Some(&pin), "", 10, opts).unwrap();
+
+        for res in [&one_shot, &cached, &pinned] {
+            assert_eq!(res.total, 1);
+            assert_eq!(res.results[0].key, "policy/backup/v2");
+            assert!(res.results.iter().all(|h| h.key != "policy/backup/v1"));
+        }
+        assert_eq!(one_shot.results, cached.results);
+        assert_eq!(one_shot.results, pinned.results);
 
         node.close().unwrap();
         let _ = fs::remove_dir_all(&dir);

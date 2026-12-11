@@ -128,6 +128,11 @@ impl Adapter for Native {
         self.client.read(TOPIC, 0, offset as i64, Duration::ZERO).map_err(native_error)?
             .map(|r| r.value).ok_or_else(|| EngineError::new("PastTheEnd", Kind::Other))
     }
+    /// The client's own pipelining: every record of the group is handed to the connection, then every receipt is awaited.
+    fn publish_batch(&self, records: &[Vec<u8>]) -> Vec<Result<u64, EngineError>> {
+        let pending: Vec<_> = records.iter().map(|r| self.client.publish_nowait(TOPIC, r, "", "")).collect();
+        pending.into_iter().map(|p| p.and_then(|p| p.wait()).map(|r| r.offset as u64).map_err(native_error)).collect()
+    }
     fn close(&self) { self.client.close(); }
     fn client_name(&self) -> String { self.name.clone() }
     fn client_build(&self) -> String { self.build.clone() }
@@ -143,7 +148,11 @@ fn native(addr: &str, token: &str, _workers: usize) -> Result<Arc<dyn Adapter>, 
     }))
 }
 
-// ---- rdkafka: acks=all, no retries, no idempotence, one message per batch ----
+// ---- rdkafka: acks=all, no retries, no idempotence, one message per batch; in a grouped trial one batch per group ----
+// What each adapter does before the clock (Adapter::prepare): Kafka makes its producers and has them ask for the
+// topic's metadata; Redis opens one connection per producer thread; the native client and NATS are connected when
+// the adapter is made, which is earlier still; our client through the gateway keeps a pool that it fills as it
+// publishes, which is how that client works for any caller, so its first requests open their connections.
 use rdkafka::config::ClientConfig;
 use rdkafka::consumer::{BaseConsumer, Consumer};
 use rdkafka::producer::{BaseRecord, DeliveryResult, Producer, ProducerContext, ThreadedProducer};
@@ -171,6 +180,34 @@ struct Kafka {
     name: String,
     /// A delivery wait ran out: the broker may or may not have stored that message, and work may still be queued.
     timed_out: std::sync::atomic::AtomicBool,
+    /// The producers that send groups in a grouped trial: one per producer thread, each with `batch.num.messages`
+    /// of the group size, so a group travels as one batch of its own. All are made in `prepare`, before the clock.
+    groupers: Mutex<Vec<ThreadedProducer<Ctx>>>,
+}
+
+fn producer_config(addr: &str) -> ClientConfig {
+    let mut c = ClientConfig::new();
+    c.set("bootstrap.servers", addr).set("acks", "all").set("enable.idempotence", "false").set("retries", "0").set("delivery.timeout.ms", "60000");
+    c
+}
+
+/// One producer per producer thread for a trial in groups of `size`. Nothing is connected or sent by making them.
+fn grouped_producers(addr: &str, workers: usize, size: usize) -> Result<Vec<ThreadedProducer<Ctx>>, String> {
+    (0..workers)
+        .map(|_| {
+            producer_config(addr)
+                .set("linger.ms", "1000")
+                .set("batch.num.messages", size.max(1).to_string())
+                .create_with_context(Ctx)
+                .map_err(|_| "kafka producer".to_string())
+        })
+        .collect()
+}
+
+/// Has a producer connect and learn the topic before the clock starts: it asks for the topic's metadata. A failure
+/// here is not reported: the first publish reports what is wrong, as a result.
+fn warm(producer: &ThreadedProducer<Ctx>) {
+    let _ = producer.client().fetch_metadata(Some(TOPIC), Duration::from_secs(10));
 }
 
 impl Adapter for Kafka {
@@ -188,6 +225,68 @@ impl Adapter for Kafka {
             }
             Ok(Err(false)) => Err(EngineError::new("KafkaError", Kind::Other)),
         }
+    }
+    /// Before the clock: the producer of a one-record trial, or one producer per producer thread of a grouped
+    /// trial, is made and has asked for the topic's metadata, so no producer is made or first connected inside the
+    /// timed part.
+    fn prepare(&self, workers: usize, batch: usize) -> Result<(), String> {
+        if batch < 2 {
+            warm(&self.producer);
+            return Ok(());
+        }
+        let made = grouped_producers(&self.addr, workers, batch)?;
+        made.iter().for_each(warm);
+        *self.groupers.lock().unwrap() = made;
+        Ok(())
+    }
+    /// One batch per group: the group is queued on a producer that this thread has to itself for the call and whose
+    /// batch holds exactly a group, then flushed (which sends a last, smaller group at once), and every delivery
+    /// report is collected. The producers were made in `prepare`; none is made here.
+    fn publish_batch(&self, records: &[Vec<u8>]) -> Vec<Result<u64, EngineError>> {
+        let taken = self.groupers.lock().unwrap().pop();
+        let Some(producer) = taken else {
+            // Every producer thread has one of its own, so this is a group without a prepared trial: refused.
+            return records.iter().map(|_| Err(EngineError::new("KafkaNotPrepared", Kind::Other))).collect();
+        };
+        let waits: Vec<Option<mpsc::Receiver<Result<u64, bool>>>> = records
+            .iter()
+            .map(|data| {
+                let (tx, rx) = mpsc::channel();
+                let record = BaseRecord::<(), [u8], Opaque>::with_opaque_to(TOPIC, Box::new(tx)).payload(data.as_slice());
+                producer.send(record).is_ok().then_some(rx)
+            })
+            .collect();
+        let _ = producer.flush(Duration::from_secs(60));
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        let mut whole = true;
+        let out = waits
+            .into_iter()
+            .map(|w| match w {
+                None => Err(EngineError::new("KafkaError", Kind::Other)),
+                Some(rx) => match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+                    Ok(Ok(offset)) => Ok(offset),
+                    Ok(Err(true)) | Err(_) => {
+                        whole = false;
+                        self.timed_out.store(true, std::sync::atomic::Ordering::SeqCst);
+                        Err(EngineError::new("KafkaError", Kind::AmbiguousTimeout))
+                    }
+                    Ok(Err(false)) => Err(EngineError::new("KafkaError", Kind::Other)),
+                },
+            })
+            .collect();
+        if whole {
+            self.groupers.lock().unwrap().push(producer);
+        } else {
+            // Something may still be queued on it and must not be sent now.
+            producer.purge(rdkafka::producer::PurgeConfig::default().queue().inflight());
+        }
+        out
+    }
+    /// The read-back is a streaming fetch: the consumer reads the partition from its beginning, many records a
+    /// request, and each `read` is served from what has arrived. Hence `verify_mode=stream`: its time is not the
+    /// time of one request a record, which is what the other adapters measure.
+    fn read_mode(&self) -> &'static str {
+        "stream"
     }
     fn read(&self, offset: u64) -> Result<Vec<u8>, EngineError> {
         let mut guard = self.consumer.lock().unwrap();
@@ -224,6 +323,9 @@ impl Adapter for Kafka {
             self.producer.purge(rdkafka::producer::PurgeConfig::default().queue().inflight());
         }
         let _ = self.producer.flush(Duration::from_secs(2));
+        for p in self.groupers.lock().unwrap().drain(..) {
+            let _ = p.flush(Duration::from_secs(2));
+        }
     }
     fn client_name(&self) -> String {
         self.name.clone()
@@ -231,16 +333,8 @@ impl Adapter for Kafka {
 }
 
 fn kafka(addr: &str, _token: &str, _workers: usize) -> Result<Arc<dyn Adapter>, String> {
-    let producer: ThreadedProducer<Ctx> = ClientConfig::new()
-        .set("bootstrap.servers", addr)
-        .set("acks", "all")
-        .set("enable.idempotence", "false")
-        .set("retries", "0")
-        .set("linger.ms", "0")
-        .set("batch.num.messages", "1")
-        .set("delivery.timeout.ms", "60000")
-        .create_with_context(Ctx)
-        .map_err(|_| "kafka producer".to_string())?;
+    let producer: ThreadedProducer<Ctx> =
+        producer_config(addr).set("linger.ms", "0").set("batch.num.messages", "1").create_with_context(Ctx).map_err(|_| "kafka producer".to_string())?;
     let (_, librdkafka) = rdkafka::util::get_rdkafka_version();
     Ok(Arc::new(Kafka {
         addr: addr.to_string(),
@@ -248,6 +342,7 @@ fn kafka(addr: &str, _token: &str, _workers: usize) -> Result<Arc<dyn Adapter>, 
         consumer: Mutex::new(None),
         loaded: Mutex::new(BTreeMap::new()),
         timed_out: std::sync::atomic::AtomicBool::new(false),
+        groupers: Mutex::new(Vec::new()),
         name: format!("{}+librdkafka-{}", locked("rdkafka")?, librdkafka),
     }))
 }
@@ -279,6 +374,23 @@ impl Adapter for Nats {
                 let ack = self.js.publish(TOPIC, bytes).await.map_err(|e| nats_error(&e, Kind::AmbiguousTimeout))?;
                 ack.await.map(|a| a.sequence).map_err(|e| nats_error(&e, Kind::AmbiguousTimeout))
             })
+    }
+    /// JetStream's asynchronous publish: every record of the group is published, then every acknowledgment is awaited.
+    fn publish_batch(&self, records: &[Vec<u8>]) -> Vec<Result<u64, EngineError>> {
+        self.rt.block_on(async {
+            let mut pending = Vec::with_capacity(records.len());
+            for r in records {
+                pending.push(self.js.publish(TOPIC, bytes::Bytes::from(r.clone())).await);
+            }
+            let mut out = Vec::with_capacity(pending.len());
+            for p in pending {
+                out.push(match p {
+                    Ok(ack) => ack.await.map(|a| a.sequence).map_err(|e| nats_error(&e, Kind::AmbiguousTimeout)),
+                    Err(e) => Err(nats_error(&e, Kind::AmbiguousTimeout)),
+                });
+            }
+            out
+        })
     }
     fn read(&self, offset: u64) -> Result<Vec<u8>, EngineError> {
         self.rt.block_on(async { self.stream.get_raw_message(offset).await.map(|m| m.payload.to_vec()).map_err(|e| nats_error(&e, Kind::Timeout)) })
@@ -327,16 +439,19 @@ fn redis_error(e: &redis::RedisError, publishing: bool) -> EngineError {
 }
 
 impl Redis {
+    /// One connection, authenticated, with the timeouts every call of the trial runs under.
+    fn connect(&self) -> redis::RedisResult<redis::Connection> {
+        let c = self.client.get_connection_with_timeout(Duration::from_secs(10))?;
+        let _ = c.set_read_timeout(Some(Duration::from_secs(60)));
+        let _ = c.set_write_timeout(Some(Duration::from_secs(60)));
+        Ok(c)
+    }
     fn with<T>(&self, publishing: bool, f: impl FnOnce(&mut redis::Connection) -> redis::RedisResult<T>) -> Result<T, EngineError> {
         let taken = self.idle.lock().unwrap().pop();
         let mut con = match taken {
             Some(c) => c,
-            None => {
-                let c = self.client.get_connection_with_timeout(Duration::from_secs(10)).map_err(|e| redis_error(&e, publishing))?;
-                let _ = c.set_read_timeout(Some(Duration::from_secs(60)));
-                let _ = c.set_write_timeout(Some(Duration::from_secs(60)));
-                c
-            }
+            // Only after a call failed on a connection (it is then dropped): `prepare` opened one per producer thread.
+            None => self.connect().map_err(|e| redis_error(&e, publishing))?,
         };
         let r = f(&mut con);
         if r.is_ok() {
@@ -347,9 +462,34 @@ impl Redis {
 }
 
 impl Adapter for Redis {
+    /// Before the clock: one connection per producer thread is opened and authenticated, so none is opened inside
+    /// the timed part.
+    fn prepare(&self, workers: usize, _batch: usize) -> Result<(), String> {
+        let mut made = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            made.push(self.connect().map_err(|_| "redis connection".to_string())?);
+        }
+        self.idle.lock().unwrap().extend(made);
+        Ok(())
+    }
     fn publish(&self, data: &[u8]) -> Result<u64, EngineError> {
         let id: String = self.with(true, |c| redis::cmd("XADD").arg(TOPIC).arg("*").arg("d").arg(data).query(c))?;
         pack_id(&id).map_err(|_| EngineError::new("StreamId", Kind::Protocol))
+    }
+    /// One pipeline: the XADDs of the group leave in one write and their replies are read together.
+    fn publish_batch(&self, records: &[Vec<u8>]) -> Vec<Result<u64, EngineError>> {
+        let ids: Result<Vec<String>, EngineError> = self.with(true, |c| {
+            let mut p = redis::pipe();
+            for r in records {
+                p.cmd("XADD").arg(TOPIC).arg("*").arg("d").arg(r.as_slice());
+            }
+            p.query(c)
+        });
+        match ids {
+            Ok(ids) if ids.len() == records.len() => ids.iter().map(|id| pack_id(id).map_err(|_| EngineError::new("StreamId", Kind::Protocol))).collect(),
+            Ok(_) => records.iter().map(|_| EngineError::new("StreamEntry", Kind::Protocol)).map(Err).collect(),
+            Err(e) => records.iter().map(|_| Err(e.clone())).collect(),
+        }
     }
     fn read(&self, offset: u64) -> Result<Vec<u8>, EngineError> {
         let id = unpack_id(offset);
@@ -380,4 +520,25 @@ pub fn engines() -> BTreeMap<String, Factory> {
     m.insert("nats".into(), Box::new(nats));
     m.insert("redis".into(), Box::new(redis_adapter));
     m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No broker is needed: making a producer connects nothing. What cannot be shown without a broker is that the
+    /// metadata request has connected them; that is `warm`, three lines above `prepare`.
+    #[test]
+    fn a_grouped_kafka_trial_has_one_producer_a_thread_before_any_group_is_published() {
+        let made = grouped_producers("127.0.0.1:9", 4, 16).expect("producers are made without a broker");
+        assert_eq!(made.len(), 4);
+        let Ok(adapter) = kafka("127.0.0.1:9", "", 4) else { panic!("the adapter is made without a broker") };
+        assert_eq!(adapter.read_mode(), "stream");
+        // A group handed to an adapter that was not prepared is refused at once: no producer is made for it.
+        let begun = std::time::Instant::now();
+        let answers = adapter.publish_batch(&[vec![0u8; 8], vec![1u8; 8]]);
+        assert_eq!(answers.len(), 2);
+        assert!(answers.iter().all(|a| a.as_ref().is_err_and(|e| e.class == "KafkaNotPrepared")));
+        assert!(begun.elapsed() < Duration::from_secs(2));
+    }
 }

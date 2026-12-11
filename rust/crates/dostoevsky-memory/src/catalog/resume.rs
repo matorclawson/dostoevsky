@@ -59,6 +59,7 @@ pub struct ResumeRecords {
     pub handover: Option<Handover>,
     pub plans: Vec<Plan>,
     pub findings: Vec<Finding>,
+    pub warnings: Vec<&'static str>,
 }
 
 enum RecordKind {
@@ -162,6 +163,24 @@ pub fn records_with_fields(
     let view = catalog_view_at_offset(node, pin, |offset, path, bytes| {
         project(agent, owner_field, plan_genre, offset, path, bytes)
     })?;
+    Ok(from_view(view, vec!["full-scan"]))
+}
+
+pub fn records_with_fields_indexed(
+    node: &Node,
+    store_dir: &std::path::Path,
+    pin: Option<&SnapshotPin<'_>>,
+    agent: &str,
+    owner_field: &str,
+    plan_genre: &str,
+) -> Result<ResumeRecords> {
+    let (view, warnings) = crate::index::catalog_view_indexed(node, store_dir, pin, |offset, path, bytes| {
+        project(agent, owner_field, plan_genre, offset, path, bytes)
+    })?;
+    Ok(from_view(view, warnings))
+}
+
+fn from_view(view: crate::CatalogView<(Document, RecordKind)>, warnings: Vec<&'static str>) -> ResumeRecords {
     let mut graph_rows = Vec::new();
     let mut handovers_with_parent = std::collections::BTreeSet::new();
     let mut agent_revisions = BTreeMap::new();
@@ -295,12 +314,13 @@ pub fn records_with_fields(
             revision_id: None,
         });
     }
-    Ok(ResumeRecords {
+    ResumeRecords {
         snapshot: view.snapshot,
         handover: last.map(|(_, row)| row),
         plans,
         findings,
-    })
+        warnings,
+    }
 }
 
 pub fn latest_handover(node: &Node, pin: Option<&SnapshotPin<'_>>, agent: &str) -> Result<(String, Option<Handover>)> {

@@ -1214,6 +1214,14 @@ engine through its conformance driver. `rust/crates/dostoevsky-node/README.md` h
   as a repeat of the first. `index.js` throws a `TypeError` for such a string in every argument that takes one, a
   value or a state given as a string included. The check is in `index.js`, not in the library: the native
   functions are not an interface, and called directly they still get Node's U+FFFD.
+- **The npm package is a layout and a test, and is not published.** `package.json` in the crate's directory is
+  marked private under a placeholder name. `scripts/node_package_staged.py` lays out `index.js`, `index.d.ts`, the
+  README, the license and `prebuilds/<platform>-<arch>/dostoevsky.node` for each library it is given, and refuses
+  a manifest with a dependency or with a script that runs at install or pack time. `index.js` finds the library by
+  `DOSTOEVSKY_NODE_ADDON`, then beside itself, then under `prebuilds`; Linux without glibc is told apart by Node's
+  report, which names the glibc it runs on. `make node-package-test` packs, installs the tarball with no network and
+  runs the quickstart from the installed copy. Not done: a library for more than the system the test runs on in
+  one tarball, a stated oldest glibc, a macOS library loaded by a test, and anything that touches a registry.
 - **What the tests found in both engines, and now state:** an ID given again with other content is refused with
   `conflict`, and a segmented store reads a record published without a value back as an empty one, where the
   legacy journal keeps the two apart. The Go driver answers the same in each case.

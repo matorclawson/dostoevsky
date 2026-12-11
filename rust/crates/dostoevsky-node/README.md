@@ -65,6 +65,27 @@ loads, or name it in `DOSTOEVSKY_NODE_ADDON`:
 python3 scripts/node_addon_built.py --into rust/crates/dostoevsky-node
 ```
 
+## The package
+
+`package.json` beside `index.js` describes an npm package of the addon: `index.js`, `index.d.ts` and one compiled
+library for each system it was built for, under `prebuilds/<platform>-<arch>/dostoevsky.node`. It has no
+dependency and no install script, and installing it downloads nothing. **It is not published:** the manifest is
+marked `private` and its name is a placeholder until a name on a registry is decided.
+
+`index.js` looks for the library in this order: the file `DOSTOEVSKY_NODE_ADDON` names; `dostoevsky.node` beside
+`index.js`, where the build command above puts it; the package's `prebuilds` directory. On a system the package
+has no library for, and on Linux without glibc (Alpine), loading throws an `Error` that names the system, the
+systems the package has, and the build command.
+
+```sh
+make node-package-test     # needs cargo, python3, node and npm; no network
+```
+
+It builds the library without the test seam, lays the package out (`scripts/node_package_staged.py`), packs it
+with `npm pack`, installs the tarball into an empty directory with npm's `offline` setting, and there: checks that
+the tarball holds the six files and nothing else, runs `examples/node-addon/quickstart.js` against the installed
+copy, imports it from an ES module, and takes the library away to see the error.
+
 The `test-seam` feature adds `testSeam.fixInputs(start, step, seed)` and `testSeam.advance(nanoseconds)`, which set
 the engine's clock and random source for the whole process. They exist so that two engines can be made to write
 the same bytes; a library built without the feature does not have them.
@@ -78,4 +99,4 @@ the same bytes; a library built without the feature does not have them.
 - Offsets beyond 2^53 - 1: an offset is a JavaScript number.
 - Asynchronous calls. Nothing here returns a promise.
 - Windows: the engine is not built there, and the library is linked as Linux and macOS link one.
-- A published package: nothing is sent to a registry.
+- A published package: nothing is sent to a registry, and the package of this directory is marked private.

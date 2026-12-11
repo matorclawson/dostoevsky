@@ -4,6 +4,8 @@ use dostoevsky_format::gojson::{encode_line, Value};
 use dostoevsky_memory as memory;
 #[path = "mail/sync.rs"]
 mod mail_sync;
+#[path = "mcp/server.rs"]
+mod mcp_server;
 #[path = "resume/packet.rs"]
 mod resume;
 use std::env;
@@ -13,7 +15,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem search TERM... [--snapshot N:H] [--key-prefix P] [--limit K] [--rank exact|bm25] [--live-only] [--format json|text] | mem reindex | mem probe [TAG...] [--from-offset N] [--to-offset N] | mem intersect [TAG...] [--from-offset N] [--to-offset N] [--limit K] | mem walk-causal OFFSET [--depth D] | mem fetch-slice OFFSET... [--max-bytes N] | mem live-head [TAG...] [--state-prefix PREFIX] [--as-of OFFSET] [--limit K] | mem role-manifest ROLE [--task TASK] [--as-of OFFSET] [--max-pointers N] [--max-bytes N] | mem reconcile --manifest FILE [--dry-run] | mem mail-sync --agent AGENT --client PROGRAM [--from-start] [--client-timeout-ms MS] [--close-lost POST_ID_SHA256]... (all accept --store DIR, --domain NAME, and --reader NAME)";
+const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem search TERM... [--snapshot N:H] [--key-prefix P] [--limit K] [--rank exact|bm25] [--live-only] [--format json|text] | mem reindex | mem probe [TAG...] [--from-offset N] [--to-offset N] | mem intersect [TAG...] [--from-offset N] [--to-offset N] [--limit K] | mem walk-causal OFFSET [--depth D] | mem fetch-slice OFFSET... [--max-bytes N] | mem live-head [TAG...] [--state-prefix PREFIX] [--as-of OFFSET] [--limit K] | mem role-manifest ROLE [--task TASK] [--as-of OFFSET] [--max-pointers N] [--max-bytes N] | mem mcp | mem reconcile --manifest FILE [--dry-run] | mem mail-sync --agent AGENT --client PROGRAM [--from-start] [--client-timeout-ms MS] [--close-lost POST_ID_SHA256]... (all accept --store DIR, --domain NAME, and --reader NAME)";
 type Failure = (u8, String);
 
 fn usage() -> Failure {
@@ -350,7 +352,7 @@ fn run() -> Result<u8, Failure> {
             .skip(2)
             .find(|(_, a)| a.to_str().is_some_and(|s| s.starts_with("--")))
             .map_or(args.len(), |(i, _)| i),
-        "ids" | "keys" | "snapshot" | "reconcile" | "findings" | "mail-sync" | "reindex" => 2,
+        "ids" | "keys" | "snapshot" | "reconcile" | "findings" | "mail-sync" | "reindex" | "mcp" => 2,
         _ => return Err(usage()),
     };
     let opts = options(&args[first_option..], command).map_err(|error| {
@@ -471,7 +473,7 @@ fn run() -> Result<u8, Failure> {
         }
         "ids" => opts.prefix.unwrap_or(""),
         "snapshot" | "reconcile" | "findings" | "search" | "reindex" | "probe" | "intersect" | "walk-causal"
-        | "fetch-slice" | "live-head" => "",
+        | "fetch-slice" | "live-head" | "mcp" => "",
         _ => unreachable!(),
     };
     let search_terms: Vec<&str> = if command == "search" {
@@ -541,6 +543,12 @@ fn run() -> Result<u8, Failure> {
             )
         })?
     };
+    if command == "mcp" {
+        // Release the exclusive store lock immediately after startup verification;
+        // the MCP server re-opens per tool call so writers and other readers are never blocked while idle.
+        node.close().map_err(report)?;
+        return mcp_server::serve_stdio(&directory);
+    }
     let (output, status) = match command {
         "search" => {
             let result = memory::index::search_with_options(

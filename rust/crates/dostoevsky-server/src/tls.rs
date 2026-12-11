@@ -84,7 +84,8 @@ impl Tls {
     }
 
     /// A session over an accepted connection. Nothing is read or written yet: the session is agreed by the first
-    /// reads, within their deadlines, as Go's `tls.Server` leaves the handshake to the first read.
+    /// reads, within their deadlines, as Go's `tls.Server` leaves the handshake to the first read; the wire
+    /// server has a thread agree it before its loop reads the connection (`agree`).
     pub fn over(&self, raw: Sock) -> Result<Sock, String> {
         let conn = ServerConnection::new(self.0.clone()).map_err(|e| format!("tls: {e}"))?;
         Ok(Sock::Tls(Box::new(Secure {

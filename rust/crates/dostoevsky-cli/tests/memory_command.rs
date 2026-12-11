@@ -1283,7 +1283,10 @@ fn search_rank_bm25_exact_and_invalid_option() {
     assert!(exact_miss.contains(r#""total":0"#), "{exact_miss}");
 
     // --rank bm25 matches partial overlap, emits score, and ranks higher-TF doc first.
-    let bm25 = ok(&store, &["search", "cache", "eviction", "missingterm", "--rank", "bm25"]);
+    let bm25 = ok(
+        &store,
+        &["search", "cache", "eviction", "missingterm", "--rank", "bm25"],
+    );
     assert!(bm25.contains(r#""total":2"#), "{bm25}");
     assert!(bm25.contains(r#""score":"#), "{bm25}");
     let alpha_pos = bm25.find(r#""key":"p/s/alpha""#).expect("alpha hit");

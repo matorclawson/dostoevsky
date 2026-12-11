@@ -1471,11 +1471,19 @@ fn score_bm25_postings(
             *scores.entry(doc_id).or_insert(0.0) += contrib;
         }
     }
-    let mut ranked: Vec<(f64, u32)> = scores.into_iter().filter(|&(_, s)| s > 0.0).map(|(d, s)| (s, d)).collect();
+    let mut ranked: Vec<(f64, u32)> = scores
+        .into_iter()
+        .filter(|&(_, s)| s > 0.0)
+        .map(|(d, s)| (s, d))
+        .collect();
     ranked.sort_by(|a, b| {
         b.0.total_cmp(&a.0)
             .then_with(|| entries[a.1 as usize].key.cmp(&entries[b.1 as usize].key))
-            .then_with(|| entries[a.1 as usize].revision_id.cmp(&entries[b.1 as usize].revision_id))
+            .then_with(|| {
+                entries[a.1 as usize]
+                    .revision_id
+                    .cmp(&entries[b.1 as usize].revision_id)
+            })
     });
     let total = ranked.len();
     let hits = ranked
@@ -2227,34 +2235,103 @@ mod tests {
         let node = crate::open(&dir).unwrap();
 
         let corpus: [(&str, &str); 25] = [
-            ("eng/id/d01", "SPEC-101 segmented log footer checksum crc32c specification"),
-            ("eng/id/d02", "commit 9a8b7c6d5e4f fixed segment rotation boundary off by one"),
-            ("eng/id/d03", "error ERR_CORRUPT_FRAME_42 raised when frame length exceeds limit"),
-            ("eng/id/d04", "config flag max_segment_bytes_64m sets sealed log threshold"),
-            ("eng/id/d05", "RFC-2045 base64 lossless binary payload encoding for fetch slice"),
-            ("eng/id/d06", "magic header DMICAT06 stores document token lengths for bm25"),
-            ("eng/id/d07", "magic header DMIPST02 stores doc_id and term frequency pairs"),
-            ("eng/id/d08", "port 19422 reserved for tls replication listener health probe"),
-            ("eng/id/d09", "ticket ISSUE-8841 tracks lockfile contention on shared runner"),
-            ("eng/id/d10", "digest deadbeef01234567 verified before atomic manifest swap"),
-            ("eng/op/d11", "host lock serializes concurrent rust builds on shared build server"),
-            ("eng/op/d12", "umask 0077 prevents world writable temp directory permission errors"),
-            ("eng/op/d13", "merge base calculation pins receipt base_sha to upstream main"),
-            ("eng/op/d14", "standing rules are never silently dropped when role manifest overflows"),
-            ("eng/op/d15", "causal parent_offset walk detects cycles and missing parent offsets"),
-            ("eng/op/d16", "bloom filter sidecars live under dot dostoevsky memory filters only"),
-            ("eng/op/d17", "incremental index catchup reads only new offsets after snapshot count"),
-            ("eng/op/d18", "point in time as_of queries evaluate history without deleting records"),
-            ("eng/op/d19", "compact handles avoid flooding context window with raw document bodies"),
-            ("eng/op/d20", "release profile benchmark measures warm query latency on one gigabyte"),
-            ("eng/mv/d21", "cache eviction policy alpha lru eviction eviction eviction"),
+            (
+                "eng/id/d01",
+                "SPEC-101 segmented log footer checksum crc32c specification",
+            ),
+            (
+                "eng/id/d02",
+                "commit 9a8b7c6d5e4f fixed segment rotation boundary off by one",
+            ),
+            (
+                "eng/id/d03",
+                "error ERR_CORRUPT_FRAME_42 raised when frame length exceeds limit",
+            ),
+            (
+                "eng/id/d04",
+                "config flag max_segment_bytes_64m sets sealed log threshold",
+            ),
+            (
+                "eng/id/d05",
+                "RFC-2045 base64 lossless binary payload encoding for fetch slice",
+            ),
+            (
+                "eng/id/d06",
+                "magic header DMICAT06 stores document token lengths for bm25",
+            ),
+            (
+                "eng/id/d07",
+                "magic header DMIPST02 stores doc_id and term frequency pairs",
+            ),
+            (
+                "eng/id/d08",
+                "port 19422 reserved for tls replication listener health probe",
+            ),
+            (
+                "eng/id/d09",
+                "ticket ISSUE-8841 tracks lockfile contention on shared runner",
+            ),
+            (
+                "eng/id/d10",
+                "digest deadbeef01234567 verified before atomic manifest swap",
+            ),
+            (
+                "eng/op/d11",
+                "host lock serializes concurrent rust builds on shared build server",
+            ),
+            (
+                "eng/op/d12",
+                "umask 0077 prevents world writable temp directory permission errors",
+            ),
+            (
+                "eng/op/d13",
+                "merge base calculation pins receipt base_sha to upstream main",
+            ),
+            (
+                "eng/op/d14",
+                "standing rules are never silently dropped when role manifest overflows",
+            ),
+            (
+                "eng/op/d15",
+                "causal parent_offset walk detects cycles and missing parent offsets",
+            ),
+            (
+                "eng/op/d16",
+                "bloom filter sidecars live under dot dostoevsky memory filters only",
+            ),
+            (
+                "eng/op/d17",
+                "incremental index catchup reads only new offsets after snapshot count",
+            ),
+            (
+                "eng/op/d18",
+                "point in time as_of queries evaluate history without deleting records",
+            ),
+            (
+                "eng/op/d19",
+                "compact handles avoid flooding context window with raw document bodies",
+            ),
+            (
+                "eng/op/d20",
+                "release profile benchmark measures warm query latency on one gigabyte",
+            ),
+            (
+                "eng/mv/d21",
+                "cache eviction policy alpha lru eviction eviction eviction",
+            ),
             (
                 "eng/mv/d22",
                 "cache eviction policy beta mentions eviction once in long background note with extra filler words",
             ),
             ("eng/mv/d23", "tls certificate rotation schedule for broker listeners"),
-            ("eng/mv/d24", "snapshot chain hashes offset key producer id and stored value"),
-            ("eng/mv/d25", "deterministic tie breaking orders equal bm25 scores by stream key"),
+            (
+                "eng/mv/d24",
+                "snapshot chain hashes offset key producer id and stored value",
+            ),
+            (
+                "eng/mv/d25",
+                "deterministic tie breaking orders equal bm25 scores by stream key",
+            ),
         ];
 
         for (key, body) in corpus {
@@ -2341,8 +2418,16 @@ mod tests {
         put_doc(&node, "eng/mv/d26", b"tls certificate renewal automation");
 
         // Q33: catch-up finds newly appended record alongside existing record.
-        let q33 = search_ranked(&node, &dir, &["tls", "certificate", "automation"], None, "", 5, RankMode::Bm25)
-            .unwrap();
+        let q33 = search_ranked(
+            &node,
+            &dir,
+            &["tls", "certificate", "automation"],
+            None,
+            "",
+            5,
+            RankMode::Bm25,
+        )
+        .unwrap();
         assert_eq!(q33.results[0].key, "eng/mv/d26");
 
         // Q34: pinned snapshot before d26 matches pre-catchup results and excludes d26.
@@ -2352,11 +2437,27 @@ mod tests {
         assert!(q34.warnings.contains(&"full-scan"));
 
         // Q35: deleting .dostoevsky-memory/ and rebuilding yields identical BM25 results.
-        let before_wipe = search_ranked(&node, &dir, &["snapshot", "chain", "hashes"], None, "", 5, RankMode::Bm25)
-            .unwrap();
+        let before_wipe = search_ranked(
+            &node,
+            &dir,
+            &["snapshot", "chain", "hashes"],
+            None,
+            "",
+            5,
+            RankMode::Bm25,
+        )
+        .unwrap();
         fs::remove_dir_all(dir.join(".dostoevsky-memory")).unwrap();
-        let after_wipe = search_ranked(&node, &dir, &["snapshot", "chain", "hashes"], None, "", 5, RankMode::Bm25)
-            .unwrap();
+        let after_wipe = search_ranked(
+            &node,
+            &dir,
+            &["snapshot", "chain", "hashes"],
+            None,
+            "",
+            5,
+            RankMode::Bm25,
+        )
+        .unwrap();
         assert_eq!(before_wipe, after_wipe);
 
         node.close().unwrap();

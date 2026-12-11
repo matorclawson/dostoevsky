@@ -1389,6 +1389,15 @@ engine through its conformance driver. `rust/crates/dostoevsky-node/README.md` h
 
 ## Not yet known
 
+- **What connections a server merely holds still cost, after the loop waits with `epoll` and `kqueue` (#174).** Job
+  hld4 (11 Dec 2026; Linux aarch64; 15 interleaved rounds; its rule fixed before the run; Rust server of main
+  `42252caf`; records of 512 bytes; no TLS; a unix socket; 500 and 980 connections held, greeted and silent) found
+  **no cost at 32 producers** (the rate 0.991 and 1.002 of none held, the p99 1.066 and 0.989; the control, none
+  held run again, inside its bounds). **At 1 producer it did not decide:** the control's p99 came out 1.102 of the
+  first run, 0.002 outside its bound of 1.10, so the figures it would have judged (rate 0.989 and 1.010, p99 1.000
+  and 1.028) are not taken as an answer. The run is not repeated for another one; the 1-producer point is measured
+  again in the next run of the load measurements, under the same rule. The packet of hld4 is kept with the
+  project's measurement records.
 - **One row of `journal-entries-go.txt` was set by hand to Go 1.27.0's stated answer:** the time written with an
   escape (note 42). The rest of the file is what Go 1.24.7 wrote, and Go 1.27.0 writes the same for every other row.
 - **How calls are grouped under load.** Both engines write one caller's records in its order and give every

@@ -5,6 +5,7 @@ use dostoevsky_format::{gobind::Slice, sha256};
 use std::{collections::BTreeMap, fs::File, io::Read, path::Path, sync::Arc};
 
 pub mod catalog;
+pub mod handles;
 pub mod index;
 pub mod reconcile;
 

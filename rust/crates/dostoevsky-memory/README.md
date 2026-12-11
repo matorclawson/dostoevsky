@@ -30,6 +30,17 @@ dostoevsky mem reindex
 
 Persistent index files live under `<store>/.dostoevsky-memory/index/` with a `MANIFEST` listing `format 1`, `snapshot N:H`, and the SHA-256 of every other file in the directory. Indexes and per-segment Bloom sidecars (`<store>/.dostoevsky-memory/filters/seg-<16 hex>.keys.bloom` and `seg-<16 hex>.terms.bloom`) are rebuildable hints derived from the authoritative log; deleting them never changes an answer. When the index is behind, `search`, `lookup`, `findings`, and `resume` catch it up incrementally; when missing, foreign, or damaged, they rebuild it. If `index/` cannot be written, `search` and `resume` fall back to a full scan with exit 0 and warnings `full-scan` and `index-not-written`. `mem reindex` drops and rebuilds the index and prints `{snapshot, documents, terms, bytes, ms}` (exit 3 if the store is held or unwritable).
 
+## Handles, canonical tags, and causal queries
+
+```text
+dostoevsky mem probe [TAG...] [--from-offset N] [--to-offset N]
+dostoevsky mem intersect [TAG...] [--from-offset N] [--to-offset N] [--limit K]
+dostoevsky mem walk-causal OFFSET [--depth D]
+dostoevsky mem fetch-slice OFFSET... [--max-bytes N]
+```
+
+Documents may declare optional YAML front-matter fields `parent_offset: N`, `tags: [tag1, tag2]`, and `summary: text`. Canonical tags are 1 to 64 ASCII bytes in `[a-z0-9_.:/-]` (ASCII uppercase folded to lowercase) and are indexed in `<store>/.dostoevsky-memory/index/tags.bin` alongside the inverted index. `mem probe` returns a count only (`{snapshot, tags, count, warnings}`) without reading payloads. `mem intersect` returns compact handle rows (`mem://<offset>/<revision_id>/<order>`, `offset`, `key`, `revision_id`, `order`, `path`, `sha256`, `parent_offset`, `tags`, `summary`) in offset order up to `--limit` (default 100, range 1 through 10,000). `mem walk-causal` follows `parent_offset` links backward by direct offset reads up to `--depth` (default 64) and reports chain integrity (`ok`, `depth-limit`, `parent-missing`, `parent-invalid-order`, or `cycle-detected`). `mem fetch-slice` fetches exact verified payloads for the requested offsets, optionally truncated to `--max-bytes`.
+
 `mem snapshot` scans the initialized store in offset order and prints `N:H`. N counts stored events. H starts at 32 zero bytes and chains SHA-256 over the previous hash, the eight-byte big-endian offset, then the key, producer ID and stored value, each prefixed by its four-byte big-endian length. Redelivering the same revision preserves the token.
 
 `mem reconcile --manifest FILE [--dry-run]` reads a JSON-lines manifest with fields `id`, `order`, `sha256`, `repo_path` and `file`. A relative `file` resolves against the working directory. A repeated ID and order exits 2 before opening the store, including during a dry run. It validates the manifest before opening the store, recognizes stored revisions by producer ID and repository path, checks missing revisions with the put validator, and reports the resulting snapshot, recorded and newly put revisions, lag, oversize files, refusals, unknown records and conflicts. Dry runs require an initialized store. Exit 4 indicates conflicts, 7 indicates refusals or unknown records, and oversized Git-only files are reported with exit 0 when there are no other findings.

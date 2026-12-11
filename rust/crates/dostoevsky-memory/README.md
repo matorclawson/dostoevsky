@@ -89,25 +89,25 @@ After the mail server is restored from an older copy, runs read from the beginni
 
 Measured offline on macOS arm64 at commit `b11589a4fc7cc2296e100d8def1280cfd972c5b9` using a synthetic public operational corpus (seed `20261211`, 20% superseded documents) and 35 frozen queries across four categories: Category A exact identifiers (10), Category B operational multi-term (10), Category C paraphrase/synonym (10), and Category D stale-truth supersession (5).
 
-Dostoevsky queries ran in-process via `dostoevsky_memory::index::IndexReader` (verified once per snapshot; deterministic index rebuild confirmed at both 10k and 100k). Chroma ran in-process using `chromadb 1.5.9` and `onnxruntime 1.31.1` with the `all-MiniLM-L6-v2` ONNX CPU embedder (`466.93 MiB` virtual environment vs. `1.69 MiB` release `dostoevsky` CLI binary). `ripgrep 15.2.0` scanned plain files per query.
+Dostoevsky queries ran in-process via `dostoevsky_memory::index::IndexReader` (verified once per snapshot; deterministic index rebuild confirmed at both 10k and 100k). Chroma ran in-process at 10,000 documents only (not 100,000) using `chromadb 1.5.9` and `onnxruntime 1.31.1` with the `all-MiniLM-L6-v2` ONNX CPU embedder (`466.93 MiB` virtual environment vs. `1.69 MiB` release `dostoevsky` CLI binary). `ripgrep 15.2.0` scanned plain files per query.
 
 Chroma uses a MiniLM dense embedder, whereas Dostoevsky BM25 is lexical. Paraphrase recall (Category C, `0.10` Recall@10 / `0.05` MRR@10) is a weak spot for lexical BM25.
 
+In the tables below, Dostoevsky separates log ingest (`Ingest (s)`) from inverted-index construction (`Index build (s)`), whereas Chroma performs document insertion, MiniLM embedding, and indexing in a single step (reported under `Index build (s)`). Peak RSS at both 10,000 and 100,000 documents measures the full benchmark harness process: for Dostoevsky this includes in-process ingest and index construction, and for Chroma it is the full Python and ONNX Runtime process.
+
 ### 10,000 documents (20% superseded, 14,125 indexed terms)
 
-| Engine | Build (s) | Index disk | Peak RSS | Warm p50 (ms) | Warm p95 (ms) | Warm p99 (ms) | R@10 | MRR@10 | Cat A R@10 | Cat B R@10 | Cat C R@10 | Cat D R@10 | Cat D stale leak |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `dostoevsky` `IndexReader` (`bm25`) | 0.1429 | 8.41 MiB | 77.03 MiB | 0.1115 | 0.1610 | 0.1721 | 0.7429 | 0.7286 | 1.00 | 1.00 | 0.10 | 1.00 | 0.00 |
-| `dostoevsky` `IndexReader` (`exact`) | 0.1429 | 8.41 MiB | 77.03 MiB | 0.1025 | 0.1204 | 0.1237 | 0.4857 | 0.4857 | 1.00 | 0.20 | 0.00 | 1.00 | 0.00 |
-| `chroma` local (`all-MiniLM-L6-v2`) | 60.5304 | 30.51 MiB | 957.88 MiB | 10.9787 | 18.2169 | 22.7317 | 0.1429 | 0.1429 | 0.30 | 0.10 | 0.00 | 0.20 | 0.02 |
-| `ripgrep 15.2.0` | — | — | — | 110.6695 | 113.6475 | 113.9765 | 0.7143 | 0.4838 | 1.00 | 1.00 | 0.10 | 0.80 | 0.2267 |
+| Engine | Ingest (s) | Index build (s) | Index disk | Peak RSS | Warm p50 (ms) | Warm p95 (ms) | Warm p99 (ms) | R@10 | MRR@10 | Cat A R@10 | Cat B R@10 | Cat C R@10 | Cat D R@10 | Cat D stale leak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `dostoevsky` `IndexReader` (`bm25`) | 42.9878 | 0.1429 | 8.41 MiB | 77.03 MiB | 0.1115 | 0.1610 | 0.1721 | 0.7429 | 0.7286 | 1.00 | 1.00 | 0.10 | 1.00 | 0.00 |
+| `dostoevsky` `IndexReader` (`exact`) | 42.9878 | 0.1429 | 8.41 MiB | 77.03 MiB | 0.1025 | 0.1204 | 0.1237 | 0.4857 | 0.4857 | 1.00 | 0.20 | 0.00 | 1.00 | 0.00 |
+| `chroma` local (`all-MiniLM-L6-v2`) | — (combined) | 60.5304 | 30.51 MiB | 957.88 MiB | 10.9787 | 18.2169 | 22.7317 | 0.1429 | 0.1429 | 0.30 | 0.10 | 0.00 | 0.20 | 0.02 |
+| `ripgrep 15.2.0` | — | — | — | — | 110.6695 | 113.6475 | 113.9765 | 0.7143 | 0.4838 | 1.00 | 1.00 | 0.10 | 0.80 | 0.2267 |
 
-### 100,000 documents (20% superseded, 80,437 indexed terms)
+### 100,000 documents (20% superseded, 80,437 indexed terms; Chroma not run at 100k)
 
-| Engine | Build (s) | Index disk | Peak RSS | Warm p50 (ms) | Warm p95 (ms) | Warm p99 (ms) | R@10 | MRR@10 | Cat A R@10 | Cat B R@10 | Cat C R@10 | Cat D R@10 | Cat D stale leak |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `dostoevsky` `IndexReader` (`bm25`) | 2.549 | 84.07 MiB | 933.75 MiB | 0.1458 | 0.7224 | 0.8362 | 0.7429 | 0.7286 | 1.00 | 1.00 | 0.10 | 1.00 | 0.00 |
-| `dostoevsky` `IndexReader` (`exact`) | 2.549 | 84.07 MiB | 933.75 MiB | 0.1129 | 0.1354 | 0.1468 | 0.4857 | 0.4857 | 1.00 | 0.20 | 0.00 | 1.00 | 0.00 |
-| `ripgrep 15.2.0` | — | — | — | 993.0945 | 1004.4042 | 1004.7119 | 0.7143 | 0.4838 | 1.00 | 1.00 | 0.10 | 0.80 | 0.2267 |
-
-Note: the 100,000-document `dostoevsky` peak RSS (`933.75 MiB`) includes in-process ingest and index construction within the same benchmark harness process.
+| Engine | Ingest (s) | Index build (s) | Index disk | Peak RSS | Warm p50 (ms) | Warm p95 (ms) | Warm p99 (ms) | R@10 | MRR@10 | Cat A R@10 | Cat B R@10 | Cat C R@10 | Cat D R@10 | Cat D stale leak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `dostoevsky` `IndexReader` (`bm25`) | 484.1783 | 2.549 | 84.07 MiB | 933.75 MiB | 0.1458 | 0.7224 | 0.8362 | 0.7429 | 0.7286 | 1.00 | 1.00 | 0.10 | 1.00 | 0.00 |
+| `dostoevsky` `IndexReader` (`exact`) | 484.1783 | 2.549 | 84.07 MiB | 933.75 MiB | 0.1129 | 0.1354 | 0.1468 | 0.4857 | 0.4857 | 1.00 | 0.20 | 0.00 | 1.00 | 0.00 |
+| `ripgrep 15.2.0` | — | — | — | — | 993.0945 | 1004.4042 | 1004.7119 | 0.7143 | 0.4838 | 1.00 | 1.00 | 0.10 | 0.80 | 0.2267 |

@@ -2543,7 +2543,12 @@ fn read_ident(dir: &Path, id: u64) -> Option<Ident> {
             return None;
         }
         let pairs: Vec<(u32, u64)> = (0..count)
-            .map(|i| (le32(&b[IDENT2_HEADER + 12 * i..]), le64(&b[IDENT2_HEADER + 12 * i + 4..])))
+            .map(|i| {
+                (
+                    le32(&b[IDENT2_HEADER + 12 * i..]),
+                    le64(&b[IDENT2_HEADER + 12 * i + 4..]),
+                )
+            })
             .collect();
         if !pairs.windows(2).all(|w| w[0].0 < w[1].0) {
             return None;
@@ -2593,7 +2598,10 @@ fn read_filter_in(dir: &Path, id: u64) -> Result<IdFilter> {
     };
     let filter_check = le32(&b[end..]);
     let ident = read_ident(dir, id);
-    if !ident.as_ref().is_some_and(|ident| ident.filter == u64::from(filter_check)) {
+    if !ident
+        .as_ref()
+        .is_some_and(|ident| ident.filter == u64::from(filter_check))
+    {
         #[cfg(test)]
         FILTER_FULL_CHECKS.fetch_add(1, Ordering::Relaxed);
         check_index_segment_in(dir, id, info)?;

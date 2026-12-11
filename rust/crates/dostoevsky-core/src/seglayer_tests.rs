@@ -695,7 +695,11 @@ fn a_version_1_hint_still_serves_its_filter_and_is_written_again_with_the_offset
     }
     let mut log = open_seg_log(&dir).unwrap();
     let (read, checks) = full_checks(|| (1..=4).map(|id| log.read_filter(id).is_ok()).collect::<Vec<_>>());
-    assert_eq!((read, checks), (vec![true; 4], 0), "the first form is trusted as before");
+    assert_eq!(
+        (read, checks),
+        (vec![true; 4], 0),
+        "the first form is trusted as before"
+    );
     for offset in 0..12 {
         assert_eq!(log.locate(0, offset).unwrap().0, offset / 3 + 1);
     }

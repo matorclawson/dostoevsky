@@ -1387,6 +1387,22 @@ engine through its conformance driver. `rust/crates/dostoevsky-node/README.md` h
     refused from a release build as it stands, with `strip = "symbols"`, and without link-time optimization.
     The workspace's commands are release builds and are not touched: a command is not loaded by `dlopen`.
 
+## Version 4 of the segment format
+
+143. **A segment format that Go has not got: version 4, written to its full length, for a new store that asks for it.**
+    In version 3, Go's, the active segment grows: a write appends to the file and syncs it, so each synced write
+    also changes the file's size. In version 4 the active segment is made at its full length (zeros, and two mark
+    blocks at its end), a write overwrites zeros in place, and the mark, which says how far the data reach, is
+    moved and synced before the reply, always. Opening tells a zero tail from the remains of a torn write and from
+    data that was reported and is gone. A roll cuts the old segment to its data. The next segment is made ahead by
+    a thread of its own, and a roll that finds it not ready makes it itself. A version 4 store says so in a `FORMAT`
+    file beside `RANGE`, and opening goes by that file; a store without it is version 3, as every store made before
+    is, and stays version 3 whatever is asked. **Only a new store is version 4, and only when the process has
+    `DOSTOEVSKY_SEGMENT_FORMAT=4`**; the default stays version 3 until the Go engine is no longer used. Go refuses a
+    version 4 segment by its version number. The storage tool makes a version 3 store version 4 where it lies with
+    `-mode migrate-format`, in steps that can each be done again, and takes back a migration that did not finish
+    with `-mode undo-migrate-format`; a finished one cannot be taken back. A workflow store refuses version 4.
+
 ## Not yet known
 
 - **One row of `journal-entries-go.txt` was set by hand to Go 1.27.0's stated answer:** the time written with an

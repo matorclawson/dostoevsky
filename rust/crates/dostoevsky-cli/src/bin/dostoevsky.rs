@@ -374,6 +374,22 @@ fn options<'a>(args: &'a [OsString], command: &str) -> Result<Options<'a>, Failu
 
 fn run() -> Result<u8, Failure> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    run_with(
+        &args,
+        env::var_os("ZEO_ROOT").map(PathBuf::from),
+        env::var_os("DOSTOEVSKY_MEM_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from),
+        env::var_os("DOSTOEVSKY_MEM_DOMAIN").filter(|s| !s.is_empty()),
+    )
+}
+
+fn run_with(
+    args: &[OsString],
+    zeo_root: Option<PathBuf>,
+    env_mem_dir: Option<PathBuf>,
+    env_mem_domain: Option<OsString>,
+) -> Result<u8, Failure> {
     if args.first().map(OsString::as_os_str) != Some(OsStr::new("mem")) {
         return Err(usage());
     }
@@ -402,24 +418,14 @@ fn run() -> Result<u8, Failure> {
             error
         }
     })?;
-    let explicit = opts.store.map(PathBuf::from).or_else(|| {
-        env::var_os("DOSTOEVSKY_MEM_DIR")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    });
-    let domain = opts
-        .domain
-        .map(OsStr::to_owned)
-        .or_else(|| env::var_os("DOSTOEVSKY_MEM_DOMAIN").filter(|s| !s.is_empty()));
+    let explicit = opts.store.map(PathBuf::from).or(env_mem_dir);
+    let domain = opts.domain.map(OsStr::to_owned).or(env_mem_domain);
     let directory = match explicit {
         Some(_) if domain.is_some() => return Err(invalid("cannot combine a store path with a memory domain")),
         Some(path) if path.as_os_str().is_empty() => return Err(usage()),
         Some(path) => path,
         None => {
-            let root = env::var_os("ZEO_ROOT")
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-                .ok_or_else(usage)?;
+            let root = zeo_root.filter(|p| p.is_absolute()).ok_or_else(usage)?;
             let domain = domain
                 .as_deref()
                 .ok_or_else(usage)?
@@ -456,11 +462,10 @@ fn run() -> Result<u8, Failure> {
         let mut payload = Vec::new();
         match opts.spill_input {
             Some(path) => {
-                let meta = fs::metadata(path).map_err(|e| (3, format!("io: {e}")))?;
-                if meta.len() > spill::MAX_SPILL_BYTES as u64 {
-                    return Err(invalid("payload exceeds maximum spill limit"));
-                }
-                payload = fs::read(path).map_err(|e| (3, format!("io: {e}")))?;
+                let file = fs::File::open(path).map_err(|e| (3, format!("io: {e}")))?;
+                file.take((spill::MAX_SPILL_BYTES as u64) + 1)
+                    .read_to_end(&mut payload)
+                    .map_err(|e| (3, format!("io: {e}")))?;
             }
             None => {
                 io::stdin()
@@ -971,18 +976,43 @@ mod tests {
         let readers_dir = root.join("config/dostoevsky-memory/readers");
         fs::create_dir_all(&readers_dir).unwrap();
         fs::write(readers_dir.join("alice.list"), "eng\n").unwrap();
+        let payload_file = root.join("tool.out");
+        fs::write(&payload_file, b"tool output exceeding threshold\n").unwrap();
 
-        // Authorized caller (alice -> eng) allowed.
-        assert!(check_domain_access(root, "eng", Some(OsStr::new("alice"))).is_ok());
+        let make_args = |domain: &str, reader: &str| -> Vec<OsString> {
+            vec![
+                "mem".into(),
+                "spill".into(),
+                "--domain".into(),
+                domain.into(),
+                "--reader".into(),
+                reader.into(),
+                "--tool".into(),
+                "bash".into(),
+                "--session".into(),
+                "s1".into(),
+                "--threshold".into(),
+                "4".into(),
+                "--input".into(),
+                payload_file.as_os_str().to_owned(),
+            ]
+        };
 
-        // Unauthorized caller (alice -> finance) denied with exit code 2.
-        let denied = check_domain_access(root, "finance", Some(OsStr::new("alice"))).unwrap_err();
+        // Unauthorized caller (alice -> finance) denied at CLI layer with exit 2 and store untouched.
+        let denied = run_with(&make_args("finance", "alice"), Some(root.to_path_buf()), None, None).unwrap_err();
         assert_eq!(denied.0, 2);
         assert!(denied.1.contains("access denied"));
+        assert!(!root.join("state/dostoevsky-memory/finance").exists());
 
-        // Unknown caller (bob -> eng) denied with exit code 2.
-        let denied_bob = check_domain_access(root, "eng", Some(OsStr::new("bob"))).unwrap_err();
+        // Unknown caller (bob -> eng) denied at CLI layer with exit 2 and store untouched.
+        let denied_bob = run_with(&make_args("eng", "bob"), Some(root.to_path_buf()), None, None).unwrap_err();
         assert_eq!(denied_bob.0, 2);
+        assert!(!root.join("state/dostoevsky-memory/eng").exists());
+
+        // Authorized caller (alice -> eng) succeeds and creates the store.
+        let ok = run_with(&make_args("eng", "alice"), Some(root.to_path_buf()), None, None).unwrap();
+        assert_eq!(ok, 0);
+        assert!(root.join("state/dostoevsky-memory/eng").exists());
     }
 }
 

@@ -100,12 +100,17 @@ pub struct ReindexStats {
     pub ms: u64,
 }
 
-/// Count-only answer from `mem probe`.
+/// Count and histogram answer from `mem probe` (zero payload reads).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProbeResult {
     pub snapshot: String,
     pub tags: Vec<String>,
     pub count: usize,
+    pub total_tokens: u64,
+    pub min_offset: Option<i64>,
+    pub max_offset: Option<i64>,
+    pub top_tags: Vec<(String, usize)>,
+    pub top_keys: Vec<(String, usize)>,
     pub warnings: Vec<&'static str>,
 }
 
@@ -3090,7 +3095,17 @@ fn matching_tag_entries<'a>(
     rows
 }
 
-/// Count-only tag and offset-range query (zero payload reads).
+const PROBE_HISTOGRAM_TOP: usize = 10;
+
+fn key_prefix_two(key: &str) -> String {
+    let mut parts = key.splitn(3, '/');
+    match (parts.next(), parts.next()) {
+        (Some(a), Some(b)) => format!("{a}/{b}"),
+        _ => key.to_owned(),
+    }
+}
+
+/// Count and histogram tag/offset-range query (zero payload reads).
 pub fn probe(
     node: &Node,
     store_dir: &Path,
@@ -3103,11 +3118,39 @@ pub fn probe(
     }
     let tags = parse_query_tags(raw_tags)?;
     let (catalog, tag_map, warnings) = sync_catalog_and_tags(node, store_dir)?;
-    let count = matching_tag_entries(&catalog, &tag_map, &tags, from_offset, to_offset).len();
+    let matched = matching_tag_entries(&catalog, &tag_map, &tags, from_offset, to_offset);
+    let count = matched.len();
+    let mut total_tokens = 0u64;
+    let mut min_offset: Option<i64> = None;
+    let mut max_offset: Option<i64> = None;
+    let mut tag_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut key_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for entry in &matched {
+        total_tokens = total_tokens.saturating_add(u64::from(entry.doc_len));
+        min_offset = Some(min_offset.map_or(entry.offset, |lo| lo.min(entry.offset)));
+        max_offset = Some(max_offset.map_or(entry.offset, |hi| hi.max(entry.offset)));
+        for t in &entry.tags {
+            *tag_counts.entry(t.as_str()).or_insert(0) += 1;
+        }
+        *key_counts.entry(key_prefix_two(&entry.key)).or_insert(0) += 1;
+    }
+    let mut top_tags: Vec<(String, usize)> = tag_counts.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+    top_tags.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    top_tags.truncate(PROBE_HISTOGRAM_TOP);
+
+    let mut top_keys: Vec<(String, usize)> = key_counts.into_iter().collect();
+    top_keys.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    top_keys.truncate(PROBE_HISTOGRAM_TOP);
+
     Ok(ProbeResult {
         snapshot: catalog.token(),
         tags,
         count,
+        total_tokens,
+        min_offset,
+        max_offset,
+        top_tags,
+        top_keys,
         warnings,
     })
 }
@@ -3364,6 +3407,11 @@ mod tests {
 
         let p1 = probe(&node, &dir, &["task:1"], None, None).unwrap();
         assert_eq!(p1.count, 2);
+        assert!(p1.total_tokens > 0);
+        assert_eq!(p1.min_offset, Some(0));
+        assert_eq!(p1.max_offset, Some(1));
+        assert_eq!(p1.top_tags[0], ("task:1".into(), 2));
+        assert_eq!(p1.top_keys, vec![("p/s".into(), 2)]);
         assert!(p1.warnings.is_empty());
 
         let i1 = intersect(&node, &dir, &["task:1", "type:fix"], None, None, 10).unwrap();
@@ -3380,6 +3428,10 @@ mod tests {
         );
         let p2 = probe(&node, &dir, &["task:1", "type:error"], Some(1), Some(2)).unwrap();
         assert_eq!(p2.count, 1);
+        assert_eq!(p2.min_offset, Some(2));
+        assert_eq!(p2.max_offset, Some(2));
+        assert!(p2.total_tokens > 0);
+        assert_eq!(p2.top_keys, vec![("p/s".into(), 1)]);
         let i2 = intersect(&node, &dir, &["task:1", "type:error"], None, None, 10).unwrap();
         assert_eq!(i2.total, 2);
         assert_eq!(i2.results[0].offset, 0);

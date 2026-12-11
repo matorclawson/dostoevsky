@@ -6,6 +6,8 @@ use dostoevsky_memory as memory;
 mod mail_sync;
 #[path = "mcp/server.rs"]
 mod mcp_server;
+#[path = "projections/mod.rs"]
+mod projections;
 #[path = "resume/packet.rs"]
 mod resume;
 #[path = "spill/mod.rs"]
@@ -17,7 +19,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem search TERM... [--snapshot N:H] [--key-prefix P] [--limit K] [--rank exact|bm25] [--live-only] [--format json|text] | mem reindex | mem probe [TAG...] [--from-offset N] [--to-offset N] | mem intersect [TAG...] [--from-offset N] [--to-offset N] [--limit K] | mem walk-causal OFFSET [--depth D] | mem fetch-slice OFFSET... [--max-bytes N] | mem live-head [TAG...] [--state-prefix PREFIX] [--as-of OFFSET] [--limit K] | mem role-manifest ROLE [--task TASK] [--as-of OFFSET] [--max-pointers N] [--max-bytes N] | mem mcp | mem spill [--tool NAME] [--session NAME] [--key KEY] [--input FILE] [--threshold BYTES] [--on-secret refuse|redact] | mem reconcile --manifest FILE [--dry-run] | mem mail-sync --agent AGENT --client PROGRAM [--from-start] [--client-timeout-ms MS] [--close-lost POST_ID_SHA256]... (all accept --store DIR, --domain NAME, and --reader NAME)";
+const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem search TERM... [--snapshot N:H] [--key-prefix P] [--limit K] [--rank exact|bm25] [--live-only] [--format json|text] | mem reindex | mem probe [TAG...] [--from-offset N] [--to-offset N] | mem intersect [TAG...] [--from-offset N] [--to-offset N] [--limit K] | mem walk-causal OFFSET [--depth D] | mem fetch-slice OFFSET... [--max-bytes N] [--format json|table|alias] | mem live-head [TAG...] [--state-prefix PREFIX] [--as-of OFFSET] [--limit K] | mem role-manifest ROLE [--task TASK] [--as-of OFFSET] [--max-pointers N] [--max-bytes N] | mem mcp | mem spill [--tool NAME] [--session NAME] [--key KEY] [--input FILE] [--threshold BYTES] [--on-secret refuse|redact] | mem reconcile --manifest FILE [--dry-run] | mem mail-sync --agent AGENT --client PROGRAM [--from-start] [--client-timeout-ms MS] [--close-lost POST_ID_SHA256]... (all accept --store DIR, --domain NAME, and --reader NAME)";
 type Failure = (u8, String);
 
 fn usage() -> Failure {
@@ -103,6 +105,7 @@ struct Options<'a> {
     mail: Option<&'a Path>,
     deadline_ms: Option<u64>,
     format: Option<&'a str>,
+    fetch_format: Option<projections::FetchFormat>,
     rank: Option<memory::index::RankMode>,
     live_only: bool,
     dry_run: bool,
@@ -283,6 +286,14 @@ fn options<'a>(args: &'a [OsString], command: &str) -> Result<Options<'a>, Failu
                         .to_str()
                         .filter(|s| matches!(*s, "json" | "text"))
                         .ok_or_else(|| invalid("expected json or text"))?,
+                );
+            }
+            Some("--format") if command == "fetch-slice" && opts.fetch_format.is_none() => {
+                opts.fetch_format = Some(
+                    value
+                        .to_str()
+                        .and_then(projections::FetchFormat::parse)
+                        .ok_or_else(|| invalid("expected json, table, or alias"))?,
                 );
             }
             Some("--rank") if command == "search" && opts.rank.is_none() => {
@@ -694,15 +705,7 @@ fn run_with(
         "probe" => {
             let res = memory::index::probe(&node, &directory, &query_tags, opts.from_offset, opts.to_offset)
                 .map_err(report)?;
-            let value = Value::Object(vec![
-                ("snapshot".into(), Value::text(&res.snapshot)),
-                ("tags".into(), Value::Array(res.tags.iter().map(Value::text).collect())),
-                ("count".into(), Value::Number(res.count.to_string())),
-                (
-                    "warnings".into(),
-                    Value::Array(res.warnings.into_iter().map(Value::text).collect()),
-                ),
-            ]);
+            let value = projections::probe_result_json(&res);
             (encode_line(&value), 0)
         }
         "intersect" => {
@@ -753,25 +756,7 @@ fn run_with(
                     report(e)
                 }
             })?;
-            let rows = items
-                .iter()
-                .map(|it| {
-                    Value::Object(vec![
-                        ("handle".into(), Value::text(&it.handle)),
-                        ("offset".into(), Value::Number(it.offset.to_string())),
-                        ("key".into(), Value::text(&it.key)),
-                        ("revision_id".into(), Value::text(&it.revision_id)),
-                        ("order".into(), Value::Number(it.order.to_string())),
-                        ("path".into(), Value::text(&it.path)),
-                        ("sha256".into(), Value::text(&it.sha256)),
-                        ("bytes".into(), Value::Number(it.bytes.to_string())),
-                        ("truncated".into(), Value::Bool(it.truncated)),
-                        ("content".into(), it.content.as_deref().map_or(Value::Null, Value::text)),
-                        ("content_base64".into(), Value::text(&it.content_base64)),
-                    ])
-                })
-                .collect();
-            let value = Value::Object(vec![("items".into(), Value::Array(rows))]);
+            let value = projections::format_slices(&items, opts.fetch_format.unwrap_or_default());
             (encode_line(&value), 0)
         }
         "live-head" => {

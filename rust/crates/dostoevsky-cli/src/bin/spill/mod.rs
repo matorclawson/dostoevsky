@@ -68,12 +68,23 @@ fn scan_pem_private_keys(data: &[u8], out: &mut Vec<SecretMatch>) {
     let suffix = b"-----";
     let priv_suffix = b"PRIVATE KEY";
     let mut i = 0;
+    let mut cached_line_end: Option<usize> = None;
     while i + begin.len() <= data.len() {
+        if cached_line_end.is_some_and(|le| i > le) {
+            cached_line_end = None;
+        }
         if &data[i..i + begin.len()] == begin {
-            let line_end = data[i..]
-                .iter()
-                .position(|&b| b == b'\n')
-                .map_or(data.len(), |rel| i + rel);
+            let line_end = match cached_line_end {
+                Some(le) => le,
+                None => {
+                    let le = data[i..]
+                        .iter()
+                        .position(|&b| b == b'\n')
+                        .map_or(data.len(), |rel| i + rel);
+                    cached_line_end = Some(le);
+                    le
+                }
+            };
             let hdr_line = data[i..line_end].strip_suffix(b"\r").unwrap_or(&data[i..line_end]);
             // Only inspect lines that mention PRIVATE KEY.
             if hdr_line.windows(priv_suffix.len()).any(|w| w == priv_suffix) {

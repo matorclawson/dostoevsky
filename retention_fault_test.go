@@ -290,7 +290,7 @@ func TestRetentionGroupsFloorsAndIDs(t *testing.T) {
 	// A backup taken before retention still holds the whole history.
 	old := openTest(t, before, config())
 	wantOldHistory(t, old, "backup before retention")
-	// A backup taken after retention honours the floor and the checkpoints.
+	// A backup taken after retention honors the floor and the checkpoints.
 	after := filepath.Join(t.TempDir(), "after")
 	if e := m.Backup(ctx, after); e != nil {
 		t.Fatal(e)

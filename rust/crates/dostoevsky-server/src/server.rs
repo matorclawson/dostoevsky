@@ -5,8 +5,9 @@
 //! refuses any other, as Go's does without TLS.
 //!
 //! Go has goroutines where this has a fixed number of threads, whatever the connections: one loop that waits
-//! for every connection (`turn`), one that applies the writes (`sequencer`), one that looks after the reads
-//! that wait and a few that run reads (`reads`), and the caller's own for each listener.
+//! for every connection (`turn`; two threads take it in turns, and the one that is not the loop applies a write
+//! that came alone), one that applies the writes that come together (`sequencer`), one that looks after the
+//! reads that wait and a few that run reads (`reads`), and the caller's own for each listener.
 
 use crate::conn::Conn;
 use crate::pool::Pool;

@@ -570,7 +570,8 @@ fn run() -> Result<u8, Failure> {
                         ("sha256".into(), Value::text(&it.sha256)),
                         ("bytes".into(), Value::Number(it.bytes.to_string())),
                         ("truncated".into(), Value::Bool(it.truncated)),
-                        ("content".into(), Value::text(&it.content)),
+                        ("content".into(), it.content.as_deref().map_or(Value::Null, Value::text)),
+                        ("content_base64".into(), Value::text(&it.content_base64)),
                     ])
                 })
                 .collect();

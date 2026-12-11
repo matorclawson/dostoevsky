@@ -2,6 +2,7 @@
 use crate::{checked_content, corrupt, invalid, producer_parts, TOPIC};
 use dostoevsky_core::errors::{Error, Kind, Result};
 use dostoevsky_core::node::{Context, Node, Partition};
+use dostoevsky_format::base64;
 use std::collections::BTreeSet;
 
 const MAX_TAG_BYTES: usize = 64;
@@ -40,6 +41,8 @@ pub struct CausalWalkResult {
 }
 
 /// One payload slice returned by `fetch_slice`.
+/// `content` is `Some` when the returned slice is valid UTF-8, and `None` for non-UTF-8 bytes;
+/// `content_base64` always carries the exact lossless bytes of the returned slice.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SliceItem {
     pub handle: String,
@@ -51,7 +54,8 @@ pub struct SliceItem {
     pub sha256: String,
     pub bytes: usize,
     pub truncated: bool,
-    pub content: String,
+    pub content: Option<String>,
+    pub content_base64: String,
 }
 
 /// Format a deterministic compact handle for a stored event.
@@ -275,14 +279,20 @@ pub fn fetch_slice(node: &Node, offsets: &[u64], max_bytes: Option<usize>) -> Re
             return Err(Error::new(Kind::Empty, format!("offset {offset} not found")));
         };
         let total_bytes = bytes.len();
-        let text = String::from_utf8_lossy(&bytes);
-        let (content, truncated) = match max_bytes {
-            Some(limit) => {
-                let (slice, was_cut) = truncate_utf8(&text, limit);
-                (slice.to_owned(), was_cut)
-            }
-            None => (text.into_owned(), false),
+        let (slice, truncated, content) = match std::str::from_utf8(&bytes) {
+            Ok(text) => match max_bytes {
+                Some(limit) => {
+                    let (cut, was_cut) = truncate_utf8(text, limit);
+                    (cut.as_bytes(), was_cut, Some(cut.to_owned()))
+                }
+                None => (bytes.as_slice(), false, Some(text.to_owned())),
+            },
+            Err(_) => match max_bytes {
+                Some(limit) if limit < total_bytes => (&bytes[..limit], true, None),
+                _ => (bytes.as_slice(), false, None),
+            },
         };
+        let content_base64 = base64::encode(slice);
         items.push(SliceItem {
             handle: row.handle,
             offset: row.offset,
@@ -294,6 +304,7 @@ pub fn fetch_slice(node: &Node, offsets: &[u64], max_bytes: Option<usize>) -> Re
             bytes: total_bytes,
             truncated,
             content,
+            content_base64,
         });
     }
     Ok(items)
@@ -376,7 +387,22 @@ mod tests {
         let slices = fetch_slice(&node, &[0, 99], Some(6)).unwrap();
         assert_eq!(slices.len(), 2);
         assert!(slices[0].truncated);
-        assert_eq!(slices[0].content.len(), 6);
+        assert_eq!(slices[0].content.as_deref().map(str::len), Some(6));
+        assert_eq!(
+            base64::decode(&slices[0].content_base64).unwrap(),
+            slices[0].content.as_deref().unwrap().as_bytes()
+        );
+
+        // Non-UTF-8 payload must preserve exact bytes in content_base64 with content = None.
+        let raw_bin = b"\xff\xfe\x00binary-payload";
+        put_doc(&node, "p/s/bin-doc", raw_bin);
+        let bin_slice = fetch_slice(&node, &[101], None).unwrap();
+        assert_eq!(bin_slice.len(), 1);
+        assert_eq!(bin_slice[0].content, None);
+        assert!(!bin_slice[0].truncated);
+        assert_eq!(bin_slice[0].bytes, raw_bin.len());
+        assert_eq!(base64::decode(&bin_slice[0].content_base64).unwrap(), raw_bin);
+        assert_eq!(bin_slice[0].sha256, sha256::hex(&sha256::digest(raw_bin)));
 
         node.close().unwrap();
         let _ = std::fs::remove_dir_all(&dir);

@@ -279,6 +279,7 @@ server-compare: ## Compare dostoevsky-server of both engines: the same bytes sen
 	@mkdir -p .dev/bin
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/cargo_built.py --cargo "$(CARGO)" --into .dev/bin dostoevsky-server
 	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dostoevsky-server ./cmd/dostoevsky-server
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_server_compare_key.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/server_compare.py --go .dev/bin/dostoevsky-server --rust .dev/bin/dostoevsky-server-rust
 
 server-load: ## Load dostoevsky-server of both engines at the default limits; report peak threads and resident memory
@@ -338,8 +339,9 @@ dev-client-interop: ## All clients against one gateway across a restart, disposa
 	@PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=clients/python python3 scripts/client_interop.py $(CLIENT_LANGUAGES)
 
 .PHONY: test-scripts
-test-scripts: ## Test the scripts' own plumbing (the interop startup deadline); stdlib Python only, no gateway needed
+test-scripts: ## Test the scripts' own plumbing (the interop startup deadline, the key forms of the server comparison); stdlib Python only, no gateway needed
 	@PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=clients/python python3 scripts/test_client_interop.py
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_server_compare_key.py
 
 HISTORY_COUNT ?= 16000
 HISTORY_MODE ?= open

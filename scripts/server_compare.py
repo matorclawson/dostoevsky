@@ -96,6 +96,33 @@ STOP_SECONDS = 30
 SHORT_TRIES = 4096
 
 
+def short_scalar_forms(der):
+    """The two files of a P-256 key whose scalar begins with a zero byte, from the DER of a SEC1 key that openssl
+    wrote: the key with the scalar at 32 bytes (for the certificate) and with it at 31 (for the servers). None for
+    a key whose scalar does not begin with zero. OpenSSL writes the scalar at 32 bytes; LibreSSL, the openssl command
+    of macOS, leaves the leading zero out and writes 31. A key that is not SEC1 of this shape, or whose lengths are
+    not those of its bytes, is refused."""
+    # SEQUENCE (one-byte length) { INTEGER 1, OCTET STRING (the scalar), ... }
+    if (len(der) < 8 or der[0] != 0x30 or der[1] >= 0x80 or len(der) != 2 + der[1]
+            or der[2:6] != bytes([0x02, 0x01, 0x01, 0x04]) or der[6] > 0x20 or len(der) < 7 + der[6]):
+        raise CannotCompare("the key is not written as a P-256 SEC1 key: %r" % der[:8])
+    size = der[6]
+    if size == 0x1F:
+        scalar = der[7:38]
+    elif size == 0x20 and der[7] == 0:
+        scalar = der[8:39]
+    else:
+        return None
+    rest = der[7 + size:]
+    parts = []
+    for at in (0x20, 0x1F):
+        inner = bytes([0x02, 0x01, 0x01, 0x04, at]) + (b"\0" if at == 0x20 else b"") + scalar + rest
+        if len(inner) >= 0x80:
+            raise CannotCompare("the key is longer than this case reads: %d bytes" % len(inner))
+        parts.append(bytes([0x30, len(inner)]) + inner)
+    return parts[0], parts[1]
+
+
 def short_scalar_key(full, short):
     """Writes two files: a P-256 key whose private scalar begins with a zero byte (found by making keys until one
     does, about one in 256), at 32 bytes, and the same key with that byte left out, so that the scalar is 31 bytes
@@ -116,25 +143,10 @@ def short_scalar_key(full, short):
         if len(lines) < 3 or lines[0] != "-----BEGIN EC PRIVATE KEY-----" or lines[-1] != "-----END EC PRIVATE KEY-----":
             raise CannotCompare("the key is not written as an EC PRIVATE KEY: %r" % made.stdout[:60])
         der = base64.b64decode("".join(lines[1:-1]))
-        # SEC1: SEQUENCE (one-byte length) { INTEGER 1, OCTET STRING (the scalar), ... }. OpenSSL writes the scalar at
-        # 32 bytes; LibreSSL, the openssl command of macOS, leaves the leading zero out and writes 31.
-        if len(der) < 8 or der[0] != 0x30 or der[1] >= 0x80 or der[2:6] != bytes([0x02, 0x01, 0x01, 0x04]) or der[6] > 0x20:
-            raise CannotCompare("the key is not written as a P-256 SEC1 key: %r" % der[:8])
-        size = der[6]
-        if size == 0x1F:
-            scalar = der[7:38]
-        elif size == 0x20 and der[7] == 0:
-            scalar = der[8:39]
-        else:
+        forms = short_scalar_forms(der)
+        if forms is None:
             continue
-        rest = der[7 + size:]
-        parts = []
-        for at in (0x20, 0x1F):
-            inner = bytes([0x02, 0x01, 0x01, 0x04, at]) + (b"\0" if at == 0x20 else b"") + scalar + rest
-            if len(inner) >= 0x80:
-                raise CannotCompare("the key is longer than this case reads: %d bytes" % len(inner))
-            parts.append(bytes([0x30, len(inner)]) + inner)
-        der, cut = parts
+        der, cut = forms
         for path, body in ((full, der), (short, cut)):
             b64 = base64.b64encode(body).decode()
             with open(path, "w") as f:

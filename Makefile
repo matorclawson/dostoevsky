@@ -239,6 +239,15 @@ node-binding-test: rust-driver ## Test the Node addon: its calls, each engine op
 			--engine go=.dev/bin/dost-conform --engine node=$(NODE_BINDING)/test/driver.js --engine rust=$(RUST_DRIVER); \
 	else echo "node-binding-test: the comparison of bytes with the Go engine runs on Linux only"; fi
 
+# The npm package of the Node addon: its library built without the test seam into .dev/node-package, then laid
+# out, packed and installed from the tarball with no network. Nothing is published and no registry is asked.
+.PHONY: node-package-test
+NPM ?= npm
+node-package-test: ## Pack the npm package of the Node addon, install the tarball offline into an empty directory and run the quickstart from it (Node 18+, npm)
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/node_addon_built.py --cargo "$(CARGO)" --into .dev/node-package
+	@DOSTOEVSKY_NODE_PACKAGE_ADDON="$(CURDIR)/.dev/node-package/dostoevsky.node" DOSTOEVSKY_NODE_PACKAGE_REQUIRED=1 NPM="$(NPM)" \
+		"$(NODE)" --test $(NODE_BINDING)/test/package.test.js
+
 # The WebAssembly module (rust/crates/dostoevsky-wasm/README.md). The target is added once with
 # `rustup target add wasm32-unknown-unknown`.
 .PHONY: wasm-test

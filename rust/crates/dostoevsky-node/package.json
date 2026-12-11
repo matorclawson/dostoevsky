@@ -1,0 +1,42 @@
+{
+  "name": "dostoevsky-node-addon-unnamed",
+  "version": "0.5.0",
+  "private": true,
+  "description": "A Dostoevsky store opened in the Node process: the Rust engine behind Node-API, prebuilt, with no dependency and no install script",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "prebuilds/",
+    "README.md",
+    "LICENSE"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rodriveracom/dostoevsky.git",
+    "directory": "rust/crates/dostoevsky-node"
+  },
+  "homepage": "https://github.com/rodriveracom/dostoevsky/blob/main/docs/node.md",
+  "bugs": {
+    "url": "https://github.com/rodriveracom/dostoevsky/issues"
+  },
+  "keywords": [
+    "dostoevsky",
+    "streaming",
+    "durable",
+    "queue",
+    "embedded"
+  ]
+}

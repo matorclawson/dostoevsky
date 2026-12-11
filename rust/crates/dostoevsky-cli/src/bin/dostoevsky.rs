@@ -13,7 +13,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem search TERM... [--snapshot N:H] [--key-prefix P] [--limit K] [--rank exact|bm25] [--format json|text] | mem reindex | mem probe [TAG...] [--from-offset N] [--to-offset N] | mem intersect [TAG...] [--from-offset N] [--to-offset N] [--limit K] | mem walk-causal OFFSET [--depth D] | mem fetch-slice OFFSET... [--max-bytes N] | mem live-head [TAG...] [--state-prefix PREFIX] [--as-of OFFSET] [--limit K] | mem role-manifest ROLE [--task TASK] [--as-of OFFSET] [--max-pointers N] [--max-bytes N] | mem reconcile --manifest FILE [--dry-run] | mem mail-sync --agent AGENT --client PROGRAM [--from-start] [--client-timeout-ms MS] [--close-lost POST_ID_SHA256]... (all accept --store DIR, --domain NAME, and --reader NAME)";
+const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem search TERM... [--snapshot N:H] [--key-prefix P] [--limit K] [--rank exact|bm25] [--live-only] [--format json|text] | mem reindex | mem probe [TAG...] [--from-offset N] [--to-offset N] | mem intersect [TAG...] [--from-offset N] [--to-offset N] [--limit K] | mem walk-causal OFFSET [--depth D] | mem fetch-slice OFFSET... [--max-bytes N] | mem live-head [TAG...] [--state-prefix PREFIX] [--as-of OFFSET] [--limit K] | mem role-manifest ROLE [--task TASK] [--as-of OFFSET] [--max-pointers N] [--max-bytes N] | mem reconcile --manifest FILE [--dry-run] | mem mail-sync --agent AGENT --client PROGRAM [--from-start] [--client-timeout-ms MS] [--close-lost POST_ID_SHA256]... (all accept --store DIR, --domain NAME, and --reader NAME)";
 type Failure = (u8, String);
 
 fn usage() -> Failure {
@@ -100,6 +100,7 @@ struct Options<'a> {
     deadline_ms: Option<u64>,
     format: Option<&'a str>,
     rank: Option<memory::index::RankMode>,
+    live_only: bool,
     dry_run: bool,
     agent: Option<&'a str>,
     client: Option<&'a Path>,
@@ -124,6 +125,10 @@ fn options<'a>(args: &'a [OsString], command: &str) -> Result<Options<'a>, Failu
         }
         if flag == "--from-start" && command == "mail-sync" && !opts.from_start {
             opts.from_start = true;
+            continue;
+        }
+        if flag == "--live-only" && command == "search" && !opts.live_only {
+            opts.live_only = true;
             continue;
         }
         let value = iter.next().ok_or_else(usage)?;
@@ -538,14 +543,17 @@ fn run() -> Result<u8, Failure> {
     };
     let (output, status) = match command {
         "search" => {
-            let result = memory::index::search_ranked(
+            let result = memory::index::search_with_options(
                 &node,
                 &directory,
                 &search_terms,
                 opts.pin.as_ref(),
                 opts.key_prefix.unwrap_or(""),
                 opts.limit.unwrap_or(100),
-                opts.rank.unwrap_or(memory::index::RankMode::Exact),
+                memory::index::SearchOptions {
+                    rank: opts.rank.unwrap_or(memory::index::RankMode::Exact),
+                    live_only: opts.live_only,
+                },
             )
             .map_err(report)?;
             let output = if opts.format == Some("text") {

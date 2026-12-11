@@ -1415,3 +1415,38 @@ fn domain_access_allow_list_controls_reads() {
     let direct = run(&["ids", "--store", store.to_str().unwrap()], None);
     assert!(direct.status.success(), "{}", String::from_utf8_lossy(&direct.stderr));
 }
+
+#[test]
+fn mem_search_live_only_masks_superseded_records() {
+    testing::limit();
+    let dir = TempDir::new("mem-search-live-only");
+    let store = dir.0.join("store");
+    let f1 = dir.0.join("v1.md");
+    let f2 = dir.0.join("v2.md");
+    let b1 = b"---\nstate_key: policy/retention\n---\nretention retention build logs seven days\n";
+    let b2 = b"---\nstate_key: policy/retention\nsupersedes_offset: 0\n---\nretention build logs forty eight hours\n";
+    fs::write(&f1, b1).unwrap();
+    fs::write(&f2, b2).unwrap();
+
+    let h1 = sha256::hex(&sha256::digest(b1));
+    let h2 = sha256::hex(&sha256::digest(b2));
+    let id1 = format!("policy/retention/v1/r1/{h1}");
+    let id2 = format!("policy/retention/v2/r2/{h2}");
+
+    for (id, h, f, ord, rp) in [(&id1, &h1, &f1, "1", "docs/v1.md"), (&id2, &h2, &f2, "2", "docs/v2.md")] {
+        ok(
+            &store,
+            &["put", id, h, f.to_str().unwrap(), "--order", ord, "--repo-path", rp],
+        );
+    }
+
+    for rank in ["exact", "bm25"] {
+        let text = ok(
+            &store,
+            &["search", "retention", "build", "logs", "--rank", rank, "--live-only"],
+        );
+        assert!(text.contains("\"total\":1"), "{rank}: {text}");
+        assert!(text.contains("policy/retention/v2"), "{rank}: {text}");
+        assert!(!text.contains("policy/retention/v1"), "{rank}: {text}");
+    }
+}

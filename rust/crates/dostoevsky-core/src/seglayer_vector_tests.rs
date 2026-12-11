@@ -100,9 +100,13 @@ fn the_segment_layer_matches_go() {
     let mut life: Option<Life> = None;
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     let (mut rebuilt, mut found_ids) = (0, 0);
-    for line in include_str!("../../../testdata/seglayer-go.txt")
+    // Every row where Rust's line is not Go's, with its number, so that one run shows all of them.
+    let mut differing: Vec<String> = Vec::new();
+    let mut missing_idx = 0;
+    for (row, line) in include_str!("../../../testdata/seglayer-go.txt")
         .lines()
-        .filter(|l| !l.starts_with('#'))
+        .enumerate()
+        .filter(|(_, l)| !l.starts_with('#'))
     {
         let f: Vec<&str> = line.split(' ').collect();
         let n = |i: usize| f[i].parse::<u64>().unwrap();
@@ -259,10 +263,23 @@ fn the_segment_layer_matches_go() {
                     line.to_string()
                 } else if step == "badidx" {
                     let path = dir.join(idx_name(n(1)));
-                    let mut b = std::fs::read(&path).unwrap();
-                    let middle = b.len() / 2;
-                    b[middle] ^= 0x20;
-                    std::fs::write(&path, b).unwrap();
+                    // Rust reads a sealed segment's first offsets from its hint, so it may not have loaded (and so not
+                    // rebuilt) an index that the vector removed: then there is no file to damage, and it is counted.
+                    match std::fs::read(&path) {
+                        Ok(mut b) => {
+                            let middle = b.len() / 2;
+                            b[middle] ^= 0x20;
+                            std::fs::write(&path, b).unwrap();
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                            missing_idx += 1;
+                            differing.push(format!(
+                                "row {}: badidx on an index that is not there: {line}",
+                                row + 1
+                            ));
+                        }
+                        Err(e) => panic!("badidx: {e}"),
+                    }
                     line.to_string()
                 } else {
                     let log = life.log.as_mut().expect("the log is open");
@@ -359,12 +376,14 @@ fn the_segment_layer_matches_go() {
                 }
             }
         };
-        assert!(
-            same_but_fewer_loads(line, &got),
-            "Go:   {}\nRust: {}",
-            &line[..line.len().min(900)],
-            &got[..got.len().min(900)]
-        );
+        if !same_but_fewer_loads(line, &got) {
+            differing.push(format!(
+                "row {}:\nGo:   {}\nRust: {}",
+                row + 1,
+                &line[..line.len().min(300)],
+                &got[..got.len().min(300)]
+            ));
+        }
         let verdict = f.iter().position(|w| *w == "->").map_or("", |at| f[at + 1]);
         let kind = match (f[0], verdict) {
             ("S" | "append" | "roll" | "reopen" | "read" | "locate", "err") => format!("{} err", f[0]),
@@ -374,6 +393,12 @@ fn the_segment_layer_matches_go() {
     }
     drop(life);
     let _ = std::fs::remove_dir_all(&top);
+    assert!(
+        differing.is_empty(),
+        "{} rows differ ({missing_idx} damaged indexes missing); the first thirty:\n{}",
+        differing.len(),
+        differing.iter().take(30).cloned().collect::<Vec<_>>().join("\n")
+    );
     for (kind, least) in [
         ("N", 25),
         ("H", 40),

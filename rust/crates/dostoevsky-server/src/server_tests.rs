@@ -266,6 +266,71 @@ fn tls() {
     assert!(run.connect().hello(1, TOKEN).is_err());
 }
 
+/// Over TLS a session is agreed beside the loop, by the thread `dostoevsky-agree`, and the loop meets the
+/// connection when it is. Clients that connect and say nothing, or stop in the middle of their first message,
+/// hold no thread and nobody's turn: with forty of them a client that comes after is served, in both versions;
+/// what is no TLS at all ends its connection at once; and each silent one is closed at the instant it had to
+/// authenticate by, as a silent connection without TLS is.
+#[test]
+fn tls_sessions_are_agreed_beside_the_loop() {
+    crate::testing::limit();
+    let made = crate::tls::tests::made();
+    let limit = Duration::from_secs(3);
+    let run = start("tls-agree", |c| {
+        c.tls = Some(made.tls());
+        c.auth_timeout = limit;
+    });
+    let connect = || {
+        let (near, far) = UnixStream::pair().unwrap();
+        near.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        near.set_write_timeout(Some(Duration::from_secs(20))).unwrap();
+        run.srv.accept(Sock::Unix(far));
+        near
+    };
+    let began = Instant::now();
+    let mut silent: Vec<UnixStream> = (0..40).map(|_| connect()).collect();
+    // The head of a record of 512 bytes of the agreement, and none of them.
+    let mut half = connect();
+    half.write_all(&[0x16, 0x03, 0x01, 0x02, 0x00]).unwrap();
+    silent.push(half);
+
+    for versions in [&[&rustls::version::TLS13][..], &[&rustls::version::TLS12][..]] {
+        let mut nc = made.client_for(connect(), versions, &[]);
+        assert_eq!(hello_over(&mut nc, 1, TOKEN).unwrap().status, Code::OK);
+        nc.write_all(&frame_of(&publish(1, "jobs", "", b"v"))).unwrap();
+        assert_eq!(receive_over(&mut nc).unwrap().typ, Type::PUBLISH_OK);
+    }
+    assert!(
+        began.elapsed() < limit,
+        "the clients were served only after the silent ones had been closed"
+    );
+    assert!(
+        !crate::tls::tests::agreed_on("dostoevsky-loop"),
+        "a session was agreed in a turn of the loop"
+    );
+    assert!(crate::tls::tests::agreed_on("dostoevsky-agree"));
+
+    // No TLS: the session says so, as far as it does, and the connection ends, long before the limit.
+    let mut plain = connect();
+    let asked = Instant::now();
+    plain.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+    let mut said = Vec::new();
+    let _ = plain.read_to_end(&mut said);
+    assert!(asked.elapsed() < limit, "what is no TLS was kept until the limit");
+
+    // The silent ones end at their limit and not before.
+    for mut nc in silent {
+        let mut some = [0u8; 16];
+        assert!(matches!(nc.read(&mut some), Ok(0)), "a silent client was not closed");
+    }
+    assert!(began.elapsed() >= limit, "a silent client was closed before its limit");
+    assert!(began.elapsed() < Duration::from_secs(15));
+
+    // And the server serves on.
+    let mut nc = made.client(connect());
+    assert_eq!(hello_over(&mut nc, 1, TOKEN).unwrap().status, Code::OK);
+}
+
 /// A reply over TLS that the connection has no room for at once. The client asks for a megabyte and reads
 /// none of it for a while: the loop gives the session what it takes and writes the rest as room comes, and the
 /// reply arrives whole. The request after it is answered, so the reply left the window when it was written.

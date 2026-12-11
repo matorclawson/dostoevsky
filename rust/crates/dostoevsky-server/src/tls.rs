@@ -132,6 +132,10 @@ impl Session {
     /// Gives the session bytes that arrived on the connection, all of them, and takes out what it deciphered.
     /// An error is the session's refusal of them: it is broken, and what it has to say about that is its to send.
     fn feed(&mut self, mut arrived: &[u8]) -> io::Result<()> {
+        #[cfg(test)]
+        if self.conn.is_handshaking() {
+            tests::agreeing_here();
+        }
         while !arrived.is_empty() {
             if self.conn.read_tls(&mut arrived)? == 0 {
                 return Err(io::Error::new(
@@ -222,6 +226,19 @@ impl fmt::Debug for Secure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Secure({:?})", self.raw)
     }
+}
+
+/// What a look at a session that is being agreed came to. [`Secure::agree_now`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Agreeing {
+    /// The session is agreed, or there is none over the connection.
+    Agreed,
+    /// The client has more to send. `write`: the session has something for it that the connection had no room
+    /// for.
+    Waits { write: bool },
+    /// The session failed or the connection ended. What the session had to say about it was written as far as
+    /// there was room.
+    Over,
 }
 
 fn broken(e: rustls::Error) -> io::Error {
@@ -320,6 +337,35 @@ impl Secure {
                 return Err(fault);
             }
             sent?;
+        }
+    }
+
+    /// Agrees the session as far as the bytes that have arrived allow, without a wait: reads the connection,
+    /// gives the session what came and writes its answers as far as there is room. Not one byte the client
+    /// sent after its part of the agreement is read here: the session keeps what came with it, for the reader.
+    /// The thread that agrees sessions calls it (`agree`), before the loop has seen the connection.
+    pub(crate) fn agree_now(&self) -> Agreeing {
+        let mut arrived = self.reading.lock().unwrap();
+        loop {
+            if !self.conn.lock().unwrap().is_handshaking() {
+                // What is left of the server's part leaves in the loop's turns, as any bytes of the session.
+                return Agreeing::Agreed;
+            }
+            if self.flush_now().is_err() {
+                return Agreeing::Over;
+            }
+            let n = match self.raw.read_now(&mut arrived[..]) {
+                Ok(0) => return Agreeing::Over,
+                Ok(n) => n,
+                Err(e) if would_wait(&e) => return Agreeing::Waits { write: self.unsent() },
+                Err(_) => return Agreeing::Over,
+            };
+            let fault = self.conn.lock().unwrap().feed(&arrived[..n]).is_err();
+            // The session's answer, and after a fault its last word.
+            let sent = self.flush_now();
+            if fault || sent.is_err() {
+                return Agreeing::Over;
+            }
         }
     }
 
@@ -480,6 +526,23 @@ pub(crate) mod tests {
     use std::os::unix::net::UnixStream;
 
     use crate::sock::{wait_for_many, Asked};
+
+    /// The names of the threads that gave bytes to a session that was not agreed yet, in this process: for the
+    /// test that says which thread of the server does the arithmetic of an agreement.
+    static AGREEING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    pub(super) fn agreeing_here() {
+        let name = std::thread::current().name().unwrap_or("").to_string();
+        let mut names = AGREEING.lock().unwrap();
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+
+    /// Whether a thread of that name has given bytes to a session that was not agreed yet.
+    pub(crate) fn agreed_on(name: &str) -> bool {
+        AGREEING.lock().unwrap().iter().any(|n| n == name)
+    }
 
     /// One value of DER: the tag, the length, the bytes.
     fn der(tag: u8, parts: &[&[u8]]) -> Vec<u8> {

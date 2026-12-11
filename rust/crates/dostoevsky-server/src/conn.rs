@@ -359,6 +359,12 @@ impl Conn {
         self.sock.descriptor()
     }
 
+    /// [`Sock::agree_now`] of the connection. The thread that agrees sessions calls it, before the loop has given
+    /// the connection its first turn; nothing of the connection but its socket is touched.
+    pub(crate) fn agree_now(&self) -> crate::tls::Agreeing {
+        self.sock.agree_now()
+    }
+
     /// Closes both sides of the connection and writes nothing, whatever is over it.
     pub(crate) fn cut(&self) {
         self.sock.cut();

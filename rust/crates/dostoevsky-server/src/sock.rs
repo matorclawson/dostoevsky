@@ -145,6 +145,15 @@ impl Sock {
         }
     }
 
+    /// Agrees a session over the connection as far as can be done now. Without a session there is nothing to
+    /// agree.
+    pub(crate) fn agree_now(&self) -> crate::tls::Agreeing {
+        match self {
+            Sock::Tls(s) => s.agree_now(),
+            _ => crate::tls::Agreeing::Agreed,
+        }
+    }
+
     /// Whether a session over the connection has something for the other side that has not left.
     pub(crate) fn unsent(&self) -> bool {
         match self {

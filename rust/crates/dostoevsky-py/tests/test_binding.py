@@ -1,4 +1,4 @@
-"""Tests of the Python binding, through `import dostoevsky`. Standard library only.
+"""Tests of the Python binding, through `import dostoevsky_engine`. Standard library only.
 
     PYTHONPATH=DIRECTORY_OF_THE_MODULE python3 -m unittest discover -s rust/crates/dostoevsky-py/tests -v
 
@@ -11,7 +11,7 @@ import tempfile
 import threading
 import unittest
 
-import dostoevsky
+import dostoevsky_engine
 
 FORMATS = (False, True)
 
@@ -34,13 +34,13 @@ class Store(unittest.TestCase):
         self.addCleanup(lambda: [n.close() for n in self.opened])
 
     def open(self, name, segmented, topics=None):
-        n = dostoevsky.open(os.path.join(self.holder.name, name), node="a", nodes=["a"], topics=topics or {"t": 1},
+        n = dostoevsky_engine.open(os.path.join(self.holder.name, name), node="a", nodes=["a"], topics=topics or {"t": 1},
                             segmented=segmented)
         self.opened.append(n)
         return n
 
     def refused(self, code, call, *args, **kwargs):
-        with self.assertRaises(dostoevsky.Error) as caught:
+        with self.assertRaises(dostoevsky_engine.Error) as caught:
             call(*args, **kwargs)
         self.assertEqual(caught.exception.code, code)
         return caught.exception
@@ -111,7 +111,7 @@ class Binding(Store):
                 self.refused("empty", n.read, "t", 0, 2)
 
     def test_refusals_carry_the_engine_s_code(self):
-        self.assertTrue(issubclass(dostoevsky.Error, Exception))
+        self.assertTrue(issubclass(dostoevsky_engine.Error, Exception))
         for segmented in FORMATS:
             with self.subTest(segmented=segmented):
                 name = "refusals-%s" % segmented
@@ -155,10 +155,10 @@ class Binding(Store):
 
     def test_with_closes_the_node(self):
         path = os.path.join(self.holder.name, "with")
-        with dostoevsky.open(path, node="a", nodes=["a"], topics={"t": 1}) as n:
+        with dostoevsky_engine.open(path, node="a", nodes=["a"], topics={"t": 1}) as n:
             n.publish("t", b"x")
         self.refused("closed", n.publish, "t", b"x")
-        with dostoevsky.open(path, node="a", nodes=["a"], topics={"t": 1}) as n:
+        with dostoevsky_engine.open(path, node="a", nodes=["a"], topics={"t": 1}) as n:
             self.assertEqual(n.read("t", 0, 0).value, b"x")
 
     def test_a_node_that_is_let_go_is_closed(self):
@@ -166,14 +166,14 @@ class Binding(Store):
             with self.subTest(segmented=segmented):
                 path = os.path.join(self.holder.name, "let-go-%s" % segmented)
                 settings = dict(node="a", nodes=["a"], topics={"t": 1}, segmented=segmented)
-                n = dostoevsky.open(path, **settings)
+                n = dostoevsky_engine.open(path, **settings)
                 n.publish("t", b"kept")
                 # While the node is there the directory is its own.
-                self.refused("other", dostoevsky.open, path, **settings)
+                self.refused("other", dostoevsky_engine.open, path, **settings)
                 # No close: the last name for it goes, and Python frees it.
                 del n
                 gc.collect()
-                with dostoevsky.open(path, **settings) as again:
+                with dostoevsky_engine.open(path, **settings) as again:
                     self.assertEqual(again.read("t", 0, 0).value, b"kept")
                     self.assertEqual(again.publish("t", b"more").offset, 1)
 
@@ -201,11 +201,11 @@ class Binding(Store):
                 self.assertEqual((len(records), following), (100, 100))
 
 
-@unittest.skipUnless(hasattr(dostoevsky, "_seam"), "this module was built without the seam feature")
+@unittest.skipUnless(hasattr(dostoevsky_engine, "_seam"), "this module was built without the seam feature")
 class Seam(Store):
     def write(self, name, segmented):
-        dostoevsky._seam.fix(1_790_000_000 * 10 ** 9, 1000, 7)
-        self.addCleanup(dostoevsky._seam.restore)
+        dostoevsky_engine._seam.fix(1_790_000_000 * 10 ** 9, 1000, 7)
+        self.addCleanup(dostoevsky_engine._seam.restore)
         n = self.open(name, segmented)
         times = [n.publish("t", b"one", id="a").time_ns, n.publish("t", None, key="k").time_ns]
         n.commit_batch("t", 0, "g", 0, 2, b"s")

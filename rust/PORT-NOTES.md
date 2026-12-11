@@ -99,7 +99,7 @@ says so in its first line and names its row.
 | 11 | `cmd/dostoevsky-server` | `dostoevsky-cli` | binary of the same name (`server_tool`) | ported (notes 116, 117); TLS in row 15 (notes 129 to 134) |
 | 12 | Go's `net/http` as the handlers, the mesh and the gateway use it | `dostoevsky-core`, `dostoevsky-server` | `gohttp`, `http` | ported (notes 119, 120) |
 | 12 | `cmd/dostoevsky-gateway` | `dostoevsky-cli` | binary of the same name (`gateway_tool`) | ported (note 124); TLS in row 15 (notes 129 to 134) |
-| 14a | (none: no Go binding; the reference is `cmd/dost-conform`) | `dostoevsky-py` | the Python module `dostoevsky` | written (notes 135 to 140) |
+| 14a | (none: no Go binding; the reference is `cmd/dost-conform`) | `dostoevsky-py` | the Python module `dostoevsky_engine` | written (notes 135 to 140) |
 | 14b | (none: the Go engine through `cmd/dost-conform`) | `dostoevsky-node` | `addon`, `napi`, `stores`; `index.js` | written (see "The Node addon") |
 
 `peers` and the `sketch` package are in `dostoevsky-core`. `clienthttp` is in `dostoevsky-server`, and the gateway
@@ -1298,10 +1298,10 @@ engine through its conformance driver. `rust/crates/dostoevsky-node/README.md` h
 ## The Python binding
 
 135. **There is no Go binding, so the reference is the Go engine.** `dostoevsky-py` is the node of
-    `dostoevsky-core` as the Python module `dostoevsky`, built on `pyo3` for Python's stable ABI: one file,
-    `dostoevsky.abi3.so`, for every CPython from 3.10 on. Its calls are in the crate's `README.md`. To compare it
+    `dostoevsky-core` as the Python module `dostoevsky_engine`, built on `pyo3` for Python's stable ABI: one file,
+    `dostoevsky_engine.abi3.so`, for every CPython from 3.10 on. Its calls are in the crate's `README.md`. To compare it
     with Go, `rust/crates/dostoevsky-py/tests/driver.py` is the conformance driver written over the module: it
-    reads the driver's request lines, makes each request through `import dostoevsky`, and writes the reply as
+    reads the driver's request lines, makes each request through `import dostoevsky_engine`, and writes the reply as
     Go's `encoding/json` writes it (the order of a struct's members, a map's keys in order, base64 for bytes,
     Go's escapes for a string). The checks come in the Go driver's order. `scripts/python_binding_compare.py`
     (`make python-binding-test`, Linux) then compares the two drivers, in the legacy and in the segmented format:
@@ -1318,7 +1318,7 @@ engine through its conformance driver. `rust/crates/dostoevsky-node/README.md` h
     `AtEnd` and `OnChange`; `read_by_id`, which Go has not either; a deadline or a cancellation for a call (every
     call runs with Go's `context.Background()`); the size cap (`SetJournalCap`); the workflow store; the server, the peers and the
     gateway; the sketches. A value and a state must be `bytes`: a `bytearray` or a `memoryview` is refused.
-137. **An error keeps its code.** The engine's `Error` becomes `dostoevsky.Error`, whose `code` is
+137. **An error keeps its code.** The engine's `Error` becomes `dostoevsky_engine.Error`, whose `code` is
     `errors::Error::code`, the name the conformance driver reports, and whose text is the engine's message. The
     module has one exception class and no class for each code: a Go error can wrap several sentinels (note 8),
     and the code is the one answer both drivers give. An argument of the wrong type never reaches the engine:
@@ -1334,7 +1334,7 @@ engine through its conformance driver. `rust/crates/dostoevsky-node/README.md` h
     thread finishing a group of publishes can hold one a moment longer. `close` syncs nothing and has nothing to
     sync: what was acknowledged is on disk. It runs with the interpreter held.
 139. **The seam is a feature of the build.** Go's `internal/seam` cannot be reached from outside the module, and the
-    Go driver reaches it for the tests. Here the cargo feature `seam` adds `dostoevsky._seam` with `fix` and
+    Go driver reaches it for the tests. Here the cargo feature `seam` adds `dostoevsky_engine._seam` with `fix` and
     `restore`; it is off unless asked for, and `make python-binding-test` builds the module both ways, runs the
     Python tests against each, and compares with Go using the build that has it. The named points (`arm`,
     `disarm`) and `advance` are not exposed: the traces that kill or fail a process at a point are the Rust

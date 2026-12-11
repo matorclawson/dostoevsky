@@ -24,7 +24,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = os.path.join(ROOT, "rust", "crates", "dostoevsky-py", "tests")
 # One file serves every Python from 3.10 on: the name says the stable ABI.
-MODULE = "dostoevsky.abi3.so"
+MODULE = "dostoevsky_engine.abi3.so"
 
 
 def build(cargo, features, into):

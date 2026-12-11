@@ -1,6 +1,6 @@
 [package]
 name = "dostoevsky-py"
-description = "The Python binding: the node of dostoevsky-core as the Python module dostoevsky."
+description = "The Python binding: the node of dostoevsky-core as the Python module dostoevsky_engine."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,7 +18,7 @@ test = false
 doctest = false
 
 [features]
-# The engine's fixed clock and random source, as the module `dostoevsky._seam`. For tests that compare bytes.
+# The engine's fixed clock and random source, as the module `dostoevsky_engine._seam`. For tests that compare bytes.
 seam = []
 
 [dependencies]

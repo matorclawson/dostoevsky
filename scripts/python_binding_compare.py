@@ -3,7 +3,7 @@
 
     python3 scripts/python_binding_compare.py --go-driver PATH/TO/dost-conform --module-dir DIR [--receipt FILE]
 
-DIR holds the module `dostoevsky` built with the `seam` feature. The binding is driven by a conformance driver
+DIR holds the module `dostoevsky_engine` built with the `seam` feature. The binding is driven by a conformance driver
 written in Python (rust/crates/dostoevsky-py/tests/driver.py), so both sides speak the lines of
 cmd/dost-conform/README.md. Linux, Python 3.10 or later, standard library only. `make python-binding-test` runs it.
 
@@ -119,7 +119,7 @@ def swap(engines, fmt, deadline):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--go-driver", required=True, help="cmd/dost-conform, built")
-    parser.add_argument("--module-dir", required=True, help="the directory of the module dostoevsky, built with the seam feature")
+    parser.add_argument("--module-dir", required=True, help="the directory of the module dostoevsky_engine, built with the seam feature")
     parser.add_argument("--deadline", type=float, default=differential.DEADLINE, help="seconds a driver has for each reply (default %(default)s)")
     parser.add_argument("--receipt", help="write the counts of every comparison to this file, as JSON")
     args = parser.parse_args()
@@ -128,10 +128,10 @@ def main():
     module_dir = os.path.abspath(args.module_dir)
     os.environ["PYTHONPATH"] = module_dir
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
-    probe = subprocess.run([sys.executable, "-c", "import dostoevsky; dostoevsky._seam; print(dostoevsky.__file__)"],
+    probe = subprocess.run([sys.executable, "-c", "import dostoevsky_engine; dostoevsky_engine._seam; print(dostoevsky_engine.__file__)"],
                            capture_output=True, text=True)
     if probe.returncode != 0:
-        stop("no module dostoevsky with the seam in %s: %s" % (module_dir, probe.stderr.strip().splitlines()[-1:]))
+        stop("no module dostoevsky_engine with the seam in %s: %s" % (module_dir, probe.stderr.strip().splitlines()[-1:]))
     if os.path.dirname(os.path.abspath(probe.stdout.strip())) != module_dir:
         stop("the module that was imported is not the one in %s: %s" % (module_dir, probe.stdout.strip()))
     driver = os.path.abspath(DRIVER)

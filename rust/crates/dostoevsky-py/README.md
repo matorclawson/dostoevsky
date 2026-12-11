@@ -1,12 +1,16 @@
 # The Python binding
 
-The node of the Rust engine as the Python module `dostoevsky`: open a store, publish, read, commit. It runs the
+The node of the Rust engine as the Python module `dostoevsky_engine`: open a store, publish, read, commit. It runs the
 engine inside the Python process; there is no server. One build serves every CPython from 3.10 on (the stable ABI).
 
-```python
-import dostoevsky
+Import name `dostoevsky_engine`; the install name, once there is a package, is `dostoevsky-engine`. The bare name
+`dostoevsky` on PyPI is an unrelated package with that import name, and this module never uses it, so both can be
+installed together. The network client is the separate package `dostoevsky-client` (`clients/python`).
 
-with dostoevsky.open("data", node="a", nodes=["a"], topics={"events": 1}, segmented=True) as node:
+```python
+import dostoevsky_engine
+
+with dostoevsky_engine.open("data", node="a", nodes=["a"], topics={"events": 1}, segmented=True) as node:
     record = node.publish("events", b"hello", key="user-7", id="request-41")
     print(record.offset, record.time_ns)
 
@@ -16,7 +20,7 @@ with dostoevsky.open("data", node="a", nodes=["a"], topics={"events": 1}, segmen
 
     try:
         node.read("events", 0, following)
-    except dostoevsky.Error as e:
+    except dostoevsky_engine.Error as e:
         print(e.code, e)                                 # empty offset at end of log
 ```
 
@@ -28,12 +32,12 @@ From the repository root, with the toolchain of `rust/rust-toolchain.toml` and P
 make python-binding-test
 ```
 
-It builds the module twice into `.dev/python/plain` and `.dev/python/seam`, each as `dostoevsky.abi3.so`, runs
+It builds the module twice into `.dev/python/plain` and `.dev/python/seam`, each as `dostoevsky_engine.abi3.so`, runs
 `tests/test_binding.py` against both, and on Linux compares the binding with the Go engine. To use the module, put
 `.dev/python/plain` on `PYTHONPATH`, or copy the file from it. No wheel is built or published.
 
 By hand: `cd rust && cargo build --profile addon -p dostoevsky-py`, then copy `libdostoevsky_py.so` (on macOS
-`libdostoevsky_py.dylib`) from `.dev/rust-target/addon/` to `dostoevsky.abi3.so`. The profile `addon` is the
+`libdostoevsky_py.dylib`) from `.dev/rust-target/addon/` to `dostoevsky_engine.abi3.so`. The profile `addon` is the
 release profile without the strip of the finished library: the loader of macOS 27 refuses a library that a release
 build stripped ("mis-aligned LINKEDIT string pool").
 
@@ -58,7 +62,7 @@ epoch), and cannot be changed.
 
 - **Values and states are `bytes`,** or `None`. The engine keeps a record published with no value apart from one
   published with an empty value, and so does the module. Topics, keys, IDs and groups are `str`.
-- **A refusal of the engine is `dostoevsky.Error`.** Its `code` is the engine's name for the refusal, the one the
+- **A refusal of the engine is `dostoevsky_engine.Error`.** Its `code` is the engine's name for the refusal, the one the
   conformance driver reports: `invalid`, `limit`, `owner`, `closed`, `conflict`, `expired`, `empty`,
   `journal_full`, `corrupt_log`, `upgrade_required` and the others of `cmd/dost-conform/README.md`, or `other` for
   an error no caller can test for. Its text is the engine's message. An argument of the wrong type is Python's own
@@ -89,5 +93,5 @@ reply lines, as Go's `encoding/json` writes them. `scripts/python_binding_compar
   more, then each open its own again; after each round the replies and the trees must be the same bytes.
 
 Bytes can only be equal with the engine's clock and random source fixed. The `seam` cargo feature adds
-`dostoevsky._seam.fix(start, step, seed)` and `restore()` for that. It is off in a normal build: the module that
+`dostoevsky_engine._seam.fix(start, step, seed)` and `restore()` for that. It is off in a normal build: the module that
 `.dev/python/plain` holds has no `_seam`.

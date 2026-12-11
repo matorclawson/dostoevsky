@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A conformance driver over the Python binding: the lines of cmd/dost-conform, answered through `import dostoevsky`.
+"""A conformance driver over the Python binding: the lines of cmd/dost-conform, answered through `import dostoevsky_engine`.
 
 It exists so that scripts/differential.py can compare the binding with the Go engine, reply for reply and file for
 file. It answers the requests the binding has a call for, in the order of checks of the Go driver, and writes its
@@ -13,7 +13,7 @@ import base64
 import json
 import sys
 
-import dostoevsky
+import dostoevsky_engine
 
 NOT_OPEN = "dost-conform: no node is open"
 NOT_BOUND = ("retain", "backup", "migrate", "arm", "disarm", "advance", "inspect", "repair", "upgrade")
@@ -98,7 +98,7 @@ class Driver:
         if op == "fix_inputs":
             if self.node is not None:
                 raise Refused("dost-conform: fix_inputs comes before anything is opened")
-            seam = getattr(dostoevsky, "_seam", None)
+            seam = getattr(dostoevsky_engine, "_seam", None)
             if seam is None:
                 raise Refused("dost-conform: this module was built without the seam")
             seam.fix(q.get("start") or 0, q.get("step") or 0, q.get("seed") or 0)
@@ -106,7 +106,7 @@ class Driver:
         if op == "open":
             if self.node is not None:
                 raise Refused("dost-conform: a node or store is already open")
-            n = dostoevsky.open(q.get("dir") or "", node=q.get("node") or "", nodes=q.get("nodes"), topics=q.get("topics"),
+            n = dostoevsky_engine.open(q.get("dir") or "", node=q.get("node") or "", nodes=q.get("nodes"), topics=q.get("topics"),
                                 segmented=bool(q.get("segmented")))
             self.node = n
             at, size = n.truncated
@@ -158,9 +158,9 @@ def serve(lines, out):
         result, error = None, None
         try:
             result = driver.run(q)
-        except (dostoevsky.Error, Refused) as e:
+        except (dostoevsky_engine.Error, Refused) as e:
             error = e
-            if q.get("op") == "publish_batch" and driver.node is not None and isinstance(e, dostoevsky.Error):
+            if q.get("op") == "publish_batch" and driver.node is not None and isinstance(e, dostoevsky_engine.Error):
                 # The Go driver answers a refused batch with its list of records, which is then empty.
                 result = a_map(records=[])
         out.write(reply(result, error))

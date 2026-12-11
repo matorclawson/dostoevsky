@@ -1,4 +1,4 @@
-//! The Python binding: the node of `dostoevsky-core` as the Python module `dostoevsky`.
+//! The Python binding: the node of `dostoevsky-core` as the Python module `dostoevsky_engine`.
 //!
 //! There is no Go binding to mirror. The reference is the Go engine itself: `tests/driver.py` answers the
 //! conformance driver's lines through this module, and `scripts/python_binding_compare.py` compares it with
@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pyo3::create_exception!(
-    dostoevsky,
+    dostoevsky_engine,
     Error,
     PyException,
     "A refusal of the engine. `code` is the engine's name for it (`invalid`, `conflict`, `empty`, `closed`, ...; \
@@ -42,7 +42,7 @@ fn done<T>(py: Python<'_>, outcome: errors::Result<T>) -> PyResult<T> {
 
 /// One stored record. `value` is `None` for a record published with no value, which the engine keeps apart from
 /// an empty one. `time_ns` is the record's time in nanoseconds since the Unix epoch.
-#[pyclass(name = "Record", module = "dostoevsky", frozen)]
+#[pyclass(name = "Record", module = "dostoevsky_engine", frozen)]
 struct PyRecord {
     #[pyo3(get)]
     topic: String,
@@ -105,7 +105,7 @@ fn bytes_of<'py>(py: Python<'py>, bytes: Option<Vec<u8>>) -> Option<Bound<'py, P
 }
 
 /// One open store. A directory has one open writer.
-#[pyclass(name = "Node", module = "dostoevsky", frozen)]
+#[pyclass(name = "Node", module = "dostoevsky_engine", frozen)]
 struct PyNode {
     node: Arc<engine::Node>,
 }
@@ -333,7 +333,7 @@ mod seam {
 }
 
 /// The Rust engine of Dostoevsky: open a store, publish, read, commit.
-#[pymodule(name = "dostoevsky")]
+#[pymodule(name = "dostoevsky_engine")]
 mod binding {
     #[pymodule_export]
     use super::{open, Error, PyNode, PyRecord};

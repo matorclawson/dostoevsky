@@ -4,6 +4,13 @@ Dostoevsky is an MIT-licensed, pure-Go library for durable messaging and stream 
 
 **Repository status.** The complete 0.2.3 source was merged into this repository on **22 November 2026 at 00:28:38 UTC** (PR #1, before the move to `rodriveracom/dostoevsky`). The versions below follow the six source packages delivered during development.
 
+## Unreleased
+
+### The first offsets of a sealed segment are kept in its identity hint
+
+- **Faster first read after a start (Rust engine).** A read of an offset after a start used to load the index of every sealed segment its search passed through, only to learn the segment's first offset (eight loads of about 240 KB at 128 sealed segments). Each sealed segment's `seg-<id>.ident` now also holds those first offsets, so the search reads them from the small file and loads only the index of the segment it lands in. The file is written when a segment is sealed, and, for an older segment, the first time its index is loaded. A hint that is missing, torn, or does not match the segment's file as it is now costs what it cost before: the index is loaded, and the hint is written again.
+- **Upgrading and downgrading.** The hint has a second form (magic `DOSTIDN2`; the first form, `DOSTIDN1`, is what the engine wrote until now). A new engine reads both forms and writes the second. An older engine does not know the second form and takes it for no hint: it checks every sealed segment's filter in full at its next start (a correct result, one full check for each segment) and writes the first form back; the new engine then loads the indexes again once, and writes the second form. Nothing else changes, so a directory can be opened by either engine; the Go engine has no code that reads these files and leaves them where they are.
+
 ## 0.5.0 — Memory commands, contracts, workflow tests and a Rust engine begun (9 December 2026)
 
 The first items below, the breaking change first, were listed as Unreleased after 0.4.0 and are the Go engine and client changes; the others had no entry. The rest of the engine changes are in the subsections that follow.

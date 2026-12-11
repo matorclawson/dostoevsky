@@ -51,6 +51,9 @@ dependencies = [
 [[package]]
 name = "dostoevsky-node"
 version = "0.0.0"
+dependencies = [
+ "dostoevsky-core",
+]
 
 [[package]]
 name = "dostoevsky-py"
@@ -65,6 +68,14 @@ dependencies = [
  "dostoevsky-wire",
  "ring",
  "rustls",
+]
+
+[[package]]
+name = "dostoevsky-wasm"
+version = "0.0.0"
+dependencies = [
+ "dostoevsky-format",
+ "dostoevsky-wire",
 ]
 
 [[package]]

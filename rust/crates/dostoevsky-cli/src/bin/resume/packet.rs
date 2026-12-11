@@ -200,7 +200,10 @@ pub(super) fn render(agent: &str, mut records: ResumeRecords, opts: &Options<'_>
             Value::Array(records.findings.iter().map(|f| f.json()).collect()),
         ),
         ("bytes", Value::int(0)),
-        ("warnings", Value::Array(vec![Value::text("full-scan")])),
+        (
+            "warnings",
+            Value::Array(records.warnings.into_iter().map(Value::text).collect()),
+        ),
     ]);
     let mut size = 0;
     let mut oversized = false;

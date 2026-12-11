@@ -12,7 +12,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem reconcile --manifest FILE [--dry-run] | mem mail-sync --agent AGENT --client PROGRAM [--from-start] [--client-timeout-ms MS] [--close-lost POST_ID_SHA256]... (all accept --store DIR and --domain NAME)";
+const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem search TERM... [--snapshot N:H] [--key-prefix P] [--limit K] [--format json|text] | mem reindex | mem reconcile --manifest FILE [--dry-run] | mem mail-sync --agent AGENT --client PROGRAM [--from-start] [--client-timeout-ms MS] [--close-lost POST_ID_SHA256]... (all accept --store DIR and --domain NAME)";
 type Failure = (u8, String);
 
 fn usage() -> Failure {
@@ -37,6 +37,8 @@ struct Options<'a> {
     store: Option<&'a Path>,
     domain: Option<&'a OsStr>,
     prefix: Option<&'a str>,
+    key_prefix: Option<&'a str>,
+    limit: Option<usize>,
     owner_field: Option<&'a str>,
     plan_genre: Option<&'a str>,
     show_path: bool,
@@ -100,9 +102,28 @@ fn options<'a>(args: &'a [OsString], command: &str) -> Result<Options<'a>, Failu
                         .ok_or_else(|| invalid("expected a metadata component"))?,
                 );
             }
-            Some("--snapshot") if matches!(command, "lookup" | "findings" | "resume") && opts.pin.is_none() => {
+            Some("--snapshot")
+                if matches!(command, "lookup" | "findings" | "resume" | "search") && opts.pin.is_none() =>
+            {
                 let token = value.to_str().ok_or_else(|| invalid("expected a snapshot token"))?;
                 opts.pin = Some(memory::SnapshotPin::parse(token).map_err(report)?);
+            }
+            Some("--key-prefix") if command == "search" && opts.key_prefix.is_none() => {
+                let prefix = value.to_str().ok_or_else(|| invalid("key prefix must be UTF-8"))?;
+                if !memory::valid_key_prefix(prefix) {
+                    return Err(invalid("expected a prefix of whole key components"));
+                }
+                opts.key_prefix = Some(prefix);
+            }
+            Some("--limit") if command == "search" && opts.limit.is_none() => {
+                opts.limit = Some(
+                    value
+                        .to_str()
+                        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .filter(|&n| (1..=10_000).contains(&n))
+                        .ok_or_else(|| invalid("expected limit in 1..=10000"))?,
+                );
             }
             Some("--mail") if command == "resume" && opts.mail.is_none() && !value.is_empty() => {
                 opts.mail = Some(Path::new(value));
@@ -116,7 +137,7 @@ fn options<'a>(args: &'a [OsString], command: &str) -> Result<Options<'a>, Failu
                         .ok_or_else(|| invalid("expected milliseconds"))?,
                 );
             }
-            Some("--format") if command == "resume" && opts.format.is_none() => {
+            Some("--format") if matches!(command, "resume" | "search") && opts.format.is_none() => {
                 opts.format = Some(
                     value
                         .to_str()
@@ -185,12 +206,18 @@ fn run() -> Result<u8, Failure> {
         "resume" if args.len() < 3 => return Err(invalid("missing agent")),
         "put" if args.len() >= 5 => 5,
         "get" | "chain" | "current" | "lookup" | "resume" if args.len() >= 3 => 3,
-        "ids" | "keys" | "snapshot" | "reconcile" | "findings" | "mail-sync" => 2,
+        "search" => args
+            .iter()
+            .enumerate()
+            .skip(2)
+            .find(|(_, a)| a.to_str().is_some_and(|s| s.starts_with("--")))
+            .map_or(args.len(), |(i, _)| i),
+        "ids" | "keys" | "snapshot" | "reconcile" | "findings" | "mail-sync" | "reindex" => 2,
         _ => return Err(usage()),
     };
     let opts = options(&args[first_option..], command).map_err(|error| {
-        if command == "resume" && error.0 == 64 {
-            invalid("invalid resume options")
+        if matches!(command, "resume" | "search") && error.0 == 64 {
+            invalid("invalid command options")
         } else {
             error
         }
@@ -291,8 +318,18 @@ fn run() -> Result<u8, Failure> {
             prefix
         }
         "ids" => opts.prefix.unwrap_or(""),
-        "snapshot" | "reconcile" | "findings" => "",
+        "snapshot" | "reconcile" | "findings" | "search" | "reindex" => "",
         _ => unreachable!(),
+    };
+    let search_terms: Vec<&str> = if command == "search" {
+        let mut raw = Vec::with_capacity(first_option.saturating_sub(2));
+        for arg in &args[2..first_option] {
+            raw.push(arg.to_str().ok_or_else(|| invalid("search term must be UTF-8"))?);
+        }
+        memory::index::parse_query_terms(&raw).map_err(report)?;
+        raw
+    } else {
+        Vec::new()
     };
     let manifest = if command == "reconcile" {
         Some(memory::reconcile::Manifest::read(opts.manifest.ok_or_else(usage)?).map_err(report)?)
@@ -310,9 +347,70 @@ fn run() -> Result<u8, Failure> {
         })?
     };
     let (output, status) = match command {
-        "resume" => {
-            let records = memory::catalog::resume::records_with_fields(
+        "search" => {
+            let result = memory::index::search(
                 &node,
+                &directory,
+                &search_terms,
+                opts.pin.as_ref(),
+                opts.key_prefix.unwrap_or(""),
+                opts.limit.unwrap_or(100),
+            )
+            .map_err(report)?;
+            let output = if opts.format == Some("text") {
+                let mut text = String::new();
+                for hit in &result.results {
+                    text.push_str(&hit.key);
+                    text.push('\n');
+                    text.push_str(&format!("dostoevsky mem get {}/{}\n", hit.revision_id, hit.order));
+                }
+                text.into_bytes()
+            } else {
+                let rows = result
+                    .results
+                    .iter()
+                    .map(|hit| {
+                        Value::Object(vec![
+                            ("key".into(), Value::text(&hit.key)),
+                            ("revision_id".into(), Value::text(&hit.revision_id)),
+                            ("order".into(), Value::Number(hit.order.to_string())),
+                            ("path".into(), Value::text(&hit.path)),
+                            ("sha256".into(), Value::text(&hit.sha256)),
+                        ])
+                    })
+                    .collect();
+                let value = Value::Object(vec![
+                    ("snapshot".into(), Value::text(&result.snapshot)),
+                    (
+                        "terms".into(),
+                        Value::Array(result.terms.iter().map(Value::text).collect()),
+                    ),
+                    ("total".into(), Value::Number(result.total.to_string())),
+                    ("results".into(), Value::Array(rows)),
+                    (
+                        "warnings".into(),
+                        Value::Array(result.warnings.into_iter().map(Value::text).collect()),
+                    ),
+                ]);
+                encode_line(&value)
+            };
+            (output, 0)
+        }
+        "reindex" => {
+            let stats = memory::index::reindex(&node, &directory).map_err(report)?;
+            let value = Value::Object(vec![
+                ("snapshot".into(), Value::text(&stats.snapshot)),
+                ("documents".into(), Value::Number(stats.documents.to_string())),
+                ("terms".into(), Value::Number(stats.terms.to_string())),
+                ("bytes".into(), Value::Number(stats.bytes.to_string())),
+                ("ms".into(), Value::Number(stats.ms.to_string())),
+            ]);
+            (encode_line(&value), 0)
+        }
+        "resume" => {
+            let records = memory::catalog::resume::records_with_fields_indexed(
+                &node,
+                &directory,
                 opts.pin.as_ref(),
                 input,
                 opts.owner_field.unwrap_or("agent"),
@@ -329,7 +427,7 @@ fn run() -> Result<u8, Failure> {
             (encode_line(&value), status)
         }
         "findings" | "lookup" => {
-            let tree = memory::catalog::Tree::read(&node, opts.pin.as_ref()).map_err(report)?;
+            let tree = memory::catalog::Tree::read_indexed(&node, &directory, opts.pin.as_ref()).map_err(report)?;
             let (value, status) = if command == "lookup" {
                 tree.lookup(input, opts.domain.and_then(OsStr::to_str))
             } else {

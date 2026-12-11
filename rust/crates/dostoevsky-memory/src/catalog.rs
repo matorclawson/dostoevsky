@@ -125,6 +125,16 @@ pub fn documents(node: &Node, pin: Option<&SnapshotPin<'_>>) -> Result<CatalogVi
     catalog_view(node, pin, project)
 }
 
+/// Read current documents through the persistent index when available.
+pub fn documents_indexed(
+    node: &Node,
+    store_dir: &std::path::Path,
+    pin: Option<&SnapshotPin<'_>>,
+) -> Result<CatalogView<Document>> {
+    let (view, _) = crate::index::catalog_view_indexed(node, store_dir, pin, |_, path, bytes| project(path, bytes))?;
+    Ok(view)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

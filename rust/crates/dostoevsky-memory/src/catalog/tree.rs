@@ -26,11 +26,20 @@ fn optional(value: Option<&str>) -> Value {
 impl Tree {
     pub fn read(node: &Node, pin: Option<&SnapshotPin<'_>>) -> Result<Self> {
         let view = documents(node, pin)?;
+        Ok(Self::from_view(view))
+    }
+
+    pub fn read_indexed(node: &Node, store_dir: &std::path::Path, pin: Option<&SnapshotPin<'_>>) -> Result<Self> {
+        let view = super::documents_indexed(node, store_dir, pin)?;
+        Ok(Self::from_view(view))
+    }
+
+    fn from_view(view: crate::CatalogView<Document>) -> Self {
         let rows = view.streams.into_values().flat_map(|stream| {
             let tied = stream.len() > 1;
             stream.into_iter().map(move |row| (tied, row))
         });
-        Ok(Self::from_rows(view.snapshot, rows))
+        Self::from_rows(view.snapshot, rows)
     }
 
     pub(super) fn from_rows(snapshot: String, rows: impl IntoIterator<Item = (bool, Row)>) -> Self {

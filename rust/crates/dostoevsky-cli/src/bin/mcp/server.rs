@@ -13,29 +13,29 @@ const SERVER_VERSION: &str = "0.1.0";
 const MAX_LINE_BYTES: usize = 1_048_576;
 const DEFAULT_SEARCH_LIMIT: usize = 20;
 const MAX_LIMIT: usize = 10_000;
+const MAX_FETCH_OFFSETS: usize = 64;
+const DEFAULT_FETCH_MAX_BYTES: usize = 65_536;
 const MAX_FETCH_BYTES: usize = 1_000_000;
-const MAX_MANIFEST_BYTES: usize = 1_048_576;
+const MAX_FETCH_AGGREGATE_BYTES: usize = 1_048_576;
+const MAX_MANIFEST_POINTERS: usize = 100;
+const MIN_MANIFEST_BYTES: usize = 256;
+const MAX_MANIFEST_BYTES: usize = 65_536;
 
 const ERR_PARSE: i32 = -32700;
 const ERR_INVALID_REQUEST: i32 = -32600;
 const ERR_METHOD_NOT_FOUND: i32 = -32601;
 const ERR_INVALID_PARAMS: i32 = -32602;
 
-pub fn serve_stdio(node: &Arc<Node>, store_dir: &Path) -> Result<u8, (u8, String)> {
+pub fn serve_stdio(store_dir: &Path) -> Result<u8, (u8, String)> {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = stdin.lock();
     let mut writer = stdout.lock();
-    serve(node, store_dir, &mut reader, &mut writer).map_err(|e| (3, e.to_string()))?;
+    serve(store_dir, &mut reader, &mut writer).map_err(|e| (3, e.to_string()))?;
     Ok(0)
 }
 
-pub fn serve<R: BufRead, W: Write>(
-    node: &Arc<Node>,
-    store_dir: &Path,
-    reader: &mut R,
-    writer: &mut W,
-) -> io::Result<()> {
+pub fn serve<R: BufRead, W: Write>(store_dir: &Path, reader: &mut R, writer: &mut W) -> io::Result<()> {
     let mut index_reader = memory::index::IndexReader::new(store_dir);
     let mut buf = Vec::with_capacity(4096);
     loop {
@@ -80,7 +80,7 @@ pub fn serve<R: BufRead, W: Write>(
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        if let Some(response) = handle_line(node, store_dir, &mut index_reader, line) {
+        if let Some(response) = handle_line(store_dir, &mut index_reader, line) {
             write_json(writer, &response)?;
         }
     }
@@ -93,12 +93,18 @@ fn write_json<W: Write>(writer: &mut W, value: &Value) -> io::Result<()> {
     writer.flush()
 }
 
-fn handle_line(
-    node: &Arc<Node>,
-    store_dir: &Path,
-    index_reader: &mut memory::index::IndexReader,
-    line: &[u8],
-) -> Option<Value> {
+fn is_valid_request_id(id: &Value) -> bool {
+    match id {
+        Value::String(_) => true,
+        Value::Number(s) => {
+            let digits = s.strip_prefix('-').unwrap_or(s);
+            !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+        }
+        _ => false,
+    }
+}
+
+fn handle_line(store_dir: &Path, index_reader: &mut memory::index::IndexReader, line: &[u8]) -> Option<Value> {
     let Ok(val) = parse(line) else {
         return Some(jsonrpc_error(Value::Null, ERR_PARSE, "invalid JSON"));
     };
@@ -111,6 +117,15 @@ fn handle_line(
     };
     let id = get_field(fields, "id").cloned();
     let is_notification = id.is_none();
+    if let Some(ref present_id) = id {
+        if !is_valid_request_id(present_id) {
+            return Some(jsonrpc_error(
+                Value::Null,
+                ERR_INVALID_REQUEST,
+                "id must be a string or integer",
+            ));
+        }
+    }
     let req_id = id.unwrap_or(Value::Null);
 
     if get_str(fields, "jsonrpc") != Some("2.0") {
@@ -136,7 +151,7 @@ fn handle_line(
         "initialize" => jsonrpc_result(req_id, initialize_result()),
         "ping" => jsonrpc_result(req_id, Value::Object(Vec::new())),
         "tools/list" => jsonrpc_result(req_id, tools_list_result()),
-        "tools/call" => handle_tools_call(node, store_dir, index_reader, req_id, params),
+        "tools/call" => handle_tools_call(store_dir, index_reader, req_id, params),
         _ => jsonrpc_error(req_id, ERR_METHOD_NOT_FOUND, &format!("method not found: {method}")),
     };
     Some(response)
@@ -262,11 +277,14 @@ fn tools_list_result() -> Value {
             vec![
                 (
                     "offsets".into(),
-                    schema_int_array("Non-empty list of nonnegative integer log offsets."),
+                    schema_int_array("Non-empty list of 1..=64 nonnegative integer log offsets."),
                 ),
                 (
                     "max_bytes".into(),
-                    schema_prop("integer", "Optional maximum bytes per slice (1..=1000000)."),
+                    schema_prop(
+                        "integer",
+                        "Optional maximum bytes per slice (1..=1000000, default 65536; aggregate offsets * max_bytes <= 1048576).",
+                    ),
                 ),
             ],
             &["offsets"],
@@ -281,7 +299,7 @@ fn tools_list_result() -> Value {
                 ),
                 (
                     "depth".into(),
-                    schema_prop("integer", "Maximum parent hops to follow (0..=10000, default 64)."),
+                    schema_prop("integer", "Maximum parent hops to follow (1..=10000, default 64)."),
                 ),
             ],
             &["offset"],
@@ -318,11 +336,11 @@ fn tools_list_result() -> Value {
                 ),
                 (
                     "max_pointers".into(),
-                    schema_prop("integer", "Optional maximum handle pointers (1..=10000)."),
+                    schema_prop("integer", "Optional maximum handle pointers (1..=100)."),
                 ),
                 (
                     "max_bytes".into(),
-                    schema_prop("integer", "Optional byte budget (1..=1048576)."),
+                    schema_prop("integer", "Optional byte budget (256..=65536)."),
                 ),
             ],
             &["role"],
@@ -331,8 +349,23 @@ fn tools_list_result() -> Value {
     Value::Object(vec![("tools".into(), Value::Array(tools))])
 }
 
+fn with_store<F>(store_dir: &Path, f: F) -> Result<Value, String>
+where
+    F: FnOnce(&Arc<Node>) -> Result<Value, String>,
+{
+    let node = memory::open_existing(store_dir)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("store not found: {}", store_dir.display()))?;
+    let outcome = f(&node);
+    let close_res = node.close().map_err(|e| e.to_string());
+    match (outcome, close_res) {
+        (Ok(val), Ok(())) => Ok(val),
+        (Err(err), _) => Err(err),
+        (Ok(_), Err(err)) => Err(err),
+    }
+}
+
 fn handle_tools_call(
-    node: &Arc<Node>,
     store_dir: &Path,
     index_reader: &mut memory::index::IndexReader,
     req_id: Value,
@@ -352,12 +385,12 @@ fn handle_tools_call(
     };
 
     let outcome = match name {
-        "mem_search" => call_mem_search(node, index_reader, args),
-        "mem_probe" => call_mem_probe(node, store_dir, args),
-        "mem_fetch_slice" => call_mem_fetch_slice(node, args),
-        "mem_walk_causal" => call_mem_walk_causal(node, args),
-        "mem_live_head" => call_mem_live_head(node, store_dir, args),
-        "mem_role_manifest" => call_mem_role_manifest(node, store_dir, args),
+        "mem_search" => with_store(store_dir, |node| call_mem_search(node, index_reader, args)),
+        "mem_probe" => with_store(store_dir, |node| call_mem_probe(node, store_dir, args)),
+        "mem_fetch_slice" => with_store(store_dir, |node| call_mem_fetch_slice(node, args)),
+        "mem_walk_causal" => with_store(store_dir, |node| call_mem_walk_causal(node, args)),
+        "mem_live_head" => with_store(store_dir, |node| call_mem_live_head(node, store_dir, args)),
+        "mem_role_manifest" => with_store(store_dir, |node| call_mem_role_manifest(node, store_dir, args)),
         _ => return jsonrpc_error(req_id, ERR_INVALID_PARAMS, &format!("unknown tool: {name}")),
     };
 
@@ -462,11 +495,16 @@ fn call_mem_probe(node: &Arc<Node>, store_dir: &Path, args: &[(String, Value)]) 
 fn call_mem_fetch_slice(node: &Arc<Node>, args: &[(String, Value)]) -> Result<Value, String> {
     reject_unknown_keys(args, &["offsets", "max_bytes"])?;
     let offsets = req_u64_array(args, "offsets")?;
-    if offsets.is_empty() {
-        return Err("offsets must be non-empty".into());
+    if offsets.is_empty() || offsets.len() > MAX_FETCH_OFFSETS {
+        return Err(format!("offsets count must be in 1..={MAX_FETCH_OFFSETS}"));
     }
-    let max_bytes = opt_usize(args, "max_bytes", 1, MAX_FETCH_BYTES)?;
-    let items = memory::handles::fetch_slice(node, &offsets, max_bytes).map_err(|e| {
+    let max_bytes = opt_usize(args, "max_bytes", 1, MAX_FETCH_BYTES)?.unwrap_or(DEFAULT_FETCH_MAX_BYTES);
+    if offsets.len().saturating_mul(max_bytes) > MAX_FETCH_AGGREGATE_BYTES {
+        return Err(format!(
+            "offsets.len() * max_bytes exceeds {MAX_FETCH_AGGREGATE_BYTES} byte aggregate budget"
+        ));
+    }
+    let items = memory::handles::fetch_slice(node, &offsets, Some(max_bytes)).map_err(|e| {
         if e.is(Kind::Empty) {
             "not found".to_owned()
         } else {
@@ -497,7 +535,7 @@ fn call_mem_fetch_slice(node: &Arc<Node>, args: &[(String, Value)]) -> Result<Va
 fn call_mem_walk_causal(node: &Arc<Node>, args: &[(String, Value)]) -> Result<Value, String> {
     reject_unknown_keys(args, &["offset", "depth"])?;
     let offset = opt_u64(args, "offset")?.ok_or_else(|| "missing required offset".to_owned())?;
-    let depth = opt_usize(args, "depth", 0, MAX_LIMIT)?.unwrap_or(64);
+    let depth = opt_usize(args, "depth", 1, MAX_LIMIT)?.unwrap_or(64);
     let res = memory::handles::walk_causal(node, offset, depth).map_err(|e| {
         if e.is(Kind::Empty) {
             "not found".to_owned()
@@ -569,9 +607,9 @@ fn call_mem_role_manifest(node: &Arc<Node>, store_dir: &Path, args: &[(String, V
     }
     let as_of = opt_u64(args, "as_of")?;
     let max_pointers =
-        opt_usize(args, "max_pointers", 1, MAX_LIMIT)?.unwrap_or(memory::state::DEFAULT_MANIFEST_POINTERS);
-    let max_bytes =
-        opt_usize(args, "max_bytes", 1, MAX_MANIFEST_BYTES)?.unwrap_or(memory::state::DEFAULT_MANIFEST_MAX_BYTES);
+        opt_usize(args, "max_pointers", 1, MAX_MANIFEST_POINTERS)?.unwrap_or(memory::state::DEFAULT_MANIFEST_POINTERS);
+    let max_bytes = opt_usize(args, "max_bytes", MIN_MANIFEST_BYTES, MAX_MANIFEST_BYTES)?
+        .unwrap_or(memory::state::DEFAULT_MANIFEST_MAX_BYTES);
     let manifest = memory::state::role_manifest(node, store_dir, role, task, as_of, max_pointers, max_bytes)
         .map_err(|e| e.to_string())?;
     Ok(manifest.to_json_value())
@@ -752,10 +790,10 @@ mod tests {
         memory::put(node, &id, &hash, &path, order, &format!("docs/{rev}.md")).unwrap();
     }
 
-    fn rpc(node: &Arc<Node>, store_dir: &Path, lines: &str) -> Vec<Value> {
+    fn rpc(store_dir: &Path, lines: &str) -> Vec<Value> {
         let mut input = Cursor::new(lines.as_bytes());
         let mut out = Vec::new();
-        serve(node, store_dir, &mut input, &mut out).unwrap();
+        serve(store_dir, &mut input, &mut out).unwrap();
         String::from_utf8(out)
             .unwrap()
             .lines()
@@ -806,6 +844,7 @@ mod tests {
             2,
             b"---\nstate_key: policy/deploy\nsupersedes_offset: 0\nparent_offset: 0\ntags: [policy, standing-rule, role:ops]\nsummary: current Friday rule\n---\nDeployments are frozen on Fridays.\n",
         );
+        node.close().unwrap();
 
         let reqs = concat!(
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\"}}\n",
@@ -820,7 +859,7 @@ mod tests {
             "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"mem_live_head\",\"arguments\":{\"state_prefix\":\"policy/\"}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"mem_role_manifest\",\"arguments\":{\"role\":\"ops\"}}}\n",
         );
-        let resps = rpc(&node, &store, reqs);
+        let resps = rpc(&store, reqs);
         // 10 responses (notification produces no response).
         assert_eq!(resps.len(), 10);
 
@@ -894,25 +933,56 @@ mod tests {
         assert!(!err, "{manifest_txt}");
         assert!(manifest_txt.contains("\"role\":\"ops\""));
 
-        node.close().unwrap();
+        // M1: store lock is released between calls so another writer can append while IndexReader persists.
+        let writer_node = memory::open(&store).unwrap();
+        put_doc(
+            &writer_node,
+            &docs,
+            "ops/policy/deploy-v3",
+            "r3",
+            3,
+            b"---\nstate_key: policy/deploy\nsupersedes_offset: 1\ntags: [policy]\nsummary: emergency hotfix\n---\nEmergency hotfix token HOTFIX_99.\n",
+        );
+        writer_node.close().unwrap();
+
+        let resps2 = rpc(
+            &store,
+            "{\"jsonrpc\":\"2.0\",\"id\":\"after-write\",\"method\":\"tools/call\",\"params\":{\"name\":\"mem_search\",\"arguments\":{\"terms\":[\"HOTFIX_99\"]}}}\n",
+        );
+        let (err, after_txt) = extract_tool_payload(&resps2[0]);
+        assert!(!err, "{after_txt}");
+        assert!(after_txt.contains("ops/policy/deploy-v3"));
     }
 
     #[test]
-    fn mcp_rejects_unknown_methods_write_tools_and_bad_json() {
+    fn mcp_rejects_unknown_methods_write_tools_bad_ids_and_budget_overruns() {
         crate::testing::limit();
         let scratch = crate::temp_dir::TempDir::new("mcp-errors");
         let store = scratch.0.join("store");
         let node = memory::open(&store).unwrap();
+        node.close().unwrap();
 
-        let reqs = concat!(
-            "{bad json\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"unknown/method\"}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"mem_put\",\"arguments\":{}}}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"mem_fetch_slice\",\"arguments\":{\"offsets\":[999]}}}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"mem_search\",\"arguments\":{\"terms\":[\"ok\"],\"bogus\":1}}}\n",
+        let many_offsets = (0..65).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+        let reqs = format!(
+            concat!(
+                "{{bad json\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"unknown/method\"}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"mem_put\",\"arguments\":{{}}}}}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"mem_fetch_slice\",\"arguments\":{{\"offsets\":[999]}}}}}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"mem_search\",\"arguments\":{{\"terms\":[\"ok\"],\"bogus\":1}}}}}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"ping\"}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":true,\"method\":\"ping\"}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":1.5,\"method\":\"ping\"}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"mem_fetch_slice\",\"arguments\":{{\"offsets\":[{many}]}}}}}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{{\"name\":\"mem_fetch_slice\",\"arguments\":{{\"offsets\":[0,0],\"max_bytes\":600000}}}}}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{{\"name\":\"mem_walk_causal\",\"arguments\":{{\"offset\":0,\"depth\":0}}}}}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{{\"name\":\"mem_role_manifest\",\"arguments\":{{\"role\":\"ops\",\"max_pointers\":101}}}}}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{{\"name\":\"mem_role_manifest\",\"arguments\":{{\"role\":\"ops\",\"max_bytes\":100}}}}}}\n",
+            ),
+            many = many_offsets,
         );
-        let resps = rpc(&node, &store, reqs);
-        assert_eq!(resps.len(), 5);
+        let resps = rpc(&store, &reqs);
+        assert_eq!(resps.len(), 13);
 
         // Parse error (-32700)
         assert!(encode_line(&resps[0]).starts_with(b"{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700"));
@@ -928,7 +998,19 @@ mod tests {
         let (is_err, msg) = extract_tool_payload(&resps[4]);
         assert!(is_err);
         assert!(msg.contains("unknown argument"));
-
-        node.close().unwrap();
+        // L2: invalid request ids (null, bool, float) return -32600
+        for r in &resps[5..8] {
+            assert!(String::from_utf8(encode_line(r)).unwrap().contains("-32600"));
+        }
+        // M2: >64 offsets and aggregate >1 MiB rejected with isError=true
+        let (is_err, msg) = extract_tool_payload(&resps[8]);
+        assert!(is_err && msg.contains("1..=64"), "{msg}");
+        let (is_err, msg) = extract_tool_payload(&resps[9]);
+        assert!(is_err && msg.contains("aggregate budget"), "{msg}");
+        // L1: core bounds enforced for walk_causal depth and role_manifest max_pointers/max_bytes
+        for r in &resps[10..13] {
+            let (is_err, _) = extract_tool_payload(r);
+            assert!(is_err);
+        }
     }
 }

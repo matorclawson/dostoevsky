@@ -544,11 +544,10 @@ fn run() -> Result<u8, Failure> {
         })?
     };
     if command == "mcp" {
-        let result = mcp_server::serve_stdio(&node, &directory);
-        let close_res = node.close().map_err(report);
-        let status = result?;
-        close_res?;
-        return Ok(status);
+        // Release the exclusive store lock immediately after startup verification;
+        // the MCP server re-opens per tool call so writers and other readers are never blocked while idle.
+        node.close().map_err(report)?;
+        return mcp_server::serve_stdio(&directory);
     }
     let (output, status) = match command {
         "search" => {

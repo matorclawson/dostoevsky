@@ -385,8 +385,7 @@ pub fn handle_row_value(row: &HandleRow) -> Value {
         ("sha256".into(), Value::text(&row.sha256)),
         (
             "parent_offset".into(),
-            row.parent_offset
-                .map_or(Value::Null, |p| Value::Number(p.to_string())),
+            row.parent_offset.map_or(Value::Null, |p| Value::Number(p.to_string())),
         ),
         (
             "state_key".into(),
@@ -418,8 +417,7 @@ impl RoleManifest {
             ("view".into(), Value::text(&self.view)),
             (
                 "as_of_offset".into(),
-                self.as_of_offset
-                    .map_or(Value::Null, |o| Value::Number(o.to_string())),
+                self.as_of_offset.map_or(Value::Null, |o| Value::Number(o.to_string())),
             ),
             ("role".into(), Value::text(&self.role)),
             ("task".into(), self.task.as_deref().map_or(Value::Null, Value::text)),
@@ -459,19 +457,11 @@ fn has_tag_prefix(entry: &StateEntry, prefix: &str) -> bool {
 }
 
 fn is_standing_rule(entry: &StateEntry) -> bool {
-    has_tag(entry, "type:rule")
-        || entry
-            .state_key
-            .as_deref()
-            .is_some_and(|sk| sk.starts_with("rule:"))
+    has_tag(entry, "type:rule") || entry.state_key.as_deref().is_some_and(|sk| sk.starts_with("rule:"))
 }
 
 fn is_intent_hint(entry: &StateEntry) -> bool {
-    has_tag(entry, "type:intent_hint")
-        || entry
-            .state_key
-            .as_deref()
-            .is_some_and(|sk| sk.starts_with("intent:"))
+    has_tag(entry, "type:intent_hint") || entry.state_key.as_deref().is_some_and(|sk| sk.starts_with("intent:"))
 }
 
 fn read_intent_hint_lines(node: &Node, entry: &StateEntry) -> Result<Vec<String>> {
@@ -899,11 +889,7 @@ mod tests {
         assert_eq!(hint.offset, 45);
         assert_eq!(
             hint.lines,
-            vec![
-                "tried bitmap v1",
-                "fixed catch-up ordering",
-                "test crash recovery next"
-            ]
+            vec!["tried bitmap v1", "fixed catch-up ordering", "test crash recovery next"]
         );
 
         // 4. Historical AS OF query at offset 8 still sees v1 standing rules and old intent_hint.

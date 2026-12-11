@@ -16,7 +16,8 @@ error, after the time of day that begins a line of Go's log is taken out.
 A case whose arguments begin with +tls is run with a certificate: one for localhost that signs itself is made with
 the openssl command, each server is started with it, and the client trusts it alone. +tls12 and +tls13 hold the
 client to that version from below and from above, and rsa in the name makes the key an RSA key where it is
-otherwise a P-256 key. The version each connection agreed on is among what a case's servers are compared by, and
+otherwise a P-256 key; short in the name makes it a P-256 key whose private scalar begins with a zero byte and is
+written in 31 bytes, as the openssl command of macOS writes about one key in 256. The version each connection agreed on is among what a case's servers are compared by, and
 is printed with the case.
 
 Replies to requests that the server works on at the same time (reads and positions) may come in any order: where a
@@ -92,6 +93,41 @@ START_BYTES = 4096
 STOP_SECONDS = 30
 
 
+SHORT_TRIES = 4096
+
+
+def short_scalar_key(full, short):
+    """Writes two files: a P-256 key whose private scalar begins with a zero byte (found by making keys until one
+    does, about one in 256), and the same key with that byte left out, so that the scalar is 31 bytes long, as the
+    openssl command of macOS writes it. The certificate is made from the first; the server is given the second."""
+    import base64
+    for _ in range(SHORT_TRIES):
+        try:
+            made = subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise CannotCompare("no key could be made: %s" % e)
+        if made.returncode != 0:
+            raise CannotCompare("no key could be made: %r" % made.stderr)
+        lines = made.stdout.decode().strip().splitlines()
+        if len(lines) < 3 or lines[0] != "-----BEGIN EC PRIVATE KEY-----" or lines[-1] != "-----END EC PRIVATE KEY-----":
+            raise CannotCompare("the key is not written as an EC PRIVATE KEY: %r" % made.stdout[:60])
+        der = base64.b64decode("".join(lines[1:-1]))
+        # SEC1: SEQUENCE (one-byte length) { INTEGER 1, OCTET STRING (32 bytes), ... }
+        if der[:7] != bytes([0x30, der[1], 0x02, 0x01, 0x01, 0x04, 0x20]) or der[1] >= 0x80:
+            raise CannotCompare("the key is not written as a P-256 SEC1 key: %r" % der[:8])
+        if der[7] != 0:
+            continue
+        cut = der[:1] + bytes([der[1] - 1]) + der[2:5] + bytes([0x04, 0x1F]) + der[8:]
+        for path, body in ((full, der), (short, cut)):
+            b64 = base64.b64encode(body).decode()
+            with open(path, "w") as f:
+                f.write("-----BEGIN EC PRIVATE KEY-----\n" + "\n".join(b64[i:i + 64] for i in range(0, len(b64), 64))
+                        + "\n-----END EC PRIVATE KEY-----\n")
+        return
+    raise CannotCompare("no P-256 key with a leading zero byte in %d tries" % SHORT_TRIES)
+
+
 def pair_for(root, kind):
     """A certificate for localhost that signs itself, and its key, made once for a case: the two files' names.
 
@@ -107,9 +143,13 @@ def pair_for(root, kind):
                     "keyUsage=critical,digitalSignature,keyCertSign\nextendedKeyUsage=serverAuth\n")
         new = (["-newkey", "rsa:2048"] if kind == "rsa" else
                ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-pkeyopt", "ec_param_enc:named_curve"])
+        if kind == "short":
+            full = os.path.join(root, kind + "-full-key.pem")
+            short_scalar_key(full, key)
+            new = ["-key", full]
         try:
             made = subprocess.run(
-                ["openssl", "req", "-x509", *new, "-nodes", "-days", "2", "-config", config, "-keyout", key, "-out", cert],
+                ["openssl", "req", "-x509", *new, "-nodes", "-days", "2", "-config", config, *([] if kind == "short" else ["-keyout", key]), "-out", cert],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
         except (OSError, subprocess.TimeoutExpired) as e:
             raise CannotCompare("no certificate could be made: %s" % e)
@@ -159,7 +199,7 @@ class Server:
         self.negotiated = []
         real = [a for a in extra if not a.startswith("+tls")]
         if self.tls:
-            self.trusted, key = pair_for(root, "rsa" if "rsa" in self.tls else "ec")
+            self.trusted, key = pair_for(root, "rsa" if "rsa" in self.tls else "short" if "short" in self.tls else "ec")
             real += ["-tls-cert", self.trusted, "-tls-key", key]
         return real
 
@@ -333,6 +373,7 @@ def cases():
     case("round trip over TLS 1.3 and no other", round_trip, back, extra=["+tls13"])
     case("round trip over TLS 1.2 and no other", round_trip, back, extra=["+tls12"])
     case("round trip over TLS 1.2, with an RSA key", round_trip, back, extra=["+tls12-rsa"])
+    case("round trip over TLS, with a key whose scalar is 31 bytes", round_trip, back, extra=["+tls-short"])
     case("round trip, two partitions", round_trip + call(0, read(7, b"jobs", 0, partition=1))
          + call(0, read(8, b"jobs", 0, partition=2)),
          back + call(0, read(4, b"jobs", 0, partition=1)) + call(0, read(5, b"jobs", 0, partition=2)),

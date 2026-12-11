@@ -943,6 +943,11 @@ pub(crate) mod tests {
                 ready(&sock, false, true);
             }
             assert!(!sock.unsent());
+            // The loop's connection says the closing notice only if there is room for it now, and the last of
+            // the megabyte may have filled the connection while the client is still reading: so the closing
+            // waits here for room. Without the notice the client's read to the end is an error, rightly, and
+            // this test failed by it once on a Linux worker.
+            ready(&sock, false, true);
             sock.shutdown(Shutdown::Write).unwrap();
             let got = client.join().unwrap();
             assert_eq!(got.len(), 1 << 20);

@@ -1479,6 +1479,7 @@ pub(crate) fn open_seg_log(dir: &Path) -> Result<SegLog> {
 pub(crate) fn open_seg_log_as(dir: &Path, new_full: bool, when: MarkWhen) -> Result<SegLog> {
     crate::goos::mkdir_all(dir)?;
     let mut ids = Vec::new();
+    let mut idents = Vec::new();
     for entry in crate::goos::read_dir(dir).map_err(io::Error::from)? {
         // A name is bytes, as in Go, where a string holds any bytes: a staging name that is not UTF-8 is a
         // leftover like any other and is removed.
@@ -1489,6 +1490,12 @@ pub(crate) fn open_seg_log_as(dir: &Path, new_full: bool, when: MarkWhen) -> Res
             continue;
         }
         ids.extend(name.to_str().and_then(parse_seg_name));
+        idents.extend(name.to_str().and_then(parse_ident_name));
+    }
+    // An identity hint whose segment is gone (Go's retention removes a segment's files without it) is removed. It
+    // could match nothing anyway: segment IDs are not used again.
+    for id in idents.into_iter().filter(|id| !ids.contains(id)) {
+        let _ = crate::journal::remove(&join(dir, ident_name(id)));
     }
     // The store's own word on its format goes before the caller's, which counts only for a log with no file
     // and no segment yet.
@@ -2092,7 +2099,7 @@ impl SegLog {
     }
 
     fn remove_segment_files(&self, id: u64) {
-        for name in [seg_name(id), idx_name(id), filter_name(id)] {
+        for name in [seg_name(id), idx_name(id), filter_name(id), ident_name(id)] {
             let _ = crate::journal::remove(&join(&self.dir, name));
         }
     }
@@ -2149,7 +2156,13 @@ impl SegLog {
         if let Some(filters) = self.filters.as_mut() {
             filters.put(id, filter);
         }
-        self.write_hint(&filter_name(id), &b)
+        self.write_hint(&filter_name(id), &b)?;
+        // The identity hint only ever stands for a full check that passed, here made once at the seal, so that the
+        // first lookup after a start does not open the segment.
+        if check_index_segment_in(&self.dir, id, info).is_ok() {
+            let _ = write_ident(&self.dir, id, check);
+        }
+        Ok(())
     }
 
     /// Reads a sealed segment's filter file and checks it against the segment. Go's `readFilter`.
@@ -2410,7 +2423,79 @@ fn check_index_segment_in(dir: &Path, id: u64, info: IdxFooterInfo) -> Result<()
     Ok(())
 }
 
-/// Reads segment `id`'s filter file in `dir` and checks it against the segment. Go's `readFilter`.
+/// The name of the hint that says which file of segment `id` its filter was last checked against. Not in Go, which
+/// reads only `seg-*.log` names, removes only `seg-*.tmp` leftovers and leaves every other name alone.
+pub(crate) fn ident_name(id: u64) -> String {
+    format!("seg-{id:016x}.ident")
+}
+
+/// The segment ID of an identity hint's name.
+pub(crate) fn parse_ident_name(name: &str) -> Option<u64> {
+    let hex = name.strip_prefix("seg-")?.strip_suffix(".ident")?;
+    if hex.len() != 16 || !hex.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
+        return None;
+    }
+    u64::from_str_radix(hex, 16).ok()
+}
+
+const IDENT_MAGIC: &[u8; 8] = b"DOSTIDN1";
+const IDENT_SIZE: usize = 40;
+
+/// Full checks of a filter against its segment, for tests: the identity hint saves one when it matches.
+#[cfg(test)]
+pub(crate) static FILTER_FULL_CHECKS: AtomicUsize = AtomicUsize::new(0);
+
+/// Segment `id`'s file as the file system names it, by `stat` alone: its inode, its size and its modification time
+/// in nanoseconds. Writing, cutting or replacing the file changes at least one of them.
+fn seg_identity(dir: &Path, id: u64) -> io::Result<[u64; 3]> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(join(dir, seg_name(id)))?;
+    let mtime = (m.mtime() as u64)
+        .wrapping_mul(1_000_000_000)
+        .wrapping_add(m.mtime_nsec() as u64);
+    Ok([m.ino(), m.size(), mtime])
+}
+
+/// Writes the identity hint of segment `id`: the segment's identity now and the checksum of the filter that was
+/// checked against it. A hint, so not synced: one that is lost or torn by a crash matches nothing, and the filter is
+/// then checked in full again.
+fn write_ident(dir: &Path, id: u64, filter_check: u32) -> io::Result<()> {
+    let mut b = IDENT_MAGIC.to_vec();
+    for v in seg_identity(dir, id)? {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b.extend_from_slice(&filter_check.to_le_bytes());
+    let check = crc32c::checksum(&b);
+    b.extend_from_slice(&check.to_le_bytes());
+    let (tmp, path) = (join(dir, format!("{}.tmp", ident_name(id))), join(dir, ident_name(id)));
+    let _ = crate::journal::remove(&tmp);
+    let file = create_new(&tmp)?;
+    let written = file.write_all_at(&b, 0).and_then(|()| std::fs::rename(&tmp, &path));
+    drop(file);
+    if written.is_err() {
+        let _ = crate::journal::remove(&tmp);
+    }
+    written
+}
+
+/// Whether segment `id`'s identity hint names the segment's file as it is now and the filter whose checksum is
+/// `filter_check`. Anything else, a missing or damaged hint included, is no.
+pub(crate) fn ident_matches(dir: &Path, id: u64, filter_check: u32) -> bool {
+    let Ok(b) = std::fs::read(join(dir, ident_name(id))) else {
+        return false;
+    };
+    if b.len() != IDENT_SIZE || &b[..8] != IDENT_MAGIC || le32(&b[36..]) != crc32c::checksum(&b[..36]) {
+        return false;
+    }
+    let Ok(now) = seg_identity(dir, id) else {
+        return false;
+    };
+    now == [le64(&b[8..]), le64(&b[16..]), le64(&b[24..])] && le32(&b[32..]) == filter_check
+}
+
+/// Reads segment `id`'s filter file in `dir` and checks it against the segment. Go's `readFilter`. When the identity
+/// hint names the segment's file as it is now and this very filter, the check made when the hint was written stands,
+/// and the segment is not opened; otherwise the check is made in full, and the hint written again when it passes.
 fn read_filter_in(dir: &Path, id: u64) -> Result<IdFilter> {
     let file = File::open(join(dir, filter_name(id)))?;
     let size = file.metadata()?.len() as usize;
@@ -2431,6 +2516,12 @@ fn read_filter_in(dir: &Path, id: u64) -> Result<IdFilter> {
         last_pos: le64(&b[24..]),
         last_crc: le32(&b[32..]),
     };
-    check_index_segment_in(dir, id, info)?;
+    let filter_check = le32(&b[end..]);
+    if !ident_matches(dir, id, filter_check) {
+        #[cfg(test)]
+        FILTER_FULL_CHECKS.fetch_add(1, Ordering::Relaxed);
+        check_index_segment_in(dir, id, info)?;
+        let _ = write_ident(dir, id, filter_check);
+    }
     Ok(IdFilter(b[36..end].to_vec()))
 }

@@ -7,8 +7,8 @@
 
 use crate::seam;
 use crate::seglayer::{
-    check_seg_header, last_frame_of, open_seg_log_as, parse_seg_name, scan_segment_core, seg_name, MarkWhen, SegError,
-    SegLog, REPLAY_CHUNK,
+    check_seg_header, last_frame_of, open_seg_log_as, parse_ident_name, parse_seg_name, scan_segment_core, seg_name,
+    MarkWhen, SegError, SegLog, REPLAY_CHUNK,
 };
 use crate::segmented_node::{abandoned_first_init, check_segment_range, partial_marker, range_bytes, SEGMENT_MARKER};
 use dostoevsky_format::checkpoint3::read_checkpoint3;
@@ -41,10 +41,14 @@ fn text(e: &SegError) -> String {
     format!("err {}", x(message.as_bytes()))
 }
 
+/// Every file of the directory, its size and checksum, but for the identity hints: Go writes none, and each records
+/// the inode and time of its segment file, which no two runs share (`parse_ident_name` names them, and
+/// `an_identity_hint_is_named_by_one_pattern_alone` in seglayer_tests.rs says what it matches).
 fn listing(dir: &Path) -> String {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|name| parse_ident_name(name).is_none())
         .collect();
     names.sort();
     let files: Vec<String> = names

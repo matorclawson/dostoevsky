@@ -222,8 +222,10 @@ fn one_trial_prints_one_line_and_never_the_token() {
     assert_eq!(code, 0);
     assert_eq!(out.trim().lines().count(), 1);
     assert!(out.contains("verified=200") && !out.contains("secret-token-value"), "{out}");
-    let took = out.trim_end().rsplit(' ').next().and_then(|f| f.strip_prefix("verify_s=")).and_then(|v| v.parse::<f64>().ok());
-    assert!(took.is_some_and(|t| (0.0..60.0).contains(&t)), "the line ends with the read-back time: {out}");
+    let mut last = out.trim_end().rsplit(' ');
+    assert_eq!(last.next(), Some("verify_mode=per_record"), "the line ends with how the read-back was made: {out}");
+    let took = last.next().and_then(|f| f.strip_prefix("verify_s=")).and_then(|v| v.parse::<f64>().ok());
+    assert!(took.is_some_and(|t| (0.0..60.0).contains(&t)), "and before it the read-back time: {out}");
     let (code, out, _) = trial(&["--engine", "memory", "--addr", "x:1", "--target", "50"], Memory::with(11, false, "n/a", 0));
     assert!(code == 0 && out.contains("stop=failed") && out.contains("result=FAILED") && out.contains("acked=10 verified=10"), "{out}");
     let (code, out, _) = trial(&["--engine", "memory", "--addr", "x:1", "--target", "20"], Memory::with(0, true, "n/a", 0));
@@ -365,4 +367,91 @@ fn the_group_size_comes_from_the_environment_and_marks_the_line() {
         let (code, out, err) = trial_with_batch(bad, Memory::new());
         assert!(code == 2 && out.is_empty() && err.contains("BENCH_BATCH_SIZE must be 1 to 256"), "{bad:?}: {code} {out} {err}");
     }
+}
+
+/// Records what the core asks of it, in order, and takes its time to get ready.
+struct Ordered {
+    inner: Arc<Memory>,
+    events: Mutex<Vec<String>>,
+    ready_ms: u64,
+    refuse: bool,
+    stream: bool,
+}
+
+impl Ordered {
+    fn new(ready_ms: u64, refuse: bool, stream: bool) -> Arc<Ordered> {
+        Arc::new(Ordered { inner: Memory::new(), events: Mutex::new(vec![]), ready_ms, refuse, stream })
+    }
+}
+
+impl Adapter for Ordered {
+    fn prepare(&self, workers: usize, batch: usize) -> Result<(), String> {
+        std::thread::sleep(std::time::Duration::from_millis(self.ready_ms));
+        self.events.lock().unwrap().push(format!("prepare {workers} {batch}"));
+        if self.refuse {
+            return Err("an engine said something that must not be printed".into());
+        }
+        Ok(())
+    }
+    fn publish(&self, data: &[u8]) -> Result<u64, EngineError> {
+        self.events.lock().unwrap().push("publish".into());
+        self.inner.publish(data)
+    }
+    fn publish_batch(&self, records: &[Vec<u8>]) -> Vec<Result<u64, EngineError>> {
+        self.events.lock().unwrap().push("publish".into());
+        records.iter().map(|r| self.inner.publish(r)).collect()
+    }
+    fn read(&self, offset: u64) -> Result<Vec<u8>, EngineError> {
+        self.inner.read(offset)
+    }
+    fn read_mode(&self) -> &'static str {
+        if self.stream {
+            "stream"
+        } else {
+            "per_record"
+        }
+    }
+    fn client_name(&self) -> String {
+        "ordered-0".into()
+    }
+}
+
+fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    line.split_whitespace().find_map(|f| f.strip_prefix(key).and_then(|v| v.strip_prefix('=')))
+}
+
+#[test]
+fn the_clock_starts_only_after_the_adapter_was_prepared() {
+    // Getting ready takes 400 ms; publishing 100 records to memory takes far less. If the time of getting ready were
+    // inside the timed part, elapsed_s would be 0.40 or more.
+    for batch in ["1", "16"] {
+        let a = Ordered::new(400, false, false);
+        let (code, out, _) = trial_with_batch(batch, a.clone());
+        assert!(code == 0 && out.contains("verified=100"), "{batch}: {out}");
+        let events = a.events.lock().unwrap();
+        assert_eq!(events[0], format!("prepare 2 {batch}"), "prepared first, with the producers and the group size");
+        assert_eq!(events.iter().filter(|e| e.starts_with("prepare")).count(), 1, "and once");
+        assert!(events.len() > 1 && events[1..].iter().all(|e| e == "publish"));
+        let elapsed: f64 = field(&out, "elapsed_s").and_then(|v| v.parse().ok()).expect("elapsed_s");
+        assert!(elapsed < 0.3, "{batch}: getting ready is not inside the timed part: {out}");
+    }
+}
+
+#[test]
+fn an_adapter_that_cannot_get_ready_publishes_nothing() {
+    let a = Ordered::new(0, true, false);
+    let (code, out, err) = trial_with_batch("16", a.clone());
+    assert!(code == 1 && out.is_empty() && err.contains("could not set up the memory adapter"), "{code} {out} {err}");
+    assert!(!err.contains("must not be printed"), "{err}");
+    assert_eq!(*a.events.lock().unwrap(), vec!["prepare 2 16".to_string()]);
+}
+
+#[test]
+fn the_line_says_how_the_read_back_was_made() {
+    let (_, out, _) = trial_with_batch("1", Ordered::new(0, false, true));
+    assert_eq!(field(&out, "verify_mode"), Some("stream"), "{out}");
+    assert!(out.trim_end().ends_with(" verify_mode=stream"), "{out}");
+    let (_, out, _) = trial_with_batch("16", Ordered::new(0, false, false));
+    assert_eq!(field(&out, "verify_mode"), Some("per_record"), "{out}");
+    assert!(out.trim_end().ends_with(" verify_mode=per_record batch_size=16 latency_unit=batch"), "{out}");
 }

@@ -6,7 +6,7 @@ Dostoevsky through its gateway, from each language's client, against that langua
 
 Select `CLIENT_ENGINES="native nats kafka redis"` and point `BENCH_NATIVE_SERVER` at the separately built `./cmd/dostoevsky-server`. All four benchmark workers support `native`. Python opens one synchronous connection per worker. Java, Rust and JavaScript multiplex a shared connection. The TypeScript client uses the same runtime as JavaScript.
 
-For the JavaScript and Rust workers, set `BENCH_BATCH_SIZE=16` (1 to 256) to submit up to 16 records per producer turn; such a line ends with `batch_size=16 latency_unit=batch`. Kafka sends one acknowledged record batch on partition zero. The other clients pipeline individual publications. The reported percentiles measure completion of a whole group. Group size 1 is the original per-record workload. Every successful acknowledgment remains subject to byte-for-byte readback.
+For the JavaScript and Rust workers, set `BENCH_BATCH_SIZE=16` (1 to 256) to submit up to 16 records per producer turn; such a line carries `batch_size=16 latency_unit=batch`. Kafka sends one acknowledged record batch on partition zero. The other clients pipeline individual publications. The reported percentiles measure completion of a whole group. Group size 1 is the original per-record workload. Every successful acknowledgment remains subject to byte-for-byte readback.
 
 The driver records elapsed milliseconds until each newly provisioned engine passes its engine-specific readiness probe, peak server RSS at that point, and lifetime server peak. Kafka startup includes storage formatting and topic readiness. Test recovery of populated storage separately.
 

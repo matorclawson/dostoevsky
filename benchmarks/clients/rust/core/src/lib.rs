@@ -143,8 +143,16 @@ pub fn reason(e: &EngineError) -> String {
 pub trait Adapter: Send + Sync {
     fn publish(&self, data: &[u8]) -> Result<u64, EngineError>;
     fn read(&self, offset: u64) -> Result<Vec<u8>, EngineError>;
-    /// Called once, before the workload, when the trial publishes in groups of `size` (2 or more).
-    fn prepare_batches(&self, _size: usize) -> Result<(), String> {
+    /// How `read` gets a record, printed as `verify_mode`: `per_record` when every read is one request to the engine,
+    /// `stream` when the client fetches many records a request and `read` is served from what it fetched. The
+    /// read-back times of the two are different measurements and are never set in one column.
+    fn read_mode(&self) -> &'static str {
+        "per_record"
+    }
+    /// Called once in every trial, before the clock starts, with the number of producer threads and the group size
+    /// (1: one record a request). Whatever the engine's client needs before its first publish (producers,
+    /// connections) is made and warmed here, so that no engine's start-up is inside the timed part.
+    fn prepare(&self, _workers: usize, _batch: usize) -> Result<(), String> {
         Ok(())
     }
     /// Hands the engine a group of records by the engine's own means and returns once every one of them is
@@ -508,9 +516,10 @@ pub fn run(argv: &[String], env: &BTreeMap<String, String>, out: &mut dyn Write,
         let _ = writeln!(err, "the client build is unknown (no git commit could be read); refusing to run a gated trial");
         return 2;
     }
-    if batch > 1 && adapter.prepare_batches(batch).is_err() {
+    // Everything a client needs before its first publish is made here: the clock starts in run_workload_batched.
+    if adapter.prepare(workers, batch).is_err() {
         adapter.close();
-        let _ = writeln!(err, "could not set up the {engine} adapter for groups of {batch}");
+        let _ = writeln!(err, "could not set up the {engine} adapter for {workers} producers in groups of {batch}");
         return 1;
     }
     let rss = Rss::start();
@@ -527,14 +536,16 @@ pub fn run(argv: &[String], env: &BTreeMap<String, String>, out: &mut dyn Write,
             res.detail = why;
         }
     }
-    // How long the read-back of every acknowledged record took (one read a record, in offset order). It is outside
-    // the rate and the quantiles; it is printed because an engine that is slow to read its own log should show it.
+    // How long the read-back of every acknowledged record took, in offset order, and how the adapter reads
+    // (verify_mode). It is outside the rate and the quantiles; it is printed because an engine that is slow to read
+    // its own log should show it. Times of different modes are different measurements.
     let verify_s = reading.elapsed().as_secs_f64();
+    let verify_mode = adapter.read_mode();
     adapter.close();
     rss.stop();
     let line = receipt_line(&format!("rust-{engine}"), workers, &res, verified, &adapter.client_name(), rss.peak_kib(), rss.source(), &adapter.client_build());
     // As the JavaScript worker marks it: the quantiles of a grouped trial are of whole groups, never of single records.
     let grouped = if batch > 1 { format!(" batch_size={batch} latency_unit=batch") } else { String::new() };
-    let _ = writeln!(out, "{line} verify_s={verify_s:.2}{grouped}");
+    let _ = writeln!(out, "{line} verify_s={verify_s:.2} verify_mode={verify_mode}{grouped}");
     0
 }

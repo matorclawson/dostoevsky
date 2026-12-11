@@ -4173,7 +4173,7 @@ mod tests {
     fn multi_query_rrf_rejects_invalid_bounds() {
         let dir = temp_store_dir("multi_query_rrf_bounds");
         let node = crate::open(&dir).unwrap();
-        put_doc(&node, "doc/a", b"alpha beta gamma\n");
+        put_doc(&node, "test/rrf/doc_a", b"alpha beta gamma\n");
         let opts = SearchOptions {
             rank: RankMode::Bm25,
             live_only: true,
@@ -4200,7 +4200,7 @@ mod tests {
         let dir = temp_store_dir("multi_query_rrf_limit_invariance");
         let node = crate::open(&dir).unwrap();
         for i in 0..100usize {
-            let key = format!("doc/item_{i:03}");
+            let key = format!("test/rrf/item_{i:03}");
             let body = if i == 42 {
                 format!("shared_token_a shared_token_b target record {i}\n")
             } else if i % 2 == 0 {
@@ -4225,7 +4225,7 @@ mod tests {
         assert_eq!(small.results.len(), 3);
         assert_eq!(large.results.len(), 20);
         assert_eq!(small.results, large.results[..3]);
-        assert_eq!(small.results[0].key, "doc/item_042");
+        assert_eq!(small.results[0].key, "test/rrf/item_042");
 
         node.close().unwrap();
         let _ = fs::remove_dir_all(&dir);
@@ -4235,12 +4235,12 @@ mod tests {
     fn multi_query_rrf_explicit_historical_pin_excludes_newer_records() {
         let dir = temp_store_dir("multi_query_rrf_historical_pin");
         let node = crate::open(&dir).unwrap();
-        put_doc(&node, "hist/v1", b"alpha baseline record\n");
+        put_doc(&node, "test/hist/v1", b"alpha baseline record\n");
         let snap1 = crate::snapshot(&node).unwrap();
         let pin1 = SnapshotPin::parse(&snap1).unwrap();
 
         // Advance head after snap1 with a record matching both phrasings.
-        put_doc(&node, "hist/v2", b"alpha beta newer record after pin\n");
+        put_doc(&node, "test/hist/v2", b"alpha beta newer record after pin\n");
 
         let opts = SearchOptions {
             rank: RankMode::Bm25,
@@ -4254,8 +4254,8 @@ mod tests {
         assert_eq!(res.snapshot, snap1);
         assert_eq!(res.total, 1);
         assert_eq!(res.results.len(), 1);
-        assert_eq!(res.results[0].key, "hist/v1");
-        assert!(res.results.iter().all(|h| h.key != "hist/v2"));
+        assert_eq!(res.results[0].key, "test/hist/v1");
+        assert!(res.results.iter().all(|h| h.key != "test/hist/v2"));
 
         node.close().unwrap();
         let _ = fs::remove_dir_all(&dir);

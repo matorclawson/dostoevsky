@@ -1246,3 +1246,54 @@ fn mail_sync_close_lost_keeps_the_reason_a_record_was_refused() {
         "{text}"
     );
 }
+
+#[test]
+fn search_rank_bm25_exact_and_invalid_option() {
+    testing::limit();
+    let dir = TempDir::new("search-rank");
+    let store = dir.0.join("store");
+    let file = dir.0.join("source");
+    let docs = [
+        ("p/s/alpha", "cache eviction eviction eviction policy"),
+        ("p/s/beta", "cache eviction note with unrelated extra filler words"),
+    ];
+    for (key, body) in docs {
+        fs::write(&file, body).unwrap();
+        let hash = sha256::hex(&sha256::digest(body.as_bytes()));
+        ok(
+            &store,
+            &[
+                "put",
+                &format!("{key}/r1/{hash}"),
+                &hash,
+                file.to_str().unwrap(),
+                "--order",
+                "1",
+                "--repo-path",
+                "doc.md",
+            ],
+        );
+    }
+
+    // --rank exact omits score and requires all terms (AND).
+    let exact = ok(&store, &["search", "cache", "eviction", "--rank", "exact"]);
+    assert!(exact.contains(r#""total":2"#), "{exact}");
+    assert!(!exact.contains(r#""score""#), "{exact}");
+    let exact_miss = ok(&store, &["search", "cache", "missingterm", "--rank", "exact"]);
+    assert!(exact_miss.contains(r#""total":0"#), "{exact_miss}");
+
+    // --rank bm25 matches partial overlap, emits score, and ranks higher-TF doc first.
+    let bm25 = ok(
+        &store,
+        &["search", "cache", "eviction", "missingterm", "--rank", "bm25"],
+    );
+    assert!(bm25.contains(r#""total":2"#), "{bm25}");
+    assert!(bm25.contains(r#""score":"#), "{bm25}");
+    let alpha_pos = bm25.find(r#""key":"p/s/alpha""#).expect("alpha hit");
+    let beta_pos = bm25.find(r#""key":"p/s/beta""#).expect("beta hit");
+    assert!(alpha_pos < beta_pos, "{bm25}");
+
+    // Invalid --rank value exits 2 before opening the store.
+    let bad = call(&store, &["search", "cache", "--rank", "bogus"]);
+    assert_eq!(bad.status.code(), Some(2));
+}

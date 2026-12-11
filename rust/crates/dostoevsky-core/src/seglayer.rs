@@ -754,6 +754,10 @@ pub struct SegLog {
     /// Set by a failed write or roll: the log refuses further writes until it is opened again.
     failed: Option<Arc<SegError>>,
     cache: HashMap<u64, Arc<SegIndex>>,
+    /// For each sealed segment whose index this process has had in hand, the first offset of every partition
+    /// in it ([`first_offsets`]). The search for the segment that holds an offset reads these and no index. They
+    /// are kept apart from the cache and are not pushed out of it: a partition is sixteen bytes a segment.
+    firsts: HashMap<u64, Box<[(u32, u64)]>>,
     frequency: Option<IndexFrequency>,
     cache_id_bytes: usize,
     cache_order: Vec<u64>,
@@ -766,6 +770,16 @@ pub struct SegLog {
 
 fn id_table_bytes(x: &SegIndex) -> usize {
     x.ids.slots() * 16
+}
+
+/// What the search for a segment asks of an index, [`SegIndex::first`] of each partition it can answer for: the
+/// partition's first record in the segment, or with none there its next offset when the segment began. Sorted by
+/// partition. A partition that is not in it has the answer `first` gives for one it does not know, zero.
+fn first_offsets(x: &SegIndex) -> Box<[(u32, u64)]> {
+    let mut pids: Vec<u32> = x.start_next.keys().copied().chain(x.partitions()).collect();
+    pids.sort_unstable();
+    pids.dedup();
+    pids.into_iter().map(|pid| (pid, x.first(pid))).collect()
 }
 
 fn start_index(st: &LogState) -> SegIndex {
@@ -815,6 +829,7 @@ pub(crate) fn open_seg_log(dir: &Path) -> Result<SegLog> {
         idx: None,
         failed: None,
         cache: HashMap::new(),
+        firsts: HashMap::new(),
         frequency: None,
         cache_id_bytes: 0,
         cache_order: Vec::new(),
@@ -957,6 +972,7 @@ impl SegLog {
         old_idx.footer = info;
         let old_idx = Arc::new(old_idx);
         self.ids.push(old.id);
+        self.firsts.insert(old.id, first_offsets(&old_idx));
         self.cache_put(old.id, old_idx.clone());
         if self.filters.is_some() {
             if old_idx.ids.is_empty() {
@@ -1145,14 +1161,47 @@ impl SegLog {
         if let Some(x) = self.cache.get(&id) {
             return Ok(x.clone());
         }
+        self.load_sealed(id)
+    }
+
+    /// Loads a sealed segment's index, which the cache has not got: from its file, else rebuilt from the segment.
+    /// The one place where an index is loaded. It is offered to the cache, and the segment's first offsets are
+    /// kept: a sealed index never changes, so what is kept of it once is right for as long as the segment is
+    /// there.
+    fn load_sealed(&mut self, id: u64) -> Result<Arc<SegIndex>> {
         self.index_loads += 1;
         let x = match self.load_idx_file(id) {
             Ok(x) => x,
             Err(_) => self.rebuild_idx(id)?,
         };
         let x = Arc::new(x);
+        self.firsts.entry(id).or_insert_with(|| first_offsets(&x));
         self.cache_put(id, x.clone());
         Ok(x)
+    }
+
+    /// Whether the first offsets of a sealed segment are kept.
+    #[cfg(test)]
+    pub(crate) fn first_offsets_kept(&self, id: u64) -> bool {
+        self.firsts.contains_key(&id)
+    }
+
+    /// [`SegIndex::first`] of a sealed segment's index, without the index when the segment's first offsets are
+    /// kept. They are kept from the moment the segment was sealed, or from the first time its index was loaded:
+    /// so a segment sealed before this process opened the log costs one load here, once.
+    fn sealed_first(&mut self, id: u64, pid: u32) -> Result<u64> {
+        if !self.firsts.contains_key(&id) {
+            // The frequency of the index's use is not counted for this: nothing was looked up in it.
+            let x = match self.cache.get(&id) {
+                Some(x) => x.clone(),
+                None => self.load_sealed(id)?,
+            };
+            self.firsts.entry(id).or_insert_with(|| first_offsets(&x));
+        }
+        let firsts = &self.firsts[&id];
+        Ok(firsts
+            .binary_search_by_key(&pid, |(p, _)| *p)
+            .map_or(0, |at| firsts[at].1))
     }
 
     /// The segment that holds the record and where to start reading for it: the position of the nearest indexed
@@ -1164,12 +1213,15 @@ impl SegLog {
                 None => Err(SegError::NotFound),
             };
         }
-        let ids = self.ids.clone();
-        // Go's sort.Search: the first sealed segment whose first offset for the partition is beyond `off`.
-        let (mut low, mut high) = (0, ids.len());
+        // Go's sort.Search: the first sealed segment whose first offset for the partition is beyond `off`. Go asks
+        // each segment's index for that offset, and so loads the indexes its search passes through; with more
+        // sealed segments than the cache holds, a read of an offset far from the last one loaded several and
+        // pushed out as many. Here the first offsets are kept for every sealed segment (`sealed_first`), and the
+        // one index a read needs is that of the segment it lands in.
+        let (mut low, mut high) = (0, self.ids.len());
         while low < high {
             let middle = (low + high) / 2;
-            if self.sealed_index(ids[middle])?.first(pid) > off {
+            if self.sealed_first(self.ids[middle], pid)? > off {
                 high = middle;
             } else {
                 low = middle + 1;
@@ -1178,8 +1230,9 @@ impl SegLog {
         let Some(i) = low.checked_sub(1) else {
             return Err(SegError::NotFound);
         };
-        match self.sealed_index(ids[i])?.find(pid, off) {
-            Some(pos) => Ok((ids[i], pos)),
+        let id = self.ids[i];
+        match self.sealed_index(id)?.find(pid, off) {
+            Some(pos) => Ok((id, pos)),
             None => Err(SegError::NotFound),
         }
     }
@@ -1208,6 +1261,7 @@ impl SegLog {
             filters.remove(id);
         }
         self.ids.retain(|k| *k != id);
+        self.firsts.remove(&id);
         if let Some(x) = self.cache.remove(&id) {
             self.cache_id_bytes -= id_table_bytes(&x);
         }

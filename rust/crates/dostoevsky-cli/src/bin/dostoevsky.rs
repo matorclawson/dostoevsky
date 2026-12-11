@@ -12,7 +12,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem search TERM... [--snapshot N:H] [--key-prefix P] [--limit K] [--format json|text] | mem reindex | mem probe [TAG...] [--from-offset N] [--to-offset N] | mem intersect [TAG...] [--from-offset N] [--to-offset N] [--limit K] | mem walk-causal OFFSET [--depth D] | mem fetch-slice OFFSET... [--max-bytes N] | mem live-head [TAG...] [--state-prefix PREFIX] [--as-of OFFSET] [--limit K] | mem role-manifest ROLE [--task TASK] [--as-of OFFSET] [--max-pointers N] [--max-bytes N] | mem reconcile --manifest FILE [--dry-run] | mem mail-sync --agent AGENT --client PROGRAM [--from-start] [--client-timeout-ms MS] [--close-lost POST_ID_SHA256]... (all accept --store DIR and --domain NAME)";
+const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem search TERM... [--snapshot N:H] [--key-prefix P] [--limit K] [--rank exact|bm25] [--format json|text] | mem reindex | mem probe [TAG...] [--from-offset N] [--to-offset N] | mem intersect [TAG...] [--from-offset N] [--to-offset N] [--limit K] | mem walk-causal OFFSET [--depth D] | mem fetch-slice OFFSET... [--max-bytes N] | mem live-head [TAG...] [--state-prefix PREFIX] [--as-of OFFSET] [--limit K] | mem role-manifest ROLE [--task TASK] [--as-of OFFSET] [--max-pointers N] [--max-bytes N] | mem reconcile --manifest FILE [--dry-run] | mem mail-sync --agent AGENT --client PROGRAM [--from-start] [--client-timeout-ms MS] [--close-lost POST_ID_SHA256]... (all accept --store DIR and --domain NAME)";
 type Failure = (u8, String);
 
 fn usage() -> Failure {
@@ -55,6 +55,7 @@ struct Options<'a> {
     mail: Option<&'a Path>,
     deadline_ms: Option<u64>,
     format: Option<&'a str>,
+    rank: Option<memory::index::RankMode>,
     dry_run: bool,
     agent: Option<&'a str>,
     client: Option<&'a Path>,
@@ -224,6 +225,13 @@ fn options<'a>(args: &'a [OsString], command: &str) -> Result<Options<'a>, Failu
                         .filter(|s| matches!(*s, "json" | "text"))
                         .ok_or_else(|| invalid("expected json or text"))?,
                 );
+            }
+            Some("--rank") if command == "search" && opts.rank.is_none() => {
+                opts.rank = Some(match value.to_str() {
+                    Some("exact") => memory::index::RankMode::Exact,
+                    Some("bm25") => memory::index::RankMode::Bm25,
+                    _ => return Err(invalid("expected exact or bm25")),
+                });
             }
             Some("--agent") if command == "mail-sync" && opts.agent.is_none() => {
                 opts.agent = Some(value.to_str().ok_or_else(|| invalid("agent must be UTF-8"))?)
@@ -482,13 +490,14 @@ fn run() -> Result<u8, Failure> {
     };
     let (output, status) = match command {
         "search" => {
-            let result = memory::index::search(
+            let result = memory::index::search_ranked(
                 &node,
                 &directory,
                 &search_terms,
                 opts.pin.as_ref(),
                 opts.key_prefix.unwrap_or(""),
                 opts.limit.unwrap_or(100),
+                opts.rank.unwrap_or(memory::index::RankMode::Exact),
             )
             .map_err(report)?;
             let output = if opts.format == Some("text") {
@@ -504,13 +513,17 @@ fn run() -> Result<u8, Failure> {
                     .results
                     .iter()
                     .map(|hit| {
-                        Value::Object(vec![
+                        let mut fields = vec![
                             ("key".into(), Value::text(&hit.key)),
                             ("revision_id".into(), Value::text(&hit.revision_id)),
                             ("order".into(), Value::Number(hit.order.to_string())),
                             ("path".into(), Value::text(&hit.path)),
                             ("sha256".into(), Value::text(&hit.sha256)),
-                        ])
+                        ];
+                        if let Some(score) = hit.score {
+                            fields.push(("score".into(), Value::Number(format!("{score:.6}"))));
+                        }
+                        Value::Object(fields)
                     })
                     .collect();
                 let value = Value::Object(vec![

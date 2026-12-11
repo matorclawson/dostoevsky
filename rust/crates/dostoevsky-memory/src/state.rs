@@ -667,8 +667,9 @@ pub fn role_manifest(
         warnings,
     };
 
-    // Enforce max_bytes deterministically: trim oldest frontier rows first, preserving
-    // standing rules, intent_hint, and the compact pointer table.
+    // Enforce max_bytes as a hard bound without ever silently dropping standing rules:
+    // trim oldest frontier rows first, then oldest pointers, then optional intent_hint.
+    // If standing rules and the manifest envelope still exceed max_bytes, refuse explicitly.
     loop {
         let len = manifest.encoded_len();
         manifest.packet_bytes = len;
@@ -680,11 +681,15 @@ pub fn role_manifest(
         manifest.truncated = true;
         if !manifest.frontier.is_empty() {
             manifest.frontier.remove(0);
-        } else if !manifest.standing_rules.is_empty() {
-            manifest.standing_rules.remove(0);
+        } else if !manifest.pointers.is_empty() {
+            manifest.pointers.remove(0);
+        } else if manifest.intent_hint.is_some() {
+            manifest.intent_hint = None;
         } else {
-            manifest.packet_bytes = final_len;
-            break;
+            return Err(invalid(&format!(
+                "role manifest exceeds max-bytes ({max_bytes}) with {} standing rule(s) ({final_len} bytes); increase --max-bytes or supersede stale rules",
+                manifest.standing_rules.len()
+            )));
         }
     }
 
@@ -926,5 +931,70 @@ mod tests {
 
         reopened.close().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn role_manifest_never_drops_standing_rules_and_enforces_hard_max_bytes() {
+        let dir = temp_store_dir("manifest-bounds");
+        let node = crate::open(&dir).unwrap();
+
+        // 15 live standing rules exceed the default 4 KB packet budget: must refuse, never silently drop.
+        for r in 0u64..15 {
+            let body = format!(
+                "---\nstate_key: rule:standing-{r:02}\ntags: [type:rule, role:builder]\nsummary: mandatory standing rule number {r:02} with detail\n---\nrule {r:02}\n"
+            );
+            put_doc(&node, &format!("org/rule/s{r:02}"), 1, body.as_bytes());
+        }
+        let err = role_manifest(
+            &node,
+            &dir,
+            "builder",
+            None,
+            None,
+            DEFAULT_MANIFEST_POINTERS,
+            DEFAULT_MANIFEST_MAX_BYTES,
+        )
+        .unwrap_err();
+        assert!(err.is(Kind::Invalid));
+        assert!(err.to_string().contains("15 standing rule(s)"));
+
+        // With a larger budget, all 15 standing rules are returned intact.
+        let full = role_manifest(&node, &dir, "builder", None, None, DEFAULT_MANIFEST_POINTERS, 16_384).unwrap();
+        assert_eq!(full.standing_rules.len(), 15);
+        assert!(full.packet_bytes <= 16_384);
+
+        node.close().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 60 frontier records + 3-line intent_hint with tight --max-bytes: never returns Ok over budget.
+        let dir2 = temp_store_dir("manifest-tight");
+        let node2 = crate::open(&dir2).unwrap();
+        put_doc(
+            &node2,
+            "org/hint/builder",
+            1,
+            b"---\nstate_key: intent:builder\ntags: [type:intent_hint, role:builder]\nsummary: hint\n---\nline one\nline two\nline three\n",
+        );
+        for i in 0u64..60 {
+            let body = format!(
+                "---\ntags: [role:builder, type:checkpoint]\nsummary: frontier checkpoint {i:02}\n---\nbody {i:02}\n"
+            );
+            put_doc(&node2, &format!("org/step/f{i:02}"), 1, body.as_bytes());
+        }
+
+        // At 512 bytes, trims frontier/pointers/hint to fit strictly <= 512 bytes.
+        let tight = role_manifest(&node2, &dir2, "builder", None, None, DEFAULT_MANIFEST_POINTERS, 512).unwrap();
+        assert!(tight.truncated);
+        assert!(tight.packet_bytes <= 512);
+        assert_eq!(tight.encoded_len(), tight.packet_bytes);
+
+        // At 256 bytes, even the empty envelope exceeds 256 bytes, so it refuses instead of returning over budget.
+        match role_manifest(&node2, &dir2, "builder", None, None, DEFAULT_MANIFEST_POINTERS, 256) {
+            Ok(m) => assert!(m.packet_bytes <= 256),
+            Err(e) => assert!(e.is(Kind::Invalid)),
+        }
+
+        node2.close().unwrap();
+        let _ = std::fs::remove_dir_all(&dir2);
     }
 }

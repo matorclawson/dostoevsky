@@ -10,7 +10,8 @@ use crate::seglayer::{
     write_format, Mark, MarkWhen, MigrationStep, SegError, SegLog, StoreFormat, FULL_TAIL, MARK_AREA, SPARE_AFTER,
 };
 use crate::segmented_node::abandoned_first_init;
-use dostoevsky_format::frame3::{append_record3, Record3};
+use dostoevsky_format::checkpoint3::{append_checkpoint3, F3_CP_END};
+use dostoevsky_format::frame3::{append_record3, read_frame3, Record3};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -460,9 +461,11 @@ fn a_roll_takes_the_file_that_was_made_ahead_and_does_without_one_that_is_not_re
     assert_eq!(newest(&image).1.end, log.active().unwrap().data_start());
     append(&mut log, &mut st, 5);
     spare_made(&log);
-    // A log that stops with a file made ahead leaves it, and opening removes it.
+    // A log that stops with a file made ahead removes it before it is gone; one left by a process that died is
+    // removed by opening.
     drop(log);
-    assert!(dir.join(seg_spare_name(4)).exists());
+    assert!(!dir.join(seg_spare_name(4)).exists());
+    std::fs::write(dir.join(seg_spare_name(4)), b"left by a process that died").unwrap();
     let mut log = opened(&dir, MarkWhen::Before);
     assert!(!dir.join(seg_spare_name(4)).exists());
     assert_eq!((log.ids(), held(&log), cut_off(&log)), (&[1, 2][..], 13, 0));
@@ -470,6 +473,97 @@ fn a_roll_takes_the_file_that_was_made_ahead_and_does_without_one_that_is_not_re
         assert_eq!(log.read_record(0, offset).unwrap().offset, offset);
     }
     SPARE_AFTER.store(4 << 20, Ordering::Relaxed);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The thread that makes a file ahead ends with the log: closed at once after the thread is started, the log
+/// waits for it, and no file of it is left then or later.
+#[test]
+fn closing_the_log_waits_for_the_thread_that_makes_a_file_ahead_and_leaves_no_file() {
+    let _turn = seam::test_turn();
+    let (dir, mut log) = started("ahead-close", MarkWhen::Before);
+    SPARE_AFTER.store(records(0, 1).len() as i64, Ordering::Relaxed);
+    appended(&mut log, 0, 2);
+    log.close();
+    SPARE_AFTER.store(4 << 20, Ordering::Relaxed);
+    assert!(!dir.join(seg_spare_name(2)).exists());
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(!dir.join(seg_spare_name(2)).exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A file under the spare's name that the thread did not make is not the thread's to remove: another opener of
+/// the directory may be making it. The thread leaves it as it is, and the roll makes the segment itself.
+#[test]
+fn a_file_ahead_that_the_thread_did_not_make_is_left_alone() {
+    let _turn = seam::test_turn();
+    let (dir, mut log) = started("ahead-taken", MarkWhen::Before);
+    let theirs = dir.join(seg_spare_name(2));
+    std::fs::write(&theirs, b"another opener's").unwrap();
+    SPARE_AFTER.store(records(0, 1).len() as i64, Ordering::Relaxed);
+    appended(&mut log, 0, 2);
+    log.close();
+    SPARE_AFTER.store(4 << 20, Ordering::Relaxed);
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"another opener's");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The store opened again while the log before is still making a file ahead: the new log's file for the same
+/// segment is made first, and the old log's thread, which then finds the name taken, leaves it. The new log's
+/// roll takes it. Both logs append the same records, so the segment's bytes are the same whichever writes last.
+#[test]
+fn a_store_opened_again_keeps_its_file_made_ahead_when_the_log_before_makes_one_too() {
+    let _turn = seam::test_turn();
+    let (dir, mut before) = started("ahead-reopen", MarkWhen::Before);
+    let mut again = opened(&dir, MarkWhen::Before);
+    SPARE_AFTER.store(records(0, 1).len() as i64, Ordering::Relaxed);
+    appended(&mut again, 0, 2);
+    spare_made(&again);
+    let spare = dir.join(seg_spare_name(2));
+    let size = std::fs::metadata(&spare).unwrap().len();
+    appended(&mut before, 0, 2);
+    drop(before);
+    SPARE_AFTER.store(4 << 20, Ordering::Relaxed);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(spare.exists(), "the new log's file made ahead was removed");
+    let mut st = state();
+    for offset in 0..2 {
+        st.apply_record(0, offset).unwrap();
+    }
+    again.roll(&st.snapshot(2, 0)).unwrap();
+    assert!(!spare.exists());
+    assert_eq!(std::fs::metadata(dir.join(seg_name(2))).unwrap().len(), size);
+    drop(again);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A mark is never set inside a retention checkpoint that is not complete, so one found there names data that
+/// was reported as written and is gone: refused, not moved back to before the checkpoint.
+#[test]
+fn a_mark_inside_a_retention_checkpoint_that_is_not_complete_is_refused() {
+    let _turn = seam::test_turn();
+    let (dir, mut log) = started("cp-mark", MarkWhen::Before);
+    appended(&mut log, 0, 3);
+    let mut st = state();
+    for offset in 0..3 {
+        st.apply_record(0, offset).unwrap();
+    }
+    let mut cp = Vec::new();
+    append_checkpoint3(&mut cp, &st.snapshot(2, 1)).unwrap();
+    // Every frame of the checkpoint but its end.
+    let mut part = 0;
+    loop {
+        let (typ, _, n) = read_frame3(&cp[part..]).unwrap();
+        if typ == F3_CP_END {
+            break;
+        }
+        part += n;
+    }
+    log.append(&cp[..part]).unwrap();
+    let at = end(&log);
+    drop(log);
+    let missing = format!("data that was reported as written, up to {at}, is missing or damaged");
+    assert_eq!(refused(&dir), missing);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

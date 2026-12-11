@@ -755,18 +755,19 @@ pub(crate) fn create_segment(dir: &Path, id: u64, cp: &Checkpoint3, room: Option
 }
 
 /// Makes a file of `size` zeros under the name of segment `id`'s spare, synced, and leaves it in `ahead` if the
-/// log still wants it.
+/// log still wants it. A name that is taken is not this thread's file, and is left as it is: the roll then makes
+/// the segment itself. Only a file this thread made is removed.
 fn make_spare(dir: &Path, id: u64, size: i64, ahead: &std::sync::Mutex<Ahead>) {
     let path = join(dir, seg_spare_name(id));
-    let made = create_new(&path).and_then(|file| {
-        write_zeros(&file, 0, size)?;
-        sync_file(&file, &path)?;
-        Ok(file)
-    });
+    let Ok(file) = create_new(&path) else {
+        return;
+    };
+    let made = write_zeros(&file, 0, size).and_then(|()| sync_file(&file, &path));
     let mut ahead = ahead.lock().unwrap_or_else(|e| e.into_inner());
     match made {
-        Ok(file) if ahead.wanted == id => ahead.ready = Some(Spare { id, file, path, size }),
+        Ok(()) if ahead.wanted == id => ahead.ready = Some(Spare { id, file, path, size }),
         _ => {
+            drop(file);
             let _ = crate::journal::remove(&path);
         }
     }
@@ -1186,10 +1187,13 @@ pub(crate) fn scan_segment_core(
             if frames_end > limit {
                 return corrupt(id, limit, "frames reach into the marks of a full-length segment");
             }
-            if mark.end > frames_end || !mark_holds {
+            // Against `at`, which a retention checkpoint that is not complete has moved back. No mark is ever set
+            // inside one: this engine writes a checkpoint only at a segment's start, whole with its header, and a
+            // migration sets the mark after the scan has cut such a checkpoint off. A mark past `at` is data lost.
+            if mark.end > at || !mark_holds {
                 return corrupt(
                     id,
-                    frames_end.min(mark.end),
+                    at.min(mark.end),
                     format!(
                         "data that was reported as written, up to {}, is missing or damaged",
                         mark.end
@@ -1429,6 +1433,15 @@ pub struct SegLog {
     pub(crate) next_room: i64,
     /// The file made ahead for the next segment of a version 4 log, and the thread's word about it.
     ahead: Arc<std::sync::Mutex<Ahead>>,
+    /// The thread that makes it, last started. It is waited for when the log is closed or dropped, so that it
+    /// never writes in the directory after the store has been given up.
+    ahead_thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for SegLog {
+    fn drop(&mut self) {
+        self.end_ahead();
+    }
 }
 
 fn id_table_bytes(x: &SegIndex) -> usize {
@@ -1522,6 +1535,7 @@ pub(crate) fn open_seg_log_as(dir: &Path, new_full: bool, when: MarkWhen) -> Res
         full_length: new_full.then_some(when),
         next_room: 0,
         ahead: Arc::default(),
+        ahead_thread: None,
     };
     let Some(top) = ids.pop() else {
         return Ok(log);
@@ -1712,7 +1726,8 @@ impl SegLog {
 
     /// Has the next segment's file made ahead, once, when the active segment of a version 4 log holds enough
     /// for a roll to be near. A thread of its own writes the zeros, so that the roll does not. If the thread
-    /// cannot be started, or is not done when the roll comes, the roll makes the segment itself.
+    /// cannot be started, is not done when the roll comes, or the one started for an earlier segment is still
+    /// running, the roll makes the segment itself.
     fn make_ahead(&mut self) {
         let Some(active) = self.active.as_ref().filter(|_| self.full_length.is_some()) else {
             return;
@@ -1722,7 +1737,7 @@ impl SegLog {
         }
         let next = active.id + 1;
         let mut ahead = self.ahead.lock().unwrap_or_else(|e| e.into_inner());
-        if ahead.wanted == next {
+        if ahead.wanted == next || self.ahead_thread.as_ref().is_some_and(|t| !t.is_finished()) {
             return;
         }
         ahead.wanted = next;
@@ -1732,8 +1747,24 @@ impl SegLog {
         let started = std::thread::Builder::new()
             .name("dostoevsky-segment-ahead".into())
             .spawn(move || make_spare(&dir, next, size, &shared));
-        if started.is_err() {
-            ahead.wanted = 0;
+        match started {
+            Ok(thread) => self.ahead_thread = Some(thread),
+            Err(_) => ahead.wanted = 0,
+        }
+    }
+
+    /// Ends the making of files ahead: nothing is wanted any more, a thread still writing is waited for (it
+    /// removes the file it made), and a file that is ready is removed. Done when the log is closed or dropped,
+    /// before the store is given up.
+    fn end_ahead(&mut self) {
+        self.ahead.lock().unwrap_or_else(|e| e.into_inner()).wanted = 0;
+        if let Some(thread) = self.ahead_thread.take() {
+            let _ = thread.join();
+        }
+        let ready = self.ahead.lock().unwrap_or_else(|e| e.into_inner()).ready.take();
+        if let Some(Spare { file, path, .. }) = ready {
+            drop(file);
+            let _ = crate::journal::remove(&path);
         }
     }
 
@@ -1818,7 +1849,8 @@ impl SegLog {
     }
 
     /// Closes the log. Go's `close`; the descriptor closes when the value is dropped. A mark that trails its
-    /// writes is moved to the end first; if that fails, the next opening does it.
+    /// writes is moved to the end first; if that fails, the next opening does it. The making of a file ahead is
+    /// ended when the value is dropped (`end_ahead`).
     pub(crate) fn close(mut self) {
         let _ = self.mark_now();
     }

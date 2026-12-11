@@ -1395,7 +1395,9 @@ engine through its conformance driver. `rust/crates/dostoevsky-node/README.md` h
     blocks at its end), a write overwrites zeros in place, and the mark, which says how far the data reach, is
     moved and synced before the reply, always. Opening tells a zero tail from the remains of a torn write and from
     data that was reported and is gone. A roll cuts the old segment to its data. The next segment is made ahead by
-    a thread of its own, and a roll that finds it not ready makes it itself. A version 4 store says so in a `FORMAT`
+    a thread of its own, and a roll that finds it not ready makes it itself. The log waits for that thread when it
+    is closed or dropped and removes a file made ahead, and the thread removes only a file it made itself: nothing
+    of a closed log writes in the directory once the store is given up. A version 4 store says so in a `FORMAT`
     file beside `RANGE`, and opening goes by that file; a store without it is version 3, as every store made before
     is, and stays version 3 whatever is asked. **Only a new store is version 4, and only when the process has
     `DOSTOEVSKY_SEGMENT_FORMAT=4`**; the default stays version 3 until the Go engine is no longer used. Go refuses a

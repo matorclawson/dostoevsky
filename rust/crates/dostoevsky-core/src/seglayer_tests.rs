@@ -626,6 +626,143 @@ fn a_filter_is_trusted_by_its_identity_hint_only_while_the_hint_names_its_segmen
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Writes segment `id`'s identity hint in its first form (version 1: the segment's identity and its filter's
+/// checksum, no offsets), as the engine wrote it before the first offsets went into it.
+fn write_version_1_hint(dir: &Path, id: u64) {
+    use crate::seglayer::ident_name;
+    use dostoevsky_format::idfilter::filter_name;
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(dir.join(seg_name(id))).unwrap();
+    let mtime = (m.mtime() as u64)
+        .wrapping_mul(1_000_000_000)
+        .wrapping_add(m.mtime_nsec() as u64);
+    let filter = std::fs::read(dir.join(filter_name(id))).unwrap();
+    let mut b = b"DOSTIDN1".to_vec();
+    for v in [m.ino(), m.size(), mtime] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b.extend_from_slice(&filter[filter.len() - 4..]);
+    let check = dostoevsky_format::crc32c::checksum(&b);
+    b.extend_from_slice(&check.to_le_bytes());
+    std::fs::write(dir.join(ident_name(id)), b).unwrap();
+}
+
+/// A segment's first offsets are in its identity hint (version 2), written at the seal, whether or not the log keeps
+/// filters: after a start, a read loads the index of the segment it lands in and no other, from the first read on.
+#[test]
+fn a_read_after_a_start_loads_only_the_index_of_its_segment() {
+    let _turn = crate::seam::test_turn();
+    const SEALED: u64 = IDX_CACHE_SIZE as u64 + 12;
+    const EACH: u64 = 3;
+    let total = SEALED * EACH;
+    let dir = scratch("locate-hint-firsts");
+    let mut log = open_seg_log(&dir).unwrap();
+    let mut st = state();
+    log.start(&st.snapshot(1, 0)).unwrap();
+    for round in 0..SEALED {
+        sealed_with(&mut log, &mut st, round * EACH, (round + 1) * EACH);
+    }
+    log.close();
+
+    let mut log = open_seg_log(&dir).unwrap();
+    assert_eq!((log.ids().len() as u64, log.counters().1), (SEALED, 0));
+    for i in 0..total {
+        let offset = (i * 89 + 7) % total;
+        let lands_in = offset / EACH + 1;
+        let (cached, before) = (log.index_cached(lands_in), log.counters().1);
+        assert_eq!(log.locate(0, offset).unwrap().0, lands_in, "offset {offset}");
+        assert_eq!(
+            log.counters().1 - before,
+            u64::from(!cached),
+            "offset {offset} lands in segment {lands_in}"
+        );
+    }
+    log.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A hint of the first form still serves its filter, and is written again, with the first offsets, when the
+/// segment's index is loaded: nothing is lost by the change, and the old form is not needed again.
+#[test]
+fn a_version_1_hint_still_serves_its_filter_and_is_written_again_with_the_offsets() {
+    use crate::seglayer::ident_name;
+    let _turn = crate::seam::test_turn();
+    let dir = scratch("ident-v1");
+    filtered_log(&dir, 4);
+    for id in 1..=4 {
+        write_version_1_hint(&dir, id);
+        assert_eq!(std::fs::read(dir.join(ident_name(id))).unwrap().len(), 40);
+    }
+    let mut log = open_seg_log(&dir).unwrap();
+    let (read, checks) = full_checks(|| (1..=4).map(|id| log.read_filter(id).is_ok()).collect::<Vec<_>>());
+    assert_eq!((read, checks), (vec![true; 4], 0), "the first form is trusted as before");
+    for offset in 0..12 {
+        assert_eq!(log.locate(0, offset).unwrap().0, offset / 3 + 1);
+    }
+    for id in 1..=4 {
+        let hint = std::fs::read(dir.join(ident_name(id))).unwrap();
+        assert_eq!(&hint[..8], b"DOSTIDN2", "segment {id} has its hint written again");
+    }
+    let (read, checks) = full_checks(|| (1..=4).map(|id| log.read_filter(id).is_ok()).collect::<Vec<_>>());
+    assert_eq!(
+        (read, checks),
+        (vec![true; 4], 0),
+        "the hint with the offsets still names the filter"
+    );
+    log.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A hint that is cut short, damaged, or names a segment's file as it no longer is gives its offsets to nobody: the
+/// index is loaded as before, the read is answered, and the hint is written again with the offsets.
+#[test]
+fn a_hint_that_cannot_be_trusted_costs_one_index_load_and_is_written_again() {
+    use crate::seglayer::ident_name;
+    let _turn = crate::seam::test_turn();
+    let dir = scratch("ident-firsts-untrusted");
+    filtered_log(&dir, 6);
+    // Each segment but the first is spoiled in a way of its own; segment 1 is the control.
+    let hint = |id: u64| dir.join(ident_name(id));
+    let whole = std::fs::read(hint(2)).unwrap();
+    assert_eq!(&whole[..8], b"DOSTIDN2");
+    std::fs::write(hint(2), &whole[..whole.len() - 1]).unwrap();
+    let mut damaged = std::fs::read(hint(3)).unwrap();
+    damaged[40] ^= 1;
+    std::fs::write(hint(3), &damaged).unwrap();
+    std::fs::write(hint(4), &whole[..20]).unwrap();
+    let seg5 = std::fs::OpenOptions::new()
+        .write(true)
+        .open(dir.join(seg_name(5)))
+        .unwrap();
+    seg5.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
+        .unwrap();
+    drop(seg5);
+    let mut log = open_seg_log(&dir).unwrap();
+    for id in 1..=6u64 {
+        let offset = (id - 1) * 3 + 1;
+        let before = log.counters().1;
+        assert_eq!(log.locate(0, offset).unwrap().0, id, "offset {offset}");
+        let loaded = log.counters().1 - before;
+        // A read loads its own segment's index; the spoiled hints are met by the search too, each once.
+        assert!(loaded >= 1, "segment {id}: {loaded} loads");
+    }
+    for id in 1..=6u64 {
+        let b = std::fs::read(hint(id)).unwrap();
+        assert_eq!(&b[..8], b"DOSTIDN2", "segment {id}");
+        assert!(b.len() >= 44, "segment {id} has its offsets again");
+    }
+    // Written again, they are read: a second start loads no index but the landing one.
+    log.close();
+    let mut log = open_seg_log(&dir).unwrap();
+    for id in 1..=6u64 {
+        let before = log.counters().1;
+        assert_eq!(log.locate(0, (id - 1) * 3 + 1).unwrap().0, id);
+        assert_eq!(log.counters().1 - before, 1, "segment {id}");
+    }
+    log.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// With every hint trusted, a lookup still finds each ID in its segment and no other; retention takes a segment's
 /// hint with it; opening removes a hint whose segment is gone and keeps the others.
 #[test]

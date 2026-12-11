@@ -788,7 +788,8 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     parks each until its connection can be read or written. The first form of this server had a thread
     wherever Go has a goroutine: at the default limits 1024 connections with two threads each and 4608 read
     tasks, about 6,700 threads, and 6148 were counted under load where Go has 8. Now one thread waits for
-    every connection at once, with the system's `poll`, and gives each its turn (`turn`). A connection is no
+    every connection at once, with the system's own list of what is waited for (`epoll` on Linux, `kqueue` on
+    macOS; `sock::Many`), and gives each its turn (`turn`). A connection is no
     thread but a record of where Go's reader would stand, a `Phase`: in the HELLO, between frames, in a
     header, waiting for the window or for bytes of the request pool, in a body; and what Go's writer does is
     the other half of the same turn (`conn`). One thread applies the writes (`sequencer`). Four run the READ
@@ -799,8 +800,8 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     **Nothing in a turn waits.** A connection's socket does not block. Where Go's reader would block, the
     turn ends and the loop waits for that connection among the others: for bytes, for room to write, or for
     nothing of the socket at all while the frame waits for the window or the pool. A connection that waits
-    for nothing of its socket is not named to `poll`: the system reports the end of any descriptor it is
-    given, asked or not, and would report such a connection without end. The pools do not wait either: one
+    for nothing of its socket is taken out of the system's list: the system reports the end of any descriptor
+    it is given, asked or not, and would report such a connection without end. The pools do not wait either: one
     who cannot have the bytes takes a place in the queue, in arrival order as in Go, and is told when they
     have been taken for it (`Pool::take_or_wait`); a frame whose time is up, or a task whose connection has
     closed, gives the place up. Another thread that has something for a connection (a reply, bytes of a
@@ -821,9 +822,15 @@ Where a Go file mixes encoding with file access, the encoding goes to `dostoevsk
     four has its answer from the store. A task holds a thread only while it asks the store or reads from it,
     not while it waits for a record or for the reply pools. One loop reads and writes for every connection,
     so a connection waits its turn behind what the others have to read and write; a turn is 256 steps at
-    most, about 64 frames, and then the others have theirs. Each wait of the loop names every connection to
-    the system, which is the price of `poll`: the two systems share that call, and each has a cheaper one of
-    its own that is not used. **Four and 256 are chosen numbers, not measured ones.** The HTTP server of the
+    most, about 64 frames, and then the others have theirs. The loop first waited with `poll`,
+    the call the two systems share, which names every connection to the system at every wait: a connection
+    that was held and silent cost every publish of the others (measured with 500 and 980 held: a fifth and a
+    third of the rate of one producer, where Go lost nothing). Now the system keeps the list, the loop tells
+    it only when a connection begins to wait for something else, a wait reports those that have something,
+    256 at most at once, and the deadlines are kept in their order, so that the wait's end is the first of
+    them. A system that is neither Linux nor macOS has no such list here: there the loop sleeps five
+    milliseconds and gives every connection that waits its turn. **Four and 256 are chosen numbers, not
+    measured ones.** The HTTP server of the
     gateway and the mesh (`http`) is not on a loop: it still has a thread for each connection, 1,024 at most
     (note 120).
 113. **Go's deadlines are instants a phase holds; for the HTTP server they are made from the system's

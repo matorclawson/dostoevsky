@@ -580,7 +580,8 @@ pub(crate) fn undo_migration(dir: &Path) -> Result<bool> {
         let mut header = [0u8; SEG_HEADER_SIZE];
         file.read_exact_at(&mut header, 0)?;
         if seg_header_version(&header) == Ok(SEG_VERSION_FULL) {
-            file.write_all_at(&seg_header(), 0).map_err(|e| named("write", &path, e))?;
+            file.write_all_at(&seg_header(), 0)
+                .map_err(|e| named("write", &path, e))?;
             sync_file(&file, &path)?;
         }
         cut_migration_zeros(&file, &path)?;

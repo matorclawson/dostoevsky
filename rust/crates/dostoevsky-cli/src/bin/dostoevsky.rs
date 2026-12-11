@@ -12,7 +12,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem search TERM... [--snapshot N:H] [--key-prefix P] [--limit K] [--format json|text] | mem reindex | mem reconcile --manifest FILE [--dry-run] | mem mail-sync --agent AGENT --client PROGRAM [--from-start] [--client-timeout-ms MS] [--close-lost POST_ID_SHA256]... (all accept --store DIR and --domain NAME)";
+const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem search TERM... [--snapshot N:H] [--key-prefix P] [--limit K] [--format json|text] | mem reindex | mem probe [TAG...] [--from-offset N] [--to-offset N] | mem intersect [TAG...] [--from-offset N] [--to-offset N] [--limit K] | mem walk-causal OFFSET [--depth D] | mem fetch-slice OFFSET... [--max-bytes N] | mem reconcile --manifest FILE [--dry-run] | mem mail-sync --agent AGENT --client PROGRAM [--from-start] [--client-timeout-ms MS] [--close-lost POST_ID_SHA256]... (all accept --store DIR and --domain NAME)";
 type Failure = (u8, String);
 
 fn usage() -> Failure {
@@ -39,6 +39,10 @@ struct Options<'a> {
     prefix: Option<&'a str>,
     key_prefix: Option<&'a str>,
     limit: Option<usize>,
+    from_offset: Option<u64>,
+    to_offset: Option<u64>,
+    depth: Option<usize>,
+    max_bytes: Option<usize>,
     owner_field: Option<&'a str>,
     plan_genre: Option<&'a str>,
     show_path: bool,
@@ -115,7 +119,7 @@ fn options<'a>(args: &'a [OsString], command: &str) -> Result<Options<'a>, Failu
                 }
                 opts.key_prefix = Some(prefix);
             }
-            Some("--limit") if command == "search" && opts.limit.is_none() => {
+            Some("--limit") if matches!(command, "search" | "intersect") && opts.limit.is_none() => {
                 opts.limit = Some(
                     value
                         .to_str()
@@ -123,6 +127,43 @@ fn options<'a>(args: &'a [OsString], command: &str) -> Result<Options<'a>, Failu
                         .and_then(|s| s.parse::<usize>().ok())
                         .filter(|&n| (1..=10_000).contains(&n))
                         .ok_or_else(|| invalid("expected limit in 1..=10000"))?,
+                );
+            }
+            Some("--from-offset") if matches!(command, "probe" | "intersect") && opts.from_offset.is_none() => {
+                opts.from_offset = Some(
+                    value
+                        .to_str()
+                        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .ok_or_else(|| invalid("expected a nonnegative integer offset"))?,
+                );
+            }
+            Some("--to-offset") if matches!(command, "probe" | "intersect") && opts.to_offset.is_none() => {
+                opts.to_offset = Some(
+                    value
+                        .to_str()
+                        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .ok_or_else(|| invalid("expected a nonnegative integer offset"))?,
+                );
+            }
+            Some("--depth") if command == "walk-causal" && opts.depth.is_none() => {
+                opts.depth = Some(
+                    value
+                        .to_str()
+                        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .filter(|&n| (1..=10_000).contains(&n))
+                        .ok_or_else(|| invalid("expected depth in 1..=10000"))?,
+                );
+            }
+            Some("--max-bytes") if command == "fetch-slice" && opts.max_bytes.is_none() => {
+                opts.max_bytes = Some(
+                    value
+                        .to_str()
+                        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .ok_or_else(|| invalid("expected a nonnegative integer byte limit"))?,
                 );
             }
             Some("--mail") if command == "resume" && opts.mail.is_none() && !value.is_empty() => {
@@ -205,8 +246,8 @@ fn run() -> Result<u8, Failure> {
     let first_option = match command {
         "resume" if args.len() < 3 => return Err(invalid("missing agent")),
         "put" if args.len() >= 5 => 5,
-        "get" | "chain" | "current" | "lookup" | "resume" if args.len() >= 3 => 3,
-        "search" => args
+        "get" | "chain" | "current" | "lookup" | "resume" | "walk-causal" if args.len() >= 3 => 3,
+        "search" | "probe" | "intersect" | "fetch-slice" => args
             .iter()
             .enumerate()
             .skip(2)
@@ -216,7 +257,11 @@ fn run() -> Result<u8, Failure> {
         _ => return Err(usage()),
     };
     let opts = options(&args[first_option..], command).map_err(|error| {
-        if matches!(command, "resume" | "search") && error.0 == 64 {
+        if matches!(
+            command,
+            "resume" | "search" | "probe" | "intersect" | "walk-causal" | "fetch-slice"
+        ) && error.0 == 64
+        {
             invalid("invalid command options")
         } else {
             error
@@ -318,7 +363,8 @@ fn run() -> Result<u8, Failure> {
             prefix
         }
         "ids" => opts.prefix.unwrap_or(""),
-        "snapshot" | "reconcile" | "findings" | "search" | "reindex" => "",
+        "snapshot" | "reconcile" | "findings" | "search" | "reindex" | "probe" | "intersect" | "walk-causal"
+        | "fetch-slice" => "",
         _ => unreachable!(),
     };
     let search_terms: Vec<&str> = if command == "search" {
@@ -328,6 +374,48 @@ fn run() -> Result<u8, Failure> {
         }
         memory::index::parse_query_terms(&raw).map_err(report)?;
         raw
+    } else {
+        Vec::new()
+    };
+    let query_tags: Vec<&str> = if matches!(command, "probe" | "intersect") {
+        let mut raw = Vec::with_capacity(first_option.saturating_sub(2));
+        for arg in &args[2..first_option] {
+            raw.push(arg.to_str().ok_or_else(|| invalid("tag must be UTF-8"))?);
+        }
+        memory::handles::parse_query_tags(&raw).map_err(report)?;
+        if opts.from_offset.zip(opts.to_offset).is_some_and(|(lo, hi)| lo > hi) {
+            return Err(invalid("from-offset exceeds to-offset"));
+        }
+        raw
+    } else {
+        Vec::new()
+    };
+    let walk_offset: u64 = if command == "walk-causal" {
+        let s = argument()?;
+        if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(invalid("expected a nonnegative integer offset"));
+        }
+        s.parse::<u64>()
+            .map_err(|_| invalid("expected a nonnegative integer offset"))?
+    } else {
+        0
+    };
+    let slice_offsets: Vec<u64> = if command == "fetch-slice" {
+        if first_option <= 2 {
+            return Err(invalid("expected at least one offset"));
+        }
+        let mut offsets = Vec::with_capacity(first_option - 2);
+        for arg in &args[2..first_option] {
+            let s = arg.to_str().ok_or_else(|| invalid("offset must be UTF-8"))?;
+            if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(invalid("expected a nonnegative integer offset"));
+            }
+            offsets.push(
+                s.parse::<u64>()
+                    .map_err(|_| invalid("expected a nonnegative integer offset"))?,
+            );
+        }
+        offsets
     } else {
         Vec::new()
     };
@@ -405,6 +493,89 @@ fn run() -> Result<u8, Failure> {
                 ("bytes".into(), Value::Number(stats.bytes.to_string())),
                 ("ms".into(), Value::Number(stats.ms.to_string())),
             ]);
+            (encode_line(&value), 0)
+        }
+        "probe" => {
+            let res = memory::index::probe(&node, &directory, &query_tags, opts.from_offset, opts.to_offset)
+                .map_err(report)?;
+            let value = Value::Object(vec![
+                ("snapshot".into(), Value::text(&res.snapshot)),
+                ("tags".into(), Value::Array(res.tags.iter().map(Value::text).collect())),
+                ("count".into(), Value::Number(res.count.to_string())),
+                (
+                    "warnings".into(),
+                    Value::Array(res.warnings.into_iter().map(Value::text).collect()),
+                ),
+            ]);
+            (encode_line(&value), 0)
+        }
+        "intersect" => {
+            let res = memory::index::intersect(
+                &node,
+                &directory,
+                &query_tags,
+                opts.from_offset,
+                opts.to_offset,
+                opts.limit.unwrap_or(100),
+            )
+            .map_err(report)?;
+            let rows = res.results.iter().map(handle_row_json).collect();
+            let value = Value::Object(vec![
+                ("snapshot".into(), Value::text(&res.snapshot)),
+                ("tags".into(), Value::Array(res.tags.iter().map(Value::text).collect())),
+                ("total".into(), Value::Number(res.total.to_string())),
+                ("results".into(), Value::Array(rows)),
+                (
+                    "warnings".into(),
+                    Value::Array(res.warnings.into_iter().map(Value::text).collect()),
+                ),
+            ]);
+            (encode_line(&value), 0)
+        }
+        "walk-causal" => {
+            let res = memory::handles::walk_causal(&node, walk_offset, opts.depth.unwrap_or(64)).map_err(|e| {
+                if e.is(Kind::Empty) {
+                    missing()
+                } else {
+                    report(e)
+                }
+            })?;
+            let chain = res.chain.iter().map(handle_row_json).collect();
+            let value = Value::Object(vec![
+                ("start_offset".into(), Value::Number(res.start_offset.to_string())),
+                ("depth".into(), Value::Number(res.depth.to_string())),
+                ("integrity".into(), Value::text(res.integrity)),
+                ("chain".into(), Value::Array(chain)),
+            ]);
+            (encode_line(&value), 0)
+        }
+        "fetch-slice" => {
+            let items = memory::handles::fetch_slice(&node, &slice_offsets, opts.max_bytes).map_err(|e| {
+                if e.is(Kind::Empty) {
+                    missing()
+                } else {
+                    report(e)
+                }
+            })?;
+            let rows = items
+                .iter()
+                .map(|it| {
+                    Value::Object(vec![
+                        ("handle".into(), Value::text(&it.handle)),
+                        ("offset".into(), Value::Number(it.offset.to_string())),
+                        ("key".into(), Value::text(&it.key)),
+                        ("revision_id".into(), Value::text(&it.revision_id)),
+                        ("order".into(), Value::Number(it.order.to_string())),
+                        ("path".into(), Value::text(&it.path)),
+                        ("sha256".into(), Value::text(&it.sha256)),
+                        ("bytes".into(), Value::Number(it.bytes.to_string())),
+                        ("truncated".into(), Value::Bool(it.truncated)),
+                        ("content".into(), it.content.as_deref().map_or(Value::Null, Value::text)),
+                        ("content_base64".into(), Value::text(&it.content_base64)),
+                    ])
+                })
+                .collect();
+            let value = Value::Object(vec![("items".into(), Value::Array(rows))]);
             (encode_line(&value), 0)
         }
         "resume" => {
@@ -503,6 +674,24 @@ fn missing() -> Failure {
 
 fn output_error(error: io::Error) -> Failure {
     (3, error.to_string())
+}
+
+fn handle_row_json(row: &memory::handles::HandleRow) -> Value {
+    Value::Object(vec![
+        ("handle".into(), Value::text(&row.handle)),
+        ("offset".into(), Value::Number(row.offset.to_string())),
+        ("key".into(), Value::text(&row.key)),
+        ("revision_id".into(), Value::text(&row.revision_id)),
+        ("order".into(), Value::Number(row.order.to_string())),
+        ("path".into(), Value::text(&row.path)),
+        ("sha256".into(), Value::text(&row.sha256)),
+        (
+            "parent_offset".into(),
+            row.parent_offset.map_or(Value::Null, |p| Value::Number(p.to_string())),
+        ),
+        ("tags".into(), Value::Array(row.tags.iter().map(Value::text).collect())),
+        ("summary".into(), Value::text(&row.summary)),
+    ])
 }
 
 fn version_json(v: &memory::Version, repo_path: Option<&str>) -> Value {

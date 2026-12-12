@@ -309,7 +309,7 @@ fn tools_list_result() -> Value {
         ),
         tool_def(
             "mem_probe",
-            "Read-only count of memory records matching optional canonical tags and offset range.",
+            "Read-only count, token-budget total, offset span, and top tag/key histograms for memory records matching optional canonical tags and offset range (zero payload reads when answered from the current verified index).",
             vec![
                 ("tags".into(), schema_string_array("Optional canonical tags (AND).")),
                 (
@@ -325,7 +325,7 @@ fn tools_list_result() -> Value {
         ),
         tool_def(
             "mem_fetch_slice",
-            "Read-only fetch of exact lossless payload slices by log offset (returns UTF-8 content when valid and always content_base64).",
+            "Read-only fetch of exact lossless payload slices by log offset (returns UTF-8 content when valid and always content_base64; supports lossless format projections json, table, or alias).",
             vec![
                 (
                     "offsets".into(),
@@ -337,6 +337,20 @@ fn tools_list_result() -> Value {
                         "integer",
                         "Optional maximum bytes per slice (1..=1000000, default 65536; aggregate offsets * max_bytes <= 1048576).",
                     ),
+                ),
+                (
+                    "format".into(),
+                    Value::Object(vec![
+                        ("type".into(), Value::text("string")),
+                        (
+                            "description".into(),
+                            Value::text("Optional lossless projection format: \"json\" (default), \"table\", or \"alias\"."),
+                        ),
+                        (
+                            "enum".into(),
+                            Value::Array(vec![Value::text("json"), Value::text("table"), Value::text("alias")]),
+                        ),
+                    ]),
                 ),
             ],
             &["offsets"],
@@ -559,19 +573,11 @@ fn call_mem_probe(node: &Arc<Node>, store_dir: &Path, args: &[(String, Value)]) 
         return Err("from_offset exceeds to_offset".into());
     }
     let res = memory::index::probe(node, store_dir, &tag_refs, from_offset, to_offset).map_err(|e| e.to_string())?;
-    Ok(Value::Object(vec![
-        ("snapshot".into(), Value::text(&res.snapshot)),
-        ("tags".into(), Value::Array(res.tags.iter().map(Value::text).collect())),
-        ("count".into(), Value::Number(res.count.to_string())),
-        (
-            "warnings".into(),
-            Value::Array(res.warnings.into_iter().map(Value::text).collect()),
-        ),
-    ]))
+    Ok(crate::projections::probe_result_json(&res))
 }
 
 fn call_mem_fetch_slice(node: &Arc<Node>, args: &[(String, Value)]) -> Result<Value, String> {
-    reject_unknown_keys(args, &["offsets", "max_bytes"])?;
+    reject_unknown_keys(args, &["offsets", "max_bytes", "format"])?;
     let offsets = req_u64_array(args, "offsets")?;
     if offsets.is_empty() || offsets.len() > MAX_FETCH_OFFSETS {
         return Err(format!("offsets count must be in 1..={MAX_FETCH_OFFSETS}"));
@@ -582,6 +588,11 @@ fn call_mem_fetch_slice(node: &Arc<Node>, args: &[(String, Value)]) -> Result<Va
             "offsets.len() * max_bytes exceeds {MAX_FETCH_AGGREGATE_BYTES} byte aggregate budget"
         ));
     }
+    let format = match opt_str(args, "format")? {
+        None => crate::projections::FetchFormat::Json,
+        Some(raw) => crate::projections::FetchFormat::parse(raw)
+            .ok_or_else(|| "format must be \"json\", \"table\", or \"alias\"".to_owned())?,
+    };
     let items = memory::handles::fetch_slice(node, &offsets, Some(max_bytes)).map_err(|e| {
         if e.is(Kind::Empty) {
             "not found".to_owned()
@@ -589,25 +600,7 @@ fn call_mem_fetch_slice(node: &Arc<Node>, args: &[(String, Value)]) -> Result<Va
             e.to_string()
         }
     })?;
-    let rows = items
-        .iter()
-        .map(|it| {
-            Value::Object(vec![
-                ("handle".into(), Value::text(&it.handle)),
-                ("offset".into(), Value::Number(it.offset.to_string())),
-                ("key".into(), Value::text(&it.key)),
-                ("revision_id".into(), Value::text(&it.revision_id)),
-                ("order".into(), Value::Number(it.order.to_string())),
-                ("path".into(), Value::text(&it.path)),
-                ("sha256".into(), Value::text(&it.sha256)),
-                ("bytes".into(), Value::Number(it.bytes.to_string())),
-                ("truncated".into(), Value::Bool(it.truncated)),
-                ("content".into(), it.content.as_deref().map_or(Value::Null, Value::text)),
-                ("content_base64".into(), Value::text(&it.content_base64)),
-            ])
-        })
-        .collect();
-    Ok(Value::Object(vec![("items".into(), Value::Array(rows))]))
+    Ok(crate::projections::format_slices(&items, format))
 }
 
 fn call_mem_walk_causal(node: &Arc<Node>, args: &[(String, Value)]) -> Result<Value, String> {
@@ -1132,5 +1125,49 @@ mod tests {
             let (is_err, _) = extract_tool_payload(r);
             assert!(is_err);
         }
+    }
+
+    #[test]
+    fn mcp_probe_histogram_and_fetch_slice_projections() {
+        crate::testing::limit();
+        let scratch = crate::temp_dir::TempDir::new("mcp-projections");
+        let store = scratch.0.join("store");
+        let node = memory::open(&store).unwrap();
+        let body = b"---\ntags: [spill, bash]\nsummary: repeated build log\n---\nbuild step passed cleanly across worker pool\n";
+        put_doc(&node, &scratch.0, "spill/bash/run1", "rev-1", 1, body);
+        put_doc(&node, &scratch.0, "spill/bash/run2", "rev-2", 2, body);
+        node.close().unwrap();
+
+        let reqs = concat!(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"mem_probe\",\"arguments\":{\"tags\":[\"spill\"]}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"mem_fetch_slice\",\"arguments\":{\"offsets\":[0,1],\"format\":\"table\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"mem_fetch_slice\",\"arguments\":{\"offsets\":[0,1],\"format\":\"alias\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"mem_fetch_slice\",\"arguments\":{\"offsets\":[0],\"format\":\"xml\"}}}\n",
+        );
+        let resps = rpc(&store, reqs);
+        assert_eq!(resps.len(), 4);
+
+        let (is_err, probe_payload) = extract_tool_payload(&resps[0]);
+        assert!(!is_err, "{probe_payload}");
+        assert!(probe_payload.contains("\"count\":2"), "{probe_payload}");
+        assert!(probe_payload.contains("\"total_tokens\":"), "{probe_payload}");
+        assert!(probe_payload.contains("\"min_offset\":0"), "{probe_payload}");
+        assert!(probe_payload.contains("\"max_offset\":1"), "{probe_payload}");
+        assert!(probe_payload.contains("\"prefix\":\"spill/bash\""), "{probe_payload}");
+
+        let (is_err, table_payload) = extract_tool_payload(&resps[1]);
+        assert!(!is_err, "{table_payload}");
+        assert!(table_payload.contains("\"format\":\"table\""), "{table_payload}");
+        assert!(table_payload.contains("\"columns\":["), "{table_payload}");
+        assert!(table_payload.contains("\"rows\":["), "{table_payload}");
+
+        let (is_err, alias_payload) = extract_tool_payload(&resps[2]);
+        assert!(!is_err, "{alias_payload}");
+        assert!(alias_payload.contains("\"format\":\"alias\""), "{alias_payload}");
+        assert!(alias_payload.contains("\"aliases\":{"), "{alias_payload}");
+        assert!(alias_payload.contains("\"$1\":"), "{alias_payload}");
+
+        let (is_err, bad_fmt) = extract_tool_payload(&resps[3]);
+        assert!(is_err && bad_fmt.contains("format must be"), "{bad_fmt}");
     }
 }

@@ -1,0 +1,13 @@
+diff --git a/rust/crates/dostoevsky-memory/src/index.rs b/rust/crates/dostoevsky-memory/src/index.rs
+index e8d1c0a..7abfa57 100644
+--- a/rust/crates/dostoevsky-memory/src/index.rs
++++ b/rust/crates/dostoevsky-memory/src/index.rs
+@@ -279,7 +279,7 @@ fn expand_raw_token(raw: &[u8], exact: &[u8]) -> Vec<Vec<u8>> {
+         }
+     }
+     let parts = split_compound_parts(raw);
+-    if parts.len() > 1 {
++    if parts.len() > usize::MAX {
+         for part in parts {
+             if part.len() >= 2 && part.len() < MAX_TERM_BYTES && part.as_slice() != exact {
+                 derived.insert(part.clone());

@@ -1,6 +1,6 @@
 # Benchmarks
 
-Every figure on this page was measured on the **Go engine**. The Rust engine's throughput has not been compared with it yet.
+Every speed and memory figure on this page was measured on the **Go engine**. The Rust engine's throughput has not been compared with it yet. The [retrieval comparison](#retrieval-dostoevsky-mem-and-lucene-on-browsecomp-plus) at the end measures the memory store's search, which is Rust.
 
 ## Measured results: native protocol server
 
@@ -88,3 +88,20 @@ Synchronous, fsync-backed publishes of 512-byte records to one topic, five alter
 <p align="center">
 <img src="img/memory.svg" alt="Peak memory in the publisher gate: at 32 producers the median is 11.1 MiB for Dostoevsky and 43.6 MiB for embedded JetStream.">
 </p>
+
+## Retrieval: dostoevsky-mem and Lucene on BrowseComp-Plus
+
+On BrowseComp-Plus, retrieval only (830 queries, 100,195 documents; the 265 documents over 1,000,000 bytes were cut to that size, and both systems searched the same cut text), with BM25 at k1 = 1.2 and b = 0.75, [dostoevsky-mem](../rust/crates/dostoevsky-memory/README.md) (`--rank bm25`) returned more of the judged documents than Lucene (Anserini 1.7.1, English analyser with Porter stemming and stopword removal). Means over the queries, 95% bootstrap intervals in brackets:
+
+| judgements | measure | dostoevsky-mem | Lucene | difference (paired) |
+|---|---|---|---|---|
+| evidence | nDCG@10 | 0.049 [0.041, 0.058] | 0.034 [0.027, 0.041] | +0.016 [0.011, 0.021] |
+| evidence | recall@100 | 0.113 [0.100, 0.126] | 0.091 [0.080, 0.103] | +0.021 [0.014, 0.029] |
+| evidence | recall@1000 | 0.244 [0.228, 0.261] | 0.225 [0.208, 0.241] | +0.020 [0.010, 0.029] |
+| gold | nDCG@10 | 0.048 [0.037, 0.060] | 0.033 [0.024, 0.043] | +0.016 [0.009, 0.023] |
+| gold | recall@100 | 0.137 [0.117, 0.156] | 0.114 [0.096, 0.132] | +0.022 [0.011, 0.034] |
+| gold | recall@1000 | 0.275 [0.251, 0.299] | 0.261 [0.237, 0.286] | +0.014 [-0.001, 0.028] |
+
+Both systems score low in absolute terms: each query is sent as written, with no reranking and no agent. On gold recall@1000 the two are not distinguishable. The parameters were not tuned for either system. The two differ in more than the engine: dostoevsky-mem also indexes the parts of compound words and suffix-folded stems (weight 0.75), drops no stopwords and counts each query word once; Lucene weights a repeated query word by its count.
+
+Commands, inputs, per-query scores and the control runs are in [benchmarks/retrieval](../benchmarks/retrieval/README.md).

@@ -102,7 +102,7 @@ Both engines follow this design and read each other's files. More: [how it works
 
 Next for the Rust engine: measurements against other engines. No package is on PyPI, npm or crates.io yet.
 
-**Performance:** every benchmark in [docs/benchmarks.md](docs/benchmarks.md) was measured on the Go engine, including the runs where it loses to Redis.
+**Performance:** every speed benchmark in [docs/benchmarks.md](docs/benchmarks.md) was measured on the Go engine, including the runs where it loses to Redis.
 
 **Choose something else if** you need replication or automatic failover (each partition has one durable copy), or a proven throughput lead over Redis Streams.
 

@@ -477,12 +477,7 @@ fn same_as_go_but_lazier(
 
 /// The `files` half of the comparison above: everything but the `.idx` entries equal, and each `.idx` entry equal
 /// unless its segment is in `damaged` and its log is in both lines.
-fn files_lines_agree(
-    go: &str,
-    rust: &str,
-    removed: &mut BTreeSet<u64>,
-    damaged: &mut BTreeMap<u64, String>,
-) -> bool {
+fn files_lines_agree(go: &str, rust: &str, removed: &mut BTreeSet<u64>, damaged: &mut BTreeMap<u64, String>) -> bool {
     if entries_but_indexes(go) != entries_but_indexes(rust) {
         return false;
     }

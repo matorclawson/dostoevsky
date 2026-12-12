@@ -8,12 +8,12 @@ Dostoevsky is an MIT-licensed, pure-Go library for durable messaging and stream 
 
 ### The Rust server and gateway
 
-- **TLS.** The Rust server and gateway now speak TLS, using `rustls` with `ring`; `rust/DEPS.md` lists the outside crates this adds. An elliptic-curve key whose private scalar is shorter or longer than the curve's size is read, as Go reads it. New TLS sessions are agreed on a thread of their own, so opening connections does not stop the ones being served.
+- **TLS.** The Rust server and gateway now speak TLS, using `rustls` with `ring`; `rust/DEPS.md` lists the outside crates this adds. A P-256 or P-384 private key whose scalar is written short, or with extra leading zeros, is read, as Go reads it. New TLS sessions are agreed on a thread of their own, so opening connections does not stop the ones being served.
 - **One loop for every connection.** The wire server waits on all its connections from one loop, with `epoll` or `kqueue`, where each connection had threads of its own. A lone publish is applied by the thread that read it. On Linux the server turns transparent huge pages off for its process, and a TLS session keeps no extra buffer for a reader that keeps up.
 
 ### The Rust engine's storage
 
-- **Segment format version 4, for a new store that asks for it** (`DOSTOEVSKY_SEGMENT_FORMAT=4`): the active segment is made at its full length and overwritten in place. The default stays version 3, which both engines read; the Go engine refuses a version 4 segment. `dost-storage` can move a version 3 store to version 4; a finished move cannot be taken back. See `rust/PORT-NOTES.md`.
+- **Segment format version 4, for a new segmented store that asks for it** (`DOSTOEVSKY_SEGMENT_FORMAT=4`): the active segment is made at its full length and overwritten in place. The default stays version 3, which both engines read; the Go engine refuses a version 4 segment. Workflow stores stay on version 3. `dost-storage` can move a closed version 3 segmented store to version 4, but not a workflow store; a finished move cannot be taken back except from a backup made before it. See `rust/PORT-NOTES.md`.
 - **Fewer reads of sealed segments.** Finding the segment that holds an offset loads only that segment's index, and the first lookup of an ID after a start reads the sealed segments' filters together.
 
 ### Use the engine from Python, Node and WebAssembly
@@ -26,7 +26,7 @@ Dostoevsky is an MIT-licensed, pure-Go library for durable messaging and stream 
 - **Reading a long history.** `mem probe`, `mem intersect`, `mem walk-causal` and `mem fetch-slice` (with table and alias output), `mem live-head` and `mem role-manifest` for current or historical state.
 - **For agents.** `mem mcp`, a read-only MCP server over stdio, and `mem spill`, which stores an oversized tool output after scanning it for secrets.
 - **Loading many documents.** `mem put-many` makes the puts of a manifest through one open store.
-- **Read access by domain.** A read of a named domain now needs a reader, named with `--reader`, that is allowed that domain.
+- **Read access by domain.** A read of a named domain now needs a reader that is allowed that domain, named with `--reader` or else taken from `ZEO_SEAT`.
 
 ### Crates
 

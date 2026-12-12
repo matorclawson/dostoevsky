@@ -1,6 +1,6 @@
 {
   "name": "dostoevsky-node-addon-unnamed",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "description": "A Dostoevsky store opened in the Node process: the Rust engine behind Node-API, prebuilt, with no dependency and no install script",
   "main": "./index.js",

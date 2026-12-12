@@ -58,7 +58,7 @@ Next: [clients for Python, JavaScript, TypeScript, Java and Rust](docs/clients.m
 * **Acknowledged means synced.** A publish returns only after the journal is on disk. Concurrent writers share a sync.
 * **Retries are safe.** A retry with the same key, producer ID and value returns the original offset, until retention removes the record.
 * **State and offset commit together.** A consumer's checkpoint and its processor state are one journal entry.
-* **Little to trust.** The Rust engine uses [one outside crate](rust/DEPS.md), `subtle`, for constant-time comparison. Everything else is the standard library and this repository.
+* **Little to trust.** The Rust store uses no outside crate. The server and gateway add `subtle`, for constant-time comparison, and `rustls`, for TLS, with what `rustls` itself needs. [Every outside crate is listed with its reason](rust/DEPS.md).
 * **Two engines that check each other.** The Go engine is the reference. The Rust engine has to match it.
 
 ## Proof, not promises
@@ -97,9 +97,10 @@ Both engines follow this design and read each other's files. More: [how it works
 | Workflow store (experimental) | yes | yes |
 | Wire server and HTTP gateway | yes, with TLS | yes, with TLS |
 | Use it inside your own program | as a crate, from this repository | as a Go module |
-| Python and Node bindings | not started | none |
+| Use it in process from another language | [Python](rust/crates/dostoevsky-py/README.md) and [Node](docs/node.md), built from this repository | none |
+| WebAssembly | frame format and wire codec, no store | none |
 
-Next for the Rust engine, in order: **Python and Node bindings**, then measurements against other engines.
+Next for the Rust engine: measurements against other engines. No package is on PyPI, npm or crates.io yet.
 
 **Performance:** every benchmark in [docs/benchmarks.md](docs/benchmarks.md) was measured on the Go engine, including the runs where it loses to Redis.
 

@@ -67,7 +67,7 @@ dev-mesh-a dev-mesh-b:
 release: dev ## Build a checked, versioned source tarball under dist/
 	@sh scripts/release.sh "$(VERSION)"
 
-release-check: ## Verify the current source tarball and test its extracted contents offline
+release-check: ## Verify the current source tarball: run its Go tests and build its Rust binaries
 	@sh scripts/release.sh "$(VERSION)" verify
 
 deploy-build: ## Build a Linux host executable (APP_DIR, APP_PACKAGE, APP_NAME, ARCH)

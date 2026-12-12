@@ -63,6 +63,8 @@ cargo test 2>&1 | dostoevsky mem spill \
 ## 4. Recommended retrieval loop
 
 1. **Budget first:** Call `mem_probe` with tags (e.g., `["spill"]`) to check `count`, `total_tokens`, `min_offset`/`max_offset`, and `top_tags`/`top_keys`.
-2. **Search with phrasings:** Call `mem_search` with `queries: ["exact error phrase", "semantic paraphrase", "component synonym"]` to fuse multiple phrasings via RRF while excluding superseded records (`live_only: true`).
-3. **Fetch compactly:** Call `mem_fetch_slice` with `offsets` and `format: "table"` (columnar rows without repeated keys) or `format: "alias"` (repeated-string dictionary) for 100% lossless byte reduction.
-4. **Trace causality when needed:** Call `mem_walk_causal` from a matched offset to inspect the prior steps that led to it.
+2. **Locate records:**
+   - For text search across current records, call `mem_search` with `queries: ["exact error phrase", "semantic paraphrase", "component synonym"]` (`live_only: true` by default). Each hit returns document identity (`key`, `revision_id`, `order`, `path`, `sha256`), which can be read directly via `dostoevsky mem get <KEY>/<REV>/<SHA256>/<ORDER>`.
+   - To obtain log `offset` values for slice fetching or causal walks, call `mem_live_head` (live state heads with `offset`), `mem_role_manifest` (bounded pointer handles with `offset`), `dostoevsky mem intersect` (tag-filtered handle rows with `offset`), or use the `offset` returned directly by `dostoevsky mem spill`.
+3. **Fetch compactly by offset:** Pass the collected `offsets` to `mem_fetch_slice` with `format: "table"` (columnar rows without repeated keys) or `format: "alias"` (repeated-string dictionary) for 100% lossless byte reduction.
+4. **Trace causality when needed:** Call `mem_walk_causal` from any record `offset` to inspect the prior `parent_offset` steps that led to it.

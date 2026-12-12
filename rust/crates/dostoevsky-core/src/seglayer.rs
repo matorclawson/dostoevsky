@@ -1836,7 +1836,8 @@ impl SegLog {
         old_idx.footer = info;
         let old_idx = Arc::new(old_idx);
         self.ids.push(old.id);
-        self.firsts.insert(old.id, first_offsets(&old_idx));
+        let firsts = first_offsets(&old_idx);
+        self.firsts.insert(old.id, firsts.clone());
         self.cache_put(old.id, old_idx.clone());
         if self.filters.is_some() {
             if old_idx.ids.is_empty() {
@@ -1848,6 +1849,9 @@ impl SegLog {
                 let _ = self.remember_filter(old.id, &old_idx); // a hint: its failure changes nothing
             }
         }
+        // The first offsets are in the segment's hint whatever the filters did, so that a start need not load the
+        // index of every segment a search passes through to learn them.
+        keep_firsts_in_ident(&self.dir, old.id, &firsts);
         drop(old);
         if let Err(e) = self.write_hint(&idx_name(old_id), &encode_seg_index(&old_idx, info)) {
             self.idx_err = Some(e.to_string());
@@ -2024,7 +2028,13 @@ impl SegLog {
             Err(_) => self.rebuild_idx(id)?,
         };
         let x = Arc::new(x);
+        let learnt = !self.firsts.contains_key(&id);
         self.firsts.entry(id).or_insert_with(|| first_offsets(&x));
+        if learnt {
+            // Met for the first time in this process: a segment sealed before the offsets went into the hint, or a
+            // hint that could not be trusted. Written here, it is read at the next start.
+            keep_firsts_in_ident(&self.dir, id, &self.firsts[&id]);
+        }
         self.cache_put(id, x.clone());
         Ok(x)
     }
@@ -2036,10 +2046,14 @@ impl SegLog {
     }
 
     /// [`SegIndex::first`] of a sealed segment's index, without the index when the segment's first offsets are
-    /// kept. They are kept from the moment the segment was sealed, or from the first time its index was loaded:
-    /// so a segment sealed before this process opened the log costs one load here, once.
+    /// kept. They are kept from the moment the segment was sealed, or from the segment's hint, or from the first time
+    /// its index was loaded: a segment whose hint has no offsets costs one load here, once, and gets them in its hint.
     fn sealed_first(&mut self, id: u64, pid: u32) -> Result<u64> {
         if !self.firsts.contains_key(&id) {
+            if let Some(kept) = read_ident(&self.dir, id).and_then(|ident| ident.firsts) {
+                self.firsts.insert(id, kept.into_boxed_slice());
+                return self.sealed_first(id, pid);
+            }
             // The frequency of the index's use is not counted for this: nothing was looked up in it.
             let x = match self.cache.get(&id) {
                 Some(x) => x.clone(),
@@ -2160,7 +2174,8 @@ impl SegLog {
         // The identity hint only ever stands for a full check that passed, here made once at the seal, so that the
         // first lookup after a start does not open the segment.
         if check_index_segment_in(&self.dir, id, info).is_ok() {
-            let _ = write_ident(&self.dir, id, check);
+            let firsts = first_offsets(x);
+            let _ = write_ident(&self.dir, id, u64::from(check), Some(&firsts[..]));
         }
         Ok(())
     }
@@ -2438,8 +2453,16 @@ pub(crate) fn parse_ident_name(name: &str) -> Option<u64> {
     u64::from_str_radix(hex, 16).ok()
 }
 
+/// The first form of the hint (version 1): the segment's identity and the checksum of its filter, 40 bytes.
 const IDENT_MAGIC: &[u8; 8] = b"DOSTIDN1";
 const IDENT_SIZE: usize = 40;
+/// The second form (version 2) adds the segment's first offsets: the magic, the identity (24 bytes), the filter's
+/// checksum as eight bytes (`NO_FILTER` when the hint holds the offsets alone), the number of pairs (four bytes),
+/// each pair a partition (four bytes) and its first offset (eight), and a checksum of all of it. A reader of the
+/// first form takes it for no hint at all (its size and its magic differ) and checks the filter in full.
+const IDENT2_MAGIC: &[u8; 8] = b"DOSTIDN2";
+const IDENT2_HEADER: usize = 44;
+const NO_FILTER: u64 = u64::MAX;
 
 /// Full checks of a filter against its segment, for tests: the identity hint saves one when it matches.
 #[cfg(test)]
@@ -2456,15 +2479,41 @@ fn seg_identity(dir: &Path, id: u64) -> io::Result<[u64; 3]> {
     Ok([m.ino(), m.size(), mtime])
 }
 
-/// Writes the identity hint of segment `id`: the segment's identity now and the checksum of the filter that was
-/// checked against it. A hint, so not synced: one that is lost or torn by a crash matches nothing, and the filter is
-/// then checked in full again.
-fn write_ident(dir: &Path, id: u64, filter_check: u32) -> io::Result<()> {
-    let mut b = IDENT_MAGIC.to_vec();
+/// What a valid identity hint says: the checksum of the filter it names (`NO_FILTER` for none) and, in the second
+/// form, the segment's first offsets, one pair for each partition, the partitions in order.
+struct Ident {
+    filter: u64,
+    firsts: Option<Vec<(u32, u64)>>,
+}
+
+/// Writes the identity hint of segment `id`: the segment's identity now, the checksum of the filter that was
+/// checked against it and, when they are given, the segment's first offsets (the second form; without them, the
+/// first). A hint, so not synced: one that is lost or torn by a crash matches nothing, and the filter is then
+/// checked in full again, the first offsets from the index.
+fn write_ident(dir: &Path, id: u64, filter: u64, firsts: Option<&[(u32, u64)]>) -> io::Result<()> {
+    let mut b = match firsts {
+        Some(_) => IDENT2_MAGIC.to_vec(),
+        None => IDENT_MAGIC.to_vec(),
+    };
     for v in seg_identity(dir, id)? {
         b.extend_from_slice(&v.to_le_bytes());
     }
-    b.extend_from_slice(&filter_check.to_le_bytes());
+    match firsts {
+        None => {
+            let Ok(check) = u32::try_from(filter) else {
+                return Err(io::ErrorKind::InvalidInput.into());
+            };
+            b.extend_from_slice(&check.to_le_bytes());
+        }
+        Some(firsts) => {
+            b.extend_from_slice(&filter.to_le_bytes());
+            b.extend_from_slice(&(firsts.len() as u32).to_le_bytes());
+            for (partition, first) in firsts {
+                b.extend_from_slice(&partition.to_le_bytes());
+                b.extend_from_slice(&first.to_le_bytes());
+            }
+        }
+    }
     let check = crc32c::checksum(&b);
     b.extend_from_slice(&check.to_le_bytes());
     let (tmp, path) = (join(dir, format!("{}.tmp", ident_name(id))), join(dir, ident_name(id)));
@@ -2478,19 +2527,50 @@ fn write_ident(dir: &Path, id: u64, filter_check: u32) -> io::Result<()> {
     written
 }
 
-/// Whether segment `id`'s identity hint names the segment's file as it is now and the filter whose checksum is
-/// `filter_check`. Anything else, a missing or damaged hint included, is no.
-pub(crate) fn ident_matches(dir: &Path, id: u64, filter_check: u32) -> bool {
-    let Ok(b) = std::fs::read(join(dir, ident_name(id))) else {
-        return false;
+/// Segment `id`'s identity hint when it is whole, of either form, and names the segment's file as it is now.
+/// Anything else, a missing or damaged hint included, is none.
+fn read_ident(dir: &Path, id: u64) -> Option<Ident> {
+    let b = std::fs::read(join(dir, ident_name(id))).ok()?;
+    let (filter, firsts) = if b.len() == IDENT_SIZE && &b[..8] == IDENT_MAGIC {
+        if le32(&b[36..]) != crc32c::checksum(&b[..36]) {
+            return None;
+        }
+        (u64::from(le32(&b[32..])), None)
+    } else if b.len() >= IDENT2_HEADER + 4 && &b[..8] == IDENT2_MAGIC {
+        let end = b.len() - 4;
+        let count = le32(&b[40..]) as usize;
+        if le32(&b[end..]) != crc32c::checksum(&b[..end]) || end - IDENT2_HEADER != count.checked_mul(12)? {
+            return None;
+        }
+        let pairs: Vec<(u32, u64)> = (0..count)
+            .map(|i| {
+                (
+                    le32(&b[IDENT2_HEADER + 12 * i..]),
+                    le64(&b[IDENT2_HEADER + 12 * i + 4..]),
+                )
+            })
+            .collect();
+        if !pairs.windows(2).all(|w| w[0].0 < w[1].0) {
+            return None;
+        }
+        (le64(&b[32..]), Some(pairs))
+    } else {
+        return None;
     };
-    if b.len() != IDENT_SIZE || &b[..8] != IDENT_MAGIC || le32(&b[36..]) != crc32c::checksum(&b[..36]) {
-        return false;
-    }
-    let Ok(now) = seg_identity(dir, id) else {
-        return false;
+    let now = seg_identity(dir, id).ok()?;
+    (now == [le64(&b[8..]), le64(&b[16..]), le64(&b[24..])]).then_some(Ident { filter, firsts })
+}
+
+/// Puts the segment's first offsets into its identity hint, keeping the filter it names: a hint with no offsets, or
+/// other ones, is written again; one that has them is left alone. When there is no hint the offsets are written
+/// alone, naming no filter. A hint: a failure to write it changes nothing but the next start's cost.
+fn keep_firsts_in_ident(dir: &Path, id: u64, firsts: &[(u32, u64)]) {
+    let filter = match read_ident(dir, id) {
+        Some(Ident { firsts: Some(kept), .. }) if kept == firsts => return,
+        Some(ident) => ident.filter,
+        None => NO_FILTER,
     };
-    now == [le64(&b[8..]), le64(&b[16..]), le64(&b[24..])] && le32(&b[32..]) == filter_check
+    let _ = write_ident(dir, id, filter, Some(firsts));
 }
 
 /// Reads segment `id`'s filter file in `dir` and checks it against the segment. Go's `readFilter`. When the identity
@@ -2517,11 +2597,17 @@ fn read_filter_in(dir: &Path, id: u64) -> Result<IdFilter> {
         last_crc: le32(&b[32..]),
     };
     let filter_check = le32(&b[end..]);
-    if !ident_matches(dir, id, filter_check) {
+    let ident = read_ident(dir, id);
+    if !ident
+        .as_ref()
+        .is_some_and(|ident| ident.filter == u64::from(filter_check))
+    {
         #[cfg(test)]
         FILTER_FULL_CHECKS.fetch_add(1, Ordering::Relaxed);
         check_index_segment_in(dir, id, info)?;
-        let _ = write_ident(dir, id, filter_check);
+        // The first offsets the hint had stay in it: they describe the segment, not the filter.
+        let kept = ident.and_then(|ident| ident.firsts);
+        let _ = write_ident(dir, id, u64::from(filter_check), kept.as_deref());
     }
     Ok(IdFilter(b[36..end].to_vec()))
 }

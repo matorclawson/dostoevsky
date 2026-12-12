@@ -16,7 +16,7 @@ use dostoevsky_format::crc32c;
 use dostoevsky_format::frame3::{parse_record3, read_frame3, F3_RECORD};
 use dostoevsky_format::segindex::{encode_seg_index, IdxFooterInfo, SegIndex};
 use dostoevsky_format::{idfilter::filter_name, segindex::idx_name};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
@@ -100,9 +100,17 @@ fn the_segment_layer_matches_go() {
     let mut life: Option<Life> = None;
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     let (mut rebuilt, mut found_ids) = (0, 0);
-    for line in include_str!("../../../testdata/seglayer-go.txt")
+    // Every row where Rust's line is not Go's, with its number, so that one run shows all of them.
+    let mut differing: Vec<String> = Vec::new();
+    // Segments whose index the vector removed (`rmidx`) or damaged (`badidx`) in the log's directory, and not yet seen
+    // whole again in a `files` line: Rust, which does not load an index to learn first offsets, may still lack them.
+    // `damaged` holds the checksum text of the damaged file (as a `files` line prints it), empty for a removed one.
+    let mut removed: BTreeSet<u64> = BTreeSet::new();
+    let mut damaged: BTreeMap<u64, String> = BTreeMap::new();
+    for (row, line) in include_str!("../../../testdata/seglayer-go.txt")
         .lines()
-        .filter(|l| !l.starts_with('#'))
+        .enumerate()
+        .filter(|(_, l)| !l.starts_with('#'))
     {
         let f: Vec<&str> = line.split(' ').collect();
         let n = |i: usize| f[i].parse::<u64>().unwrap();
@@ -220,6 +228,8 @@ fn the_segment_layer_matches_go() {
                 };
                 new.open().unwrap();
                 life = Some(new);
+                removed.clear();
+                damaged.clear();
                 line.to_string()
             }
             step => {
@@ -255,14 +265,36 @@ fn the_segment_layer_matches_go() {
                     } else {
                         filter_name(n(1))
                     };
-                    let _ = std::fs::remove_file(dir.join(name));
+                    let took = std::fs::remove_file(dir.join(name)).is_ok();
+                    if step == "rmidx" && took {
+                        removed.insert(n(1));
+                        damaged.insert(n(1), String::new());
+                    }
                     line.to_string()
                 } else if step == "badidx" {
                     let path = dir.join(idx_name(n(1)));
-                    let mut b = std::fs::read(&path).unwrap();
-                    let middle = b.len() / 2;
-                    b[middle] ^= 0x20;
-                    std::fs::write(&path, b).unwrap();
+                    // Rust reads a sealed segment's first offsets from its hint, so it may not have loaded (and so not
+                    // rebuilt) an index that the vector removed earlier: then there is no file to damage. That is
+                    // accepted for a segment whose index an earlier `rmidx` removed, and for no other.
+                    match std::fs::read(&path) {
+                        Ok(mut b) => {
+                            let middle = b.len() / 2;
+                            b[middle] ^= 0x20;
+                            let crc = format!("{:08x}", crc32c::checksum(&b));
+                            std::fs::write(&path, b).unwrap();
+                            removed.remove(&n(1));
+                            damaged.insert(n(1), crc);
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound && removed.contains(&n(1)) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                            differing.push(format!(
+                                "row {}: badidx {} with no index and no earlier rmidx",
+                                row + 1,
+                                n(1)
+                            ));
+                        }
+                        Err(e) => panic!("badidx: {e}"),
+                    }
                     line.to_string()
                 } else {
                     let log = life.log.as_mut().expect("the log is open");
@@ -359,12 +391,9 @@ fn the_segment_layer_matches_go() {
                 }
             }
         };
-        assert!(
-            got == line,
-            "Go:   {}\nRust: {}",
-            &line[..line.len().min(900)],
-            &got[..got.len().min(900)]
-        );
+        if !same_as_go_but_lazier(line, &got, &mut removed, &mut damaged) {
+            differing.push(format!("row {}: {}", row + 1, how_they_differ(line, &got)));
+        }
         let verdict = f.iter().position(|w| *w == "->").map_or("", |at| f[at + 1]);
         let kind = match (f[0], verdict) {
             ("S" | "append" | "roll" | "reopen" | "read" | "locate", "err") => format!("{} err", f[0]),
@@ -374,6 +403,12 @@ fn the_segment_layer_matches_go() {
     }
     drop(life);
     let _ = std::fs::remove_dir_all(&top);
+    assert!(
+        differing.is_empty(),
+        "{} rows differ; the first thirty:\n{}",
+        differing.len(),
+        differing.iter().take(30).cloned().collect::<Vec<_>>().join("\n")
+    );
     for (kind, least) in [
         ("N", 25),
         ("H", 40),
@@ -405,4 +440,119 @@ fn the_segment_layer_matches_go() {
         rebuilt >= 2 && found_ids > 200,
         "{rebuilt} indexes rebuilt in one life, {found_ids} IDs found"
     );
+}
+
+/// Whether Rust's line is Go's. Rust reads a sealed segment's first offsets from the segment's identity hint where Go
+/// loads the segment's index, so it is lazier about indexes, and two things follow that this accepts and no more:
+/// a `find` line ends with three counters (ID probes, index loads, rebuilds), and its loads may be fewer, never more,
+/// while its rebuilds may differ either way (a damaged or removed index that Go met early is met later or not at all);
+/// and in a `files` line the `.idx` entry of a segment in `damaged` (the vector removed or damaged its index, and no
+/// `files` line has shown a different file since) may be missing or still the damaged file in Rust, and is whatever
+/// Go rebuilt, when the segment's log is in the line. A `.idx`
+/// entry of any other segment, one of a segment whose log is gone, and every other part of the line must be equal.
+/// Every other line must be equal. A `files` line, equal or not, shows which segments have their index again: they leave
+/// `damaged`, and those Rust lists leave `removed`.
+fn same_as_go_but_lazier(
+    go: &str,
+    rust: &str,
+    removed: &mut BTreeSet<u64>,
+    damaged: &mut BTreeMap<u64, String>,
+) -> bool {
+    let (g, r): (Vec<&str>, Vec<&str>) = (go.split(' ').collect(), rust.split(' ').collect());
+    match g.first() {
+        Some(&"files") => files_lines_agree(go, rust, removed, damaged),
+        _ if go == rust => true,
+        Some(&"find") if g.len() == r.len() && g.len() >= 4 => {
+            let n = g.len();
+            let loads = |w: &[&str]| w[n - 2].parse::<u64>();
+            let rebuilds = |w: &[&str]| w[n - 1].parse::<u64>();
+            g[..n - 2] == r[..n - 2]
+                && rebuilds(&g).is_ok()
+                && rebuilds(&r).is_ok()
+                && matches!((loads(&g), loads(&r)), (Ok(a), Ok(b)) if b <= a)
+        }
+        _ => false,
+    }
+}
+
+/// The `files` half of the comparison above: everything but the `.idx` entries equal, and each `.idx` entry equal
+/// unless its segment is in `damaged` and its log is in both lines.
+fn files_lines_agree(go: &str, rust: &str, removed: &mut BTreeSet<u64>, damaged: &mut BTreeMap<u64, String>) -> bool {
+    if entries_but_indexes(go) != entries_but_indexes(rust) {
+        return false;
+    }
+    let (go_idx, rust_idx) = (index_entries(go), index_entries(rust));
+    let names: BTreeSet<&str> = go_idx.keys().chain(rust_idx.keys()).copied().collect();
+    let (mut whole, mut listed) = (Vec::new(), Vec::new());
+    for name in names {
+        let Some(id) = segment_of(name) else { return false };
+        let damage = damaged.get(&id);
+        let still = |entry: Option<&&str>| match (entry, damage) {
+            (Some(e), Some(crc)) => !crc.is_empty() && e.ends_with(&format!(":{crc}")),
+            _ => false,
+        };
+        if go_idx.get(name) == rust_idx.get(name) {
+            // The same on both sides: whole again, unless it is the damaged file that both still have.
+            if !still(rust_idx.get(name)) {
+                whole.push(id);
+            }
+        } else {
+            // Rust still lacks the index, or still has the damaged file; Go's is whatever it rebuilt.
+            let log = format!("seg-{id:016x}.log:");
+            let rust_as_damaged = !rust_idx.contains_key(name) || still(rust_idx.get(name));
+            if damage.is_none() || !rust_as_damaged || !go.contains(&log) || !rust.contains(&log) {
+                return false;
+            }
+        }
+        if rust_idx.contains_key(name) {
+            listed.push(id);
+        }
+    }
+    for id in whole {
+        damaged.remove(&id);
+    }
+    for id in listed {
+        removed.remove(&id);
+    }
+    true
+}
+
+/// The words of a `files` line (its entries are separated by commas) without the `.idx` entries.
+fn entries_but_indexes(line: &str) -> Vec<&str> {
+    line.split([' ', ',']).filter(|w| !w.contains(".idx:")).collect()
+}
+
+/// The `.idx` entries of a `files` line, by file name.
+fn index_entries(line: &str) -> BTreeMap<&str, &str> {
+    let mut found = BTreeMap::new();
+    for word in line.split([' ', ',']) {
+        if !word.contains(".idx:") {
+            continue;
+        }
+        if let Some((name, _)) = word.split_once(':') {
+            found.insert(name, word);
+        }
+    }
+    found
+}
+
+/// The segment a `seg-<16 hex digits>.idx` name is of.
+fn segment_of(name: &str) -> Option<u64> {
+    u64::from_str_radix(name.strip_prefix("seg-")?.strip_suffix(".idx")?, 16).ok()
+}
+
+/// What differs between two lines, short: for `files` lines the entries only one of them has, for the rest the lines.
+fn how_they_differ(go: &str, rust: &str) -> String {
+    if go.starts_with("files ") && rust.starts_with("files ") {
+        let g: Vec<&str> = go.split([' ', ',']).collect();
+        let r: Vec<&str> = rust.split([' ', ',']).collect();
+        let only_go: Vec<&&str> = g.iter().filter(|e| !r.contains(e)).collect();
+        let only_rust: Vec<&&str> = r.iter().filter(|e| !g.contains(e)).collect();
+        return format!("files, not in Rust: {only_go:?}, not in Go: {only_rust:?}");
+    }
+    format!(
+        "Go:   {}\nRust: {}",
+        &go[..go.len().min(300)],
+        &rust[..rust.len().min(300)]
+    )
 }

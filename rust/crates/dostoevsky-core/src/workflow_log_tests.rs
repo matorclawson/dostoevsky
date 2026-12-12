@@ -27,6 +27,15 @@ fn field(f: &str) -> Vec<u8> {
     )
 }
 
+/// A segment's identity hint, `seg-<16 hex digits>.ident`, in whatever directory.
+fn is_identity_hint(name: &str) -> bool {
+    let file = name.rsplit('/').next().unwrap_or(name);
+    file.len() == 26
+        && file.starts_with("seg-")
+        && file.ends_with(".ident")
+        && file[4..20].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn tree_of(text: &str) -> Tree {
     if text == "." {
         return Tree::new();
@@ -309,6 +318,8 @@ fn the_witness_and_the_log_are_go_s() {
                 seam::restore();
                 let mut after = Tree::new();
                 take(&dir, &dir, &mut after);
+                // A segment's identity hint is Rust's own, as the differential driver leaves it out: Go has none.
+                after.retain(|name, _| !is_identity_hint(name));
                 let want: Vec<&str> = f[4].split(',').collect();
                 steps_run += want.len();
                 let want_after = tree_of(f[5]);

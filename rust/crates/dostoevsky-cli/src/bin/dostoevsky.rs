@@ -19,7 +19,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem search TERM... [--snapshot N:H] [--key-prefix P] [--limit K] [--rank exact|bm25] [--live-only] [--format json|text] | mem reindex | mem probe [TAG...] [--from-offset N] [--to-offset N] | mem intersect [TAG...] [--from-offset N] [--to-offset N] [--limit K] | mem walk-causal OFFSET [--depth D] | mem fetch-slice OFFSET... [--max-bytes N] [--format json|table|alias] | mem live-head [TAG...] [--state-prefix PREFIX] [--as-of OFFSET] [--limit K] | mem role-manifest ROLE [--task TASK] [--as-of OFFSET] [--max-pointers N] [--max-bytes N] | mem mcp | mem spill [--tool NAME] [--session NAME] [--key KEY] [--input FILE] [--threshold BYTES] [--on-secret refuse|redact] | mem reconcile --manifest FILE [--dry-run] | mem mail-sync --agent AGENT --client PROGRAM [--from-start] [--client-timeout-ms MS] [--close-lost POST_ID_SHA256]... (all accept --store DIR, --domain NAME, and --reader NAME)";
+const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem put-many --manifest FILE [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem search TERM... [--snapshot N:H] [--key-prefix P] [--limit K] [--rank exact|bm25] [--live-only] [--format json|text] | mem reindex | mem probe [TAG...] [--from-offset N] [--to-offset N] | mem intersect [TAG...] [--from-offset N] [--to-offset N] [--limit K] | mem walk-causal OFFSET [--depth D] | mem fetch-slice OFFSET... [--max-bytes N] [--format json|table|alias] | mem live-head [TAG...] [--state-prefix PREFIX] [--as-of OFFSET] [--limit K] | mem role-manifest ROLE [--task TASK] [--as-of OFFSET] [--max-pointers N] [--max-bytes N] | mem mcp | mem spill [--tool NAME] [--session NAME] [--key KEY] [--input FILE] [--threshold BYTES] [--on-secret refuse|redact] | mem reconcile --manifest FILE [--dry-run] | mem mail-sync --agent AGENT --client PROGRAM [--from-start] [--client-timeout-ms MS] [--close-lost POST_ID_SHA256]... (all accept --store DIR, --domain NAME, and --reader NAME)";
 type Failure = (u8, String);
 
 fn usage() -> Failure {
@@ -40,7 +40,7 @@ fn report(e: Error) -> Failure {
 }
 
 fn is_write_command(command: &str, dry_run: bool) -> bool {
-    matches!(command, "put" | "mail-sync" | "reindex" | "spill") || (command == "reconcile" && !dry_run)
+    matches!(command, "put" | "put-many" | "mail-sync" | "reindex" | "spill") || (command == "reconcile" && !dry_run)
 }
 
 fn list_allows(path: &Path, domain: &str) -> Result<bool, Failure> {
@@ -328,7 +328,7 @@ fn options<'a>(args: &'a [OsString], command: &str) -> Result<Options<'a>, Failu
                         .ok_or_else(|| invalid("expected milliseconds"))?,
                 );
             }
-            Some("--manifest") if command == "reconcile" && opts.manifest.is_none() => {
+            Some("--manifest") if matches!(command, "reconcile" | "put-many") && opts.manifest.is_none() => {
                 opts.manifest = Some(Path::new(value))
             }
             Some("--domain") if opts.domain.is_none() => opts.domain = Some(value.as_os_str()),
@@ -415,7 +415,8 @@ fn run_with(
             .skip(2)
             .find(|(_, a)| a.to_str().is_some_and(|s| s.starts_with("--")))
             .map_or(args.len(), |(i, _)| i),
-        "ids" | "keys" | "snapshot" | "reconcile" | "findings" | "mail-sync" | "reindex" | "mcp" | "spill" => 2,
+        "ids" | "keys" | "snapshot" | "reconcile" | "findings" | "mail-sync" | "reindex" | "mcp" | "spill"
+        | "put-many" => 2,
         _ => return Err(usage()),
     };
     let opts = options(&args[first_option..], command).map_err(|error| {
@@ -498,6 +499,15 @@ fn run_with(
             },
         )?;
         write_output(&encode_line(&result))?;
+        return Ok(0);
+    }
+    if command == "put-many" {
+        let manifest = opts.manifest.ok_or_else(usage)?;
+        let puts = put_many(&directory, manifest)?;
+        write_output(&encode_line(&Value::Object(vec![(
+            "puts".into(),
+            Value::Number(puts.to_string()),
+        )])))?;
         return Ok(0);
     }
     if command == "put" {
@@ -893,6 +903,75 @@ fn run_with(
     Ok(status)
 }
 
+/// One line of a `mem put-many` manifest: ID, SHA-256, file, order and repository path, separated by tabs.
+struct ManifestPut<'a> {
+    line: usize,
+    id: &'a str,
+    digest: &'a str,
+    file: &'a str,
+    order: u64,
+    repo_path: &'a str,
+}
+
+/// Reads the whole manifest before anything is stored: a line that is not five tab-separated fields with a numeric
+/// order refuses the manifest, and the store is not opened.
+fn parse_manifest(text: &str) -> Result<Vec<ManifestPut<'_>>, Failure> {
+    let mut puts = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let number = index + 1;
+        let fields: Vec<&str> = line.split('\t').collect();
+        let [id, digest, file, order, repo_path] = fields[..] else {
+            return Err(invalid(&format!(
+                "manifest line {number}: expected five tab-separated fields"
+            )));
+        };
+        let order = Some(order)
+            .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| invalid(&format!("manifest line {number}: expected a nonnegative integer order")))?;
+        puts.push(ManifestPut {
+            line: number,
+            id,
+            digest,
+            file,
+            order,
+            repo_path,
+        });
+    }
+    if puts.is_empty() {
+        return Err(invalid("manifest has no lines"));
+    }
+    Ok(puts)
+}
+
+/// `mem put-many`: the puts of a manifest, in order, through one open store. Each put is the one `mem put` makes
+/// (the same validation, the same record), so a second run of the same manifest adds nothing for lines already
+/// stored. A put that fails stops the run; the error names its manifest line and how many puts came before it.
+fn put_many(directory: &Path, manifest: &Path) -> Result<usize, Failure> {
+    let text = fs::read_to_string(manifest).map_err(|e| (3, format!("io: cannot read {}: {e}", manifest.display())))?;
+    let puts = parse_manifest(&text)?;
+    let node = memory::open(directory).map_err(report)?;
+    let mut done = 0;
+    for put in &puts {
+        let stored = memory::PreparedPut::new(put.id, put.digest, Path::new(put.file), put.order, put.repo_path)
+            .and_then(|revision| revision.publish(&node));
+        if let Err(error) = stored {
+            let _ = node.close();
+            let (code, message) = report(error);
+            return Err((
+                code,
+                format!("{message} (manifest line {}; {done} puts made before it)", put.line),
+            ));
+        }
+        done += 1;
+    }
+    node.close().map_err(report)?;
+    Ok(done)
+}
+
 fn write_output(output: &[u8]) -> Result<(), Failure> {
     let mut out = io::stdout().lock();
     out.write_all(output).and_then(|()| out.flush()).map_err(output_error)
@@ -950,6 +1029,111 @@ mod tests {
         let error = memory::put(&node, &id, &hash, &file, 1, "note.md").unwrap_err();
         assert!(error.is(Kind::JournalFull));
         assert_eq!(report(error).0, 3);
+        node.close().unwrap();
+    }
+
+    /// A manifest line for a file holding `body`, under key `bulk/docs/N`.
+    fn manifest_line(dir: &Path, n: u32, body: &[u8]) -> (String, String) {
+        let file = dir.join(format!("doc{n}.txt"));
+        std::fs::write(&file, body).unwrap();
+        let hash = sha256::hex(&sha256::digest(body));
+        let id = format!("bulk/docs/{n}/r1/{hash}");
+        let line = format!("{id}\t{hash}\t{}\t1\tdocs/{n}.txt\n", file.display());
+        (id, line)
+    }
+
+    fn put_many_args(manifest: &Path, store: &Path) -> Vec<OsString> {
+        vec![
+            "mem".into(),
+            "put-many".into(),
+            "--manifest".into(),
+            manifest.as_os_str().to_owned(),
+            "--store".into(),
+            store.as_os_str().to_owned(),
+        ]
+    }
+
+    #[test]
+    fn put_many_stores_what_single_puts_store() {
+        testing::limit();
+        let scratch = temp_dir::TempDir::new("memory-cli-put-many");
+        let dir = &scratch.0;
+        let mut manifest = String::new();
+        let mut singles = Vec::new();
+        for n in 1..=5u32 {
+            let (id, line) = manifest_line(dir, n, format!("document number {n} about bulk ingest").as_bytes());
+            manifest.push_str(&line);
+            singles.push((id, line));
+        }
+        std::fs::write(dir.join("manifest.tsv"), &manifest).unwrap();
+        let bulk_store = dir.join("bulk-store");
+        assert_eq!(
+            run_with(&put_many_args(&dir.join("manifest.tsv"), &bulk_store), None, None, None),
+            Ok(0)
+        );
+        // the same five by single puts
+        let single_store = dir.join("single-store");
+        let node = memory::open(&single_store).unwrap();
+        for (id, line) in &singles {
+            let fields: Vec<&str> = line.trim_end().split('\t').collect();
+            memory::put(&node, id, fields[1], Path::new(fields[2]), 1, fields[4]).unwrap();
+        }
+        node.close().unwrap();
+        let (bulk, single) = (memory::open(&bulk_store).unwrap(), memory::open(&single_store).unwrap());
+        assert_eq!(memory::ids(&bulk, "").unwrap(), memory::ids(&single, "").unwrap());
+        assert_eq!(memory::ids(&bulk, "").unwrap().len(), 5);
+        for (id, _) in &singles {
+            let producer = format!("{id}/1");
+            let stored = memory::get(&bulk, &producer).unwrap();
+            assert!(stored.is_some());
+            assert_eq!(stored, memory::get(&single, &producer).unwrap());
+        }
+        bulk.close().unwrap();
+        single.close().unwrap();
+    }
+
+    #[test]
+    fn put_many_refuses_a_bad_line_before_storing_anything() {
+        testing::limit();
+        let scratch = temp_dir::TempDir::new("memory-cli-put-many-bad");
+        let dir = &scratch.0;
+        let (_, first) = manifest_line(dir, 1, b"one");
+        std::fs::write(dir.join("manifest.tsv"), format!("{first}only\ttwo\tfields\n")).unwrap();
+        let store = dir.join("store");
+        let error = run_with(&put_many_args(&dir.join("manifest.tsv"), &store), None, None, None).unwrap_err();
+        assert_eq!(error.0, 2);
+        assert!(error.1.contains("manifest line 2"), "{}", error.1);
+        assert!(!store.exists(), "the store must not be opened for a refused manifest");
+    }
+
+    #[test]
+    fn put_many_stops_at_a_failing_put_and_a_rerun_completes() {
+        testing::limit();
+        let scratch = temp_dir::TempDir::new("memory-cli-put-many-stop");
+        let dir = &scratch.0;
+        let (_, one) = manifest_line(dir, 1, b"one");
+        let (_, three) = manifest_line(dir, 3, b"three");
+        // line 2 names a file that does not exist
+        let absent = dir.join("nope");
+        let zeros = "0".repeat(64);
+        let missing = format!("bulk/docs/2/r1/{zeros}\t{zeros}\t{}\t1\tdocs/2.txt\n", absent.display());
+        let manifest = dir.join("manifest.tsv");
+        std::fs::write(&manifest, format!("{one}{missing}{three}")).unwrap();
+        let store = dir.join("store");
+        let error = run_with(&put_many_args(&manifest, &store), None, None, None).unwrap_err();
+        assert!(
+            error.1.contains("manifest line 2; 1 puts made before it"),
+            "{}",
+            error.1
+        );
+        let node = memory::open(&store).unwrap();
+        assert_eq!(memory::ids(&node, "").unwrap().len(), 1);
+        node.close().unwrap();
+        // the manifest without the bad line, run again over the same store: line 1 adds nothing, line 3 is added
+        std::fs::write(&manifest, format!("{one}{three}")).unwrap();
+        assert_eq!(run_with(&put_many_args(&manifest, &store), None, None, None), Ok(0));
+        let node = memory::open(&store).unwrap();
+        assert_eq!(memory::ids(&node, "").unwrap().len(), 2);
         node.close().unwrap();
     }
 

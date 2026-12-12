@@ -8,7 +8,7 @@ Dostoevsky is an MIT-licensed, pure-Go library for durable messaging and stream 
 
 ### A release is checked for both engines
 
-- `make release` and `make release-check` now also build the Rust gateway and server from the extracted archive, and fail if they do not build. Both now need Cargo.
+- `make release` and `make release-check` now also build the Rust gateway and server from the extracted archive, and fail if they do not build. Both now need Cargo and Python 3.
 
 ### The first offsets of a sealed segment are kept in its identity hint
 

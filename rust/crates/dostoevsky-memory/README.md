@@ -85,9 +85,45 @@ Only `ok` can return mail rows. Exit 0 means resume emitted a packet, including 
 
 After the mail server is restored from an older copy, runs read from the beginning for as long as a lost message holds the highest stored position, and a lost message that was still open is reported as `reread-mismatch` with exit 3 on every run. `--close-lost POST_ID_SHA256` (repeatable, with the hash in the report) ends that for one message: when its re-read does not match in the same run, a new version is stored whose own copy is `lost`, which is not read again; if the message comes back its state differs and a new version is stored. A message that was open in the store when the run began and that this run's own reads found resolved is still read once more; if the saved position no longer yields that message it is reported as `reread-mismatch` with exit 3 and cannot be closed, and, when that hash was given to `--close-lost`, it then also gives `close-lost-not-lost`. A client failure or an unreadable page ends the run with an error before any report. A hash that names a message that is not in that state, or that answered its re-read, is reported as `close-lost-not-lost` next to any other reason for that hash, with exit 2, or 3 when a re-read mismatch is outstanding. If closing one message fails, the run stops there with that failure and prints no report: the closes already stored stay stored, and the next run checks the remaining open messages again, because a message that did not answer may answer on a later run. Nothing is closed without the option.
 
+## Agent MCP server, spill helper, and lossless projections
+
+For coding-agent harnesses, `dostoevsky` ships three zero-dependency memory workflows on top of the same durable log and verified index:
+
+- **Read-only stdio MCP server (`dostoevsky mem mcp`):** Exposes `mem_search` (single-query `terms` or 1–8 caller-supplied `queries` fused with Reciprocal Rank Fusion, `k=60`), `mem_probe` (count, `total_tokens`, offset span, and top tag/key histograms), `mem_fetch_slice` (exact UTF-8 + `content_base64` slices with lossless `format: "json" | "table" | "alias"`), `mem_walk_causal`, `mem_live_head`, and `mem_role_manifest`.
+- **Oversized tool-output spill helper (`dostoevsky mem spill`):** Spills stdin or bounded `--input FILE` (up to `1,000,000` bytes) when output exceeds `--threshold` (default `8192` bytes) after running a deterministic secret scanner (`--on-secret refuse` by default; `--on-secret redact` replaces matched spans and fails closed on incomplete or mismatched PEM private-key blocks). A reference POSIX `PostToolUse` wrapper is in `scripts/hooks/dostoevsky-post-tool-use.sh`.
+- **Lossless read-time projections (`mem fetch-slice --format json|table|alias`):** `table` emits columnar rows without repeating field keys per item; `alias` emits a deterministic repeated-string dictionary with `$`-prefix escaping (`$$...`) for injective round-trips.
+
+See [docs/memory-agent-quickstart.md](../../../docs/memory-agent-quickstart.md) for setup and [docs/skills/dostoevsky-memory/SKILL.md](../../../docs/skills/dostoevsky-memory/SKILL.md) for an agent harness skill.
+
 ## Benchmark measurements
 
-> **Corpus caveat:** The tables below were measured on a synthetic operational corpus consisting of 40 unique needle documents inserted before 9,960 (or 99,960) near-identical synthetic template filler records (seed `20261211`, 20% superseded documents) with 35 frozen queries across four categories: Category A exact identifiers (10), Category B operational multi-term (10), Category C paraphrase/synonym (10), and Category D stale-truth supersession (5). That filler distribution is unrealistic: it flatters lexical search and exhibits severe default HNSW recall loss in Chroma on this corpus. Treat these figures as a diagnostic and regression baseline, not a real-world retrieval claim. A realistic public-corpus comparison (varied real text under a permissive license, no synthetic filler, frozen queries, both engines) is planned before publishing retrieval comparison claims.
+### Realistic public-corpus retrieval quality (BEIR SciFact and SciDocs)
+
+Measured at commit `dbc9ccef5857f0c3cb80a60b0791838dbb79993d` (`DMIDIC02` BM25 with `k1=1.2`, `b=0.75`, `derived_weight=0.75`, `live_only=true`) against `chromadb 1.5.9` (`all-MiniLM-L6-v2` ONNX CPU embedder) and exact brute-force cosine over the same MiniLM embeddings on two unmodified `CC-BY-4.0` BEIR corpora with frozen test queries and qrels. Wall-clock build and query latencies are omitted here because the run shared the host with other jobs; quality metrics and on-disk footprints are deterministic and stand.
+
+**BEIR SciFact** (`allenai/scifact`, `CC-BY-4.0`, 5,183 documents, 300 test queries):
+
+| Engine | NDCG@10 | R@10 | MRR@10 | On-disk footprint |
+| --- | ---: | ---: | ---: | ---: |
+| `dostoevsky` BM25 (`DMIDIC02`) | **0.6810** | **0.8109** | **0.6460** | **19.63 MiB** |
+| `chroma` 1.5.9 default HNSW L2 (`all-MiniLM-L6-v2`) | 0.6417 | 0.7800 | 0.6014 | 71.60 MiB |
+| `chroma` 1.5.9 tuned HNSW cosine (`M=32, ef=200`) | 0.6451 | 0.7833 | 0.6047 | 72.21 MiB |
+| Exact brute-force cosine (`all-MiniLM-L6-v2`) | 0.6451 | 0.7833 | 0.6047 | 7.59 MiB (raw embeddings) |
+
+**BEIR SciDocs** (`allenai/scidocs`, `CC-BY-4.0`, 25,657 documents, 1,000 test queries):
+
+| Engine | NDCG@10 | R@10 | MRR@10 | On-disk footprint |
+| --- | ---: | ---: | ---: | ---: |
+| `dostoevsky` BM25 (`DMIDIC02`) | 0.1551 | 0.1635 | 0.2680 | **81.23 MiB** |
+| `chroma` 1.5.9 default HNSW L2 (`all-MiniLM-L6-v2`) | **0.2164** | **0.2309** | **0.3595** | 286.92 MiB |
+| `chroma` 1.5.9 tuned HNSW cosine (`M=32, ef=200`) | 0.2164 | 0.2309 | 0.3594 | 289.97 MiB |
+| Exact brute-force cosine (`all-MiniLM-L6-v2`) | 0.2164 | 0.2309 | 0.3594 | 37.58 MiB (raw embeddings) |
+
+On technical fact-verification queries with domain terminology (`SciFact`), Dostoevsky's zero-dependency BM25 + compound/suffix folding outperforms `all-MiniLM-L6-v2` (both Chroma HNSW and exact brute-force) by `+0.0359` NDCG@10 at ~3.6× smaller disk footprint. On broad citation-recommendation queries with heavy vocabulary mismatch (`SciDocs`), dense MiniLM embeddings lead by `+0.0613` NDCG@10 at ~3.5× larger disk footprint; agent-side multi-query RRF (`mem_search` with `queries: [...]`) narrows lexical vocabulary mismatch without adding model dependencies.
+
+### Synthetic operational baseline (10k and 100k documents)
+
+> **Corpus caveat:** The tables below were measured on a synthetic operational corpus consisting of 40 unique needle documents inserted before 9,960 (or 99,960) near-identical synthetic template filler records (seed `20261211`, 20% superseded documents) with 35 frozen queries across four categories: Category A exact identifiers (10), Category B operational multi-term (10), Category C paraphrase/synonym (10), and Category D stale-truth supersession (5). That filler distribution is unrealistic: it flatters lexical search and exhibits severe default HNSW recall loss in Chroma on this corpus. Treat these figures as a diagnostic and regression baseline, not a real-world retrieval claim.
 
 Measured offline on macOS arm64 at commit `b11589a4fc7cc2296e100d8def1280cfd972c5b9` (with the Chroma A/A check run on the exact same 10,000-document seed `20261211` corpus).
 

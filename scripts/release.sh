@@ -29,6 +29,8 @@ fi
 mkdir "$stage/check"
 tar -xzf "$location/$name.tar.gz" -C "$stage/check"
 (cd "$stage/check/$name" && GOPROXY=off CGO_ENABLED=0 "$GO" test ./...)
+# The Rust engine ships as source: its gateway and server must build from the extracted archive alone.
+(cd "$stage/check/$name" && "${MAKE:-make}" rust-build CARGO="${CARGO:-cargo}")
 if [ "$location" = "$stage" ]; then
  mv "$stage/$name.tar.gz" "$stage/$name.sha256" dist/
 fi

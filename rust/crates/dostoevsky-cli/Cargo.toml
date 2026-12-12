@@ -6,13 +6,23 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+# The conformance driver is a test program; it is not part of the published package.
+exclude = ["src/bin/dost-conform.rs"]
 
 [lints]
 workspace = true
 
 [dependencies]
-dostoevsky-core = { path = "../dostoevsky-core" }
-dostoevsky-format = { path = "../dostoevsky-format" }
-dostoevsky-memory = { path = "../dostoevsky-memory" }
-dostoevsky-server = { path = "../dostoevsky-server" }
-dostoevsky-workflow = { path = "../dostoevsky-workflow" }
+dostoevsky-core = { workspace = true }
+dostoevsky-format = { workspace = true }
+dostoevsky-memory = { workspace = true }
+dostoevsky-server = { workspace = true }
+dostoevsky-workflow = { workspace = true }
+
+[package.metadata.docs.rs]
+# The core is Unix only.
+targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"]

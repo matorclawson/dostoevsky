@@ -264,8 +264,8 @@ fn the_segment_layer_matches_go() {
                     } else {
                         filter_name(n(1))
                     };
-                    let _ = std::fs::remove_file(dir.join(name));
-                    if step == "rmidx" {
+                    let took = std::fs::remove_file(dir.join(name)).is_ok();
+                    if step == "rmidx" && took {
                         removed.insert(n(1));
                         damaged.insert(n(1));
                     }
@@ -389,7 +389,7 @@ fn the_segment_layer_matches_go() {
                 }
             }
         };
-        if !same_as_go_but_lazier(line, &got, &mut damaged) {
+        if !same_as_go_but_lazier(line, &got, &mut removed, &mut damaged) {
             differing.push(format!("row {}: {}", row + 1, how_they_differ(line, &got)));
         }
         let verdict = f.iter().position(|w| *w == "->").map_or("", |at| f[at + 1]);
@@ -444,16 +444,16 @@ fn the_segment_layer_matches_go() {
 /// loads the segment's index, so it is lazier about indexes, and two things follow that this accepts and no more:
 /// a `find` line ends with three counters (ID probes, index loads, rebuilds), and its loads may be fewer, never more,
 /// while its rebuilds may differ either way (a damaged or removed index that Go met early is met later or not at all);
-/// and in a `files` line the `.idx` entry of a segment in `damaged` (the vector removed or damaged its index and it
-/// has not been seen whole in a `files` line since) may differ or be missing. A `.idx` entry of any other segment, an
-/// index Rust has and Go has not for a segment not in `damaged`, and every other part of the line must be equal. Every
-/// other line must be equal. `damaged` loses the segments whose entry is the same on both sides.
-fn same_as_go_but_lazier(go: &str, rust: &str, damaged: &mut BTreeSet<u64>) -> bool {
-    if go == rust {
-        return true;
-    }
+/// and in a `files` line the `.idx` entry of a segment in `damaged` (the vector removed or damaged its index, and no
+/// `files` line has shown it whole since) may differ or be missing, when the segment's log is in the line. A `.idx`
+/// entry of any other segment, one of a segment whose log is gone, and every other part of the line must be equal.
+/// Every other line must be equal. A `files` line, equal or not, shows which segments have their index again: they leave
+/// `damaged`, and those Rust lists leave `removed`.
+fn same_as_go_but_lazier(go: &str, rust: &str, removed: &mut BTreeSet<u64>, damaged: &mut BTreeSet<u64>) -> bool {
     let (g, r): (Vec<&str>, Vec<&str>) = (go.split(' ').collect(), rust.split(' ').collect());
     match g.first() {
+        Some(&"files") => files_lines_agree(go, rust, removed, damaged),
+        _ if go == rust => true,
         Some(&"find") if g.len() == r.len() && g.len() >= 4 => {
             let n = g.len();
             let loads = |w: &[&str]| w[n - 2].parse::<u64>();
@@ -463,25 +463,40 @@ fn same_as_go_but_lazier(go: &str, rust: &str, damaged: &mut BTreeSet<u64>) -> b
                 && rebuilds(&r).is_ok()
                 && matches!((loads(&g), loads(&r)), (Ok(a), Ok(b)) if b <= a)
         }
-        Some(&"files") if entries_but_indexes(go) == entries_but_indexes(rust) => {
-            let (go_idx, rust_idx) = (index_entries(go), index_entries(rust));
-            let names: BTreeSet<&str> = go_idx.keys().chain(rust_idx.keys()).copied().collect();
-            let mut whole = Vec::new();
-            for name in names {
-                let Some(id) = segment_of(name) else { return false };
-                if go_idx.get(name) == rust_idx.get(name) {
-                    whole.push(id);
-                } else if !damaged.contains(&id) {
-                    return false;
-                }
-            }
-            for id in whole {
-                damaged.remove(&id);
-            }
-            true
-        }
         _ => false,
     }
+}
+
+/// The `files` half of the comparison above: everything but the `.idx` entries equal, and each `.idx` entry equal
+/// unless its segment is in `damaged` and its log is in both lines.
+fn files_lines_agree(go: &str, rust: &str, removed: &mut BTreeSet<u64>, damaged: &mut BTreeSet<u64>) -> bool {
+    if entries_but_indexes(go) != entries_but_indexes(rust) {
+        return false;
+    }
+    let (go_idx, rust_idx) = (index_entries(go), index_entries(rust));
+    let names: BTreeSet<&str> = go_idx.keys().chain(rust_idx.keys()).copied().collect();
+    let (mut whole, mut listed) = (Vec::new(), Vec::new());
+    for name in names {
+        let Some(id) = segment_of(name) else { return false };
+        if go_idx.get(name) == rust_idx.get(name) {
+            whole.push(id);
+        } else {
+            let log = format!("seg-{id:016x}.log:");
+            if !damaged.contains(&id) || !go.contains(&log) || !rust.contains(&log) {
+                return false;
+            }
+        }
+        if rust_idx.contains_key(name) {
+            listed.push(id);
+        }
+    }
+    for id in whole {
+        damaged.remove(&id);
+    }
+    for id in listed {
+        removed.remove(&id);
+    }
+    true
 }
 
 /// The words of a `files` line (its entries are separated by commas) without the `.idx` entries.

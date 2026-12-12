@@ -499,7 +499,7 @@ fn files_lines_agree(go: &str, rust: &str, removed: &mut BTreeSet<u64>, damaged:
         } else {
             // Rust still lacks the index, or still has the damaged file; Go's is whatever it rebuilt.
             let log = format!("seg-{id:016x}.log:");
-            let rust_as_damaged = rust_idx.get(name).is_none() || still(rust_idx.get(name));
+            let rust_as_damaged = !rust_idx.contains_key(name) || still(rust_idx.get(name));
             if damage.is_none() || !rust_as_damaged || !go.contains(&log) || !rust.contains(&log) {
                 return false;
             }

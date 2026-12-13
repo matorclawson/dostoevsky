@@ -12,6 +12,29 @@ from exact_vectors import read_vectors
 from qdrant_queries import request, VERSION
 
 
+def verify_points(conn, base, docs, ids, vectors, dim, batch_size):
+    seen = set()
+    offset = None
+    while True:
+        body = {'limit': batch_size, 'with_payload': True, 'with_vector': True}
+        if offset is not None: body['offset'] = offset
+        page = request(conn, 'POST', base + '/points/scroll', body)['result']
+        for point in page['points']:
+            d = point['payload']['canonical_id']
+            vec = point['vector']
+            if d not in ids or d in seen or point['id'] != ids[d] or not isinstance(vec, list) or len(vec) != dim:
+                raise ValueError('unknown, duplicate, misidentified or malformed stored point')
+            if any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) or abs(x-y) > 1e-5 for x, y in zip(vec, vectors[d])):
+                raise ValueError(f'stored vector differs: {d}')
+            seen.add(d)
+        next_offset = page['next_page_offset']
+        if next_offset is None: break
+        if next_offset == offset or not page['points']:
+            raise ValueError('non-advancing scroll')
+        offset = next_offset
+    if seen != set(docs): raise ValueError('stored inventory is incomplete')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ('documents', 'document-vectors', 'receipt'):
@@ -58,26 +81,7 @@ def main():
                         {'id': ids[d], 'vector': vectors[d], 'payload': {'canonical_id': d}} for d in batch]})
                     if response['result']['status'] != 'completed':
                         raise ValueError('upsert did not complete')
-                seen = set()
-                offset = None
-                while True:
-                    body = {'limit': a.batch_size, 'with_payload': True, 'with_vector': True}
-                    if offset is not None: body['offset'] = offset
-                    page = request(conn, 'POST', base + '/points/scroll', body)['result']
-                    for point in page['points']:
-                        d = point['payload']['canonical_id']
-                        vec = point['vector']
-                        if d not in ids or d in seen or point['id'] != ids[d] or not isinstance(vec, list) or len(vec) != dim:
-                            raise ValueError('unknown, duplicate, misidentified or malformed stored point')
-                        if any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) or abs(x-y) > 1e-5 for x, y in zip(vec, vectors[d])):
-                            raise ValueError(f'stored vector differs: {d}')
-                        seen.add(d)
-                    next_offset = page['next_page_offset']
-                    if next_offset is None: break
-                    if next_offset == offset or not page['points']:
-                        raise ValueError('non-advancing scroll')
-                    offset = next_offset
-                if seen != set(docs): raise ValueError('stored inventory is incomplete')
+                verify_points(conn, base, docs, ids, vectors, dim, a.batch_size)
                 result.update(status='verified', tolerance=1e-5,
                               boundary='fresh dedicated quiescent collection; normalized vectors; full scroll')
             except Exception as error:

@@ -53,6 +53,7 @@ with open('index-wait.jsonl', 'x') as out:
     else:
         raise SystemExit('index did not become complete within 120 seconds')
 PYWAIT
+"$venv/bin/python" qdrant_verify.py --documents "$data/documents.txt" --document-vectors "$vectors/document-vectors.jsonl" --collection scifact_benchmarks --port 16333 --receipt post-index-verify.json
 curl -fsS http://127.0.0.1:16333/collections/scifact_benchmarks > qdrant-before-query.json
 curl -fsS "http://127.0.0.1:16333/telemetry?details_level=6" > telemetry-before.json
 "$venv/bin/python" qdrant_queries.py --documents "$data/documents.txt" --queries "$data/queries.tsv" --query-vectors "$vectors/query-vectors.jsonl" --collection scifact_benchmarks --port 16333 --k 100 --out qdrant-run.tsv --receipt qdrant-query-receipt.json
@@ -63,5 +64,5 @@ for engine in qdrant chroma; do
   "$venv/bin/python" score_run.py --documents "$data/documents.txt" --queries "$data/queries.tsv" --qrels "$data/qrels.tsv" --run "$run" --out "$engine-score.json"
 done
 "$venv/bin/python" ann_recall.py --documents "$data/documents.txt" --queries "$data/queries.tsv" --exact "$root/jobs/dostoevsky-benchmarks-scifact-exact-20261213-01/exact.tsv" --ann qdrant-run.tsv --k 100 --out qdrant-ann-100.json
-shasum -a 256 tune-response.json index-wait.jsonl qdrant-ann-100.json qdrant-receipt.json qdrant-before-query.json qdrant-after-query.json telemetry-before.json telemetry-after.json qdrant-query-receipt.json qdrant-run.tsv qdrant-score.json chroma-score.json > receipts.sha256
+shasum -a 256 post-index-verify.json tune-response.json index-wait.jsonl qdrant-ann-100.json qdrant-receipt.json qdrant-before-query.json qdrant-after-query.json telemetry-before.json telemetry-after.json qdrant-query-receipt.json qdrant-run.tsv qdrant-score.json chroma-score.json > receipts.sha256
 df -g "$root" > disk-after.txt

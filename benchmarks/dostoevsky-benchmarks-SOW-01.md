@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision et, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision eu, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision eu: identity trust boundary and gate retries
+
+Clarified the proposed recovery identity boundary in `retrieval-comparison/GUARD-EXTERNAL-STATUS-20261213.md`: bind job and inputs at trusted launch, independently capture host, boot and systemd invocation identity, refuse ambiguous unit reuse before cleanup, and protect the observer from workload credentials. This is a design refinement, not an authenticated implementation; the existing writer must not authorize reuse. Submitted receipt-error on tests-03 and supervisor-error on tests-04 twice via the installed gate at the 10 GiB floor; both hosts timed out on their runner locks after 45 and 55 seconds (75), before execution. No new probe or archive evidence resulted. Guard remains unapproved.
+
+Next implement and test trusted invocation binding, independent host/job/systemd/cgroup observation and cleanup in `retrieval-comparison/guard_recovery_record.py` against the identity boundary; test host-crash durability and actual stop and cleanup failures. Retry `retrieval-comparison/linux_bound_guard_probe.py` receipt-error and supervisor-error through tests-03/04 and verify sealed logs. Deliver runnable pinned streaming workload, revision and invocation to rust-perf; check council's private Category C proposal and report only separation outcome to Architect. Rights, assessors, frozen protocol, Linux runtime/model smoke, manifest binding, reviews and exact-head gate remain open.
 
 ## Revision et: recovery tests on Linux
 

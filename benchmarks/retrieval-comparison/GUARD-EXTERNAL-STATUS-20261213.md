@@ -43,3 +43,25 @@ consumers must treat missing, malformed, stale or inconsistent records as
 non-success. A crash during any transition must never expose a partial pass.
 This is a proposed contract: trusted identity binding, durable storage,
 exclusive recovery, implementation and failure-injection tests remain open.
+
+## Identity boundary to implement
+
+The record's host string and deterministic unit names are caller-supplied
+labels, not authentication. A sealed archive hash authenticates neither its
+origin nor its inputs. The controller needs a trusted host-side launch and
+observation boundary: bind the expected input digest and unique job ID before
+launch; record the host identity and boot ID observed on that host; and capture
+the actual systemd invocation ID for each launched unit from the manager, not
+from the workload. The recovery process must compare those independently read
+identities under its lock before issuing any stop. A missing unit, changed boot
+ID, missing or changed invocation ID, or ambiguous unit reuse is unknown; it
+must not stop a newly reused unit or authorize reuse of the old job.
+
+The launcher and recovery observer must be protected from the workload's
+credentials and writes. A shared OS account or a caller-provided JSON object
+does not provide that boundary. Define and test the actual host trust and
+access-control mechanism before calling the binding authenticated. Manager
+state and cgroup observations must be tied to the same invocation; a successful
+stop request alone does not prove an empty cgroup. Host reboot and missing
+manager history need an explicit conservative reconciliation path. The current
+record writer implements none of these checks and must not authorize reuse.

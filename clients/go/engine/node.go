@@ -4,7 +4,7 @@
 package engine
 
 /*
-#cgo CFLAGS: -I${SRCDIR}/../../../rust/crates/dostoevsky-capi/include
+#cgo CFLAGS: -I${SRCDIR}/include
 #include <stdlib.h>
 #include "dostoevsky.h"
 static int32_t open_with_detail(dost_bytes dir, dost_bytes name, dost_topic *topics, size_t count, uint64_t *id, dost_owned *detail) {

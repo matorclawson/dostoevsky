@@ -8,6 +8,7 @@ import shutil
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import time
 
 p = argparse.ArgumentParser()
@@ -41,8 +42,27 @@ def phase(name, command):
     timed = ['/usr/bin/time', '-l', '-o', str(job/(name+'.time.txt')), *map(str, command)]
     guard = [sys.executable, str(here/'space-guard.py'), '--path', str(job), '--margin-gib', str(a.margin_gib), '--', *timed]
     start = time.monotonic_ns()
-    with (job/(name+'.stdout')).open('xb') as out, (job/(name+'.stderr')).open('xb') as err:
-        result = subprocess.run(guard, stdout=out, stderr=err, check=False)
+    stop = threading.Event()
+    samples = []
+    errors = []
+    def monitor():
+        try:
+            while not stop.is_set():
+                samples.append({'monotonic_ns':time.monotonic_ns(), 'allocated_bytes':allocated(job), 'free_bytes':shutil.disk_usage(job).free})
+                stop.wait(.25)
+        except Exception as exc:
+            errors.append(repr(exc))
+    thread = threading.Thread(target=monitor)
+    thread.start()
+    try:
+        with (job/(name+'.stdout')).open('xb') as out, (job/(name+'.stderr')).open('xb') as err:
+            result = subprocess.run(guard, stdout=out, stderr=err, check=False)
+    finally:
+        stop.set()
+        thread.join()
+    (job/(name+'.disk-samples.json')).write_text(json.dumps({'interval_seconds':.25, 'samples':samples, 'errors':errors}, sort_keys=True)+'\n')
+    if errors or not samples:
+        raise SystemExit(f'{name}: disk monitoring failed: {errors}')
     receipt = {'phase':name, 'command':guard, 'exit':result.returncode, 'elapsed_ns':time.monotonic_ns()-start, 'free_before':before_free, 'free_after':shutil.disk_usage(job).free, 'job_allocated_before':before_allocated, 'job_allocated_after':allocated(job)}
     (job/(name+'.receipt.json')).write_text(json.dumps(receipt, sort_keys=True)+'\n')
     if result.returncode:

@@ -893,6 +893,91 @@ mod tests {
     }
 
     #[test]
+    fn returned_page_and_position_survive_node_close() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = std::env::temp_dir().join(format!("dost-capi-page-{}", std::process::id()));
+        let topic = input(b"events");
+        let topics = [DostTopic {
+            name: topic,
+            partitions: 1,
+        }];
+        let mut node = 0;
+        // SAFETY: inputs and output storage remain valid for the call.
+        assert_eq!(
+            unsafe {
+                dost_node_open(
+                    input(dir.as_os_str().as_bytes()),
+                    input(b"a"),
+                    topics.as_ptr(),
+                    1,
+                    &mut node,
+                )
+            },
+            OK
+        );
+        let mut record = std::mem::MaybeUninit::<DostRecord>::uninit();
+        // SAFETY: ranges and uninitialized output storage are valid for the call.
+        assert_eq!(
+            unsafe {
+                dost_node_publish(
+                    node,
+                    0,
+                    topic,
+                    input(b""),
+                    input(b"value"),
+                    1,
+                    input(b""),
+                    record.as_mut_ptr(),
+                )
+            },
+            OK
+        );
+        // SAFETY: successful publication initialized this record.
+        let mut record = unsafe { record.assume_init() };
+        // SAFETY: the record is live, unmodified and uniquely owned here.
+        assert_eq!(unsafe { dost_record_free(&mut record) }, OK);
+        // SAFETY: input ranges remain valid for the call.
+        assert_eq!(
+            unsafe { dost_node_commit(node, 0, topic, 0, input(b"g"), 0, input(b"state"), 1) },
+            OK
+        );
+        let mut page = std::mem::MaybeUninit::<DostPage>::uninit();
+        let mut position = std::mem::MaybeUninit::<DostPosition>::uninit();
+        // SAFETY: input ranges and uninitialized output storage are valid for each call.
+        assert_eq!(
+            unsafe { dost_node_read_batch(node, 0, topic, 0, 0, 10, 1024, 0, page.as_mut_ptr()) },
+            OK
+        );
+        // SAFETY: input ranges and uninitialized output storage are valid for the call.
+        assert_eq!(
+            unsafe { dost_node_position(node, 0, topic, 0, input(b"g"), position.as_mut_ptr()) },
+            OK
+        );
+        // SAFETY: both successful calls initialized their outputs.
+        let (mut page, mut position) = unsafe { (page.assume_init(), position.assume_init()) };
+        assert_eq!(dost_node_close(node), OK);
+        assert_eq!(page.len, 1);
+        // SAFETY: the page owns its record array and buffers until the free call.
+        let record = unsafe { &*page.records };
+        // SAFETY: the page owns the record value and the position owns its state.
+        assert_eq!(
+            unsafe { std::slice::from_raw_parts(record.value.data, record.value.len) },
+            b"value"
+        );
+        // SAFETY: the position owns its state until the free call.
+        assert_eq!(
+            unsafe { std::slice::from_raw_parts(position.state.data, position.state.len) },
+            b"state"
+        );
+        // SAFETY: both objects are live, unmodified and uniquely owned here.
+        assert_eq!(unsafe { dost_page_free(&mut page) }, OK);
+        // SAFETY: the position has not been freed or modified.
+        assert_eq!(unsafe { dost_position_free(&mut position) }, OK);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn cancellation_lifetime_and_invalid_handles() {
         let mut id = 0;
         // SAFETY: `id` is valid output storage.

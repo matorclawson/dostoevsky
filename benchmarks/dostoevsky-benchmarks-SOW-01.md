@@ -2,6 +2,10 @@
 
 Revision cf, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
+## Revision da: specify model smoke checks
+
+Retried the retained inventory through the installed runner on tests-04 and tests-03 with a 10 GiB floor and 45-second waits; both exited 75 before running, so no inventory archive was produced. Advanced retrieval setup independently: the verified Qwen card and configuration specify a null default prompt, explicit query prompt selection, minimum library versions and a separate left-padding/8,192-token example. Recorded these distinctions and offline synthetic smoke acceptance checks in `retrieval-comparison/STRONG-EMBEDDING-20261213.md`; no runtime or benchmark configuration is frozen and no inference ran. Next retry inventory and verify its sealed archive, test resource controls, select and hash the complete runtime and execute the offline smoke; resolve FiQA rights and selection protocol and pin peers before evaluation. Category C remains OPEN.
+
 ## Revision cz: inspect candidate Normalize loader
 
 Advanced retrieval comparisons by inspecting the Sentence Transformers v5.1.2 source at upstream commit `dfcbbd93056c6292ee6a245c0740683a270df0b1`: its Normalize loader constructs the module without reading a directory, and the dispatcher passes it directly. Details and limits are in `retrieval-comparison/STRONG-EMBEDDING-20261213.md`. This is source evidence for one candidate version, not a tested offline load or a full runtime pin. Next obtain and verify the Linux inventory through the gate runner, establish memory/CPU/disk controls, select and hash the full runtime and test offline loading; continue FiQA rights and selection protocol and peer pins before evaluation. Category C remains OPEN.

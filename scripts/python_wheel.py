@@ -6,7 +6,7 @@
   python_wheel.py check FILE                                 read a wheel or a source distribution back
   python_wheel.py [--out DIR] test                           install the wheel and run the module's tests
 
-The install name is dostoevsky-engine, the import name dostoevsky_engine, the version the one in VERSION. Only the
+The install name is pydostoevsky, the import name pydostoevsky, the version the one in VERSION. Only the
 standard library is used. Nothing here uploads anything.
 
 The wheel holds one file per platform, for every CPython from 3.10 on (the stable ABI): the module, built with the
@@ -49,9 +49,9 @@ import tempfile
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DISTRIBUTION = "dostoevsky_engine"  # the archives' file names and the dist-info: the install name, normalized
-PROJECT = "dostoevsky-engine"
-MODULE = "dostoevsky_engine.abi3.so"
+DISTRIBUTION = "pydostoevsky"  # the archives' file names and the dist-info: the install name, normalized
+PROJECT = "pydostoevsky"
+MODULE = "pydostoevsky.abi3.so"
 PYTHON_TAG, ABI_TAG = "cp310", "abi3"
 MACOS_TARGET = (11, 0)
 # What a manylinux wheel may ask the system for, of the libraries a Rust library with no C dependency links.
@@ -405,7 +405,7 @@ def installed_tests(wheel, work, label, environment):
     python = os.path.join(venv, "bin", "python")
     os.makedirs(away)
     shutil.copy(os.path.join(ROOT, TESTS), away)
-    where = "import dostoevsky_engine, sys; print(dostoevsky_engine.__file__); sys.exit(0 if sys.prefix in dostoevsky_engine.__file__ else 1)"
+    where = "import pydostoevsky, sys; print(pydostoevsky.__file__); sys.exit(0 if sys.prefix in pydostoevsky.__file__ else 1)"
     if not (run([sys.executable, "-m", "venv", venv])
             and run([python, "-m", "pip", "--version"])
             and run([python, "-m", "pip", "install", "--no-index", "--no-deps", "--disable-pip-version-check", wheel], env=environment)

@@ -86,7 +86,7 @@ contracts: conformance-rust rust-build ## Run wire and server contracts against 
 	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) contracts/v1/wire/run.py --server rust=.dev/bin/dostoevsky-server-rust
 	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) contracts/v1/server/run.py --server rust=.dev/bin/dostoevsky-server-rust
 
-# The package of that module (install name dostoevsky-engine): nothing here uploads anything.
+# The package of that module (install name pydostoevsky): nothing here uploads anything.
 .PHONY: python-wheel python-wheel-test
 python-wheel: ## Build the Python wheel into dist/python
 	@PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" scripts/python_wheel.py --cargo "$(CARGO)" wheel

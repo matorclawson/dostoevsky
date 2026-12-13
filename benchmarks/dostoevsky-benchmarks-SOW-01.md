@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision em, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision en, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision en: lock holder death
+
+Added a recovery test that confirms another process cannot acquire the lock while its holder lives, then kills the holder and confirms reacquisition and an unchanged unknown decision. Five recovery record and decision tests passed locally using `/Volumes/ZeoWorkCS/zeo/tmp`. This does not establish Linux gate behavior, filesystem crash durability, identity binding or cleanup; the guard remains unapproved.
+
+Next run the new death test on tests-03/04 via the installed gate and verify its sealed result. Implement actual invocation identity binding, independent host/job/systemd/cgroup observation, cleanup and crash-safe transitions per `retrieval-comparison/GUARD-EXTERNAL-STATUS-20261213.md`; test crash durability. Run `receipt-error` and `supervisor-error` on the gate and test actual stop and cleanup failures. Check council's private Category C proposal and report only separation outcome to Architect; resolve runtime, manifest binding, contracts, pins, rights, protocol, reviews and exact-head Linux gate.
 
 ## Revision em: Linux recovery lock test
 

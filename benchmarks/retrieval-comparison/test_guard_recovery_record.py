@@ -10,6 +10,33 @@ from guard_recovery_record import create_record, recovery_lock
 
 
 class RecordTests(unittest.TestCase):
+    def test_lock_released_when_holder_is_killed(self):
+        with tempfile.TemporaryDirectory(dir=os.environ['ZEO_TEST_TMP']) as base:
+            path = create_record(Path(base), 'job-death', 'test-host', 'a' * 64)
+            script = ("import sys, time; from guard_recovery_record import recovery_lock; "
+                      "lock = recovery_lock(sys.argv[1]); lock.__enter__(); "
+                      "print('locked', flush=True); time.sleep(60)")
+            env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parent),
+                       PYTHONDONTWRITEBYTECODE='1')
+            child = subprocess.Popen([sys.executable, '-c', script, str(path)],
+                                     env=env, stdout=subprocess.PIPE, text=True)
+            try:
+                self.assertEqual(child.stdout.readline().strip(), 'locked')
+                with self.assertRaises(BlockingIOError):
+                    with recovery_lock(path):
+                        self.fail('concurrent recovery acquired lock')
+                child.kill()
+                child.wait(timeout=5)
+                with recovery_lock(path):
+                    pass
+                self.assertEqual(json.loads((path / 'record.json').read_text())['decision'],
+                                 'unknown')
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=5)
+                child.stdout.close()
+
     def test_exclusive_unknown_and_validation(self):
         with tempfile.TemporaryDirectory(dir=os.environ['ZEO_TEST_TMP']) as base:
             root = Path(base)

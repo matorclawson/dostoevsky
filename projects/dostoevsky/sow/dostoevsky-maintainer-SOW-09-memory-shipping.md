@@ -3,8 +3,8 @@ genre: sow
 sow: dostoevsky-maintainer
 project: dostoevsky
 status: PROGRESS
-rev: k
-supersedes: j
+rev: l
+supersedes: k
 created: 2026-12-13
 ---
 # SOW-09: ship durable and context-window memory
@@ -94,3 +94,9 @@ ENG-UK `memaccept5` ran under dt host-lock using the binary hash pinned in rev j
 Two preceding attempts are retained: `memaccept3` exited 1 because the checker expected a JSON array instead of the actual `items` envelope; `memaccept4` exited 1 because limit 1 is rejected by argument validation before the intended standing-rule check. Both packet checksums verified under `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-maintainer-memaccept{3,4}/packet`; neither failure is an engine failure.
 
 Next: run held-store refusal and reopen after the holder exits; pin synthetic secret and mail-exporter fixtures, run MCP/harness restart and spill, oversize/conflict/domain refusals and real-seat acceptance. SOW-03 sizing still needs the guarded runner and adequate reserve; 1M/3M remain NOT RUN.
+
+## Revision l (13 Dec, 06:01Z): held journal lock and reopen
+
+ENG-UK `memaccept6` ran under the dt host-lock using the rev j pinned binary and a copy of the synthetic store. An independent process held the store's `journal.lock` with an exclusive flock; `mem snapshot` exited 3 with `lock data directory: resource temporarily unavailable`. After the holder exited cleanly, snapshot succeeded and matched the pre-lock bytes. The packet at `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-maintainer-memaccept6/packet` passed SHA256SUMS verification; checker `projects/dostoevsky/acceptance/memory/check-held-lock.py`. This simulates the engine's journal lock and does not demonstrate contention with a second engine process or live deployment.
+
+Next: pin synthetic secret and mail-exporter fixtures; run actual harness MCP restart and spill, oversize/conflict/domain refusals and real-seat acceptance. SOW-03 sizing remains NOT RUN.

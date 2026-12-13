@@ -120,7 +120,7 @@ fn unhex(field: &str) -> Vec<u8> {
 #[test]
 fn requests_bind_as_the_go_driver_binds_them() {
     testing::limit();
-    let rows = include_str!("../../../testdata/driver-requests-go.txt");
+    let rows = include_str!("../testdata/driver-requests-go.txt");
     let (mut bound, mut refused, mut empty) = (0, 0, 0);
     // Rows that show each thing Go's binding accepts beyond the plain case: these must be among the vectors.
     let (mut byte_arrays, mut folded, mut nulls, mut repeated) = (0, 0, 0, 0);

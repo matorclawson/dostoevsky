@@ -32,9 +32,9 @@ Dostoevsky is an MIT-licensed Rust engine for durable messaging and stream proce
 
 - The Rust crates carry the metadata crates.io needs, with a front crate named `dostoevsky`. Nothing is published.
 
-### A release is checked for both engines
+### The source release checks the Rust binaries
 
-- `make release` and `make release-check` now also build the Rust gateway and server from the extracted archive, and fail if they do not build. Both now need Cargo and Python 3.
+- `make release-check` verifies the source archive and builds the Rust gateway and server from it. The release checks need Cargo and Python 3.
 
 ### The first offsets of a sealed segment are kept in its identity hint
 

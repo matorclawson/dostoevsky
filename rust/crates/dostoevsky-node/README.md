@@ -70,7 +70,8 @@ python3 scripts/node_addon_built.py --into rust/crates/dostoevsky-node
 `package.json` beside `index.js` describes an npm package of the addon: `index.js`, `index.d.ts` and one compiled
 library for each system it was built for, under `prebuilds/<platform>-<arch>/dostoevsky.node`. It has no
 dependency and no install script, and installing it downloads nothing. **It is not published:** the manifest is
-marked `private` and its name is a placeholder until a name on a registry is decided.
+marked `private` and its name is a placeholder until a name on a registry is decided. Linux x64 is currently
+unsupported and untested; an architecture label or a successful staging check does not establish support.
 
 `index.js` looks for the library in this order: the file `DOSTOEVSKY_NODE_ADDON` names; `dostoevsky.node` beside
 `index.js`, where the build command above puts it; the package's `prebuilds` directory. On a system the package

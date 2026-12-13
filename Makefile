@@ -7,7 +7,7 @@ VERSION := $(shell cat VERSION)
 
 .PHONY: help verify rust-verify terms syncproof-test build test release release-check contracts conformance-rust
 help: ## List development, release and deployment commands
-	@awk 'BEGIN {FS=":.*## "} /^[a-z][a-z-]*:.*## / {printf "  %-18s %s\\n", $$1, $$2}' Makefile
+	@awk 'BEGIN {FS=":.*## "} /^[a-z][a-z-]*:.*## / {printf "  %-18s %s\n", $$1, $$2}' Makefile
 
 verify: terms syncproof-test rust-install-test rust-verify ## Run Rust and contract checks without Go
 rust-verify: rust-check contracts gateway-clients ## Check Rust and externally exercised engine, server and gateway

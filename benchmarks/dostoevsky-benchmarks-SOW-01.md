@@ -1,8 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision cc, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision cd, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
 Done when reproducible same-host comparisons, pinned dependencies and datasets, default and tuned settings, complete raw results, scripts and exact-head gate receipt are published and independently reviewed; retrieval reports relevance recall@k, latency p50/p99, throughput, memory and disk; streaming reports produce/consume throughput and end-to-end p50/p99/p999 with matched proven durability. Results do not support unmeasured claims.
+
+## Revision cd: verify restart lock receipt hashes
+
+Reran the revision cc `retrieval-comparison/scifact_qdrant_restart_eng_uk.sh` on ENG-UK under `dt host-lock`; full readback completed, job status was `exit=0, stage=complete`, and all eight hashes in `receipts.sha256`, including start and final lock receipts, verified. The hash list SHA-256 is `a41a02a9cd459b3ab85db7fe4b853dfb034815a0b9d6ab8d88786dbbc7310f97`. The completed job was checksum-archived at `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-benchmarks-archive-20261213/dostoevsky-benchmarks-lock-hashes-20261213-01` and removed from ENG-UK (759,336 KiB reported allocated). Free space before the run was 166,047,420 KiB. This verifies a successful run and hash accounting, not lock continuity between samples, isolation, remaining failure paths or a matched comparison. Next exercise remaining failures and actual lock-loss behavior without interfering with other seats, independently establish host isolation, bind a complete manifest and integrate `copy_baseline.py` per cell; continue cleanup, streaming, exact-head gate and reviews.
 
 ## Revision cc: monitor host-lock ownership
 

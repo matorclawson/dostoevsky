@@ -62,6 +62,7 @@ type Node struct {
 	id         C.uint64_t
 	active     sync.WaitGroup
 	operations map[*operation]struct{}
+	closeDone  chan struct{}
 }
 
 func input(b []byte) (C.dost_bytes, func()) {
@@ -76,8 +77,11 @@ func result(status C.int32_t, detail *C.dost_owned) error {
 	if status == C.DOST_OK {
 		return nil
 	}
-	text := C.GoStringN((*C.char)(unsafe.Pointer(detail.data)), C.int(detail.len))
-	_ = C.dost_owned_free(detail)
+	var text string
+	if detail.data != nil {
+		text = C.GoStringN((*C.char)(unsafe.Pointer(detail.data)), C.int(detail.len))
+		_ = C.dost_owned_free(detail)
+	}
 	var base error
 	switch status {
 	case C.DOST_INVALID:
@@ -158,18 +162,26 @@ type operation struct{ cancel context.CancelCauseFunc }
 func (n *Node) Close() error {
 	n.mu.Lock()
 	if n.id == 0 {
+		done := n.closeDone
 		n.mu.Unlock()
-		return dost.ErrClosed
+		if done != nil {
+			<-done
+		}
+		return nil
 	}
 	id := n.id
 	n.id = 0
+	n.closeDone = make(chan struct{})
+	done := n.closeDone
 	for op := range n.operations {
 		op.cancel(errNodeClosing)
 	}
 	n.mu.Unlock()
 	n.active.Wait()
 	var detail C.dost_owned
-	return result(C.close_with_detail(id, &detail), &detail)
+	err := result(C.close_with_detail(id, &detail), &detail)
+	close(done)
+	return err
 }
 
 func (n *Node) begin(ctx context.Context) (C.uint64_t, context.Context, func(), error) {

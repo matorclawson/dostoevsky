@@ -19,7 +19,7 @@ func TestLifecycle(t *testing.T) {
 	if err := n.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := n.Close(); !errors.Is(err, dost.ErrClosed) {
+	if err := n.Close(); err != nil {
 		t.Fatalf("second close: %v", err)
 	}
 }
@@ -384,4 +384,43 @@ func TestCloseUnblocksWaitingBatch(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("batch did not finish")
 	}
+}
+
+func TestConcurrentCloseWaitsForTeardown(t *testing.T) {
+	dir := t.TempDir()
+	config := dost.Config{Node: "a", Nodes: []string{"a"}, Topics: map[string]int{"orders": 1}}
+	n, err := Open(dir, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ctx, finish, err := n.begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := make(chan error, 1)
+	second := make(chan error, 1)
+	go func() { first <- n.Close() }()
+	<-ctx.Done()
+	go func() { second <- n.Close() }()
+	select {
+	case err := <-second:
+		t.Fatalf("second close returned before teardown: %v", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+	finish()
+	for _, ch := range []chan error{first, second} {
+		select {
+		case err := <-ch:
+			if err != nil {
+				t.Fatalf("close: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("close did not finish")
+		}
+	}
+	reopened, err := Open(dir, config)
+	if err != nil {
+		t.Fatalf("reopen after close: %v", err)
+	}
+	defer reopened.Close()
 }

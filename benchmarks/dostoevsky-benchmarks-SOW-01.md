@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision eq, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision er, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision er: recovery record validation
+
+Submitted revision eq recovery tests through the installed gate at the 10 GiB floor; tests-03 and tests-04 timed out on runner locks after 120 and 60 seconds respectively (75), before execution. Strengthened `retrieval-comparison/guard_recovery_record.py` to reject malformed, inconsistent or duplicate record fields before persisting failure, including mismatched job directory and unit names. Eight local recovery tests and diff check passed. These checks establish format consistency, not authenticated invocation or independent observations; crash durability remains untested and guard remains unapproved.
+
+Next run updated `retrieval-comparison/test_guard_recovery_record.py` and `test_guard_recovery_decision.py` on tests-03/04 through the installed gate, verify sealed archive and actual test log. Implement authenticated invocation identity binding, independent host/job/systemd/cgroup observation and cleanup; test crash durability. Run `receipt-error` and `supervisor-error` in `retrieval-comparison/linux_bound_guard_probe.py` and test actual stop and cleanup failures. Check council's private Category C proposal when received and report only separation outcome to Architect; resolve runtime, manifest binding, contracts, pins, rights, protocol, reviews and exact-head Linux gate.
 
 ## Revision eq: post-rename sync failure
 

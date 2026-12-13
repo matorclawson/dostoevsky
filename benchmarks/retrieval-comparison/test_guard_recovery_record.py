@@ -14,6 +14,26 @@ from guard_recovery_decision import REQUIRED_OBSERVATIONS
 
 
 class RecordTests(unittest.TestCase):
+    def test_malformed_records_cannot_become_failed(self):
+        with tempfile.TemporaryDirectory(dir=os.environ['ZEO_TEST_TMP']) as base:
+            path = create_record(Path(base), 'job-validation', 'test-host', 'a' * 64)
+            record_path = path / 'record.json'
+            original = json.loads(record_path.read_text())
+            observations = dict.fromkeys(REQUIRED_OBSERVATIONS, True)
+            for changes in ({'job_id': 'other'}, {'host_id': ''}, {'input_sha256': 'bad'},
+                            {'service': 'other.service'}, {'scope': 'other.scope'},
+                            {'version': True}, {'extra': 1}):
+                record = dict(original, **changes)
+                record_path.write_text(json.dumps(record))
+                with self.subTest(changes=changes):
+                    with self.assertRaises(ValueError):
+                        persist_recovery_failure(path, observations)
+                    self.assertEqual(json.loads(record_path.read_text()), record)
+            encoded = json.dumps(original)
+            record_path.write_text(encoded[:-1] + ', "decision": "unknown"}')
+            with self.assertRaises(ValueError):
+                persist_recovery_failure(path, observations)
+
     def test_directory_sync_failure_after_rename_is_reported(self):
         with tempfile.TemporaryDirectory(dir=os.environ['ZEO_TEST_TMP']) as base:
             path = create_record(Path(base), 'job-sync', 'test-host', 'a' * 64)

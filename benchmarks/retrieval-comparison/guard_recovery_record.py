@@ -9,6 +9,15 @@ from contextlib import contextmanager
 from guard_recovery_decision import decide_recovery
 
 
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('duplicate record field')
+        result[key] = value
+    return result
+
+
 def create_record(root, job_id, host_id, input_sha256):
     """Create a new unknown record; any error prevents the caller launching work.
 
@@ -84,8 +93,20 @@ def persist_recovery_failure(job_dir, observations):
         try:
             fd = os.open('record.json', os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
             with os.fdopen(fd, 'r', encoding='utf-8') as f:
-                record = json.load(f)
-            if not isinstance(record, dict) or record.get('version') != 1 or record.get('decision') != 'unknown':
+                record = json.load(f, object_pairs_hook=_unique_object)
+            if not isinstance(record, dict) or set(record) != {
+                    'version', 'job_id', 'host_id', 'input_sha256', 'service', 'scope', 'decision'}:
+                raise ValueError('malformed recovery record')
+            job = record['job_id']
+            host = record['host_id']
+            digest = record['input_sha256']
+            if (type(record['version']) is not int or record['version'] != 1
+                    or not isinstance(job, str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,79}', job)
+                    or job != Path(job_dir).name
+                    or not isinstance(host, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}', host)
+                    or not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest)
+                    or record['service'] != job + '-supervisor.service'
+                    or record['scope'] != job + '.scope' or record['decision'] != 'unknown'):
                 raise ValueError('record is not an unknown version 1 record')
             record['decision'] = 'failed'
             data = (json.dumps(record, sort_keys=True, separators=(',', ':')) + '\n').encode()

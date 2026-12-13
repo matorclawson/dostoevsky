@@ -1,0 +1,23 @@
+# dostoevsky-benchmarks SOW-01 — comparisons
+
+Revision b, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+Done when reproducible same-host comparisons, pinned dependencies and datasets, default and tuned settings, complete raw results, scripts and exact-head gate receipt are published and independently reviewed; retrieval reports relevance recall@k, latency p50/p99, throughput, memory and disk; streaming reports produce/consume throughput and end-to-end p50/p99/p999 with matched proven durability. Results do not support unmeasured claims.
+
+## Revision b: first open item advanced
+
+Audited the existing retrieval and streaming evidence paths. `benchmarks/retrieval/make_run.py` runs one CLI process per query, constructs BM25 queries and emits TREC rows, but skips queries without terms, has no per-query latency receipt and only supports the BrowseComp document ID mapping. `benchmarks/retrieval/README.md` documents a prior Lucene comparison and pin revisions; raw run files are not in the tree, only hashes and per-query aggregates. `rust/crates/dostoevsky-memory/README.md` describes earlier SciFact/SciDocs Chroma results, noting their host was shared; its stated figures are not a controlled same-host latency comparison. The current comparison requires new complete common input/ID validation, per-query accounting and raw timings and Chroma/Qdrant adapters. Do not conflate process-per-query BM25 timing with a persistent service or in-process IndexReader.
+
+`benchmarks/comparison/ENGINES.md` records earlier non-Iggy/Fluvio comparisons, architecture and retention boundaries. `benchmarks/syncproof/README.md` makes clear that the trace tool cannot prove io_uring or mmap writes, and an unobserved sync is not evidence of absent durability. The old `origin/dostoevsky/peer-harness:benchmarks/idpublish/peers.py` tests acknowledged single publishes and restart, not end-to-end consumer latency, and uses Python temporary directories: do not run it without adapting its scratch location and validating the workload. No broker run or measurement has been made for this SOW.
+
+Read-only production-04 inventory reported 2 Neoverse-N1 vCPUs, 3.7 GiB RAM and 8.4 GiB available under /srv/zeo-gates at the time. The connection incorrectly used an old SSH config with ENG-UK's numeric address; this was reported to the Architect and must not recur. The operator has now specified that this seat runs its own ENG-UK gate under `dt host-lock`, without Runtime admission. Do not assume the Linux inventory describes ENG-UK.
+
+## Ledger and next
+
+- `plan`: DELIVERED — plan pushed bcea8b3, Architect informed; hardware specifics and pins remain pre-run work.
+- `retrieval-comparisons`: PROGRESS — audit above; next build a strict common input/query/results harness with every query accounted for, timestamps, pinned data and artifacts, and a baseline Dostoevsky adapter; add Chroma and Qdrant and validate data/quality boundaries before a controlled host run.
+- `streaming-comparisons`: PROGRESS — inspect native broker/client capabilities and sync boundaries at explicit pins, implement produce/consume and end-to-end workload with ID integrity; notify dostoevsky-rust-perf when runnable with exact commit and settings. Candidate releases Iggy server-0.10.0 and Fluvio v0.18.1 are not yet verified pins.
+- `publication-and-gate`: OPEN — preserve raw run data and failure cases; obtain CC and CX review, run exact-head gate directly on ENG-UK under dt host-lock, and use PR body first line `sow: <path>`. No PR or claims yet.
+- `handover-input`: OPEN — find and read `projects/dostoevsky/sow/dostoevsky-maintainer-CLOSEOUT-20261213.md`; the local `org-sow` checkout ends 11 December. Continue independent work while locating it.
+
+All writes only within this worktree and each host's ZEO_ROOT. ENG-UK only by the tailnet name in seats' ssh_config. No heavy Mac mini runs. Stop or wait only when all open items actually meet the operator's hold conditions.

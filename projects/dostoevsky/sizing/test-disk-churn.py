@@ -9,7 +9,7 @@ import time
 root = Path(os.environ['ZEO_ROOT']).resolve(strict=True)
 d = Path(os.environ['CHURN_DIR']).resolve(strict=True)
 assert d.is_relative_to(root/'jobs')
-source = Path(__file__).with_name('smoke-runner.py').read_text()
+source = Path(__file__).with_name('sizing-runner.py').read_text()
 tree = ast.parse(source)
 fn = next(x for x in tree.body if isinstance(x, ast.FunctionDef) and x.name == 'allocated')
 namespace = {'os':os, 'Path':Path}

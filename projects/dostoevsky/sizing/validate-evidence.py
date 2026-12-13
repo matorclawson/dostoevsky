@@ -34,6 +34,9 @@ try:
     require(inputs.get('disk_monitor', True) is True, 'disk monitoring disabled')
     if a.require_memory:
         require(inputs.get('process_memory_monitor') is True, 'process memory monitoring disabled')
+    if inputs.get('protocol') == 'full':
+        require(bool(re.fullmatch('[0-9a-f]{64}', inputs.get('reopen_probe_sha256') or '')), 'missing reopen probe hash')
+        phases = phases + ('reopen',)
     for phase in phases:
         receipt = json.loads((r/(phase+'.receipt.json')).read_text())
         require(receipt['phase'] == phase and receipt['exit'] == 0 and type(receipt['elapsed_ns']) is int and receipt['elapsed_ns'] > 0, phase+': invalid receipt')
@@ -62,6 +65,9 @@ try:
                     complete = chunk.endswith(b'\n')
         require(len(statuses) == 2 and statuses[0][0] == 'preflight' and statuses[1][0] == 'finished' and all(int(x[1]) > int(x[2]) >= 50*1024**3 for x in statuses), phase+': guard status incomplete')
         require((r/(phase+'.time.txt')).is_file(), phase+': missing timing')
+    if inputs.get('protocol') == 'full':
+        reopen = json_output('reopen')
+        require(reopen.get('closed') is True and type(reopen.get('open_ns')) is int and reopen['open_ns'] >= 0, 'invalid reopen result')
     identity = json_output('verify-ids')
     require(identity == {'expected':a.records, 'matched':True, 'observed':a.records}, 'identity verification mismatch')
     tokens = []

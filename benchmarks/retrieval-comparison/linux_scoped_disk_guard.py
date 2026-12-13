@@ -24,8 +24,13 @@ def main():
     if (not args.command or args.min_free_mib < 10240 or not 0.1 <= args.interval_seconds <= 5
             or not 1 <= args.memory_mib <= 3072 or not 1 <= args.cpu_percent <= 200):
         parser.error('invalid command, floor, interval or resource limits')
-    result = Path(os.environ['ZEO_RESULT'])
-    stage = Path(os.environ['ZEO_STAGE'])
+    stage = Path(os.environ['ZEO_STAGE']).resolve(strict=True)
+    result = Path(os.environ['ZEO_RESULT']).resolve(strict=True)
+    result_root = (stage / 'result').resolve(strict=True)
+    if result != result_root and result_root not in result.parents:
+        raise ValueError('result directory must be under the runner result directory')
+    if os.stat(stage).st_dev != os.stat(result).st_dev:
+        raise ValueError('stage and monitored result are on different filesystems')
     unit = stage.name + '.scope'
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,180}\.scope', unit):
         raise ValueError('unsafe scope name')
@@ -53,6 +58,8 @@ def main():
                 if free < receipt['floor_bytes']:
                     raise RuntimeError('disk_floor')
             sample()  # Refuse before starting a command if the floor is already crossed.
+            if interrupted:
+                raise RuntimeError('interrupted')
             process = subprocess.Popen([
                 'systemd-run', '--user', '--scope', '--quiet', '--unit=' + unit,
                 '-p', f'MemoryMax={args.memory_mib}M', '-p', f'CPUQuota={args.cpu_percent}%',
@@ -65,6 +72,8 @@ def main():
                 time.sleep(args.interval_seconds)
             receipt['command_exit'] = process.returncode
             sample()
+            if interrupted:
+                raise RuntimeError('interrupted')
             if process.returncode != 0:
                 raise RuntimeError('command_failed')
             receipt.update(status='passed', reason='completed')

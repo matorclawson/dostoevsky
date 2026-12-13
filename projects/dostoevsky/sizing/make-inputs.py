@@ -13,6 +13,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--sizes", type=Path, required=True)
 parser.add_argument("--records", type=int, required=True)
 parser.add_argument("--output", type=Path, required=True)
+parser.add_argument("--content", choices=("zero", "text"), default="zero", help="synthetic payload content; text is not a representative corpus")
 args = parser.parse_args()
 root = Path(os.environ["ZEO_ROOT"]).resolve(strict=True)
 out = args.output.resolve()
@@ -36,7 +37,8 @@ payloads.mkdir()
 # A shared zero-filled payload per distinct length avoids millions of files. This
 # preserves sizes, not content diversity or compressibility of real documents.
 info = {}
-block = bytes(65536)
+pattern = b"synthetic memory record: projects, tasks, notes and search terms.\n"
+block = bytes(65536) if args.content == "zero" else (pattern * (65536 // len(pattern) + 1))[:65536]
 for n in sorted(set(sizes)):
     path = payloads / str(n)
     digest = hashlib.sha256()
@@ -52,4 +54,4 @@ with (out / "manifest.tsv").open("x", encoding="utf-8", newline="\n") as manifes
     for index, n in enumerate(sizes):
         path, digest = info[n]
         manifest.write(f"sizing/fixture/doc-{index}/rev/{digest}\t{digest}\t{path}\t1\tsizing/doc-{index}\n")
-print(f"records={len(sizes)} payload_bytes={sum(sizes)} distinct_sizes={len(info)} unique_payload_bytes={sum(info)}")
+print(f"records={len(sizes)} payload_bytes={sum(sizes)} distinct_sizes={len(info)} unique_payload_bytes={sum(info)} content={args.content}")

@@ -17,6 +17,7 @@ p.add_argument('--sizes', type=Path, required=True)
 p.add_argument('--records', type=int, required=True)
 p.add_argument('--job', type=Path, required=True)
 p.add_argument('--margin-gib', type=int, required=True)
+p.add_argument('--content', choices=('zero', 'text'), default='zero')
 a = p.parse_args()
 root = Path(os.environ['ZEO_ROOT']).resolve(strict=True)
 job = a.job.resolve(strict=True)
@@ -75,8 +76,8 @@ def phase(name, command):
     if result.returncode:
         raise SystemExit(f'{name} failed: {result.returncode}')
 
-(job/'inputs.json').write_text(json.dumps({'cli':str(cli), 'cli_sha256':hashlib.sha256(cli.read_bytes()).hexdigest(), 'sizes':str(sizes), 'sizes_sha256':hashlib.sha256(sizes.read_bytes()).hexdigest(), 'records':a.records}, sort_keys=True)+'\n')
-phase('generate', [sys.executable, here/'make-inputs.py', '--sizes', sizes, '--records', a.records, '--output', inputs])
+(job/'inputs.json').write_text(json.dumps({'cli':str(cli), 'cli_sha256':hashlib.sha256(cli.read_bytes()).hexdigest(), 'sizes':str(sizes), 'sizes_sha256':hashlib.sha256(sizes.read_bytes()).hexdigest(), 'records':a.records, 'content':a.content}, sort_keys=True)+'\n')
+phase('generate', [sys.executable, here/'make-inputs.py', '--sizes', sizes, '--records', a.records, '--output', inputs, '--content', a.content])
 phase('ingest', [cli, 'mem', 'put-many', '--manifest', inputs/'manifest.tsv', '--store', store])
 phase('snapshot-before', [cli, 'mem', 'snapshot', '--store', store])
 phase('repeat', [cli, 'mem', 'put-many', '--manifest', inputs/'manifest.tsv', '--store', store])

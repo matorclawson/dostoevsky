@@ -57,7 +57,7 @@ PYWAIT
 "$venv/bin/python" qdrant_verify.py --documents "$data/documents.txt" --document-vectors "$vectors/document-vectors.jsonl" --collection scifact_benchmarks --port 16333 --receipt post-index-verify.json
 curl -fsS http://127.0.0.1:16333/collections/scifact_benchmarks > qdrant-before-query.json
 curl -fsS "http://127.0.0.1:16333/telemetry?details_level=6" > telemetry-before.json
-"$venv/bin/python" sample_query_resources.py --service-pid "$server" --samples resources.jsonl --receipt resources-receipt.json -- "$venv/bin/python" qdrant_queries.py --documents "$data/documents.txt" --queries "$data/queries.tsv" --query-vectors "$vectors/query-vectors.jsonl" --collection scifact_benchmarks --port 16333 --k 100 --warmup-passes 1 --out qdrant-run.tsv --receipt qdrant-query-receipt.json
+"$venv/bin/python" sample_query_resources.py --service-pid "$server" --samples resources.jsonl --receipt resources-receipt.json -- "$venv/bin/python" qdrant_queries.py --documents "$data/documents.txt" --queries "$data/queries.tsv" --query-vectors "$vectors/query-vectors.jsonl" --collection scifact_benchmarks --port 16333 --k 100 --warmup-passes 1 --measured-passes 20 --all-results all-results.jsonl --out qdrant-run.tsv --receipt qdrant-query-receipt.json
 curl -fsS http://127.0.0.1:16333/collections/scifact_benchmarks > qdrant-after-query.json
 curl -fsS "http://127.0.0.1:16333/telemetry?details_level=6" > telemetry-after.json
 for engine in qdrant chroma; do
@@ -71,5 +71,5 @@ server=''
 printf '%s\n' "$server_status" > server-exit.txt
 case "$server_status" in 0|143) ;; *) echo 'unexpected server exit' >&2; exit 1;; esac
 "$venv/bin/python" persistent_storage_receipt.py --root storage "$PWD/qdrant/storage" --root snapshots "$PWD/qdrant/snapshots" --out storage-receipt.json
-shasum -a 256 server-exit.txt storage-receipt.json environment.json resources.jsonl resources-receipt.json post-index-verify.json tune-response.json index-wait.jsonl qdrant-ann-100.json qdrant-receipt.json qdrant-before-query.json qdrant-after-query.json telemetry-before.json telemetry-after.json qdrant-query-receipt.json qdrant-run.tsv qdrant-score.json chroma-score.json > receipts.sha256
+shasum -a 256 all-results.jsonl server-exit.txt storage-receipt.json environment.json resources.jsonl resources-receipt.json post-index-verify.json tune-response.json index-wait.jsonl qdrant-ann-100.json qdrant-receipt.json qdrant-before-query.json qdrant-after-query.json telemetry-before.json telemetry-after.json qdrant-query-receipt.json qdrant-run.tsv qdrant-score.json chroma-score.json > receipts.sha256
 df -g "$root" > disk-after.txt

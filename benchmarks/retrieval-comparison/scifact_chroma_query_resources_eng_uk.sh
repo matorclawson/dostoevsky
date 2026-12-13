@@ -44,7 +44,7 @@ PY
 "$venv/bin/chroma" run --path "$PWD/chroma-db" --host 127.0.0.1 --port 18000 > server.log 2>&1 & server=$!
 for i in {1..60}; do if curl -fsS http://127.0.0.1:18000/api/v2/heartbeat > heartbeat.json 2>/dev/null; then break; fi; kill -0 "$server"; sleep 1; done
 "$venv/bin/python" chroma_restart_verify.py --documents "$data/documents.txt" --queries "$data/queries.tsv" --document-vectors "$vectors/document-vectors.jsonl" --query-vectors "$vectors/query-vectors.jsonl" --out run.tsv --receipt receipt.json --readback-only
-"$venv/bin/python" sample_query_resources.py --service-pid "$server" --samples resources.jsonl --receipt resources-receipt.json -- "$venv/bin/python" chroma_queries.py --documents "$data/documents.txt" --queries "$data/queries.tsv" --query-vectors "$vectors/query-vectors.jsonl" --collection scifact_benchmarks --host 127.0.0.1 --port 18000 --k 100 --warmup-passes 1 --out query-run.tsv --receipt query-receipt.json
+"$venv/bin/python" sample_query_resources.py --service-pid "$server" --samples resources.jsonl --receipt resources-receipt.json -- "$venv/bin/python" chroma_queries.py --documents "$data/documents.txt" --queries "$data/queries.tsv" --query-vectors "$vectors/query-vectors.jsonl" --collection scifact_benchmarks --host 127.0.0.1 --port 18000 --k 100 --warmup-passes 1 --measured-passes 20 --all-results all-results.jsonl --out query-run.tsv --receipt query-receipt.json
 "$venv/bin/python" ann_recall.py --documents "$data/documents.txt" --queries "$data/queries.tsv" --exact "$root/jobs/dostoevsky-benchmarks-scifact-exact-20261213-01/exact.tsv" --ann query-run.tsv --k 100 --out query-ann-100.json
 kill "$server"
 if wait "$server"; then server_status=0; else server_status=$?; fi
@@ -52,5 +52,5 @@ server=''
 printf '%s\n' "$server_status" > server-exit.txt
 case "$server_status" in 0|143) ;; *) echo 'unexpected server exit' >&2; exit 1;; esac
 "$venv/bin/python" persistent_storage_receipt.py --root database "$PWD/chroma-db" --out storage-receipt.json
-shasum -a 256 environment.json receipt.json resources.jsonl resources-receipt.json query-run.tsv query-receipt.json query-ann-100.json storage-receipt.json server-exit.txt > receipts.sha256
+shasum -a 256 all-results.jsonl environment.json receipt.json resources.jsonl resources-receipt.json query-run.tsv query-receipt.json query-ann-100.json storage-receipt.json server-exit.txt > receipts.sha256
 df -g "$root" > disk-after.txt

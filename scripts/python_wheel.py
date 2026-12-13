@@ -4,7 +4,7 @@
   python_wheel.py [--cargo CARGO] [--out DIR] build          the wheel and the source distribution, into DIR
   python_wheel.py [--cargo CARGO] [--out DIR] wheel | sdist  one of the two
   python_wheel.py check FILE                                 read a wheel or a source distribution back
-  python_wheel.py [--out DIR] test                           install what `build` wrote and run the module's tests
+  python_wheel.py [--out DIR] test                           install the wheel and run the module's tests
 
 The install name is dostoevsky-engine, the import name dostoevsky_engine, the version the one in VERSION. Only the
 standard library is used. Nothing here uploads anything.
@@ -25,8 +25,8 @@ directories of the build replaced in the paths it keeps, so the same source give
 toolchain and Python, wherever it is built.
 
 `test` makes a virtual environment with the interpreter that runs this script, installs the wheel into it with pip
-(no index), and runs the module's tests from a directory outside the checkout; then it builds a wheel from the
-source distribution with pip, installs that into a second environment, and runs the tests again.
+(no index), and runs the module's tests from a directory outside the checkout. The release target builds wheels only;
+the source distribution commands remain experimental and are not approved for release.
 
 Exit status: 0 done and sound, 1 otherwise.
 """
@@ -416,24 +416,13 @@ def installed_tests(wheel, work, label, environment):
 def test(out):
     v = version()
     wheels = [f for f in sorted(os.listdir(out)) if f.startswith("%s-%s-" % (DISTRIBUTION, v)) and f.endswith(".whl")]
-    sdist = os.path.join(out, "%s-%s.tar.gz" % (DISTRIBUTION, v))
-    if len(wheels) != 1 or not os.path.exists(sdist):
-        raise Unsound("%s wants one wheel and the source distribution of %s: run `build` first" % (out, v))
+    if len(wheels) != 1:
+        raise Unsound("%s wants one wheel of %s: run `wheel` first" % (out, v))
     environment = {k: w for k, w in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME")}
     environment["PYTHONDONTWRITEBYTECODE"] = "1"
     work = tempfile.mkdtemp(prefix="dostoevsky-wheel-test.")
     try:
         installed_tests(os.path.join(out, wheels[0]), work, "wheel", environment)
-        rebuilt = os.path.join(work, "from-sdist")
-        builder = os.path.join(work, "wheel-venv", "bin", "python")
-        if not run([builder, "-m", "pip", "wheel", "--no-index", "--no-deps", "--disable-pip-version-check",
-                    "--wheel-dir", rebuilt, sdist], cwd=work, env=environment):
-            raise Unsound("pip could not build a wheel from %s" % os.path.basename(sdist))
-        built = [os.path.join(rebuilt, f) for f in os.listdir(rebuilt)]
-        if len(built) != 1:
-            raise Unsound("pip built %d files from the source distribution" % len(built))
-        report(built[0], check_wheel(built[0]))
-        installed_tests(built[0], work, "sdist", environment)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

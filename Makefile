@@ -235,8 +235,8 @@ python-binding-test: ## Build the Python binding of the Rust engine, run its tes
 
 # The package of that module (install name dostoevsky-engine): nothing here uploads anything.
 .PHONY: python-wheel python-wheel-test
-python-wheel: ## Build the wheel and the source distribution of the Python module into dist/python
-	@PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" scripts/python_wheel.py --cargo "$(CARGO)" build
+python-wheel: ## Build the Python wheel into dist/python
+	@PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" scripts/python_wheel.py --cargo "$(CARGO)" wheel
 python-wheel-test: ## Install what python-wheel built into fresh virtual environments and run the module's tests there
 	@PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" scripts/python_wheel.py test
 

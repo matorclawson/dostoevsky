@@ -1222,6 +1222,12 @@ engine through its conformance driver. `rust/crates/dostoevsky-node/README.md` h
   report, which names the glibc it runs on. `make node-package-test` packs, installs the tarball with no network and
   runs the quickstart from the installed copy. Not done: a library for more than the system the test runs on in
   one tarball, a stated oldest glibc, a macOS library loaded by a test, and anything that touches a registry.
+- **The WebAssembly module has a wrapper and a package layout, not published.** `dostoevsky-wasm/index.mjs` is a
+  class over the plain exports that copies bytes in and answers out, imports nothing, and is tested on the same
+  Go-written rows as the exports (`test/wrapper.test.mjs`, part of `make wasm-test`). `node.mjs` reads the module's
+  file. `package.json` is private under a placeholder name; `scripts/wasm_package_staged.py` lays the package out
+  and `make wasm-package-test` packs it, installs the tarball with no network and uses it by its name. Not done: a
+  run in a browser, and anything that touches a registry.
 - **What the tests found in both engines, and now state:** an ID given again with other content is refused with
   `conflict`, and a segmented store reads a record published without a value back as an empty one, where the
   legacy journal keeps the two apart. The Go driver answers the same in each case.

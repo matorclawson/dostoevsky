@@ -269,9 +269,42 @@ node-package-test: ## Pack the npm package of the Node addon, install the tarbal
 # `rustup target add wasm32-unknown-unknown`.
 .PHONY: wasm-test
 WASM_TARGET = wasm32-unknown-unknown
+WASM_BUILT = $(CURDIR)/.dev/rust-target/$(WASM_TARGET)/release/dostoevsky_wasm.wasm
 wasm-test: ## Build the WebAssembly module of the codec and the frame format, and replay the Go-written vectors through it in Node
 	@cd rust && "$(CARGO)" build --release --target $(WASM_TARGET) --package dostoevsky-wasm
-	@DOSTOEVSKY_WASM="$(CURDIR)/.dev/rust-target/$(WASM_TARGET)/release/dostoevsky_wasm.wasm" "$(NODE)" --test rust/crates/dostoevsky-wasm/test/vectors.test.js
+	@DOSTOEVSKY_WASM="$(WASM_BUILT)" "$(NODE)" --test rust/crates/dostoevsky-wasm/test/vectors.test.js rust/crates/dostoevsky-wasm/test/wrapper.test.mjs
+
+# The npm package of the WebAssembly module: laid out, packed and installed from the tarball with no network.
+# Nothing is published and no registry is asked.
+.PHONY: wasm-package-test
+wasm-package-test: ## Pack the npm package of the WebAssembly module, install the tarball offline into an empty directory and use it from there (Node 18+, npm)
+	@cd rust && "$(CARGO)" build --release --target $(WASM_TARGET) --package dostoevsky-wasm
+	@DOSTOEVSKY_WASM_PACKAGE_MODULE="$(WASM_BUILT)" DOSTOEVSKY_WASM_PACKAGE_REQUIRED=1 NPM="$(NPM)" \
+		"$(NODE)" --test rust/crates/dostoevsky-wasm/test/package.test.mjs
+
+# Both npm tarballs, packed from the libraries built here, each installed offline and used once, and written down
+# in .dev/npm/out/TARBALLS.txt with their SHA-256 and every file they hold. Nothing is published, no registry is
+# asked and no token is read. NPM_NAMES="--addon-name A --wasm-name B" puts those names into the tarballs' own
+# manifests and leaves out their private mark; without it they carry the repository's placeholders and npm
+# refuses to publish them.
+.PHONY: npm-tarballs
+NPM_NAMES ?=
+npm-tarballs: ## Pack the two npm tarballs (Node addon, WebAssembly module) into .dev/npm/out with their checksums and contents; publishes nothing (cargo, Node 18+, npm)
+	@rm -rf .dev/npm/out
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/node_addon_built.py --cargo "$(CARGO)" --into .dev/npm/addon
+	@cd rust && "$(CARGO)" build --release --target $(WASM_TARGET) --package dostoevsky-wasm
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/npm_tarballs_built.py --into .dev/npm/out --npm "$(NPM)" --node "$(NODE)" \
+		--addon "$$("$(NODE)" -p 'process.platform + "-" + process.arch')=.dev/npm/addon/dostoevsky.node" \
+		--module "$(WASM_BUILT)" $(NPM_NAMES)
+
+# What scripts/npm_tarballs_built.py writes down, with names and without, and each thing it refuses. make verify
+# does not reach this (it needs Node and npm): the Linux gate of a change to the script runs it by name.
+.PHONY: npm-tarballs-test
+npm-tarballs-test: ## Test the script behind npm-tarballs: its record with names and without, and every refusal (cargo, Node 18+, npm)
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/node_addon_built.py --cargo "$(CARGO)" --into .dev/npm/addon
+	@cd rust && "$(CARGO)" build --release --target $(WASM_TARGET) --package dostoevsky-wasm
+	@DOSTOEVSKY_NPM_TARBALLS_ADDON="$(CURDIR)/.dev/npm/addon/dostoevsky.node" DOSTOEVSKY_NPM_TARBALLS_MODULE="$(WASM_BUILT)" \
+		DOSTOEVSKY_NPM_TARBALLS_REQUIRED=1 NPM="$(NPM)" "$(NODE)" --test $(NODE_BINDING)/test/tarballs.test.js
 
 tools-compare: ## Compare dost-repair and dost-storage of both engines: status, output and files, case by case
 	@mkdir -p .dev/bin

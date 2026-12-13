@@ -86,6 +86,15 @@ with `npm pack`, installs the tarball into an empty directory with npm's `offlin
 the tarball holds the six files and nothing else, runs `examples/node-addon/quickstart.js` against the installed
 copy, imports it from an ES module, and takes the library away to see the error.
 
+`make npm-tarballs` packs this package and the WebAssembly module's into `.dev/npm/out`, installs each tarball
+with no network, uses it once, and writes `TARBALLS.txt` there: each tarball's SHA-256 and npm integrity, every
+file it holds, the tools' versions and the newest glibc symbol version the Linux library needs. It publishes
+nothing, asks no registry and reads no token.
+
+`make npm-tarballs-test` runs `test/tarballs.test.js` on the script behind it: the record with names and without,
+checked against the files, and each refusal (one name without the other, a name npm does not take, two names the
+same, a directory that is not empty, a library or a module that is not one, a version unlike `VERSION`).
+
 The `test-seam` feature adds `testSeam.fixInputs(start, step, seed)` and `testSeam.advance(nanoseconds)`, which set
 the engine's clock and random source for the whole process. They exist so that two engines can be made to write
 the same bytes; a library built without the feature does not have them.

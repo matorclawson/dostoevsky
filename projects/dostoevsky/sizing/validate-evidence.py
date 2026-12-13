@@ -36,6 +36,7 @@ try:
     if a.require_memory:
         require(inputs.get('process_memory_monitor') is True, 'process memory monitoring disabled')
     if inputs.get('protocol') == 'full':
+        require(inputs.get('host_memory_monitor') is True, 'host memory monitoring disabled')
         require(bool(re.fullmatch('[0-9a-f]{64}', inputs.get('reopen_probe_sha256') or '')), 'missing reopen probe hash')
         build_bytes = (r/'build-receipt.json').read_bytes()
         require(hashlib.sha256(build_bytes).hexdigest() == inputs.get('build_receipt_sha256'), 'build receipt hash mismatch')
@@ -50,6 +51,8 @@ try:
         require(all(type(s['free_bytes']) is int and s['free_bytes'] > 50*1024**3 and type(s['allocated_bytes']) is int and s['allocated_bytes'] >= 0 for s in monitoring['samples']), phase+': invalid or below-floor sample')
         if a.require_memory:
             require(all(type(s['process_tree']['rss_bytes']) is int and s['process_tree']['rss_bytes'] > 0 and type(s['process_tree']['process_count']) is int and s['process_tree']['process_count'] > 0 for s in monitoring['samples']), phase+': invalid process memory sample')
+        if inputs.get('protocol') == 'full':
+            require(all(type(s['host_memory']['free_percent']) is int and 0 <= s['host_memory']['free_percent'] <= 100 and type(s['host_memory']['swap_used_bytes']) is int and s['host_memory']['swap_used_bytes'] >= 0 for s in monitoring['samples']), phase+': invalid host memory sample')
         # The IDs JSON is a single potentially huge line. Inspect guard lines
         # in bounded chunks rather than loading the export into this process.
         statuses = []

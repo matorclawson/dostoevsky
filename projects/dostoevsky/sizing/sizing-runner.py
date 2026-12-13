@@ -12,6 +12,7 @@ import threading
 import time
 
 from memory_monitor import snapshot as memory_snapshot
+from host_memory_monitor import snapshot as host_memory_snapshot
 
 p = argparse.ArgumentParser()
 p.add_argument('--protocol', choices=('smoke', 'full'), required=True)
@@ -74,7 +75,8 @@ def phase(name, command):
                 job_bytes = allocated(job)
                 free_bytes = shutil.disk_usage(job).free
                 memory = memory_snapshot()
-                samples.append({'monotonic_ns':started, 'scan_ns':time.monotonic_ns()-started, 'allocated_bytes':job_bytes, 'free_bytes':free_bytes, 'process_tree':memory})
+                host_memory = host_memory_snapshot()
+                samples.append({'monotonic_ns':started, 'scan_ns':time.monotonic_ns()-started, 'allocated_bytes':job_bytes, 'free_bytes':free_bytes, 'process_tree':memory, 'host_memory':host_memory})
                 stop.wait(.25)
         except Exception as exc:
             errors.append(repr(exc))
@@ -98,7 +100,7 @@ def phase(name, command):
 
 if build_report is not None:
     (job/'build-receipt.json').write_text(build_report)
-(job/'inputs.json').write_text(json.dumps({'cli':str(cli), 'cli_sha256':hashlib.sha256(cli.read_bytes()).hexdigest(), 'sizes':str(sizes), 'sizes_sha256':hashlib.sha256(sizes.read_bytes()).hexdigest(), 'records':a.records, 'protocol':a.protocol, 'content':a.content, 'disk_monitor':not a.no_disk_monitor, 'process_memory_monitor':not a.no_disk_monitor, 'reopen_probe_sha256':hashlib.sha256(probe.read_bytes()).hexdigest() if probe else None, 'source_commit':a.source_commit, 'source_tree':a.source_tree, 'build_receipt_sha256':hashlib.sha256(build_report.encode()).hexdigest() if build_report else None}, sort_keys=True)+'\n')
+(job/'inputs.json').write_text(json.dumps({'cli':str(cli), 'cli_sha256':hashlib.sha256(cli.read_bytes()).hexdigest(), 'sizes':str(sizes), 'sizes_sha256':hashlib.sha256(sizes.read_bytes()).hexdigest(), 'records':a.records, 'protocol':a.protocol, 'content':a.content, 'disk_monitor':not a.no_disk_monitor, 'process_memory_monitor':not a.no_disk_monitor, 'host_memory_monitor':not a.no_disk_monitor, 'reopen_probe_sha256':hashlib.sha256(probe.read_bytes()).hexdigest() if probe else None, 'source_commit':a.source_commit, 'source_tree':a.source_tree, 'build_receipt_sha256':hashlib.sha256(build_report.encode()).hexdigest() if build_report else None}, sort_keys=True)+'\n')
 if a.protocol == 'full':
     phase('host-before', [sys.executable, here/'host-evidence.py', '--path', job])
 phase('generate', [sys.executable, here/'make-inputs.py', '--sizes', sizes, '--records', a.records, '--output', inputs, '--content', a.content])

@@ -676,8 +676,10 @@ pub extern "C" fn dost_test_fix(start: i64, step: i64, seed: u64) -> i32 {
 #[cfg(feature = "test-seam")]
 #[no_mangle]
 pub extern "C" fn dost_test_waiter_count(id: u64) -> usize {
-    catch_unwind(AssertUnwindSafe(|| nodes().get(id).map_or(0, |node| node.test_waiter_count())))
-        .unwrap_or(0)
+    catch_unwind(AssertUnwindSafe(|| {
+        nodes().get(id).map_or(0, |node| node.test_waiter_count())
+    }))
+    .unwrap_or(0)
 }
 
 /// Copies the last engine error detail from this native thread into an owned buffer.

@@ -24,7 +24,10 @@ def main():
             if not stat.S_ISDIR(root.st_mode):
                 raise ValueError('baseline root is not a directory')
             actual = []
-            for parent, dirs, files in os.walk(a.root, followlinks=False):
+            def traversal_error(error):
+                raise error
+
+            for parent, dirs, files in os.walk(a.root, followlinks=False, onerror=traversal_error):
                 for name in sorted(dirs + files):
                     path = Path(parent) / name
                     info = path.lstat()

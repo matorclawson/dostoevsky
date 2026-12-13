@@ -6,6 +6,11 @@ import sys
 root = Path(__file__).resolve().parent.parent
 count = 0
 bad = []
+# This fixture is required by errors.rs and must ship inside the crate archive.
+# A glob of existing files alone cannot detect that it was accidentally removed.
+required = root / "rust" / "crates" / "dostoevsky-core" / "testdata" / "driver-codes-v1.txt"
+if not required.is_file():
+    bad.append(str(required.relative_to(root)))
 for crate in ("dostoevsky-format", "dostoevsky-core", "dostoevsky-wire", "dostoevsky-cli"):
     for local in sorted((root / "rust" / "crates" / crate / "testdata").glob("*")):
         canonical = (root / "contracts" / "v1" / "wire" / "vectors.json" if local.name == "wire-vectors.json"

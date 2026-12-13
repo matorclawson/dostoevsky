@@ -14,7 +14,7 @@ workspace = true
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
-test-seam = []
+test-seam = ["dostoevsky-core/test-observe-waiters"]
 
 [dependencies]
 dostoevsky-core = { workspace = true }

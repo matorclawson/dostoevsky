@@ -1094,6 +1094,12 @@ impl Node {
         self.changed.woken.load(Ordering::Relaxed)
     }
 
+    /// Test-only observation of readers registered on the node's wait list.
+    #[cfg(feature = "test-observe-waiters")]
+    pub fn test_waiter_count(&self) -> usize {
+        held(self.changed.sleepers.lock()).of.len()
+    }
+
     /// Whether a read of the offset would find the end of the log now: what [`Node::wait_for`] waits on, asked
     /// once and not waited for. A caller that waits for many offsets with one thread asks this after each
     /// change it is told of ([`Node::on_change`]).

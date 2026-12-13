@@ -2,18 +2,42 @@
 #include <assert.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
 
-struct read_call { uint64_t node; uint64_t cancel; dost_bytes topic; int64_t offset; int32_t status; };
+/* Present only in the test-seam build, never in the released C header. */
+extern size_t dost_test_waiter_count(uint64_t node);
+struct read_call { uint64_t node; uint64_t cancel; dost_bytes topic; int64_t offset; int32_t status; atomic_int done; };
 static void *waiting_read(void *arg) {
     struct read_call *call = arg;
     dost_record record;
     call->status = dost_node_read(call->node, call->cancel, call->topic, 0, call->offset, 1, &record);
+    if (call->status == DOST_OK) assert(dost_record_free(&record) == DOST_OK);
+    atomic_store(&call->done, 1);
     return NULL;
+}
+
+static void pause_briefly(void) {
+    const struct timespec delay = {0, 10000000};
+    assert(nanosleep(&delay, NULL) == 0);
+}
+static void wait_registered(uint64_t node) {
+    for (int i = 0; i < 500; ++i) {
+        if (dost_test_waiter_count(node) > 0) return;
+        pause_briefly();
+    }
+    assert(!"reader did not register its wait");
+}
+static void wait_completed(struct read_call *call) {
+    for (int i = 0; i < 500; ++i) {
+        if (atomic_load(&call->done)) return;
+        pause_briefly();
+    }
+    assert(!"reader did not complete");
 }
 
 int main(void) {
@@ -42,15 +66,18 @@ int main(void) {
     assert(dost_node_read(node, 0, topic.name, 0, 0, 0, &record) == DOST_EMPTY);
     uint64_t cancel = 0;
     assert(dost_cancel_create(&cancel) == DOST_OK);
-    struct read_call call = {node, cancel, topic.name, 0, -1};
+    struct read_call call = {node, cancel, topic.name, 0, -1, ATOMIC_VAR_INIT(0)};
     pthread_t reader;
     assert(pthread_create(&reader, NULL, waiting_read, &call) == 0);
-    struct timespec delay = {0, 100000000};
-    assert(nanosleep(&delay, NULL) == 0);
+    wait_registered(node);
     assert(dost_cancel_signal(cancel) == DOST_OK);
+    wait_completed(&call);
     assert(pthread_join(reader, NULL) == 0);
     assert(call.status == DOST_CANCELLED);
+    /* This is deliberately the pre-cancelled case, separate from the wake test. */
+    assert(dost_node_read(node, cancel, topic.name, 0, 0, 1, &record) == DOST_CANCELLED);
     assert(dost_cancel_release(cancel) == DOST_OK);
+    assert(dost_node_read(node, cancel, topic.name, 0, 0, 1, &record) == DOST_INVALID);
     const uint8_t payload[] = {0, 42, 0};
     dost_bytes value = {payload, sizeof(payload)};
     dost_bytes empty = {NULL, 0};
@@ -89,12 +116,14 @@ int main(void) {
     call.cancel = 0;
     call.offset = 1;
     call.status = -1;
+    atomic_store(&call.done, 0);
     assert(pthread_create(&reader, NULL, waiting_read, &call) == 0);
-    assert(nanosleep(&delay, NULL) == 0);
+    wait_registered(node);
     assert(dost_node_close(node) == DOST_OK);
+    wait_completed(&call);
     assert(pthread_join(reader, NULL) == 0);
-    /* The reader may have retained the node before close or entered just after removal. */
-    assert(call.status == DOST_CLOSED || call.status == DOST_INVALID);
+    assert(call.status == DOST_CLOSED);
+    assert(dost_node_read(node, 0, topic.name, 0, 1, 1, &record) == DOST_INVALID);
     assert(dost_node_close(node) == DOST_INVALID);
     return 0;
 }

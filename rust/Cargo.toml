@@ -13,6 +13,7 @@ members = [
     "crates/dostoevsky-server",
     "crates/dostoevsky-cli",
     "crates/dostoevsky-py",
+    "crates/dostoevsky-capi",
     "crates/dostoevsky-node",
     "crates/dostoevsky-wasm",
 ]

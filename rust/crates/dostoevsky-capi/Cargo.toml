@@ -1,0 +1,17 @@
+[package]
+name = "dostoevsky-capi"
+description = "C ABI for the embedded Dostoevsky engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+dostoevsky-core = { workspace = true }

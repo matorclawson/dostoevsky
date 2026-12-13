@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Bind a preliminary SciFact run manifest to exact files, without approving a run."""
+import argparse
+import hashlib
+import json
+import os
+import stat
+import re
+from pathlib import Path
+
+ROLES = frozenset(('schedule', 'documents', 'queries', 'qrels', 'document_vectors',
+                   'query_vectors', 'qdrant_binary', 'chroma_binding', 'dependency_lock',
+                   'model_inventory', 'qdrant_baseline_inventory', 'chroma_baseline_inventory',
+                   'qdrant_readback', 'chroma_readback', 'environment'))
+
+
+def fingerprint(path):
+    h = hashlib.sha256()
+    with path.open('rb') as f:
+        before = os.fstat(f.fileno())
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError(f'artifact is not a regular file: {path}')
+        for block in iter(lambda: f.read(1024 * 1024), b''):
+            h.update(block)
+        after = os.fstat(f.fileno())
+    if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
+        raise ValueError(f'artifact changed while hashing: {path}')
+    return {'path': str(path), 'bytes': before.st_size, 'sha256': h.hexdigest()}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--harness-commit', required=True)
+    p.add_argument('--artifact', action='append', default=[], metavar='ROLE=PATH')
+    p.add_argument('--out', type=Path, required=True)
+    a = p.parse_args()
+    if not re.fullmatch(r'[0-9a-f]{40}', a.harness_commit):
+        p.error('harness commit must be a full lowercase git object ID')
+    artifacts = {}
+    for arg in a.artifact:
+        role, sep, name = arg.partition('=')
+        if not sep or role not in ROLES or role in artifacts or not name:
+            p.error('unknown, duplicate or malformed artifact role')
+        path = Path(name).resolve(strict=True)
+        if not path.is_file():
+            p.error(f'artifact is not a regular file: {path}')
+        artifacts[role] = fingerprint(path)
+    if set(artifacts) != ROLES:
+        p.error('missing roles: ' + ', '.join(sorted(ROLES - artifacts.keys())))
+    # Exclusive creation prevents overwriting an earlier declaration. Hashes alone
+    # do not prove baseline integrity, effective settings, or execution readiness.
+    with a.out.open('x', encoding='utf-8') as out:
+        json.dump({'schema': 'scifact-artifact-binding-v1', 'status': 'preliminary',
+                   'harness_commit': a.harness_commit, 'artifacts': artifacts}, out,
+                  indent=2, sort_keys=True, allow_nan=False)
+        out.write('\n')
+
+
+if __name__ == '__main__':
+    main()

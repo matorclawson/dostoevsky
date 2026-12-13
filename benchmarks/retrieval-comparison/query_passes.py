@@ -2,10 +2,10 @@
 import time
 
 
-def run_passes(queries, documents, k, warmup_passes, measured_passes, fetch):
+def run_passes(queries, documents, k, warmup_passes, measured_passes, fetch, extract):
     docs = set(documents)
     def checked(q):
-        ids = fetch(q)
+        ids = extract(fetch(q))
         if len(ids) != k or len(set(ids)) != k or any(d not in docs for d in ids):
             raise ValueError(f'{q}: incomplete, duplicate or unknown results')
         return ids
@@ -17,8 +17,9 @@ def run_passes(queries, documents, k, warmup_passes, measured_passes, fetch):
     for pass_index in range(measured_passes):
         for q in queries:
             start = time.monotonic_ns()
-            ids = fetch(q)
+            response = fetch(q)
             elapsed = time.monotonic_ns() - start
+            ids = extract(response)
             if len(ids) != k or len(set(ids)) != k or any(d not in docs for d in ids):
                 raise ValueError(f'{q}: incomplete, duplicate or unknown results')
             if pass_index == 0:

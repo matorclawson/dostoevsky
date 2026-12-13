@@ -44,10 +44,11 @@ with a.receipt.open('x', encoding='utf-8') as receipt:
                       documents_sha256=hashlib.sha256(dr).hexdigest(), queries_sha256=hashlib.sha256(qr).hexdigest(),
                       query_vectors_sha256=digest)
         def fetch(q):
-            response = collection.query(query_embeddings=[list(qv[q])], n_results=a.k, include=['distances'])
+            return collection.query(query_embeddings=[list(qv[q])], n_results=a.k, include=['distances'])
+        def extract(response):
             return response['ids'][0]
         rows, timings, all_results, window_start_ns, window_end_ns = run_passes(
-            queries, docs, a.k, a.warmup_passes, a.measured_passes, fetch)
+            queries, docs, a.k, a.warmup_passes, a.measured_passes, fetch, extract)
         all_results_hash = None
         if a.all_results is not None:
             with a.all_results.open('x', encoding='utf-8') as out:
@@ -60,7 +61,8 @@ with a.receipt.open('x', encoding='utf-8') as receipt:
                       total_measured_queries=len(timings), all_results_sha256=all_results_hash, timings=timings,
                       query_window_monotonic_ns={'start': window_start_ns, 'end': window_end_ns},
                       run_sha256=hashlib.sha256(a.out.read_bytes()).hexdigest(),
-                      boundary='sequential persistent HTTP; precomputed normalized queries; request and response included')
+                      boundary='sequential persistent HTTP; normalized precomputed vectors; request and client response decoding timed; ID extraction, validation and accumulation outside per-query timing',
+                      response_payload='IDs and distances requested; Chroma client response envelope')
     except Exception as error:
         result['error'] = f'{type(error).__name__}: {error}'
         raise

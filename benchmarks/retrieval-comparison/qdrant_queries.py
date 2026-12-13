@@ -50,11 +50,12 @@ def main():
         if server.get('version') != VERSION:
             raise ValueError(f'expected Qdrant {VERSION}, got {server.get("version")}')
         def fetch(q):
-            result = request(conn, 'POST', '/collections/' + quote(a.collection, safe='') + '/points/query',
+            return request(conn, 'POST', '/collections/' + quote(a.collection, safe='') + '/points/query',
                              {'query': vectors[q], 'limit': a.k, 'with_payload': ['canonical_id'], 'with_vector': False})
-            return [point['payload']['canonical_id'] for point in result['result']['points']]
+        def extract(response):
+            return [point['payload']['canonical_id'] for point in response['result']['points']]
         rows, timings, all_results, window_start_ns, window_end_ns = run_passes(
-            queries, docs, a.k, a.warmup_passes, a.measured_passes, fetch)
+            queries, docs, a.k, a.warmup_passes, a.measured_passes, fetch, extract)
         all_results_hash = None
         if a.all_results is not None:
             with a.all_results.open('x', encoding='utf-8') as out:
@@ -68,7 +69,8 @@ def main():
                    'query_window_monotonic_ns': {'start': window_start_ns, 'end': window_end_ns},
                    'query_vectors_sha256': vh, 'documents_sha256': hashlib.sha256(dr).hexdigest(),
                    'queries_sha256': hashlib.sha256(qr).hexdigest(), 'run_sha256': hashlib.sha256(a.out.read_bytes()).hexdigest(),
-                   'boundary': 'sequential persistent HTTP; normalized precomputed query vectors; request and response included'}
+                   'boundary': 'sequential persistent HTTP; normalized precomputed vectors; request and client response decoding timed; ID extraction, validation and accumulation outside per-query timing',
+                   'response_payload': 'canonical ID payload and score; Qdrant point IDs and response envelope also returned'}
         with a.receipt.open('x', encoding='utf-8') as out:
             json.dump(receipt, out, indent=2, allow_nan=False); out.write('\n')
     except (ValueError, OSError, UnicodeError, KeyError, TypeError, http.client.HTTPException) as error:

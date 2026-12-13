@@ -14,6 +14,20 @@ ROLES = frozenset(('schedule', 'documents', 'queries', 'qrels', 'document_vector
                    'qdrant_readback', 'chroma_readback', 'environment'))
 
 
+# Fixed before measurement in SCIFACT-EXPERIMENT-20261213.md and SOW ax.
+PINNED_SHA256 = {
+    'schedule': 'c8210de174442df42c9f389e5d40ca663adcff75cef82ea53ecb2c1bae4df7b2',
+    'document_vectors': 'b0d1ab877793c173b86f2a48377de2a60ba572d22de4776839511a7952414178',
+    'query_vectors': 'fce53eee53f4dbe75750e1efd09a67de88e63755c093ed4db131e2147938a1ce',
+}
+
+
+def validate_pins(artifacts):
+    for role, expected in PINNED_SHA256.items():
+        if artifacts[role]['sha256'] != expected:
+            raise ValueError(f'{role} does not match the preregistered SHA-256')
+
+
 def fingerprint(path):
     h = hashlib.sha256()
     with path.open('rb') as f:
@@ -47,6 +61,10 @@ def main():
         artifacts[role] = fingerprint(path)
     if set(artifacts) != ROLES:
         p.error('missing roles: ' + ', '.join(sorted(ROLES - artifacts.keys())))
+    try:
+        validate_pins(artifacts)
+    except ValueError as error:
+        p.error(str(error))
     # Exclusive creation prevents overwriting an earlier declaration. Hashes alone
     # do not prove baseline integrity, effective settings, or execution readiness.
     with a.out.open('x', encoding='utf-8') as out:

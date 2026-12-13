@@ -1,4 +1,5 @@
 import json
+import hashlib
 import os
 import runpy
 import sys
@@ -9,6 +10,29 @@ from unittest import mock
 
 
 class BaselineTraversalTests(unittest.TestCase):
+    def test_matching_inventory_passes_and_changed_file_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            root = base / 'baseline'
+            root.mkdir()
+            data = root / 'data'
+            data.write_bytes(b'original')
+            inventory = base / 'inventory.json'
+            inventory.write_text(json.dumps({'inventory': [{'path': 'data', 'type': 'file',
+                'size': 8, 'sha256': hashlib.sha256(b'original').hexdigest()}]}))
+            script = Path(__file__).with_name('verify_baseline_inventory.py')
+            for content, expected in ((b'original', 'verified'), (b'modified', 'failed')):
+                data.write_bytes(content)
+                receipt = base / (expected + '.json')
+                argv = [str(script), '--root', str(root), '--inventory', str(inventory), '--receipt', str(receipt)]
+                with mock.patch.object(sys, 'argv', argv):
+                    if expected == 'failed':
+                        with self.assertRaises(ValueError):
+                            runpy.run_path(str(script), run_name='__main__')
+                    else:
+                        runpy.run_path(str(script), run_name='__main__')
+                self.assertEqual(json.loads(receipt.read_text())['status'], expected)
+
     def test_unreadable_subdirectory_cannot_verify_partial_inventory(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)

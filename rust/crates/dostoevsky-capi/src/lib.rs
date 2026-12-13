@@ -2,7 +2,7 @@
 
 mod handles;
 
-use dostoevsky_core::node::{Cancel, Config, Context, Node};
+use dostoevsky_core::node::{Cancel, Config, Context, Message, Node, Partition, Record};
 use handles::Handles;
 use std::os::unix::ffi::OsStrExt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -29,6 +29,65 @@ pub struct DostTopic {
     pub partitions: i64,
 }
 
+#[repr(C)]
+pub struct DostOwned {
+    pub data: *mut u8,
+    pub len: usize,
+}
+
+#[repr(C)]
+pub struct DostRecord {
+    pub topic: DostOwned,
+    pub partition: i64,
+    pub offset: i64,
+    pub key: DostOwned,
+    pub value: DostOwned,
+    pub value_present: u8,
+    pub id: DostOwned,
+    pub time_ns: i64,
+}
+
+fn owned(value: &[u8]) -> DostOwned {
+    if value.is_empty() {
+        return DostOwned {
+            data: std::ptr::null_mut(),
+            len: 0,
+        };
+    }
+    let boxed = value.to_vec().into_boxed_slice();
+    let len = boxed.len();
+    DostOwned {
+        data: Box::into_raw(boxed).cast::<u8>(),
+        len,
+    }
+}
+
+fn record_owned(record: Record) -> DostRecord {
+    let value = record.value.get();
+    DostRecord {
+        topic: owned(record.topic.as_bytes()),
+        partition: record.number,
+        offset: record.offset,
+        key: owned(record.key.as_bytes()),
+        value: owned(value.unwrap_or_default()),
+        value_present: u8::from(value.is_some()),
+        id: owned(record.id.as_bytes()),
+        time_ns: record
+            .time
+            .seconds
+            .wrapping_mul(1_000_000_000)
+            .wrapping_add(i64::from(record.time.nanoseconds)),
+    }
+}
+
+/// Frees a buffer produced by `owned` exactly once.
+unsafe fn free_owned(buffer: DostOwned) {
+    if !buffer.data.is_null() {
+        // SAFETY: a caller of the public free function must return an unmodified owned buffer once.
+        drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(buffer.data, buffer.len)) });
+    }
+}
+
 fn nodes() -> &'static Handles<Arc<Node>> {
     static TABLE: OnceLock<Handles<Arc<Node>>> = OnceLock::new();
     TABLE.get_or_init(Handles::default)
@@ -47,6 +106,9 @@ unsafe fn bytes<'a>(value: DostBytes) -> Option<&'a [u8]> {
 }
 
 fn engine_status(error: &dostoevsky_core::errors::Error) -> i32 {
+    if error.message() == "context canceled" {
+        return 22;
+    }
     match error.code() {
         "invalid" => INVALID,
         "closed" => CLOSED,
@@ -137,6 +199,125 @@ pub extern "C" fn dost_node_close(id: u64) -> i32 {
     guarded(|| match nodes().remove(id) {
         Some(node) => node.close().map_or_else(|error| engine_status(&error), |()| OK),
         None => INVALID,
+    })
+}
+
+/// Publishes one record. The caller frees the returned record exactly once.
+///
+/// # Safety
+/// All nonempty input ranges and `out` must be valid, aligned and stable for this call.
+/// `out` must not contain a live record.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn dost_node_publish(
+    id: u64,
+    cancel_id: u64,
+    topic: DostBytes,
+    key: DostBytes,
+    value: DostBytes,
+    value_present: u8,
+    message_id: DostBytes,
+    out: *mut DostRecord,
+) -> i32 {
+    guarded(|| {
+        if out.is_null() || value_present > 1 {
+            return INVALID;
+        }
+        let (Some(node), Some(context)) = (nodes().get(id), context_for(cancel_id)) else {
+            return INVALID;
+        };
+        // SAFETY: the caller promises each range is readable and stable during the call.
+        let (Some(topic), Some(key), Some(value), Some(message_id)) = (
+            unsafe { bytes(topic) },
+            unsafe { bytes(key) },
+            unsafe { bytes(value) },
+            unsafe { bytes(message_id) },
+        ) else {
+            return INVALID;
+        };
+        let (Ok(topic), Ok(key), Ok(message_id)) = (
+            std::str::from_utf8(topic),
+            std::str::from_utf8(key),
+            std::str::from_utf8(message_id),
+        ) else {
+            return INVALID;
+        };
+        let message = Message {
+            key: key.to_string(),
+            value: (value_present != 0).then(|| value.to_vec()),
+            id: message_id.to_string(),
+        };
+        match node.publish(&context, topic, message) {
+            Ok(record) => {
+                // SAFETY: the caller promises output is valid and contains no live record.
+                unsafe { out.write(record_owned(record)) };
+                OK
+            }
+            Err(error) => engine_status(&error),
+        }
+    })
+}
+
+/// Reads one record, optionally waiting for it. `cancel_id` zero uses a background context.
+///
+/// # Safety
+/// The topic range and `out` must be valid, aligned and stable for this call. `out` must not
+/// contain a live record; on success the caller must free the returned record exactly once.
+#[no_mangle]
+pub unsafe extern "C" fn dost_node_read(
+    id: u64,
+    cancel_id: u64,
+    topic: DostBytes,
+    partition: i64,
+    offset: i64,
+    wait: u8,
+    out: *mut DostRecord,
+) -> i32 {
+    guarded(|| {
+        if out.is_null() || wait > 1 {
+            return INVALID;
+        }
+        let (Some(node), Some(context)) = (nodes().get(id), context_for(cancel_id)) else {
+            return INVALID;
+        };
+        // SAFETY: the caller promises the topic range is readable and stable.
+        let Some(topic) = (unsafe { bytes(topic) }) else {
+            return INVALID;
+        };
+        let Ok(topic) = std::str::from_utf8(topic) else {
+            return INVALID;
+        };
+        match node.read(&context, &Partition::new(topic, partition), offset, wait != 0) {
+            Ok(record) => {
+                // SAFETY: the caller promises output storage is valid and does not own a live record.
+                unsafe { out.write(record_owned(record)) };
+                OK
+            }
+            Err(error) => engine_status(&error),
+        }
+    })
+}
+
+/// Frees the buffers in one record returned by `dost_node_read`.
+///
+/// # Safety
+/// `record` must point to an unmodified, live record returned by this library, exactly once.
+#[no_mangle]
+pub unsafe extern "C" fn dost_record_free(record: *mut DostRecord) -> i32 {
+    guarded(|| {
+        if record.is_null() {
+            return INVALID;
+        }
+        // SAFETY: the caller promises this pointer holds a live owned record.
+        let record = unsafe { record.read() };
+        // SAFETY: each buffer is the unique unmodified value returned by this library.
+        unsafe {
+            free_owned(record.topic);
+            free_owned(record.key);
+            free_owned(record.value);
+            free_owned(record.id);
+        }
+        OK
     })
 }
 
@@ -272,6 +453,56 @@ mod tests {
             INVALID
         );
         assert_eq!(id, 0);
+    }
+
+    #[test]
+    fn c_read_preserves_nil_and_empty_and_frees_owned_results() {
+        use dostoevsky_core::node::Message;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = std::env::temp_dir().join(format!("dost-capi-read-{}", std::process::id()));
+        let path = input(dir.as_os_str().as_bytes());
+        let name = input(b"a");
+        let topic = input(b"events");
+        let topics = [DostTopic {
+            name: topic,
+            partitions: 1,
+        }];
+        let mut id = 0;
+        // SAFETY: input and output storage is valid and stable for the call.
+        assert_eq!(
+            unsafe { dost_node_open(path, name, topics.as_ptr(), topics.len(), &mut id) },
+            OK
+        );
+        let node = nodes().get(id).unwrap();
+        for value in [None, Some(Vec::new())] {
+            node.publish(
+                &Context::background(),
+                "events",
+                Message {
+                    value,
+                    ..Message::default()
+                },
+            )
+            .unwrap();
+        }
+        for offset in 0..2 {
+            let mut record = std::mem::MaybeUninit::<DostRecord>::uninit();
+            // SAFETY: output is uninitialized valid storage; topic bytes remain live.
+            assert_eq!(
+                unsafe { dost_node_read(id, 0, topic, 0, offset, 0, record.as_mut_ptr()) },
+                OK
+            );
+            // SAFETY: a successful read initialized the record.
+            let mut record = unsafe { record.assume_init() };
+            assert_eq!(record.offset, offset);
+            assert_eq!(record.value_present, offset as u8);
+            assert_eq!(record.value.len, 0);
+            // SAFETY: the record was returned by this library and has not been freed or modified.
+            assert_eq!(unsafe { dost_record_free(&mut record) }, OK);
+        }
+        assert_eq!(dost_node_close(id), OK);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

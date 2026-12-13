@@ -12,16 +12,29 @@ enum dost_status {
     DOST_EXPIRED = 9, DOST_EMPTY = 10, DOST_CORRUPT_LOG = 11, DOST_INCOMPLETE_BACKUP = 12,
     DOST_BACKUP_NOT_DURABLE = 13, DOST_UPGRADE_REQUIRED = 14, DOST_SEGMENTED_JOURNAL = 15,
     DOST_LATER_FRAMES = 16, DOST_NOT_REPAIRABLE = 17, DOST_EXISTS = 18,
-    DOST_START_CONFLICT = 19, DOST_STALE = 20, DOST_MISSING = 21
+    DOST_START_CONFLICT = 19, DOST_STALE = 20, DOST_MISSING = 21, DOST_CANCELLED = 22
 };
 typedef struct { const uint8_t *data; size_t len; } dost_bytes;
 typedef struct { dost_bytes name; int64_t partitions; } dost_topic;
+typedef struct { uint8_t *data; size_t len; } dost_owned;
+typedef struct {
+    dost_owned topic; int64_t partition; int64_t offset; dost_owned key;
+    dost_owned value; uint8_t value_present; dost_owned id; int64_t time_ns;
+} dost_record;
 /* All input ranges must be readable and stable until the call returns. Node and topic
    names are UTF-8. A null topics pointer with count zero requests engine defaults. */
 int32_t dost_node_open(dost_bytes directory, dost_bytes node_name,
                        const dost_topic *topics, size_t count, uint64_t *out);
 /* Close consumes the ID. Calls that retained it before close remain memory-safe. */
 int32_t dost_node_close(uint64_t id);
+/* On success `out` receives owned buffers, including a distinct nil/empty value flag.
+   Copy needed data and free the unmodified record once. Do not copy its ownership. */
+int32_t dost_node_publish(uint64_t id, uint64_t cancel_id, dost_bytes topic, dost_bytes key,
+                          dost_bytes value, uint8_t value_present, dost_bytes message_id,
+                          dost_record *out);
+int32_t dost_node_read(uint64_t id, uint64_t cancel_id, dost_bytes topic,
+                       int64_t partition, int64_t offset, uint8_t wait, dost_record *out);
+int32_t dost_record_free(dost_record *record);
 /* A zero cancellation ID means an uncancellable background context in engine calls. */
 int32_t dost_cancel_create(uint64_t *out);
 int32_t dost_cancel_signal(uint64_t id);

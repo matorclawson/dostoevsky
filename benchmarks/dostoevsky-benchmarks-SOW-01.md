@@ -1,8 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision g, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision h, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
 Done when reproducible same-host comparisons, pinned dependencies and datasets, default and tuned settings, complete raw results, scripts and exact-head gate receipt are published and independently reviewed; retrieval reports relevance recall@k, latency p50/p99, throughput, memory and disk; streaming reports produce/consume throughput and end-to-end p50/p99/p999 with matched proven durability. Results do not support unmeasured claims.
+
+## Revision h: host floor and inventory
+
+A read-only `df -g /Users/Shared/zeo` on ENG-UK via its tailnet name reported 37 GiB available, below the 50 GiB floor. No lock was acquired and no engine or gate run was started. Extended `retrieval-comparison/environment_receipt.py` with macOS inventory commands and an explicit default 50 GiB floor that writes a receipt and exits nonzero if unmet. A local synthetic floor-failure check passed; this does not establish a host lock or sufficient capacity throughout a run. Next recheck capacity and exercise `dost_ingest.py` on ENG-UK under dt host-lock when the floor permits; meanwhile implement pinned peer adapters, exact-vector ground truth and bootstrap scoring.
 
 ## Revision g: prepare and verify ingest mapping
 
@@ -39,7 +43,7 @@ Read-only production-04 inventory reported 2 Neoverse-N1 vCPUs, 3.7 GiB RAM and 
 ## Ledger and next
 
 - `plan`: DELIVERED — plan pushed bcea8b3, Architect informed; hardware specifics and pins remain pre-run work.
-- `retrieval-comparisons`: PROGRESS — CLI adapter and audit above; next exercise ingest and verification against the target engine, extend environment receipts; add Chroma and Qdrant and validate data/quality boundaries before a controlled host run.
+- `retrieval-comparisons`: PROGRESS — CLI adapter and audit above; next implement pinned Chroma/Qdrant adapters, exact-vector ground truth and bootstrap scoring; recheck ENG-UK free space and exercise ingest and verification under dt host-lock when the 50 GiB floor permits.
 - `streaming-comparisons`: PROGRESS — inspect native broker/client capabilities and sync boundaries at explicit pins, implement produce/consume and end-to-end workload with ID integrity; notify dostoevsky-rust-perf when runnable with exact commit and settings. Candidate releases Iggy server-0.10.0 and Fluvio v0.18.1 are not yet verified pins.
 - `publication-and-gate`: OPEN — preserve raw run data and failure cases; obtain CC and CX review, run exact-head gate directly on ENG-UK under dt host-lock, and use PR body first line `sow: <path>`. No PR or claims yet.
 - `handover-input`: CLOSED — pinned 13 December maintainer closeout read (revision d).

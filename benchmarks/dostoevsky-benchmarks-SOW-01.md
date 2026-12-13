@@ -1,8 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision cb, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision cc, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
 Done when reproducible same-host comparisons, pinned dependencies and datasets, default and tuned settings, complete raw results, scripts and exact-head gate receipt are published and independently reviewed; retrieval reports relevance recall@k, latency p50/p99, throughput, memory and disk; streaming reports produce/consume throughput and end-to-end p50/p99/p999 with matched proven durability. Results do not support unmeasured claims.
+
+## Revision cc: monitor host-lock ownership
+
+Integrated `retrieval-comparison/host_lock_receipt.py` into `scifact_qdrant_restart_eng_uk.sh` at startup, during the disk monitor and before the link, with matching owner identity at start and finish. Monitor check failure terminates the job; disk-check failure now also fails closed. On ENG-UK under `dt host-lock`, the full restart/readback passed with start, one monitor and final lock receipts. A separate job simulated a lock-check failure during copy: it exited 143, recorded `lock`, and produced no success link. The subsequent small change to add start and final receipts to `receipts.sha256` passed shell syntax checking but was not rerun on the host. Jobs were checksum-archived to `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-benchmarks-archive-20261213/dostoevsky-benchmarks-lock-integrate-20261213-01` and `dostoevsky-benchmarks-lock-loss-20261213-01` and removed from ENG-UK (759,416 KiB reported allocated). This samples ownership and does not establish isolation, rule out loss between checks, or test actual lock loss. Next exercise remaining failure paths and final receipt hashing, bind a complete manifest, independently establish host isolation, and integrate `copy_baseline.py` per cell; continue cleanup, streaming, exact-head gate and reviews.
 
 ## Revision cb: inspect actual host-lock ownership
 

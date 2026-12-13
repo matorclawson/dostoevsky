@@ -10,6 +10,8 @@ venv="$root/jobs/dostoevsky-benchmarks-chroma-locked-20261213-01/.venv"
 previous="$root/jobs/dostoevsky-benchmarks-scifact-indexed-20261213-04/qdrant"
 data="$root/jobs/dostoevsky-benchmarks-scifact-20261213-01/canonical"
 vectors="$root/jobs/dostoevsky-benchmarks-scifact-vectors-20261213-01/vectors"
+lock_job=dostoevsky-benchmarks-qdrant-restart
+"$venv/bin/python" host_lock_receipt.py --job "$lock_job" --out lock-start.json
 cat <<CHECK | shasum -a 256 -c -
 f2b95d1c938433cb249685a2f194db5621bce953890e3e12643e24b31c56cb74  $previous/qdrant
 bcb266241b6c749fe993de0353d1ce95cc3b9fbd47b86d356ba54acab09ccfd4  $data/documents.txt
@@ -19,7 +21,16 @@ for port in 16343 16344; do
   if lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null; then echo "port $port in use" >&2; exit 1; fi
 done
 main_pid=$$
-(while kill -0 "$main_pid" 2>/dev/null; do free=$(free_kib); printf '%s %s\n' "$(date -u +%FT%TZ)" "$free" >> free-kib.log; if test "$free" -lt 52428800; then kill -TERM "$main_pid"; exit 1; fi; sleep 5; done) & monitor=$!
+(i=0; while kill -0 "$main_pid" 2>/dev/null; do
+  if ! free=$(free_kib) || ! [[ "$free" =~ ^[0-9]+$ ]]; then echo disk-check > monitor-failure.txt; kill -TERM "$main_pid"; exit 1; fi
+  printf '%s %s\n' "$(date -u +%FT%TZ)" "$free" >> free-kib.log
+  if test "$free" -lt 52428800; then echo floor > monitor-failure.txt; kill -TERM "$main_pid"; exit 1; fi
+  i=$((i+1)); lock_file=$(printf 'lock-monitor-%06d.json' "$i")
+  if ! "$venv/bin/python" host_lock_receipt.py --job "$lock_job" --out "$lock_file"; then
+    echo lock > monitor-failure.txt; kill -TERM "$main_pid"; exit 1
+  fi
+  sleep 5
+done) & monitor=$!
 server='' active='' stage=copy
 cleanup() {
   status=$?
@@ -51,6 +62,16 @@ server=''
 printf '%s\n' "$server_status" > server-exit.txt
 case "$server_status" in 0|143) ;; *) echo 'unexpected server exit' >&2; exit 1;; esac
 stage=link
+"$venv/bin/python" host_lock_receipt.py --job "$lock_job" --out lock-final.json
+"$venv/bin/python" - <<'PYLOCK'
+import json
+from pathlib import Path
+start, end = (json.loads(Path(name).read_text()) for name in ('lock-start.json', 'lock-final.json'))
+for key in ('owner_pid', 'work_pgid', 'started_at', 'job', 'host'):
+    if start[key] != end[key]: raise ValueError(f'lock owner changed: {key}')
+PYLOCK
+kill -0 "$monitor"
+test ! -e monitor-failure.txt
 "$venv/bin/python" - <<'PY'
 import hashlib, json
 from pathlib import Path
@@ -73,6 +94,6 @@ artifacts = {name: {'sha256': digest(path)} for name, path in [('qdrant_copy_che
 validate_baseline_link(link, check, artifacts, 'qdrant')
 write('baseline-readback-link.json', link)
 PY
-shasum -a 256 copy-receipt.json baseline-inventory.json copy-check.json readback.json server-exit.txt baseline-readback-link.json > receipts.sha256
+shasum -a 256 copy-receipt.json baseline-inventory.json copy-check.json readback.json server-exit.txt baseline-readback-link.json lock-start.json lock-final.json > receipts.sha256
 df -Pk "$root" > disk-after.txt
 stage=complete

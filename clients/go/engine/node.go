@@ -58,8 +58,10 @@ import (
 )
 
 type Node struct {
-	mu sync.Mutex
-	id C.uint64_t
+	mu         sync.Mutex
+	id         C.uint64_t
+	active     sync.WaitGroup
+	operations map[*operation]struct{}
 }
 
 func input(b []byte) (C.dost_bytes, func()) {
@@ -148,33 +150,51 @@ func Open(dir string, config dost.Config) (*Node, error) {
 	return &Node{id: id}, nil
 }
 
-// Close consumes the handle exactly once, including when native close reports an error.
+type operation struct{ cancel context.CancelCauseFunc }
+
+// Close cancels in-flight operations before consuming their native handle.
 func (n *Node) Close() error {
 	n.mu.Lock()
-	defer n.mu.Unlock()
 	if n.id == 0 {
+		n.mu.Unlock()
 		return dost.ErrClosed
 	}
 	id := n.id
 	n.id = 0
+	for op := range n.operations {
+		op.cancel(dost.ErrClosed)
+	}
+	n.mu.Unlock()
+	n.active.Wait()
 	var detail C.dost_owned
 	return result(C.close_with_detail(id, &detail), &detail)
 }
 
-// handle snapshots the ID without blocking Close during a waiting read. The ABI
-// retains handles that reached the native call before close and rejects stale IDs.
-func (n *Node) handle() (C.uint64_t, error) {
+func (n *Node) begin(ctx context.Context) (C.uint64_t, context.Context, func(), error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.id == 0 {
-		return 0, dost.ErrClosed
+		return 0, nil, nil, dost.ErrClosed
 	}
-	return n.id, nil
+	derived, cancel := context.WithCancelCause(ctx)
+	op := &operation{cancel: cancel}
+	if n.operations == nil {
+		n.operations = make(map[*operation]struct{})
+	}
+	n.operations[op] = struct{}{}
+	n.active.Add(1)
+	return n.id, derived, func() {
+		n.mu.Lock()
+		delete(n.operations, op)
+		n.mu.Unlock()
+		cancel(nil)
+		n.active.Done()
+	}, nil
 }
 
 func withCancel(ctx context.Context, call func(C.uint64_t) error) error {
-	if err := ctx.Err(); err != nil {
-		return err
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
 	}
 	if ctx.Done() == nil {
 		return call(0)
@@ -197,7 +217,7 @@ func withCancel(ctx context.Context, call func(C.uint64_t) error) error {
 	<-joined
 	C.dost_cancel_release(id)
 	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
-		return ctx.Err()
+		return context.Cause(ctx)
 	}
 	return err
 }
@@ -217,10 +237,11 @@ func recordOf(r *C.dost_record) dost.Record {
 }
 
 func (n *Node) Publish(ctx context.Context, topic string, msg dost.Message) (dost.Record, error) {
-	id, err := n.handle()
+	id, ctx, finish, err := n.begin(ctx)
 	if err != nil {
 		return dost.Record{}, err
 	}
+	defer finish()
 	ct, ft := input([]byte(topic))
 	defer ft()
 	ck, fk := input([]byte(msg.Key))
@@ -245,10 +266,11 @@ func (n *Node) Publish(ctx context.Context, topic string, msg dost.Message) (dos
 	return recordOf(&out), nil
 }
 func (n *Node) Read(ctx context.Context, p dost.Partition, offset int64, wait bool) (dost.Record, error) {
-	id, err := n.handle()
+	id, ctx, finish, err := n.begin(ctx)
 	if err != nil {
 		return dost.Record{}, err
 	}
+	defer finish()
 	return readHandle(ctx, id, p, offset, wait)
 }
 
@@ -273,10 +295,11 @@ func readHandle(ctx context.Context, id C.uint64_t, p dost.Partition, offset int
 }
 
 func (n *Node) ReadBatch(ctx context.Context, p dost.Partition, start int64, l dost.Limits, wait bool) (dost.Page, error) {
-	id, err := n.handle()
+	id, ctx, finish, err := n.begin(ctx)
 	if err != nil {
 		return dost.Page{}, err
 	}
+	defer finish()
 	topic, free := input([]byte(p.Topic))
 	defer free()
 	var w C.uint8_t
@@ -300,10 +323,11 @@ func (n *Node) ReadBatch(ctx context.Context, p dost.Partition, start int64, l d
 	return out, nil
 }
 func (n *Node) Position(ctx context.Context, p dost.Partition, group string) (dost.Position, error) {
-	id, err := n.handle()
+	id, ctx, finish, err := n.begin(ctx)
 	if err != nil {
 		return dost.Position{}, err
 	}
+	defer finish()
 	topic, ft := input([]byte(p.Topic))
 	defer ft()
 	g, fg := input([]byte(group))
@@ -324,10 +348,11 @@ func (n *Node) Position(ctx context.Context, p dost.Partition, group string) (do
 	return dost.Position{Next: int64(pos.next), State: state}, nil
 }
 func (n *Node) commit(ctx context.Context, p dost.Partition, group string, offset, next int64, state []byte, batch bool) error {
-	id, err := n.handle()
+	id, ctx, finish, err := n.begin(ctx)
 	if err != nil {
 		return err
 	}
+	defer finish()
 	topic, ft := input([]byte(p.Topic))
 	defer ft()
 	g, fg := input([]byte(group))
@@ -355,10 +380,11 @@ func (n *Node) CommitBatch(ctx context.Context, p dost.Partition, group string, 
 }
 
 func (n *Node) Retain(ctx context.Context, floors map[dost.Partition]int64) error {
-	id, err := n.handle()
+	id, ctx, finish, err := n.begin(ctx)
 	if err != nil {
 		return err
 	}
+	defer finish()
 	var ptr *C.dost_floor
 	var releases []func()
 	if len(floors) > 0 {

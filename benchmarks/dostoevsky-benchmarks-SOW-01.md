@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision fj, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision fk, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision fk: timeout cleanup failure injection
+
+Added `retrieval-comparison/test_stop_timeout_cleanup.py`; a local injected launch timeout confirms the probe attempts a checked stop and propagates its injected failure. The focused test and diff check passed. This is a mock, not a live stop or termination result. Submitted the recovery suite and live timeout/recheck probes through the installed gate at the 10 GiB floor; tests-03 timed out on its runner lock after 50 seconds, and tests-04 after 15 seconds. Neither job executed; no new Linux receipt exists. Guard remains unapproved.
+
+Next run `retrieval-comparison/test_stop_timeout_cleanup.py`, `test_guard_recovery_record.py`, `test_guard_recovery_decision.py`, `guard_stop_timeout_probe.py`, and `guard_observer_live_probe.py` via tests-03/04 gate at the 10 GiB floor and verify sealed logs. Implement trusted launch binding and resolve the recheck-to-stop race, independently verify termination and cgroup state, and test host-crash durability. Build and verify the independent fail-closed harness before synthetic setup or cells; bind fixture driver source, build and receipts. Deliver runnable pinned streaming workload and invocation to rust-perf; check council's private Category C proposal and report only separation outcome to Architect. Rights, assessors, frozen protocol, Linux runtime/model smoke, manifest binding, reviews and exact-head gate remain open.
 
 ## Revision fj: timeout probe cleanup accounting
 

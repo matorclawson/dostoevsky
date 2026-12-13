@@ -88,6 +88,8 @@ def phase(name, command):
         raise SystemExit(f'{name} failed: {result.returncode}')
 
 (job/'inputs.json').write_text(json.dumps({'cli':str(cli), 'cli_sha256':hashlib.sha256(cli.read_bytes()).hexdigest(), 'sizes':str(sizes), 'sizes_sha256':hashlib.sha256(sizes.read_bytes()).hexdigest(), 'records':a.records, 'protocol':a.protocol, 'content':a.content, 'disk_monitor':not a.no_disk_monitor, 'process_memory_monitor':not a.no_disk_monitor, 'reopen_probe_sha256':hashlib.sha256(probe.read_bytes()).hexdigest() if probe else None}, sort_keys=True)+'\n')
+if a.protocol == 'full':
+    phase('host-before', [sys.executable, here/'host-evidence.py', '--path', job])
 phase('generate', [sys.executable, here/'make-inputs.py', '--sizes', sizes, '--records', a.records, '--output', inputs, '--content', a.content])
 phase('ingest', [cli, 'mem', 'put-many', '--manifest', inputs/'manifest.tsv', '--store', store])
 phase('snapshot-before', [cli, 'mem', 'snapshot', '--store', store])
@@ -110,6 +112,8 @@ phase('verify-ids', [sys.executable, here/'verify-ids.py', '--manifest', inputs/
 phase('verify-sample', [sys.executable, here/'verify-sample.py', '--cli', cli, '--store', store, '--manifest', inputs/'manifest.tsv', '--records', a.records])
 phase('summarize-sample', [sys.executable, here/'summarize-sample.py', job/'verify-sample.stdout', '--records', a.records])
 phase('reindex', [cli, 'mem', 'reindex', '--store', store])
+if a.protocol == 'full':
+    phase('host-after', [sys.executable, here/'host-evidence.py', '--path', job])
 # Enumerate regular files without following symlinks; report logical and allocated
 # bytes by location and suffix. Snapshot, not peak allocation during a phase.
 kinds = {}

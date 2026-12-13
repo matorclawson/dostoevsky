@@ -205,3 +205,39 @@ func TestInvalidArgumentsAndCanceledContext(t *testing.T) {
 		t.Fatalf("node after rejected calls: %v", err)
 	}
 }
+
+func TestCloseUnblocksWaitingRead(t *testing.T) {
+	n, err := Open(t.TempDir(), dost.Config{Node: "a", Topics: map[string]int{"orders": 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	result := make(chan error, 1)
+	go func() {
+		close(entered)
+		_, err := n.Read(context.Background(), dost.Partition{Topic: "orders"}, 0, true)
+		result <- err
+	}()
+	<-entered
+	// Give the read an opportunity to reach the native wait. A close before it
+	// enters native code is also valid and must return a closed error.
+	time.Sleep(30 * time.Millisecond)
+	closed := make(chan error, 1)
+	go func() { closed <- n.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("close: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("close did not finish")
+	}
+	select {
+	case err := <-result:
+		if !errors.Is(err, dost.ErrClosed) {
+			t.Fatalf("waiting read after close: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("waiting read did not finish after close")
+	}
+}

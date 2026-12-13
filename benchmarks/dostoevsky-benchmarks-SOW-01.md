@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision eh, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision ei, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision ei: specify independent reconciliation
+
+Expanded `retrieval-comparison/GUARD-EXTERNAL-STATUS-20261213.md` with a proposed durable job record and conservative recovery state machine: exclusive recovery, identity checks, independent cleanup and termination verification, unknown on ambiguity, and no inferred pass after interruption. This is a design, not an implemented or validated controller. Retried the receipt-error probe on tests-03 and supervisor-error on tests-04 at the 10 GiB floor; the runner locks timed out after 45 and 30 seconds respectively (75), before execution. Neither probe has new evidence. Guard remains unapproved.
+
+Next implement and test the independent controller and recovery contract; run `receipt-error` and `supervisor-error` on tests-03/04 and verify sealed results; test cleanup and actual stop failures. Check council's proposal privately for development/holdout separation and send only the outcome to Architect; resolve runtime and manifest binding, workload contracts and pins, rights and protocol, reviews and exact-head Linux gate.
 
 ## Revision eh: prepare supervisor launch failure probe
 

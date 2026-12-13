@@ -20,3 +20,26 @@ not job, host or input authenticity. These are design requirements, not an
 implemented or validated safety mechanism. Test startup and receipt errors,
 controller death, actual stop failure, descendants and host/session loss before
 considering this design for workload admission.
+
+## Proposed reconciliation state machine
+
+Persist a unique job record in an exclusively created directory before launching
+anything, with the intended host, input digest, service and scope identity, and
+an initial `unknown` decision. A live controller may record `failed` for a known
+failure, but neither a controller exit code nor an absent status is a pass.
+After any interruption, a separate recovery process takes exclusive ownership of
+that record and confirms that the observed host and unit identities are the ones
+recorded. It requests cleanup for the recorded units and independently checks
+their terminal state and cgroup emptiness. A timeout, missing identity, failed
+query, ambiguous unit reuse, failed cleanup or incomplete check leaves the job
+`unknown` and prevents reuse. Once termination is established, recovery can
+mark an interrupted job `failed`; it must not infer success from cleanup.
+
+Only the uninterrupted controller may consider `passed`, after independently
+checking the expected supervisor exit, successful guard receipt and workload
+exit, stopped scope, and complete sealed evidence bound to the recorded host,
+job and inputs. The record and decision must survive a crash atomically, and
+consumers must treat missing, malformed, stale or inconsistent records as
+non-success. A crash during any transition must never expose a partial pass.
+This is a proposed contract: trusted identity binding, durable storage,
+exclusive recovery, implementation and failure-injection tests remain open.

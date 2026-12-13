@@ -2,6 +2,10 @@
 
 Revision cf, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
+## Revision cy: retry retained inventory on both hosts
+
+After the fresh-session handover and Architect acknowledgment, retried `retrieval-comparison/linux_gate_inventory.sh` through the installed runner on tests-04 and tests-03, each with `--wait 45 --min-free-mib 10240` and an input tar. Both returned lock timeout 75 before execution; neither produced an inventory archive. A separate read-only tests-03 check found cgroup v2, listed CPU and memory among root controllers, and found `systemd-run` on PATH; these observations do not show delegation or enforceable job limits. Next retry and collect and verify the sealed inventory, then establish and test memory, CPU and disk controls before larger jobs; continue the unresolved model, FiQA and peer work independently. No benchmark or model inference ran.
+
 ## Revision cx: inspect embedding preprocessing
 
 Inspected the verified Qwen model configuration and recorded its exact built-in query prompt, empty document prompt, 1,024-dimensional last-token pooling and Normalize module in `retrieval-comparison/STRONG-EMBEDDING-20261213.md`, with a proposed shared-vector configuration. The revision lists no file under the named Normalize module, so offline loader completeness must be established rather than assumed; runtime versions, truncation and dtype remain unpinned. A further tests-04 retained-inventory attempt timed out after 45 seconds on the runner lock (exit 75), before execution. Next execute and collect inventory on an available Linux gate, establish resource and disk controls, pin runtime and test offline loading; continue FiQA rights, category C protocol and peer planning. No inference or benchmark ran.

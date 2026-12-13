@@ -2,6 +2,9 @@
   "name": "dostoevsky-node-addon-unnamed",
   "version": "0.5.0",
   "private": true,
+  "dostoevskyPlatformStatus": {
+    "linux-x64": "unsupported; limited Linux x64 smoke tested"
+  },
   "description": "A Dostoevsky store opened in the Node process: the Rust engine behind Node-API, prebuilt, with no dependency and no install script",
   "main": "./index.js",
   "types": "./index.d.ts",

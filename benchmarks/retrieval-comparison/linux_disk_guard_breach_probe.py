@@ -43,7 +43,7 @@ if mode == 'stop-error':
 sys.argv = ['guard', '--min-free-mib', '10240', '--interval-seconds', '0.2',
             '--memory-mib', '128', '--cpu-percent', '25', '--',
             '/bin/bash', '-c',
-            'echo $$ > "$ZEO_RESULT/workload.pid.tmp" && '
+            'echo $$$$ > "$ZEO_RESULT/workload.pid.tmp" && '
             'mv "$ZEO_RESULT/workload.pid.tmp" "$ZEO_RESULT/workload.pid" && exec sleep '
             + ('3' if mode == 'stop-error' else '30')]
 status = guard.main()

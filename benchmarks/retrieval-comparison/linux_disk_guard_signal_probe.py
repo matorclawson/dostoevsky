@@ -17,7 +17,7 @@ guard = subprocess.Popen([
     '--min-free-mib', '10240', '--interval-seconds', '0.2',
     '--memory-mib', '128', '--cpu-percent', '25', '--',
     '/bin/bash', '-c',
-    'echo $$ > "$ZEO_RESULT/signal-workload.pid.tmp" && '
+    'echo $$$$ > "$ZEO_RESULT/signal-workload.pid.tmp" && '
     'mv "$ZEO_RESULT/signal-workload.pid.tmp" "$ZEO_RESULT/signal-workload.pid" && exec sleep 30',
 ])
 try:

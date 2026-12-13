@@ -107,7 +107,7 @@ func result(status C.int32_t, detail *C.dost_owned) error {
 
 // Open starts a single-node native engine. Multi-node placement is not supported.
 func Open(dir string, config dost.Config) (*Node, error) {
-	if len(config.Nodes) > 1 || len(config.Nodes) == 1 && config.Nodes[0] != config.Node {
+	if len(config.Nodes) != 1 || config.Nodes[0] != config.Node {
 		return nil, dost.ErrInvalid
 	}
 	directory, freeDir := input([]byte(dir))

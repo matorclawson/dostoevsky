@@ -29,15 +29,27 @@ func TestRejectsMultiNode(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+func TestOpenRequiresMatchingSingleNode(t *testing.T) {
+	for _, nodes := range [][]string{nil, {}, {"b"}, {"a", "b"}} {
+		n, err := Open(t.TempDir(), dost.Config{Node: "a", Nodes: nodes, Topics: map[string]int{"orders": 1}})
+		if n != nil {
+			n.Close()
+		}
+		if !errors.Is(err, dost.ErrInvalid) {
+			t.Fatalf("nodes %v: %v", nodes, err)
+		}
+	}
+}
+
 func TestOpenError(t *testing.T) {
-	_, err := Open(t.TempDir(), dost.Config{Node: "a", Topics: map[string]int{"invalid name": 1}})
+	_, err := Open(t.TempDir(), dost.Config{Node: "a", Nodes: []string{"a"}, Topics: map[string]int{"invalid name": 1}})
 	if !errors.Is(err, dost.ErrInvalid) {
 		t.Fatalf("open error: %v", err)
 	}
 }
 
 func TestPublishReadAndCancellation(t *testing.T) {
-	n, err := Open(t.TempDir(), dost.Config{Node: "a", Topics: map[string]int{"orders": 1}})
+	n, err := Open(t.TempDir(), dost.Config{Node: "a", Nodes: []string{"a"}, Topics: map[string]int{"orders": 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +79,7 @@ func TestPublishReadAndCancellation(t *testing.T) {
 }
 
 func TestBatchAndCheckpoints(t *testing.T) {
-	n, err := Open(t.TempDir(), dost.Config{Node: "a", Topics: map[string]int{"orders": 1}})
+	n, err := Open(t.TempDir(), dost.Config{Node: "a", Nodes: []string{"a"}, Topics: map[string]int{"orders": 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +111,7 @@ func TestBatchAndCheckpoints(t *testing.T) {
 }
 
 func TestRetainExpiresRecords(t *testing.T) {
-	n, err := Open(t.TempDir(), dost.Config{Node: "a", Topics: map[string]int{"orders": 1}})
+	n, err := Open(t.TempDir(), dost.Config{Node: "a", Nodes: []string{"a"}, Topics: map[string]int{"orders": 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +136,7 @@ func TestRetainExpiresRecords(t *testing.T) {
 }
 
 func TestCheckpointNilAndEmpty(t *testing.T) {
-	n, err := Open(t.TempDir(), dost.Config{Node: "a", Topics: map[string]int{"orders": 1}})
+	n, err := Open(t.TempDir(), dost.Config{Node: "a", Nodes: []string{"a"}, Topics: map[string]int{"orders": 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +161,7 @@ func TestCheckpointNilAndEmpty(t *testing.T) {
 
 func TestConcurrentCloseReadAndCancel(t *testing.T) {
 	for i := 0; i < 20; i++ {
-		n, err := Open(t.TempDir(), dost.Config{Node: "a", Topics: map[string]int{"orders": 1}})
+		n, err := Open(t.TempDir(), dost.Config{Node: "a", Nodes: []string{"a"}, Topics: map[string]int{"orders": 1}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -184,7 +196,7 @@ func TestConcurrentCloseReadAndCancel(t *testing.T) {
 }
 
 func TestInvalidArgumentsAndCanceledContext(t *testing.T) {
-	n, err := Open(t.TempDir(), dost.Config{Node: "a", Topics: map[string]int{"orders": 1}})
+	n, err := Open(t.TempDir(), dost.Config{Node: "a", Nodes: []string{"a"}, Topics: map[string]int{"orders": 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +219,7 @@ func TestInvalidArgumentsAndCanceledContext(t *testing.T) {
 }
 
 func TestCloseUnblocksWaitingRead(t *testing.T) {
-	n, err := Open(t.TempDir(), dost.Config{Node: "a", Topics: map[string]int{"orders": 1}})
+	n, err := Open(t.TempDir(), dost.Config{Node: "a", Nodes: []string{"a"}, Topics: map[string]int{"orders": 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +255,7 @@ func TestCloseUnblocksWaitingRead(t *testing.T) {
 }
 
 func TestCloseBeforeReadEntersNative(t *testing.T) {
-	n, err := Open(t.TempDir(), dost.Config{Node: "a", Topics: map[string]int{"orders": 1}})
+	n, err := Open(t.TempDir(), dost.Config{Node: "a", Nodes: []string{"a"}, Topics: map[string]int{"orders": 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +277,7 @@ func TestCloseBeforeReadEntersNative(t *testing.T) {
 }
 
 func TestCloseDrainsMultipleRegisteredReads(t *testing.T) {
-	n, err := Open(t.TempDir(), dost.Config{Node: "a", Topics: map[string]int{"orders": 1}})
+	n, err := Open(t.TempDir(), dost.Config{Node: "a", Nodes: []string{"a"}, Topics: map[string]int{"orders": 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +324,7 @@ func TestCloseDrainsMultipleRegisteredReads(t *testing.T) {
 }
 
 func TestCallerCancellationCauseDoesNotChangeContextError(t *testing.T) {
-	n, err := Open(t.TempDir(), dost.Config{Node: "a", Topics: map[string]int{"orders": 1}})
+	n, err := Open(t.TempDir(), dost.Config{Node: "a", Nodes: []string{"a"}, Topics: map[string]int{"orders": 1}})
 	if err != nil {
 		t.Fatal(err)
 	}

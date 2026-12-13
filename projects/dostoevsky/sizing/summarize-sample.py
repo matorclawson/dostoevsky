@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+import re
 from pathlib import Path
 
 p = argparse.ArgumentParser()
@@ -20,7 +21,9 @@ with a.input.open(encoding='utf-8') as f:
     for line in f:
         # The guard writes its own preflight and finished lines to the same stream.
         if not line.startswith('{'):
-            continue
+            if re.fullmatch(r'\d+ (?:preflight|finished) available=\d+ stop_at=\d+\n?', line):
+                continue
+            p.error('unexpected non-JSON output')
         try:
             row = json.loads(line)
             key = (row['row'], row['kind'])

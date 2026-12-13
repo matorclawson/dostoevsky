@@ -67,6 +67,19 @@ class VerifyWheelsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate wheel members"):
             verifier.verify(self.artifacts, self.manifest)
 
+    def test_rejects_duplicate_manifest_keys(self):
+        digest = hashlib.sha256(self.wheel.read_bytes()).hexdigest()
+        self.manifest.write_text('{"version":"0.6.0","wheels":{"' + NAME + '":"' + digest + '","' + NAME + '":"' + digest + '"}}')
+        with self.assertRaisesRegex(ValueError, "duplicate manifest key"):
+            verifier.verify(self.artifacts, self.manifest)
+
+    def test_rejects_wrong_dist_info_directory(self):
+        with zipfile.ZipFile(self.wheel, "w") as archive:
+            archive.writestr("pydostoevsky-9.9.9.dist-info/METADATA", b"Name: pydostoevsky\nVersion: 0.6.0\n\n")
+        self.write_manifest()
+        with self.assertRaisesRegex(ValueError, "distribution metadata"):
+            verifier.verify(self.artifacts, self.manifest)
+
     def test_rejects_symlink_artifact(self):
         target = self.root / NAME
         self.wheel.rename(target)

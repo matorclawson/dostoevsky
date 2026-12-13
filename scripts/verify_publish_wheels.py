@@ -13,9 +13,18 @@ from email.parser import BytesParser
 from pathlib import Path
 
 
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate manifest key: {key}")
+        result[key] = value
+    return result
+
+
 def verify(directory, manifest_path):
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if set(manifest) != {"version", "wheels"} or not isinstance(manifest["wheels"], dict) or not manifest["wheels"]:
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+    if not isinstance(manifest, dict) or set(manifest) != {"version", "wheels"} or not isinstance(manifest["wheels"], dict) or not manifest["wheels"]:
         raise ValueError("expected version and a nonempty wheels mapping")
     version = manifest["version"]
     if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
@@ -41,7 +50,7 @@ def verify(directory, manifest_path):
             if len(names) != len(set(names)):
                 raise ValueError(f"duplicate wheel members: {name}")
             metadata = [n for n in names if re.fullmatch(r"pydostoevsky-[^/]+\.dist-info/METADATA", n)]
-            if len(metadata) != 1:
+            if metadata != [f"pydostoevsky-{version}.dist-info/METADATA"]:
                 raise ValueError(f"expected one distribution metadata file: {name}")
             msg = BytesParser().parsebytes(wheel.read(metadata[0]))
             if msg.get_all("Name") != ["pydostoevsky"] or msg.get_all("Version") != [version]:

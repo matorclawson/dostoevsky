@@ -116,4 +116,43 @@ mod tests {
     fn panic_is_converted_to_status() {
         assert_eq!(guarded(|| panic!("test panic")), PANIC);
     }
+
+    #[test]
+    fn signal_interrupts_a_waiting_engine_read() {
+        use dostoevsky_core::node::{Config, Node, Partition};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir = std::env::temp_dir().join(format!("dost-capi-wait-{}", std::process::id()));
+        let mut config = Config {
+            node: "a".into(),
+            ..Config::default()
+        };
+        config.nodes.set(vec!["a".into()]);
+        config.topics = Some(vec![("events".into(), 1)]);
+        let node = Node::open(&dir, &config).unwrap();
+        let mut id = 0;
+        // SAFETY: `id` is valid output storage.
+        assert_eq!(unsafe { dost_cancel_create(&mut id) }, OK);
+        let context = context_for(id).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let reader = node.clone();
+        let worker = std::thread::spawn(move || {
+            let result = reader.read(&context, &Partition::new("events", 0), 0, true);
+            tx.send(result.map_err(|error| error.message().to_string())).unwrap();
+        });
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        assert_eq!(dost_cancel_signal(id), OK);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap_err(),
+            "context canceled"
+        );
+        worker.join().unwrap();
+        assert_eq!(dost_cancel_release(id), OK);
+        node.close().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

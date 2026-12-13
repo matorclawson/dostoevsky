@@ -19,6 +19,19 @@ if "TMPDIR" in os.environ:
 PROMPT = "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:"
 QUERY = "What is the capital of France?"
 DOCUMENT = "Paris is the capital of France."
+MODEL_HASHES = {
+    "1_Pooling/config.json": "37bf193fa101f19101bfad9c31d3eb0f786e247b7b1e5cb7f007d730eed1ddbd",
+    "README.md": "c34d9b7e5a267ad3fdd13227a253686bc90844ff4744a2a6a86c7c905e3d06f3",
+    "config.json": "b5bf1f51fc45be473a54718cef92448d90a1be001bf9b9a44b8c7f10a19feaa9",
+    "config_sentence_transformers.json": "10667c72ddb772627bf1780cb7f86af8e2ae0032b8c243c731172064105c6961",
+    "generation_config.json": "28396d421a2108acce96383f6a7de78008f7f1b17f807958f3c14c51dbfb65fb",
+    "merges.txt": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+    "model.safetensors": "0437e45c94563b09e13cb7a64478fc406947a93cb34a7e05870fc8dcd48e23fd",
+    "modules.json": "84e40c8e006c9b1d6c122e02cba9b02458120b5fb0c87b746c41e0207cf642cf",
+    "tokenizer.json": "def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a",
+    "tokenizer_config.json": "253153d0738ceb4c668d2eff957714dd2bea0b56de772a9fdccd96cbf517e6a0",
+    "vocab.json": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+}
 
 
 def sha256(path):
@@ -50,9 +63,12 @@ def main():
         receipt["versions"] = {name: importlib.metadata.version(name) for name in expected}
         if receipt["versions"] != expected:
             raise ValueError("installed versions do not match requested versions")
-        files = ["modules.json", "config_sentence_transformers.json", "config.json",
-                 "1_Pooling/config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json"]
-        receipt["model_sha256"] = {name: sha256(args.model_dir / name) for name in files}
+        receipt["model_sha256"] = {}
+        for name, expected_hash in MODEL_HASHES.items():
+            observed = sha256(args.model_dir / name)
+            receipt["model_sha256"][name] = observed
+            if observed != expected_hash:
+                raise ValueError(f"model hash mismatch: {name}")
         import torch
         from sentence_transformers import SentenceTransformer
 
@@ -73,8 +89,19 @@ def main():
         }
         if next(model.parameters()).dtype != torch.float32:
             raise ValueError("model parameter dtype differs from requested float32")
+        seen = []
+        original_tokenize = model.tokenize
+
+        def capture_tokenize(texts, *positional, **keywords):
+            seen.append(list(texts))
+            return original_tokenize(texts, *positional, **keywords)
+
+        model.tokenize = capture_tokenize
         query = model.encode([QUERY], prompt_name="query", batch_size=1, convert_to_numpy=True)
         document = model.encode([DOCUMENT], batch_size=1, convert_to_numpy=True)
+        receipt["tokenizer_inputs_utf8_hex"] = [[text.encode("utf-8").hex() for text in batch] for batch in seen]
+        if seen != [[PROMPT + QUERY], [DOCUMENT]]:
+            raise ValueError("actual tokenizer inputs differ from expected query and document")
         import numpy as np
         vectors = np.concatenate([query, document], axis=0)
         norms = np.linalg.norm(vectors, axis=1)

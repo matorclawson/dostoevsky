@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision ez, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision fa, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision fa: conservative cgroup observation
+
+Added `observe_cgroup_populated` in `retrieval-comparison/guard_recovery_record.py` to read cgroup v2 `cgroup.events` without following path symlinks and reject missing, duplicate or malformed population evidence. Eleven recovery and decision tests passed locally with scratch under `/Volumes/ZeoWorkCS/zeo/tmp`; diff check passed. A missing cgroup raises rather than being treated as empty. This snapshot does not bind the cgroup to a unit invocation, establish a trusted hierarchy, prevent races, prove cleanup or authorize reuse. Guard remains unapproved.
+
+Next exercise this observer against live and removed cgroups on tests-03/04 via the installed gate at the 10 GiB floor, and distinguish absent units from failed cleanup using invocation and cgroup evidence. Test live-unit cleanup and actual stop failures; implement trusted launch binding and invocation recheck in `retrieval-comparison/guard_recovery_record.py`; test host-crash durability. Deliver runnable pinned streaming workload and invocation to rust-perf; check council's private Category C proposal and report only separation outcome to Architect. Rights, assessors, frozen protocol, Linux runtime/model smoke, manifest binding, reviews and exact-head gate remain open.
 
 ## Revision ez: Linux cleanup accounting verification
 

@@ -9,11 +9,31 @@ import tempfile
 import unittest
 from unittest import mock
 
-from guard_recovery_record import create_record, recovery_lock, persist_recovery_failure, observe_unit
+from guard_recovery_record import create_record, recovery_lock, persist_recovery_failure, observe_unit, observe_cgroup_populated
 from guard_recovery_decision import REQUIRED_OBSERVATIONS
 
 
 class RecordTests(unittest.TestCase):
+    def test_cgroup_population_fails_closed(self):
+        with tempfile.TemporaryDirectory(dir=os.environ['ZEO_TEST_TMP']) as base:
+            group = Path(base) / 'slice' / 'job'
+            group.mkdir(parents=True)
+            events = group / 'cgroup.events'
+            for value, expected in [('0', False), ('1', True)]:
+                events.write_text('populated ' + value + '\nfrozen 0\n')
+                self.assertEqual(observe_cgroup_populated('/slice/job', base), expected)
+            for value in ('', 'populated 2\n', 'populated 0\npopulated 1\n', 'populated\n'):
+                events.write_text(value)
+                with self.assertRaises(ValueError):
+                    observe_cgroup_populated('/slice/job', base)
+            with self.assertRaises(FileNotFoundError):
+                observe_cgroup_populated('/slice/missing', base)
+            with self.assertRaises(ValueError):
+                observe_cgroup_populated('/slice/../job', base)
+            (Path(base) / 'link').symlink_to(group, target_is_directory=True)
+            with self.assertRaises(OSError):
+                observe_cgroup_populated('/link', base)
+
     def test_unit_snapshot_rejects_ambiguous_identity(self):
         boot = '12345678-1234-1234-1234-123456789abc'
         output = ('Id=job-supervisor.service\nInvocationID=' + 'a' * 32 +

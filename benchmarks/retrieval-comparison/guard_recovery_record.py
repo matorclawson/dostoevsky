@@ -10,6 +10,39 @@ from contextlib import contextmanager
 from guard_recovery_decision import decide_recovery
 
 
+def observe_cgroup_populated(cgroup, root='/sys/fs/cgroup'):
+    """Observe cgroup v2 population; missing or ambiguous evidence raises.
+
+    This snapshot does not bind a cgroup to an invocation or authorize reuse.
+    The root and cgroup hierarchy must be trusted against workload mutation.
+    """
+    if (not isinstance(cgroup, str) or not cgroup.startswith('/')
+            or any(part in ('', '.', '..') for part in cgroup[1:].split('/'))):
+        raise ValueError('invalid cgroup path')
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in cgroup[1:].split('/'):
+            next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        events = os.open('cgroup.events', os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+        with os.fdopen(events, 'r', encoding='ascii') as stream:
+            lines = stream.read(4097)
+        if len(lines) > 4096:
+            raise ValueError('oversized cgroup events')
+        values = {}
+        for line in lines.splitlines():
+            parts = line.split()
+            if len(parts) != 2 or parts[0] in values:
+                raise ValueError('malformed cgroup events')
+            values[parts[0]] = parts[1]
+        if values.get('populated') not in ('0', '1'):
+            raise ValueError('missing cgroup population')
+        return values['populated'] == '1'
+    finally:
+        os.close(fd)
+
+
 def observe_unit(unit):
     """Read one live systemd unit identity; never authorize cleanup or reuse.
 

@@ -111,3 +111,5 @@ the same bytes; a library built without the feature does not have them.
 - Asynchronous calls. Nothing here returns a promise.
 - Windows: the engine is not built there, and the library is linked as Linux and macOS link one.
 - A published package: nothing is sent to a registry, and the package of this directory is marked private.
+
+Release builds use the checked-in Cargo lockfile. With vendored or cached dependencies, pass `--offline` to `scripts/node_addon_built.py` to prevent Cargo network access.

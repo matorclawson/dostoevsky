@@ -16,6 +16,7 @@ ROLES = frozenset(('schedule', 'documents', 'queries', 'qrels', 'document_vector
 
 # Fixed by the experiment and its existing canonical preparation receipts.
 PINNED_SHA256 = {
+    'model_inventory': 'f753033dff6488871e42e970309c5a197b5a3934c0905cc8b852236c73eba565',
     'qdrant_binary': 'f2b95d1c938433cb249685a2f194db5621bce953890e3e12643e24b31c56cb74',
     'chroma_binding': 'e24fa03b6d0c87827332323706899c5edb92da36cac996bec238eb5c23b5818a',
     'dependency_lock': '5804e605925f563fcfab5ff703be7552a55b82d9c4baf8406561a72ad1c4ed0d',

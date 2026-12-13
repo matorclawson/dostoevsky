@@ -163,8 +163,11 @@ def linux_floor(module):
     """The glibc floor of a 64-bit little-endian ELF file and the libraries it needs, read from its sections."""
     with open(module, "rb") as f:
         data = f.read()
-    if data[:6] != b"\x7fELF\x02\x01":
+    if len(data) < 64 or data[:6] != b"\x7fELF\x02\x01":
         raise Unsound("%s is not a 64-bit little-endian ELF file" % module)
+    machine, = struct.unpack_from("<H", data, 0x12)
+    if machine != 183:  # EM_AARCH64
+        raise Unsound("%s is not built for Linux aarch64 (ELF machine %d)" % (module, machine))
     section_at, = struct.unpack_from("<Q", data, 0x28)
     entry_size, count = struct.unpack_from("<HH", data, 0x3A)
     if section_at == 0 or count == 0 or entry_size != 64:

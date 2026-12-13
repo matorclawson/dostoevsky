@@ -238,6 +238,7 @@ python-binding-test: ## Build the Python binding of the Rust engine, run its tes
 python-wheel: ## Build the Python wheel into dist/python
 	@PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" scripts/python_wheel.py --cargo "$(CARGO)" wheel
 python-wheel-test: ## Install what python-wheel built into fresh virtual environments and run the module's tests there
+	@PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" -m unittest discover -s scripts -p test_python_wheel.py
 	@PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" scripts/python_wheel.py test
 
 # The Node addon (rust/crates/dostoevsky-node/README.md), built with its test seam into .dev/node.

@@ -32,7 +32,8 @@ sys.exit(5)
     good = subprocess.run(cmd, env=env, capture_output=True, text=True)
     assert good.returncode == 0, good.stderr
     rows = [json.loads(x) for x in good.stdout.splitlines()]
-    assert len(rows) == 8 and all(row['ok'] for row in rows)
+    assert len(rows) == 6 and all(row['ok'] for row in rows)
+    assert {row['row'] for row in rows} == {0, 1, 3}
     assert {row['kind'] for row in rows} == {'present', 'absent'}
     bad = subprocess.run(cmd, env=dict(env, FIXTURE_CORRUPT='1'), capture_output=True, text=True)
     assert bad.returncode == 1 and any(not json.loads(x)['ok'] for x in bad.stdout.splitlines())

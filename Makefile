@@ -181,3 +181,19 @@ dev-client-interop: gateway-clients ## Test clients against the Rust gateway
 test-scripts: ## Test the scripts' own plumbing (the interop startup deadline, the key forms of the server comparison); stdlib Python only, no gateway needed
 	@PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=clients/python python3 scripts/test_client_interop.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_server_compare_key.py
+# Optional historical/benchmark tooling lives in independent Go modules and is
+# deliberately outside rust-verify and verify.
+GO ?= go
+.PHONY: plots result bench-clients
+plots: ## Regenerate the committed charts (optional Go toolchain)
+	@mkdir -p .dev/bin
+	@cd cmd/plots && "$(GO)" build -o ../../.dev/bin/dost-plots .
+	@.dev/bin/dost-plots
+	@.dev/bin/dost-plots -receipt docs/receipts/production-03/explicit-2.log -section '*' -meta docs/receipts/production-03/meta.txt -sketch /nonexistent -architecture=false -out docs/img/production-03
+result: ## Summarize a comparison log (optional Go toolchain)
+	@test -n "$(LOG)" -a -n "$(ENGINES)" || { echo "set LOG and ENGINES" >&2; exit 2; }
+	@mkdir -p .dev/bin
+	@cd cmd/plots && "$(GO)" build -o ../../.dev/bin/dost-plots .
+	@.dev/bin/dost-plots -summary -receipt "$(LOG)" -expect-engines "$(ENGINES)" -trials "$(or $(TRIALS),5)"
+bench-clients: ## Run language client comparisons (optional Go and client toolchains)
+	@sh benchmarks/clients/run.sh

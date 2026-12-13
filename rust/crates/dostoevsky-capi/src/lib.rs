@@ -16,6 +16,7 @@ const INVALID: i32 = 1;
 const PANIC: i32 = 2;
 const OTHER: i32 = 3;
 const CLOSED: i32 = 4;
+const CANCELLED: i32 = 22;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -131,7 +132,7 @@ unsafe fn bytes<'a>(value: DostBytes) -> Option<&'a [u8]> {
 
 fn engine_status(error: &dostoevsky_core::errors::Error) -> i32 {
     if error.message() == "context canceled" {
-        return 22;
+        return CANCELLED;
     }
     match error.code() {
         "invalid" => INVALID,
@@ -872,6 +873,58 @@ mod tests {
         worker.join().unwrap();
         assert_eq!(dost_cancel_release(id), OK);
         node.close().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn one_cancellation_ends_multiple_c_reads() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::sync::{mpsc, Arc, Barrier};
+        use std::time::Duration;
+
+        const READERS: usize = 16;
+        let dir = std::env::temp_dir().join(format!("dost-capi-many-{}", std::process::id()));
+        let path = input(dir.as_os_str().as_bytes());
+        let name = input(b"a");
+        let topics = [DostTopic {
+            name: input(b"events"),
+            partitions: 1,
+        }];
+        let mut node = 0;
+        let mut cancel = 0;
+        // SAFETY: all ranges and output storage are valid for their calls.
+        assert_eq!(
+            unsafe { dost_node_open(path, name, topics.as_ptr(), topics.len(), &mut node) },
+            OK
+        );
+        // SAFETY: `cancel` is valid output storage.
+        assert_eq!(unsafe { dost_cancel_create(&mut cancel) }, OK);
+        let ready = Arc::new(Barrier::new(READERS + 1));
+        let (tx, rx) = mpsc::channel();
+        let mut workers = Vec::new();
+        for _ in 0..READERS {
+            let ready = Arc::clone(&ready);
+            let tx = tx.clone();
+            workers.push(std::thread::spawn(move || {
+                let topic = input(b"events");
+                let mut out = std::mem::MaybeUninit::<DostRecord>::uninit();
+                ready.wait();
+                // SAFETY: static topic bytes and the output storage remain valid for the call.
+                let status = unsafe { dost_node_read(node, cancel, topic, 0, 0, 1, out.as_mut_ptr()) };
+                tx.send(status).unwrap();
+            }));
+        }
+        drop(tx);
+        ready.wait();
+        assert_eq!(dost_cancel_signal(cancel), OK);
+        for _ in 0..READERS {
+            assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), CANCELLED);
+        }
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        assert_eq!(dost_cancel_release(cancel), OK);
+        assert_eq!(dost_node_close(node), OK);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

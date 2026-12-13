@@ -1,8 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision q, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision r, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
 Done when reproducible same-host comparisons, pinned dependencies and datasets, default and tuned settings, complete raw results, scripts and exact-head gate receipt are published and independently reviewed; retrieval reports relevance recall@k, latency p50/p99, throughput, memory and disk; streaming reports produce/consume throughput and end-to-end p50/p99/p999 with matched proven durability. Results do not support unmeasured claims.
+
+## Revision r: freeze SciFact inputs
+
+Prepared BEIR SciFact test inputs twice on ENG-UK under `dt host-lock` with `retrieval-comparison/scifact_prepare_eng_uk.sh`. The downloaded archive matched BEIR's published MD5 `5f7d1de60b170fc8027bb7898e2efca1` and SHA-256 `536e14446a0ba56ed1398ab1055f39fe852686ecad24a6306c80c490fa8e0165`; replay matched all four canonical output hashes embedded in the script. Validation found 5,183 documents, 300 test queries and 339 judgments, with all query and document references valid and each query positively judged. Artifacts and source hashes are in `/Users/Shared/zeo/jobs/dostoevsky-benchmarks-scifact-20261213-01` and `...-02`; the first run left 139 GiB free. Source: [BEIR dataset list](https://github.com/beir-cellar/beir/wiki/Datasets-available/2b0814595afb2b4ed1aa5fc76c04ca5e1eb142e9); the [SciFact upstream license](https://github.com/allenai/scifact/blob/master/LICENSE.md) identifies CC BY 4.0 claims and ODC-By 1.0 abstracts. Confirm redistribution and attribution for the BEIR-derived files before publication; the data is not checked into the repo. This freezes one dataset, not the model, embeddings or other datasets. Next pin complete environments and model, prepare identical vectors, validate real data on engines, and advance streaming; exact-head gate and reviews remain open.
 
 ## Revision q: real query and scoring smoke
 
@@ -79,7 +83,7 @@ Read-only production-04 inventory reported 2 Neoverse-N1 vCPUs, 3.7 GiB RAM and 
 ## Ledger and next
 
 - `plan`: DELIVERED — plan pushed bcea8b3, Architect informed; hardware specifics and pins remain pre-run work.
-- `retrieval-comparisons`: PROGRESS — Qdrant, embedded Chroma, and Dostoevsky ingest/query/scoring smokes passed as above; pin complete environments and common data, and validate production-sized inputs under dt host-lock with the 50 GiB floor.
+- `retrieval-comparisons`: PROGRESS — Qdrant, embedded Chroma, and Dostoevsky smokes passed; SciFact test data pinned and validated. Pin complete environments and model, prepare common vectors, validate real inputs and remaining datasets under dt host-lock with the 50 GiB floor.
 - `streaming-comparisons`: PROGRESS — inspect native broker/client capabilities and sync boundaries at explicit pins, implement produce/consume and end-to-end workload with ID integrity; notify dostoevsky-rust-perf when runnable with exact commit and settings. Candidate releases Iggy server-0.10.0 and Fluvio v0.18.1 are not yet verified pins.
 - `publication-and-gate`: OPEN — preserve raw run data and failure cases; obtain CC and CX review, run exact-head gate directly on ENG-UK under dt host-lock, and use PR body first line `sow: <path>`. No PR or claims yet.
 - `handover-input`: CLOSED — pinned 13 December maintainer closeout read (revision d).

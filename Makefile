@@ -73,7 +73,11 @@ rust-install: ## Build the Rust dostoevsky command (or take BINARY=FILE) and ins
 rust-install-test: ## Check that rust-install refuses unsafe or failed installs and keeps the old files (stand-in commands)
 	@sh scripts/rust_install_test.sh
 
-rust-check: ## Check the Rust workspace: format, lints as errors, tests
+.PHONY: go-native-header-check
+go-native-header-check: ## Check that the Go module bundles the current C ABI header
+	@cmp rust/crates/dostoevsky-capi/include/dostoevsky.h clients/go/engine/include/dostoevsky.h || { echo "Go native header differs from the C ABI header" >&2; exit 1; }
+
+rust-check: go-native-header-check ## Check the Rust workspace: format, lints as errors, tests
 	@cd rust && "$(CARGO)" fmt --check && "$(CARGO)" clippy --all-targets -- -D warnings && "$(CARGO)" test
 
 rust-driver:

@@ -242,7 +242,7 @@ capi-interop-test: ## Build the C ABI and verify a Go -> C -> Go store round tri
 	@mkdir -p .dev/bin
 	@cd rust && "$(CARGO)" build --locked --offline -p dostoevsky-capi
 	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dost-conform ./cmd/dost-conform
-	@$(CC) -std=c11 -Wall -Wextra -Werror -I rust/crates/dostoevsky-capi/include rust/crates/dostoevsky-capi/tests/interop.c .dev/rust-target/debug/libdostoevsky_capi.a -o .dev/bin/dost-capi-interop
+	@$(CC) -std=c11 -Wall -Wextra -Werror -I rust/crates/dostoevsky-capi/include rust/crates/dostoevsky-capi/tests/interop.c .dev/rust-target/debug/libdostoevsky_capi.a -lm -o .dev/bin/dost-capi-interop
 	@PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" scripts/capi_interop.py .dev/bin/dost-conform .dev/bin/dost-capi-interop
 	@CGO_ENABLED=0 "$(GO)" run rust/crates/dostoevsky-capi/tests/invalid_key.go
 

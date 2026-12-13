@@ -178,24 +178,13 @@ pub fn renamed(from: &std::path::Path, to: &std::path::Path, e: std::io::Error) 
 mod tests {
     use super::*;
 
-    /// The names in the Go driver's `codes` table, in its order, read from the Go source.
-    fn go_driver_codes() -> Vec<String> {
-        let source = include_str!("../../../../cmd/dost-conform/main.go");
-        let table = source.split("var codes = []struct {").nth(1).expect("the codes table");
-        let table = &table[..table.find("\n}\n").expect("the end of the codes table")];
-        table
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("{\""))
-            .map(|rest| rest[..rest.find('"').unwrap()].to_string())
-            .collect()
-    }
-
+    /// Frozen version-one driver codes, in precedence order.
     #[test]
-    fn the_kinds_are_the_go_driver_s_codes_in_its_order() {
-        let go = go_driver_codes();
-        assert_eq!(go.len(), 19, "{go:?}");
-        let rust: Vec<&str> = Kind::ALL.iter().map(|k| k.code()).collect();
-        assert_eq!(rust, go, "Kind::ALL against cmd/dost-conform/main.go");
+    fn the_kinds_match_the_version_one_driver_codes() {
+        let expected: Vec<&str> = include_str!("../../../testdata/driver-codes-v1.txt").lines().collect();
+        let actual: Vec<&str> = Kind::ALL.iter().map(|k| k.code()).collect();
+        assert_eq!(expected.len(), 19);
+        assert_eq!(actual, expected);
     }
 
     #[test]

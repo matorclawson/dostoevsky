@@ -157,7 +157,7 @@ fn engine_status(error: &dostoevsky_core::errors::Error) -> i32 {
     }
 }
 
-/// Opens a single-node legacy store. A null topics pointer with count zero requests defaults.
+/// Opens a single-node legacy store. A null topics pointer with count zero supplies a nil topic map.
 ///
 /// # Safety
 /// Every nonempty input range and `out` must be valid and aligned for this call; the topics

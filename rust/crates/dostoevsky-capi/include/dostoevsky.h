@@ -25,7 +25,7 @@ typedef struct { int64_t next; dost_owned state; uint8_t state_present; } dost_p
 typedef struct { dost_record *records; size_t len; int64_t next; } dost_page;
 typedef struct { dost_bytes topic; int64_t partition; int64_t offset; } dost_floor;
 /* All input ranges must be readable and stable until the call returns. Node and topic
-   names are UTF-8. A null topics pointer with count zero requests engine defaults. */
+   names are UTF-8. A null topics pointer with count zero supplies a nil topic map. */
 int32_t dost_node_open(dost_bytes directory, dost_bytes node_name,
                        const dost_topic *topics, size_t count, uint64_t *out);
 /* Close consumes the ID. Calls that retained it before close remain memory-safe. */

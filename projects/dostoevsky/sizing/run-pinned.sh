@@ -8,4 +8,4 @@ job=$1 ref=$2 commit=$3 tree=$4 records=$5 size_sha=$6 margin=$7
 [[ ${#records} -le 4 && "$records" -le 1000 ]] || { echo 'large-run admission is not implemented' >&2; exit 2; }
 [[ "$(hostname -s):$(id -un)" == ENG-UK-0006:zeogate ]] || { echo 'wrong host or identity' >&2; exit 2; }
 export ZEO_ROOT=/Users/Shared/zeo PYTHONDONTWRITEBYTECODE=1
-exec /usr/bin/python3 "$job/observe-orchestration.py" --job "$job" -- /bin/bash "$job/orchestrate-pinned.sh" "$@"
+exec /usr/bin/python3 "$job/close-fds-exec.py" /usr/bin/python3 "$job/observe-orchestration.py" --job "$job" -- /bin/bash "$job/orchestrate-pinned.sh" "$@"

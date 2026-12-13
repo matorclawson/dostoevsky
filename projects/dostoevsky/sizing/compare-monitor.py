@@ -12,6 +12,7 @@ import threading
 import time
 
 from memory_monitor import snapshot as memory_snapshot
+from host_memory_monitor import snapshot as host_memory_snapshot
 
 p = argparse.ArgumentParser()
 p.add_argument('--cli', type=Path, required=True)
@@ -70,7 +71,8 @@ for i, mode in enumerate(order):
                     allocated = allocation(arm)
                     free = shutil.disk_usage(job).free
                     memory = memory_snapshot()
-                    samples.append({'scan_ns':time.monotonic_ns()-start, 'allocated_bytes':allocated, 'free_bytes':free, 'process_tree':memory})
+                    host_memory = host_memory_snapshot()
+                    samples.append({'scan_ns':time.monotonic_ns()-start, 'allocated_bytes':allocated, 'free_bytes':free, 'process_tree':memory, 'host_memory':host_memory})
                     stop.wait(.25)
             except Exception as exc:
                 errors.append(repr(exc))

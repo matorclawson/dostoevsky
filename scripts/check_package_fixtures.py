@@ -6,11 +6,53 @@ import sys
 root = Path(__file__).resolve().parent.parent
 count = 0
 bad = []
-# This fixture is required by errors.rs and must ship inside the crate archive.
-# A glob of existing files alone cannot detect that it was accidentally removed.
-required = root / "rust" / "crates" / "dostoevsky-core" / "testdata" / "driver-codes-v1.txt"
-if not required.is_file():
-    bad.append(str(required.relative_to(root)))
+# Expected package fixtures: a glob alone cannot detect a deleted file.
+required = {
+    'dostoevsky-format': (
+        'base64-go.txt',
+        'checkpoint3-go.txt',
+        'crc32c-go.txt',
+        'frame3-go.txt',
+        'frametime-go.txt',
+        'gojson-reader.txt',
+        'gojson-strings.txt',
+        'goquote-go.txt',
+        'gotime-go.txt',
+        'idtable-go.txt',
+        'recordscan-go.txt',
+        'segindex-go.txt',
+        'sha256-lengths.txt',
+    ),
+    'dostoevsky-core': (
+        'driver-codes-v1.txt',
+        'foreign-text-go.txt',
+        'index-misc-go.txt',
+        'journal-entries-go.txt',
+        'journal-go.txt',
+        'json-errors-go.txt',
+        'logstate-go.txt',
+        'repair-go.txt',
+        'retention-go.txt',
+        'seam-go.txt',
+        'seglayer-go.txt',
+        'sketch-go.txt',
+        'workflowlog-go.txt',
+    ),
+    'dostoevsky-wire': (
+        'wire-go.txt',
+        'wire-more-go.txt',
+        'wire-vectors.json',
+    ),
+    'dostoevsky-cli': (
+        'driver-requests-go.txt',
+    ),
+}
+for crate, names in required.items():
+    for name in names:
+        local = root / "rust" / "crates" / crate / "testdata" / name
+        if not local.is_file():
+            bad.append(str(local.relative_to(root)))
+
 for crate in ("dostoevsky-format", "dostoevsky-core", "dostoevsky-wire", "dostoevsky-cli"):
     for local in sorted((root / "rust" / "crates" / crate / "testdata").glob("*")):
         canonical = (root / "contracts" / "v1" / "wire" / "vectors.json" if local.name == "wire-vectors.json"

@@ -27,6 +27,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dostoevsky-capi"
+version = "0.5.0"
+dependencies = [
+ "dostoevsky-core",
+]
+
+[[package]]
 name = "dostoevsky-cli"
 version = "0.5.0"
 dependencies = [

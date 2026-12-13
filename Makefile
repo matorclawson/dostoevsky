@@ -229,6 +229,23 @@ differential: rust-driver ## Compare the bytes both engines write for the same r
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/differential_selftest.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/differential.py --engine go=.dev/bin/dost-conform --engine rust=$(RUST_DRIVER)
 
+.PHONY: capi-differential
+capi-differential: ## Compare the C ABI against Go on a deterministic legacy trace (Linux)
+	@mkdir -p .dev/bin
+	@cd rust && "$(CARGO)" build --locked --offline --profile addon -p dostoevsky-capi --features test-seam
+	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dost-conform ./cmd/dost-conform
+	@DOST_CAPI_LIBRARY="$(CURDIR)/.dev/rust-target/addon/libdostoevsky_capi.so" PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" scripts/differential.py --traces rust/crates/dostoevsky-node/traces --trace binding-surface --format legacy --engine go=.dev/bin/dost-conform --engine c=rust/crates/dostoevsky-capi/tests/driver.py
+	@DOST_CAPI_LIBRARY="$(CURDIR)/.dev/rust-target/addon/libdostoevsky_capi.so" PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" scripts/differential.py --traces rust/crates/dostoevsky-capi/traces --format legacy --engine go=.dev/bin/dost-conform --engine c=rust/crates/dostoevsky-capi/tests/driver.py
+
+.PHONY: capi-interop-test
+capi-interop-test: ## Build the C ABI and verify a Go -> C -> Go store round trip
+	@mkdir -p .dev/bin
+	@cd rust && "$(CARGO)" build --locked --offline -p dostoevsky-capi
+	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dost-conform ./cmd/dost-conform
+	@$(CC) -std=c11 -Wall -Wextra -Werror -I rust/crates/dostoevsky-capi/include rust/crates/dostoevsky-capi/tests/interop.c .dev/rust-target/debug/libdostoevsky_capi.a -lm -o .dev/bin/dost-capi-interop
+	@PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" scripts/capi_interop.py .dev/bin/dost-conform .dev/bin/dost-capi-interop
+	@CGO_ENABLED=0 "$(GO)" run rust/crates/dostoevsky-capi/tests/invalid_key.go
+
 .PHONY: python-binding-test
 python-binding-test: ## Build the Python binding of the Rust engine, run its tests (Python 3.10+), and on Linux compare it with the Go engine
 	@PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" scripts/python_binding_test.py --cargo "$(CARGO)" --go "$(GO)"

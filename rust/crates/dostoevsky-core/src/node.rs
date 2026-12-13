@@ -930,6 +930,12 @@ impl Inner {
 }
 
 impl Node {
+    /// Checks the topic lookup used by `Publish`, without reading or changing a store.
+    /// Bindings use this to preserve Go's topic-before-size validation order for raw input.
+    pub fn check_publish_topic(&self, topic: &str) -> Result<()> {
+        self.read_lock().partition(topic, "").map(|_| ())
+    }
+
     pub(crate) fn read_lock(&self) -> RwLockReadGuard<'_, Inner> {
         held(self.inner.read())
     }
@@ -1086,6 +1092,12 @@ impl Node {
     #[cfg(test)]
     fn woken(&self) -> u64 {
         self.changed.woken.load(Ordering::Relaxed)
+    }
+
+    /// Test-only observation of readers registered on the node's wait list.
+    #[cfg(feature = "test-observe-waiters")]
+    pub fn test_waiter_count(&self) -> usize {
+        held(self.changed.sleepers.lock()).of.len()
     }
 
     /// Whether a read of the offset would find the end of the log now: what [`Node::wait_for`] waits on, asked

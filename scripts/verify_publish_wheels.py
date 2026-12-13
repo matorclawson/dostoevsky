@@ -18,6 +18,11 @@ from email.parser import BytesParser
 from pathlib import Path
 
 
+MAX_MEMBERS = 4096
+MAX_MEMBER_BYTES = 1024 * 1024 * 1024
+MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
+
+
 def unique_object(pairs):
     result = {}
     for key, value in pairs:
@@ -75,6 +80,10 @@ def verify(directory, manifest_path):
             artifact.seek(0)
             with zipfile.ZipFile(artifact) as wheel:
                 names = wheel.namelist()
+                if len(names) > MAX_MEMBERS:
+                    raise ValueError(f"too many wheel members: {name}")
+                if any(info.file_size > MAX_MEMBER_BYTES for info in wheel.infolist()) or sum(info.file_size for info in wheel.infolist()) > MAX_TOTAL_BYTES:
+                    raise ValueError(f"wheel expanded size limit exceeded: {name}")
                 if len(names) != len(set(names)):
                     raise ValueError(f"duplicate wheel members: {name}")
                 if any("\\" in n or n.startswith("/") or any(part in (".", "..") for part in n.split("/")) for n in names):
@@ -106,6 +115,7 @@ def verify(directory, manifest_path):
                 listed = {row[0]: (row[1], row[2]) for row in rows}
                 if len(listed) != len(rows) or set(listed) != set(names) or listed.get(record) != ("", ""):
                     raise ValueError(f"RECORD member mismatch: {name}")
+                total_read = 0
                 for member in names:
                     if member == record:
                         continue
@@ -114,6 +124,9 @@ def verify(directory, manifest_path):
                     with wheel.open(member) as content:
                         while chunk := content.read(1024 * 1024):
                             length += len(chunk)
+                            total_read += len(chunk)
+                            if length > MAX_MEMBER_BYTES or total_read > MAX_TOTAL_BYTES:
+                                raise ValueError(f"wheel expanded size limit exceeded: {name}")
                             sha.update(chunk)
                     digest64 = base64.urlsafe_b64encode(sha.digest()).rstrip(b"=").decode("ascii")
                     if listed[member] != ("sha256=" + digest64, str(length)):

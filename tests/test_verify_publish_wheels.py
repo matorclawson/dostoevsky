@@ -4,6 +4,7 @@ import importlib.util
 import json
 import tempfile
 import unittest
+from unittest import mock
 import warnings
 import zipfile
 from pathlib import Path
@@ -123,6 +124,12 @@ class VerifyWheelsTests(unittest.TestCase):
                         archive.writestr(name, content)
                 self.write_manifest()
                 with self.assertRaisesRegex(ValueError, error):
+                    verifier.verify(self.artifacts, self.manifest)
+
+    def test_rejects_excess_members_and_expanded_bytes(self):
+        for constant, limit in (("MAX_MEMBERS", 2), ("MAX_MEMBER_BYTES", 10), ("MAX_TOTAL_BYTES", 10)):
+            with self.subTest(limit=constant), mock.patch.object(verifier, constant, limit):
+                with self.assertRaisesRegex(ValueError, "too many|expanded size"):
                     verifier.verify(self.artifacts, self.manifest)
 
     def test_rejects_symlink_wheel_member(self):

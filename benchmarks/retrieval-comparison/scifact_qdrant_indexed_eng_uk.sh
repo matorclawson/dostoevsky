@@ -65,5 +65,11 @@ for engine in qdrant chroma; do
   "$venv/bin/python" score_run.py --documents "$data/documents.txt" --queries "$data/queries.tsv" --qrels "$data/qrels.tsv" --run "$run" --out "$engine-score.json"
 done
 "$venv/bin/python" ann_recall.py --documents "$data/documents.txt" --queries "$data/queries.tsv" --exact "$root/jobs/dostoevsky-benchmarks-scifact-exact-20261213-01/exact.tsv" --ann qdrant-run.tsv --k 100 --out qdrant-ann-100.json
-shasum -a 256 environment.json resources.jsonl resources-receipt.json post-index-verify.json tune-response.json index-wait.jsonl qdrant-ann-100.json qdrant-receipt.json qdrant-before-query.json qdrant-after-query.json telemetry-before.json telemetry-after.json qdrant-query-receipt.json qdrant-run.tsv qdrant-score.json chroma-score.json > receipts.sha256
+kill "$server"
+if wait "$server"; then server_status=0; else server_status=$?; fi
+server=''
+printf '%s\n' "$server_status" > server-exit.txt
+case "$server_status" in 0|143) ;; *) echo 'unexpected server exit' >&2; exit 1;; esac
+"$venv/bin/python" persistent_storage_receipt.py --root storage "$PWD/qdrant/storage" --root snapshots "$PWD/qdrant/snapshots" --out storage-receipt.json
+shasum -a 256 server-exit.txt storage-receipt.json environment.json resources.jsonl resources-receipt.json post-index-verify.json tune-response.json index-wait.jsonl qdrant-ann-100.json qdrant-receipt.json qdrant-before-query.json qdrant-after-query.json telemetry-before.json telemetry-after.json qdrant-query-receipt.json qdrant-run.tsv qdrant-score.json chroma-score.json > receipts.sha256
 df -g "$root" > disk-after.txt

@@ -7,40 +7,47 @@ package engine
 #cgo CFLAGS: -I${SRCDIR}/include
 #include <stdlib.h>
 #include "dostoevsky.h"
+// A successful empty copy still owns a value under the ABI contract. Free it
+// here; nonempty copies are passed to Go, which frees them after copying.
+static void copy_detail(dost_owned *detail) {
+    if (dost_error_copy(detail) == DOST_OK && detail->data == NULL) {
+        (void)dost_owned_free(detail);
+    }
+}
 static int32_t open_with_detail(dost_bytes dir, dost_bytes name, dost_topic *topics, size_t count, uint64_t *id, dost_owned *detail) {
     int32_t status = dost_node_open(dir, name, topics, count, id);
-    if (status != DOST_OK) (void)dost_error_copy(detail);
+    if (status != DOST_OK) copy_detail(detail);
     return status;
 }
 static int32_t publish_with_detail(uint64_t id, uint64_t cancel, dost_bytes topic, dost_bytes key, dost_bytes value, uint8_t present, dost_bytes msgid, dost_record *out, dost_owned *detail) {
     int32_t status = dost_node_publish(id, cancel, topic, key, value, present, msgid, out);
-    if (status != DOST_OK) (void)dost_error_copy(detail);
+    if (status != DOST_OK) copy_detail(detail);
     return status;
 }
 static int32_t read_with_detail(uint64_t id, uint64_t cancel, dost_bytes topic, int64_t part, int64_t offset, uint8_t wait, dost_record *out, dost_owned *detail) {
     int32_t status = dost_node_read(id, cancel, topic, part, offset, wait, out);
-    if (status != DOST_OK) (void)dost_error_copy(detail);
+    if (status != DOST_OK) copy_detail(detail);
     return status;
 }
 static int32_t batch_with_detail(uint64_t id, uint64_t cancel, dost_bytes topic, int64_t part, int64_t offset, int64_t count, int64_t bytes, uint8_t wait, dost_page *out, dost_owned *detail) {
     int32_t status = dost_node_read_batch(id, cancel, topic, part, offset, count, bytes, wait, out);
-    if (status != DOST_OK) (void)dost_error_copy(detail); return status;
+    if (status != DOST_OK) copy_detail(detail); return status;
 }
 static int32_t position_with_detail(uint64_t id, uint64_t cancel, dost_bytes topic, int64_t part, dost_bytes group, dost_position *out, dost_owned *detail) {
     int32_t status = dost_node_position(id, cancel, topic, part, group, out);
-    if (status != DOST_OK) (void)dost_error_copy(detail); return status;
+    if (status != DOST_OK) copy_detail(detail); return status;
 }
 static int32_t commit_with_detail(uint64_t id, uint64_t cancel, dost_bytes topic, int64_t part, dost_bytes group, int64_t offset, int64_t next, dost_bytes state, uint8_t present, int batch, dost_owned *detail) {
     int32_t status = batch ? dost_node_commit_batch(id, cancel, topic, part, group, offset, next, state, present) : dost_node_commit(id, cancel, topic, part, group, offset, state, present);
-    if (status != DOST_OK) (void)dost_error_copy(detail); return status;
+    if (status != DOST_OK) copy_detail(detail); return status;
 }
 static int32_t retain_with_detail(uint64_t id, uint64_t cancel, const dost_floor *floors, size_t count, dost_owned *detail) {
     int32_t status = dost_node_retain(id, cancel, floors, count);
-    if (status != DOST_OK) (void)dost_error_copy(detail); return status;
+    if (status != DOST_OK) copy_detail(detail); return status;
 }
 static int32_t close_with_detail(uint64_t id, dost_owned *detail) {
     int32_t status = dost_node_close(id);
-    if (status != DOST_OK) (void)dost_error_copy(detail);
+    if (status != DOST_OK) copy_detail(detail);
     return status;
 }
 */

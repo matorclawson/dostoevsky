@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision ex, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision ey, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision ey: cleanup failure accounting
+
+Changed `retrieval-comparison/linux_bound_guard_probe.py` to propagate a failed or timed-out systemd stop while still reaping the supervisor process. Added `retrieval-comparison/test_bound_guard_cleanup.py`; its injected stop failure confirms a probe cannot exit successfully and the supervisor is reaped. The test passed locally with scratch under `/Volumes/ZeoWorkCS/zeo/tmp`; diff check passed. This is failure accounting only: a successful stop does not establish invocation identity, termination or cgroup emptiness, and actual cleanup and crash durability remain unproven. Guard remains unapproved.
+
+Next run the new test and actual cleanup probes on tests-03/04 through the installed gate at the 10 GiB floor; implement trusted launch identity binding, invocation recheck and independent termination and cgroup emptiness verification in `retrieval-comparison/guard_recovery_record.py`; test stop failures and host-crash durability. Deliver runnable pinned streaming workload and invocation to rust-perf; check council's private Category C proposal and report only separation outcome to Architect. Rights, assessors, frozen protocol, Linux runtime/model smoke, manifest binding, reviews and exact-head gate remain open.
 
 ## Revision ex: guard failure probes on Linux
 

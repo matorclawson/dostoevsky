@@ -130,10 +130,14 @@ try:
                 raise RuntimeError('unexpected completed receipt after guard SIGKILL')
             print(f'actual guard killed; bound workload states={states}; no guard receipt', flush=True)
 finally:
-    subprocess.run(['systemctl', '--user', 'stop', scope, service], timeout=15, check=False)
-    if service_proc is not None:
-        try:
-            service_proc.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            service_proc.kill()
-            service_proc.wait()
+    try:
+        # A failed stop is not evidence that the units or their cgroups are empty.
+        # Propagate failures even if the probe body appeared to pass.
+        subprocess.run(['systemctl', '--user', 'stop', scope, service], timeout=15, check=True)
+    finally:
+        if service_proc is not None:
+            try:
+                service_proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                service_proc.kill()
+                service_proc.wait()

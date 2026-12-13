@@ -9,7 +9,7 @@ import subprocess
 import time
 
 parser = argparse.ArgumentParser()
-parser.add_argument('mode', choices=('normal', 'kill'))
+parser.add_argument('mode', choices=('normal', 'kill', 'descendants'))
 mode = parser.parse_args().mode
 stage = Path(os.environ['ZEO_STAGE'])
 result = Path(os.environ['ZEO_RESULT'])
@@ -17,6 +17,14 @@ service = stage.name + '-supervisor.service'
 scope = stage.name + '.scope'
 ready = result / 'bound-workload.pid'
 workload = "import os,time;open(os.environ['ZEO_RESULT']+'/bound-workload.pid','w').write(str(os.getpid()));time.sleep(" + ('1' if mode == 'normal' else '30') + ')'
+if mode == 'descendants':
+    child = ("import os,subprocess,time; "
+             "p=subprocess.Popen(['/bin/sleep','30']); "
+             "open(os.environ['ZEO_RESULT']+'/bound-grandchild.pid','w').write(str(p.pid)); "
+             "open(os.environ['ZEO_RESULT']+'/bound-child.pid','w').write(str(os.getpid())); time.sleep(30)")
+    workload = ("import os,subprocess,time; "
+                + "subprocess.Popen(['/usr/bin/python3','-c'," + repr(child) + "]); "
+                + "open(os.environ['ZEO_RESULT']+'/bound-workload.pid','w').write(str(os.getpid())); time.sleep(30)")
 service_proc = None
 try:
     service_proc = subprocess.Popen([
@@ -32,7 +40,15 @@ try:
         if service_proc.poll() is not None or time.monotonic() >= deadline:
             raise RuntimeError('guard workload did not become ready')
         time.sleep(0.1)
-    pid = int(ready.read_text())
+    markers = [ready]
+    if mode == 'descendants':
+        markers += [result / 'bound-child.pid', result / 'bound-grandchild.pid']
+    for marker in markers:
+        while not marker.exists() or not marker.read_text().strip():
+            if service_proc.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError('descendant did not become ready')
+            time.sleep(0.1)
+    pids = [int(marker.read_text()) for marker in markers]
     if mode == 'normal':
         if service_proc.wait(timeout=20) != 0:
             raise RuntimeError('guard service failed')
@@ -48,19 +64,22 @@ try:
             raise RuntimeError('invalid guard PID')
         os.kill(supervisor, signal.SIGKILL)
         for _ in range(100):
-            try:
-                state = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0]
-            except FileNotFoundError:
-                state = 'absent'
-            if state in ('Z', 'absent'):
+            states = []
+            for pid in pids:
+                try:
+                    state = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0]
+                except FileNotFoundError:
+                    state = 'absent'
+                states.append(state)
+            if all(state in ('Z', 'absent') for state in states):
                 break
             time.sleep(0.1)
         else:
-            raise RuntimeError('workload survived guard SIGKILL')
+            raise RuntimeError(f'workload or descendant survived guard SIGKILL: {states}')
         service_proc.wait(timeout=15)
         if (result / 'disk-guard.json').exists():
             raise RuntimeError('unexpected completed receipt after guard SIGKILL')
-        print(f'actual guard killed; bound workload state={state}; no guard receipt', flush=True)
+        print(f'actual guard killed; bound workload states={states}; no guard receipt', flush=True)
 finally:
     subprocess.run(['systemctl', '--user', 'stop', scope, service], timeout=15, check=False)
     if service_proc is not None:

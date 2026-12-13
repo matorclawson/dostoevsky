@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision fi, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision fj, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision fj: timeout probe cleanup accounting
+
+Changed `retrieval-comparison/guard_stop_timeout_probe.py` to propagate failure of its final systemd stop instead of ignoring it; it still attempts that stop if launch times out. A cleanup error can mask an earlier error and a successful stop still does not prove termination or cgroup emptiness. AST parse and diff check passed; this change is not Linux-tested. The combined recovery suite and timeout/recheck probes were submitted via the installed gate at the 10 GiB floor: tests-03 timed out on its runner lock after 50 seconds and tests-04 after 15 seconds. Neither job executed; no new Linux receipt exists. Guard remains unapproved.
+
+Next run `retrieval-comparison/test_guard_recovery_record.py`, `test_guard_recovery_decision.py`, `guard_stop_timeout_probe.py`, and `guard_observer_live_probe.py` via tests-03/04 gate at the 10 GiB floor; verify sealed logs and exercise final stop failures. Implement trusted launch binding and resolve the recheck-to-stop race, independently verify termination and cgroup state, and test host-crash durability. Build and verify the independent fail-closed harness before synthetic setup or cells; bind fixture driver source, build and receipts. Deliver runnable pinned streaming workload and invocation to rust-perf; check council's private Category C proposal and report only separation outcome to Architect. Rights, assessors, frozen protocol, Linux runtime/model smoke, manifest binding, reviews and exact-head gate remain open.
 
 ## Revision fi: live recheck probe prepared
 

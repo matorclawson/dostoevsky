@@ -77,4 +77,6 @@ try:
         raise RuntimeError('unit reuse did not change invocation')
     print('stale invocation differs after unit name reuse', flush=True)
 finally:
-    ctl('stop', unit, check=False, timeout=25)
+    # Always attempt cleanup, even if launch timed out after starting a unit.
+    # A failed stop must fail the gate job, including on error paths.
+    ctl('stop', unit, timeout=25)

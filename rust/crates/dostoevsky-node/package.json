@@ -1,6 +1,6 @@
 {
   "name": "dostoevsky-node-addon-unnamed",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "dostoevskyPlatformStatus": {
     "linux-x64": "unsupported; limited Linux x64 smoke tested"

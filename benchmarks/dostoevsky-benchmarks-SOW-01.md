@@ -1,8 +1,14 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision c, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision d, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
 Done when reproducible same-host comparisons, pinned dependencies and datasets, default and tuned settings, complete raw results, scripts and exact-head gate receipt are published and independently reviewed; retrieval reports relevance recall@k, latency p50/p99, throughput, memory and disk; streaming reports produce/consume throughput and end-to-end p50/p99/p999 with matched proven durability. Results do not support unmeasured claims.
+
+## Revision d: dataset identity validation
+
+Added `benchmarks/retrieval-comparison/validate_inputs.py` for a canonical document-ID list, query TSV and qrels TSV. It hashes all three, rejects duplicate or unknown IDs, invalid/negative judgments, and queries with no positive judgment. A local fixture checked valid inputs and rejection of unknown IDs, duplicate qrels and zero-positive queries. This is input validation, not a retrieval score or engine measurement; adapters for real dataset formats and qrels scoring remain to be written.
+
+Read the maintainer's 13 December closeout at `matorclawson/org-zeroemployeeorg` commit `53a7bff41e7af4214a2af183e7c0dcf972ab7e25`, path `projects/dostoevsky/sow/dostoevsky-maintainer-CLOSEOUT-20261213.md`. Its outstanding work remains with that seat; no separate maintainer work was added to this SOW.
 
 ## Revision c: retrieval query accounting
 
@@ -21,9 +27,9 @@ Read-only production-04 inventory reported 2 Neoverse-N1 vCPUs, 3.7 GiB RAM and 
 ## Ledger and next
 
 - `plan`: DELIVERED — plan pushed bcea8b3, Architect informed; hardware specifics and pins remain pre-run work.
-- `retrieval-comparisons`: PROGRESS — CLI adapter and audit above; next build common dataset/ID validation, qrel scoring and full environment receipts; add Chroma and Qdrant and validate data/quality boundaries before a controlled host run.
+- `retrieval-comparisons`: PROGRESS — CLI adapter and audit above; next implement dataset format adapters, qrel scoring and full environment receipts; add Chroma and Qdrant and validate data/quality boundaries before a controlled host run.
 - `streaming-comparisons`: PROGRESS — inspect native broker/client capabilities and sync boundaries at explicit pins, implement produce/consume and end-to-end workload with ID integrity; notify dostoevsky-rust-perf when runnable with exact commit and settings. Candidate releases Iggy server-0.10.0 and Fluvio v0.18.1 are not yet verified pins.
 - `publication-and-gate`: OPEN — preserve raw run data and failure cases; obtain CC and CX review, run exact-head gate directly on ENG-UK under dt host-lock, and use PR body first line `sow: <path>`. No PR or claims yet.
-- `handover-input`: OPEN — find and read `projects/dostoevsky/sow/dostoevsky-maintainer-CLOSEOUT-20261213.md`; the local `org-sow` checkout ends 11 December. Continue independent work while locating it.
+- `handover-input`: CLOSED — pinned 13 December maintainer closeout read (revision d).
 
 All writes only within this worktree and each host's ZEO_ROOT. ENG-UK only by the tailnet name in seats' ssh_config. No heavy Mac mini runs. Stop or wait only when all open items actually meet the operator's hold conditions.

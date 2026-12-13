@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision ee, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision ef, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision ef: bound workload startup failure
+
+Added a missing-executable startup case to `retrieval-comparison/linux_bound_guard_probe.py`. Under the tests-03 gate at the 10 GiB floor, the bound guard reported failed `command_failed` with nonzero command exit; the probe and runner exited zero. The final cleanup reported the scope already unloaded, not independent proof of scope termination. The sealed archive copied to `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-benchmarks-startup-20261213/dostoevsky-benchmarks-startup-20261213.7j2xD6Xl` passed integrity verification against remotely observed manifest hash `20245fb1cb129ad587b6735f0c08c51f3ae846d1e92900dbe26d1ab8c93a9edb`; this does not authenticate host or job identity. Compilation and diff check passed. This covers one workload startup failure, not supervisor launch, receipt-write, cleanup or actual stop failures. Guard remains unapproved.
+
+Next test remaining startup and cleanup errors and actual stop failure; implement and test independent fail-closed status and reconciliation per `retrieval-comparison/GUARD-EXTERNAL-STATUS-20261213.md`. Check council's proposal privately for development/holdout separation and send only the outcome to Architect; resolve runtime and manifest binding, workload contracts and pins, rights and protocol, reviews and exact-head Linux gate.
 
 ## Revision ee: bound failure probes
 

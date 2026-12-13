@@ -9,7 +9,7 @@ import subprocess
 import time
 
 parser = argparse.ArgumentParser()
-parser.add_argument('mode', choices=('normal', 'kill', 'descendants', 'floor', 'sample-error', 'stop-error'))
+parser.add_argument('mode', choices=('normal', 'kill', 'descendants', 'floor', 'sample-error', 'stop-error', 'startup-error'))
 mode = parser.parse_args().mode
 stage = Path(os.environ['ZEO_STAGE'])
 result = Path(os.environ['ZEO_RESULT'])
@@ -37,6 +37,22 @@ try:
         if service_proc.wait(timeout=45) != 0:
             raise RuntimeError('bound failure probe failed')
         print('bound ' + mode + ' probe passed', flush=True)
+    elif mode == 'startup-error':
+        service_proc = subprocess.Popen([
+            'systemd-run', '--user', '--quiet', '--wait', '--unit=' + service,
+            '--property=Type=exec', '--working-directory=' + str(stage),
+            '--setenv=ZEO_STAGE=' + str(stage), '--setenv=ZEO_RESULT=' + str(result),
+            '--', '/usr/bin/python3', str(stage / 'input/linux_scoped_disk_guard.py'),
+            '--bind-service', '--min-free-mib', '10240', '--interval-seconds', '0.2',
+            '--memory-mib', '128', '--cpu-percent', '25', '--',
+            str(stage / 'no-such-executable')])
+        if service_proc.wait(timeout=30) == 0:
+            raise RuntimeError('invalid workload unexpectedly succeeded')
+        receipt = json.loads((result / 'disk-guard.json').read_text())
+        if (receipt.get('status') != 'failed' or receipt.get('reason') != 'command_failed'
+                or not isinstance(receipt.get('command_exit'), int) or receipt['command_exit'] == 0):
+            raise RuntimeError('unexpected startup failure receipt: ' + str(receipt))
+        print('missing workload executable: expected failure receipt observed', flush=True)
     else:
         service_proc = subprocess.Popen([
             'systemd-run', '--user', '--quiet', '--wait', '--unit=' + service,

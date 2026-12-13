@@ -65,3 +65,35 @@ func TestPublishReadAndCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBatchAndCheckpoints(t *testing.T) {
+	n, err := Open(t.TempDir(), dost.Config{Node: "a", Topics: map[string]int{"orders": 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	ctx := context.Background()
+	p := dost.Partition{Topic: "orders"}
+	for _, value := range []string{"one", "two"} {
+		if _, err := n.Publish(ctx, "orders", dost.Message{Value: []byte(value)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page, err := n.ReadBatch(ctx, p, 0, dost.Limits{Records: 2, Bytes: 100}, false)
+	if err != nil || page.Next != 2 || len(page.Records) != 2 || string(page.Records[0].Value) != "one" {
+		t.Fatalf("page %#v %v", page, err)
+	}
+	if err := n.CommitBatch(ctx, p, "group", 0, 2, []byte("state")); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.CommitBatch(ctx, p, "group", 0, 2, nil); !errors.Is(err, dost.ErrConflict) {
+		t.Fatal(err)
+	}
+	pos, err := n.Position(ctx, p, "group")
+	if err != nil || pos.Next != 2 || string(pos.State) != "state" {
+		t.Fatalf("position %#v %v", pos, err)
+	}
+	if string(page.Records[1].Value) != "two" {
+		t.Fatal("page data lost after free")
+	}
+}

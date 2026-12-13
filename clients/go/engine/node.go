@@ -22,6 +22,18 @@ static int32_t read_with_detail(uint64_t id, uint64_t cancel, dost_bytes topic, 
     if (status != DOST_OK) (void)dost_error_copy(detail);
     return status;
 }
+static int32_t batch_with_detail(uint64_t id, uint64_t cancel, dost_bytes topic, int64_t part, int64_t offset, int64_t count, int64_t bytes, uint8_t wait, dost_page *out, dost_owned *detail) {
+    int32_t status = dost_node_read_batch(id, cancel, topic, part, offset, count, bytes, wait, out);
+    if (status != DOST_OK) (void)dost_error_copy(detail); return status;
+}
+static int32_t position_with_detail(uint64_t id, uint64_t cancel, dost_bytes topic, int64_t part, dost_bytes group, dost_position *out, dost_owned *detail) {
+    int32_t status = dost_node_position(id, cancel, topic, part, group, out);
+    if (status != DOST_OK) (void)dost_error_copy(detail); return status;
+}
+static int32_t commit_with_detail(uint64_t id, uint64_t cancel, dost_bytes topic, int64_t part, dost_bytes group, int64_t offset, int64_t next, dost_bytes state, uint8_t present, int batch, dost_owned *detail) {
+    int32_t status = batch ? dost_node_commit_batch(id, cancel, topic, part, group, offset, next, state, present) : dost_node_commit(id, cancel, topic, part, group, offset, state, present);
+    if (status != DOST_OK) (void)dost_error_copy(detail); return status;
+}
 static int32_t close_with_detail(uint64_t id, dost_owned *detail) {
     int32_t status = dost_node_close(id);
     if (status != DOST_OK) (void)dost_error_copy(detail);
@@ -249,4 +261,86 @@ func (n *Node) Read(ctx context.Context, p dost.Partition, offset int64, wait bo
 	}
 	defer C.dost_record_free(&out)
 	return recordOf(&out), nil
+}
+
+func (n *Node) ReadBatch(ctx context.Context, p dost.Partition, start int64, l dost.Limits, wait bool) (dost.Page, error) {
+	id, err := n.handle()
+	if err != nil {
+		return dost.Page{}, err
+	}
+	topic, free := input([]byte(p.Topic))
+	defer free()
+	var w C.uint8_t
+	if wait {
+		w = 1
+	}
+	var page C.dost_page
+	err = withCancel(ctx, func(cancel C.uint64_t) error {
+		var detail C.dost_owned
+		return result(C.batch_with_detail(id, cancel, topic, C.int64_t(p.Number), C.int64_t(start), C.int64_t(l.Records), C.int64_t(l.Bytes), w, &page, &detail), &detail)
+	})
+	if err != nil {
+		return dost.Page{}, err
+	}
+	defer C.dost_page_free(&page)
+	records := unsafe.Slice(page.records, int(page.len))
+	out := dost.Page{Next: int64(page.next), Records: make([]dost.Record, len(records))}
+	for i := range records {
+		out.Records[i] = recordOf(&records[i])
+	}
+	return out, nil
+}
+func (n *Node) Position(ctx context.Context, p dost.Partition, group string) (dost.Position, error) {
+	id, err := n.handle()
+	if err != nil {
+		return dost.Position{}, err
+	}
+	topic, ft := input([]byte(p.Topic))
+	defer ft()
+	g, fg := input([]byte(group))
+	defer fg()
+	var pos C.dost_position
+	err = withCancel(ctx, func(cancel C.uint64_t) error {
+		var detail C.dost_owned
+		return result(C.position_with_detail(id, cancel, topic, C.int64_t(p.Number), g, &pos, &detail), &detail)
+	})
+	if err != nil {
+		return dost.Position{}, err
+	}
+	defer C.dost_position_free(&pos)
+	var state []byte
+	if pos.state_present != 0 {
+		state = copyOwned(pos.state)
+	}
+	return dost.Position{Next: int64(pos.next), State: state}, nil
+}
+func (n *Node) commit(ctx context.Context, p dost.Partition, group string, offset, next int64, state []byte, batch bool) error {
+	id, err := n.handle()
+	if err != nil {
+		return err
+	}
+	topic, ft := input([]byte(p.Topic))
+	defer ft()
+	g, fg := input([]byte(group))
+	defer fg()
+	data, fd := input(state)
+	defer fd()
+	var present C.uint8_t
+	if state != nil {
+		present = 1
+	}
+	var b C.int
+	if batch {
+		b = 1
+	}
+	return withCancel(ctx, func(cancel C.uint64_t) error {
+		var detail C.dost_owned
+		return result(C.commit_with_detail(id, cancel, topic, C.int64_t(p.Number), g, C.int64_t(offset), C.int64_t(next), data, present, b, &detail), &detail)
+	})
+}
+func (n *Node) Commit(ctx context.Context, p dost.Partition, group string, offset int64, state []byte) error {
+	return n.commit(ctx, p, group, offset, 0, state, false)
+}
+func (n *Node) CommitBatch(ctx context.Context, p dost.Partition, group string, offset, next int64, state []byte) error {
+	return n.commit(ctx, p, group, offset, next, state, true)
 }

@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision eo, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision ep, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision ep: recovery failure persistence
+
+Retried the revision eo recovery tests on tests-03 and tests-04 through the gate at the 10 GiB floor; both locks timed out after 50 seconds (75), before execution. Added a locked atomic unknown-to-failed record transition with a synced temporary file, rename and directory fsync. It accepts only the existing conservative recovery decision and never writes passed, but trusts caller observations and is not an identity observer or controller. Six local recovery tests passed, including refusal of incomplete observations and concurrent ownership, an injected rename failure leaving unknown, and the successful transition. This is not a power-loss or filesystem crash test; a post-rename sync error is ambiguous and callers must treat it as non-success. Guard remains unapproved. Told mem no comparison date can yet be committed.
+
+Next run the updated `retrieval-comparison/test_guard_recovery_record.py` and `test_guard_recovery_decision.py` on tests-03/04 through the installed gate and verify the sealed archive and test log. Implement authenticated invocation identity binding, independent host/job/systemd/cgroup observations and cleanup; test crash durability and post-rename failures. Run `receipt-error` and `supervisor-error` and test actual stop and cleanup failures. Check council's private Category C proposal when received and report only separation outcome to Architect; resolve runtime, manifest binding, contracts, pins, rights, protocol, reviews and exact-head Linux gate.
 
 ## Revision eo: gate attempts and bounded readiness
 

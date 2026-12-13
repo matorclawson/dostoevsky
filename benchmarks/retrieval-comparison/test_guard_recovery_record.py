@@ -6,11 +6,31 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
-from guard_recovery_record import create_record, recovery_lock
+from guard_recovery_record import create_record, recovery_lock, persist_recovery_failure
+from guard_recovery_decision import REQUIRED_OBSERVATIONS
 
 
 class RecordTests(unittest.TestCase):
+    def test_failure_transition_and_interrupted_rename(self):
+        with tempfile.TemporaryDirectory(dir=os.environ['ZEO_TEST_TMP']) as base:
+            path = create_record(Path(base), 'job-transition', 'test-host', 'a' * 64)
+            observations = dict.fromkeys(REQUIRED_OBSERVATIONS, True)
+            with self.assertRaises(ValueError):
+                persist_recovery_failure(path, {})
+            with recovery_lock(path):
+                with self.assertRaises(BlockingIOError):
+                    persist_recovery_failure(path, observations)
+            with mock.patch('guard_recovery_record.os.replace', side_effect=OSError('injected')):
+                with self.assertRaises(OSError):
+                    persist_recovery_failure(path, observations)
+            self.assertEqual(json.loads((path / 'record.json').read_text())['decision'], 'unknown')
+            persist_recovery_failure(path, observations)
+            self.assertEqual(json.loads((path / 'record.json').read_text())['decision'], 'failed')
+            with self.assertRaises(ValueError):
+                persist_recovery_failure(path, observations)
+
     def test_lock_released_when_holder_is_killed(self):
         with tempfile.TemporaryDirectory(dir=os.environ['ZEO_TEST_TMP']) as base:
             path = create_record(Path(base), 'job-death', 'test-host', 'a' * 64)

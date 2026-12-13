@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 from contextlib import contextmanager
+from guard_recovery_decision import decide_recovery
 
 
 def create_record(root, job_id, host_id, input_sha256):
@@ -67,3 +68,36 @@ def recovery_lock(job_dir):
             os.close(fd)
     finally:
         os.close(job_fd)
+
+
+def persist_recovery_failure(job_dir, observations):
+    """Persist only a conservative failure, under the recovery lock.
+
+    Observations are not authenticated here. This is a persistence primitive,
+    not a controller; callers must independently establish every observation.
+    An error is non-success, including a directory fsync error after rename.
+    """
+    if decide_recovery(observations) != 'failed':
+        raise ValueError('recovery observations do not establish failure')
+    with recovery_lock(job_dir):
+        directory = os.open(job_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fd = os.open('record.json', os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
+            with os.fdopen(fd, 'r', encoding='utf-8') as f:
+                record = json.load(f)
+            if not isinstance(record, dict) or record.get('version') != 1 or record.get('decision') != 'unknown':
+                raise ValueError('record is not an unknown version 1 record')
+            record['decision'] = 'failed'
+            data = (json.dumps(record, sort_keys=True, separators=(',', ':')) + '\n').encode()
+            # A stale temporary file is never reused after a crash.
+            name = 'record.' + os.urandom(16).hex() + '.pending'
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o600, dir_fd=directory)
+            with os.fdopen(fd, 'wb') as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(name, 'record.json', src_dir_fd=directory, dst_dir_fd=directory)
+            os.fsync(directory)
+        finally:
+            os.close(directory)

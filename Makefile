@@ -236,6 +236,7 @@ capi-interop-test: ## Build the C ABI and verify a Go -> C -> Go store round tri
 	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dost-conform ./cmd/dost-conform
 	@$(CC) -std=c11 -Wall -Wextra -Werror -I rust/crates/dostoevsky-capi/include rust/crates/dostoevsky-capi/tests/interop.c .dev/rust-target/debug/libdostoevsky_capi.a -o .dev/bin/dost-capi-interop
 	@PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" scripts/capi_interop.py .dev/bin/dost-conform .dev/bin/dost-capi-interop
+	@CGO_ENABLED=0 "$(GO)" run rust/crates/dostoevsky-capi/tests/invalid_key.go
 
 .PHONY: python-binding-test
 python-binding-test: ## Build the Python binding of the Rust engine, run its tests (Python 3.10+), and on Linux compare it with the Go engine

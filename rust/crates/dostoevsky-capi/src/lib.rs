@@ -3,7 +3,7 @@
 mod handles;
 
 use dostoevsky_core::batch::Limits;
-use dostoevsky_core::node::{Cancel, Config, Context, Message, Node, Partition, Record};
+use dostoevsky_core::node::{Cancel, Config, Context, Message, Node, Partition, Record, MAX_VALUE};
 use handles::Handles;
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::ffi::OsStrExt;
@@ -16,6 +16,8 @@ const INVALID: i32 = 1;
 const PANIC: i32 = 2;
 const OTHER: i32 = 3;
 const CLOSED: i32 = 4;
+const LIMIT: i32 = 6;
+const EMPTY: i32 = 10;
 const CANCELLED: i32 = 22;
 
 #[repr(C)]
@@ -138,11 +140,11 @@ fn engine_status(error: &dostoevsky_core::errors::Error) -> i32 {
         "invalid" => INVALID,
         "closed" => CLOSED,
         "journal_full" => 5,
-        "limit" => 6,
+        "limit" => LIMIT,
         "owner" => 7,
         "conflict" => 8,
         "expired" => 9,
-        "empty" => 10,
+        "empty" => EMPTY,
         "corrupt_log" => 11,
         "incomplete_backup" => 12,
         "backup_not_durable" => 13,
@@ -264,11 +266,17 @@ pub unsafe extern "C" fn dost_node_publish(
         ) else {
             return INVALID;
         };
-        let (Ok(topic), Ok(key), Ok(message_id)) = (
-            std::str::from_utf8(topic),
-            std::str::from_utf8(key),
-            std::str::from_utf8(message_id),
-        ) else {
+        let Ok(topic) = std::str::from_utf8(topic) else {
+            return INVALID;
+        };
+        // Go checks topic, then size, then UTF-8. Check sizes before decoding raw key/ID so an
+        // oversized invalid UTF-8 string reports `limit`, without copying an oversized value.
+        if key.len() > 4096 || message_id.len() > 256 || (value_present != 0 && value.len() > MAX_VALUE) {
+            return node
+                .check_publish_topic(topic)
+                .map_or_else(|error| engine_status(&error), |()| LIMIT);
+        }
+        let (Ok(key), Ok(message_id)) = (std::str::from_utf8(key), std::str::from_utf8(message_id)) else {
             return INVALID;
         };
         let message = Message {
@@ -788,6 +796,62 @@ mod tests {
         );
         assert_eq!(id, 0);
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn c_publish_checks_topic_and_size_before_invalid_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = std::env::temp_dir().join(format!("dost-capi-order-{}", std::process::id()));
+        let topic = input(b"events");
+        let topics = [DostTopic {
+            name: topic,
+            partitions: 1,
+        }];
+        let mut node = 0;
+        // SAFETY: all inputs and output storage remain valid for each call.
+        assert_eq!(
+            unsafe {
+                dost_node_open(
+                    input(dir.as_os_str().as_bytes()),
+                    input(b"a"),
+                    topics.as_ptr(),
+                    1,
+                    &mut node,
+                )
+            },
+            OK
+        );
+        let bad = vec![0xff; 4097];
+        let mut out = std::mem::MaybeUninit::<DostRecord>::uninit();
+        // SAFETY: inputs and uninitialized output storage are valid for the call.
+        assert_eq!(
+            unsafe { dost_node_publish(node, 0, topic, input(&bad), input(b""), 0, input(b""), out.as_mut_ptr()) },
+            LIMIT
+        );
+        // SAFETY: the same storage remains valid; an unknown topic is checked before the size.
+        assert_eq!(
+            unsafe {
+                dost_node_publish(
+                    node,
+                    0,
+                    input(b"unknown"),
+                    input(&bad),
+                    input(b""),
+                    0,
+                    input(b""),
+                    out.as_mut_ptr(),
+                )
+            },
+            INVALID
+        );
+        // SAFETY: no previous call initialized `out`, and the topic range remains valid.
+        assert_eq!(
+            unsafe { dost_node_read(node, 0, topic, 0, 0, 0, out.as_mut_ptr()) },
+            EMPTY
+        );
+        assert_eq!(dost_node_close(node), OK);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

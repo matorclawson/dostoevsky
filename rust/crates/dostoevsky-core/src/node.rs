@@ -930,6 +930,12 @@ impl Inner {
 }
 
 impl Node {
+    /// Checks the topic lookup used by `Publish`, without reading or changing a store.
+    /// Bindings use this to preserve Go's topic-before-size validation order for raw input.
+    pub fn check_publish_topic(&self, topic: &str) -> Result<()> {
+        self.read_lock().partition(topic, "").map(|_| ())
+    }
+
     pub(crate) fn read_lock(&self) -> RwLockReadGuard<'_, Inner> {
         held(self.inner.read())
     }

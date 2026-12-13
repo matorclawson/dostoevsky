@@ -1,6 +1,8 @@
 # Embedded workflows, first milestone
 
-The workflow package opens a dedicated segmented directory. A separate node must own the user streams. Each workflow store has one directory lock and one writer. Consumers can run the [billing example](../workflow/example_test.go) with `go test -v -run ExampleStore ./workflow`.
+> Historical Go-engine documentation: examples and commands on this page refer to the retained pre-retirement commit `fdb9f7f317f3f5b40b25c7390ee9df3c5628a56d`. Use the Rust [client guide](clients.md) for current operation.
+
+The workflow package opens a dedicated segmented directory. A separate node must own the user streams. Each workflow store has one directory lock and one writer. Consumers can run the [billing example](https://github.com/rodriveracom/dostoevsky/blob/fdb9f7f317f3f5b40b25c7390ee9df3c5628a56d/workflow/example_test.go) with `go test -v -run ExampleStore ./workflow`.
 
 Register an immutable, versioned sequence of activity steps. StartOnce binds a run ID to exact JSON input bytes, definition, version, queue and initial attributes. Poll leases work in due-time and run-ID order. Finish succeeds only for a current, unexpired token. Successful results become input to the next step. History pages use a global sequence cursor. Repeated execution of external side effects is possible. Use the run, step and attempt when recording activity-side receipts, and choose an idempotency key spanning attempts when the external effect should occur only once.
 

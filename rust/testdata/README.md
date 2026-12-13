@@ -1,5 +1,7 @@
 # Vectors written by the Go engine
 
+These historical vectors are retained for Rust tests. Regenerating the Go-derived vectors requires the pre-retirement source commit `fdb9f7f317f3f5b40b25c7390ee9df3c5628a56d`; the historical generator is not a current-tree gate.
+
 Each file here is the Go engine's own answer to a list of inputs, and a Rust test replays it line for line. None is
 edited by hand. `regenerate.sh` writes them all again.
 

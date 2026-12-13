@@ -156,11 +156,7 @@ try {
 
 ### How it is tested
 
-`make node-binding-test` (needs `cargo`, `go` and `node`) runs the example above and checks that this page shows
-it as it is, runs every call and every refusal in both formats, lets
-the Go engine open a store the addon wrote and the addon open one the Go engine wrote, and on Linux compares the
-bytes of every reply and of every file with what the Go engine produces for the same requests. On macOS the
-library is built and linked by the project's checks, but none of them loads it in Node yet.
+The historical cross-engine binding tests and their receipts used the retired Go engine. The Rust addon tests remain in `rust/crates/dostoevsky-node/test/`; the old `make node-binding-test` cross-engine target is not available on this tree.
 
 ## The WebAssembly module
 

@@ -1,6 +1,6 @@
 # Dostoevsky wire protocol, version 1 (draft)
 
-**Status: draft.** The [`wire`](../wire) Go package encodes and decodes it and [`wireserver`](../wireserver), with the `dostoevsky-server` command, serves it. It describes a native binary protocol that will sit beside the [HTTP API](clients.md), which stays. It makes no speed claim; any such claim will come from a checked-in receipt.
+**Status: draft.** The [`wire`](https://github.com/rodriveracom/dostoevsky/tree/fdb9f7f317f3f5b40b25c7390ee9df3c5628a56d/wire) Go package encodes and decodes it and [`wireserver`](https://github.com/rodriveracom/dostoevsky/tree/fdb9f7f317f3f5b40b25c7390ee9df3c5628a56d/wireserver), with the `dostoevsky-server` command, serves it. It describes a native binary protocol that will sit beside the [HTTP API](clients.md), which stays. It makes no speed claim; any such claim will come from a checked-in receipt.
 
 Test vectors for every message are in [`contracts/v1/wire/vectors.json`](../contracts/v1/wire/vectors.json). The file's `note` says what a receiver does with each invalid one. Where this text and a vector disagree, that is a bug to report, not a choice for the implementer.
 

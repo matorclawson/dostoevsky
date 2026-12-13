@@ -1,24 +1,6 @@
 # The Rust engine
 
-Dostoevsky is being rebuilt in Rust, in two phases. Phase 1, here, is a faithful port of the Go engine in the
-repository root: module by module, the same bytes on disk and on the wire, the same error codes. The Go engine keeps
-shipping until the Rust engine passes every gate.
-
-**State: rows 0 to 13, TLS, and the Node addon and the WebAssembly module of row 14 are done.** A store of either format opens, publishes, reads, commits, retains, is backed up,
-migrated, verified, inspected, repaired and upgraded, and both engines open what the other wrote. `dost-repair` and
-`dost-storage` are built and behave as Go's do. The workflow store runs on its log: definitions, runs, leases,
-signals and histories, with every conformance case passing in both directions. The wire server, the mesh of peers, the
-HTTP gateway and the sketches are ported too; the server and the gateway speak TLS (`rustls`). A store is opened from
-Node through an addon, and the frame format and the wire codec are built as a WebAssembly module. The Python
-binding is written (row 14a, `crates/dostoevsky-py`).
-
-| Read | For |
-| --- | --- |
-| `PORT-NOTES.md` | the map from Go files to Rust modules, what Go does and what Rust does, what is not yet known |
-| `DEPS.md` | the pinned toolchain, every outside crate with its reason, own code where a crate would be usual |
-| `differential/README.md` | the differential driver and its traces |
-| `testdata/README.md` | the vectors written by the Go engine, and how to write them again |
-| `receipts/` | the output of each row's gates |
+Dostoevsky is a Rust streaming engine. The tracked vectors and receipts record historical compatibility tests against the retired Go implementation; current Rust checks run with `make rust-verify` from the repository root.
 
 ## Crates
 
@@ -38,11 +20,11 @@ binding is written (row 14a, `crates/dostoevsky-py`).
 From the repository root:
 
 ```sh
-make rust-check          # cargo fmt --check, cargo clippy -D warnings, cargo test
-make conformance-rust    # every case, each engine opening the other's stores
-make differential        # the same requests to both engines; the stores and replies must be equal
-make tools-compare       # dost-repair and dost-storage of both engines on the same command lines
-make python-binding-test # the Python module: built, its tests, and on Linux the same requests as the Go engine
+make rust-check          # format, lints and Rust workspace tests
+make conformance-rust    # engine conformance against Rust
+make contracts           # engine, wire and server contracts against Rust
+make rust-verify         # Rust checks, contracts and Python gateway interop
+make verify              # rust-verify plus documentation and utility checks
 ```
 
 The toolchain is pinned in `rust-toolchain.toml`. Build output goes to `.dev/rust-target`.

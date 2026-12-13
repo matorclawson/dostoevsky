@@ -1,5 +1,7 @@
 # How Dostoevsky works
 
+> Historical Go-engine documentation: examples and commands on this page refer to the retained pre-retirement commit `fdb9f7f317f3f5b40b25c7390ee9df3c5628a56d`. Use the Rust [client guide](clients.md) for current operation.
+
 This page explains the mechanisms behind the numbers in the [README](../README.md): what an acknowledgment means, why throughput rises with producers, how a fold stays consistent across a crash, and where the sketches and the memory limits are. Every claim names the test or receipt that backs it.
 
 ## Group commit: why more producers means more throughput

@@ -1,5 +1,7 @@
 # Using the library
 
+> Historical Go-engine documentation: examples and commands on this page refer to the retained pre-retirement commit `fdb9f7f317f3f5b40b25c7390ee9df3c5628a56d`. Use the Rust [client guide](clients.md) for current operation.
+
 How to build on the embedded Go library, with the runnable examples. Limits, retention and deployment are in [operating](operating.md).
 
 ## Streaming concepts

@@ -2,7 +2,7 @@
 
 <p>
 <a href="rust/README.md"><img alt="Engine: Rust" src="https://img.shields.io/badge/engine-Rust-dea584"></a>
-<a href="#proof-not-promises"><img alt="Conformance: 176 of 176" src="https://img.shields.io/badge/conformance-176%2F176-brightgreen"></a>
+<a href="#proof-not-promises"><img alt="Historical cross-engine conformance: 176 of 176" src="https://img.shields.io/badge/historical_conformance-176%2F176-brightgreen"></a>
 <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue"></a>
 <a href="https://github.com/rodriveracom/dostoevsky/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/rodriveracom/dostoevsky?include_prereleases"></a>
 </p>

@@ -1,6 +1,6 @@
 # Operating Dostoevsky
 
-> Historical Go-engine documentation: examples and commands on this page refer to the retained pre-retirement commit `fdb9f7f317f3f5b40b25c7390ee9df3c5628a56d`. Use the Rust [client guide](clients.md) for current operation.
+> The durability notes below include historical Go-engine behavior; verify behavior against the Rust engine before relying on it. Use the Rust [client guide](clients.md) for current operation.
 
 What is guaranteed and what is not, retention, backups and deployment. The mechanisms are explained in [how it works](how-it-works.md).
 
@@ -31,11 +31,7 @@ The operator supplies the journal directory, credentials, process supervision an
 
 ## Performance comparisons
 
-Run `make dev-bench-embedded` on Linux to compare embedded single-node publishers on your disk. Set `TMPDIR` to a directory on the intended volume. The benchmark module requires Go 1.26 or later. See [workloads and measurements](embedded-performance.md).
-
-Concurrent calls to `Node.Publish` can share a journal sync. A lone producer writes immediately. Acknowledgments follow the sync, and messages from different calls keep their own receipts. Run `make dev-bench-publish` on Linux for the [concurrent publishing comparison](concurrent-publishing.md).
-
-Run `make dev-bench-publish-gate` on Linux to compare synchronous publishers at one, eight and 32 producers. The command checks median throughput and peak process memory against embedded JetStream. See [measurements and reproduction](publisher-gate.md).
+Historical Go-engine measurements and their methods are retained in [benchmarks](benchmarks.md). They do not measure the current Rust engine.
 
 ## Design lineage and verification
 

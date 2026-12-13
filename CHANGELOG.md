@@ -1,6 +1,6 @@
 # Dostoevsky changelog
 
-Dostoevsky is an MIT-licensed, pure-Go library for durable messaging and stream processing. Applications can start with a local directory and distribute partitions across application instances when needed. The runtime uses the Go standard library and builds with `CGO_ENABLED=0`.
+Dostoevsky is an MIT-licensed Rust engine for durable messaging and stream processing. Earlier entries below describe the retired Go engine and its historical releases.
 
 **Repository status.** The complete 0.2.3 source was merged into this repository on **22 November 2026 at 00:28:38 UTC** (PR #1, before the move to `rodriveracom/dostoevsky`). The versions below follow the six source packages delivered during development.
 

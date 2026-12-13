@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision ej, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision ek, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision ek: prototype exclusive initial record
+
+Added `retrieval-comparison/guard_recovery_record.py` to exclusively create a job directory and initial unknown JSON record with validated job, host and input identifiers and file/directory fsyncs. Failure must prevent launch and a partial record remains unknown. The caller must provide a trusted pre-existing root with directory fsync support; this prototype does not authenticate identities, store unit identity, take a recovery lock, run a workload, observe systemd/cgroups, perform cleanup, or atomically update decisions. Four local recovery tests, including duplicate refusal and invalid identifiers, passed using scratch under `/Volumes/ZeoWorkCS/zeo/tmp`; diff check passed. Filesystem crash behavior and Linux gate integration have not been tested. Guard remains unapproved.
+
+Next add and test unit identity, independent observations, exclusive recovery and crash-safe transitions per `retrieval-comparison/GUARD-EXTERNAL-STATUS-20261213.md`; run `receipt-error` and `supervisor-error` on tests-03/04 and verify sealed results; test cleanup and actual stop failures. Check council's proposal privately for development/holdout separation and send only the outcome to Architect; resolve runtime and manifest binding, workload contracts and pins, rights and protocol, reviews and exact-head Linux gate.
 
 ## Revision ej: implement conservative recovery decision
 

@@ -33,7 +33,7 @@ def phase(name, command):
     with (job/(name+'.stdout')).open('xb') as out, (job/(name+'.stderr')).open('xb') as err:
         result = subprocess.run(guard, stdout=out, stderr=err, check=False)
     receipt = {'phase':name, 'command':guard, 'exit':result.returncode, 'elapsed_ns':time.monotonic_ns()-start}
-    (job/(name+'.json')).write_text(json.dumps(receipt, sort_keys=True)+'\n')
+    (job/(name+'.receipt.json')).write_text(json.dumps(receipt, sort_keys=True)+'\n')
     if result.returncode:
         raise SystemExit(f'{name} failed: {result.returncode}')
 

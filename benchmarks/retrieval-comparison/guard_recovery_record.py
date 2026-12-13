@@ -79,6 +79,22 @@ def observe_unit(unit):
             'invocation_id': fields['InvocationID'], 'cgroup': fields['ControlGroup']}
 
 
+def recheck_unit(expected):
+    """Reject a changed live unit identity; this snapshot does not authorize a stop.
+
+    The expected identity must come from a separately trusted launch binding.
+    A unit may change after this check, so callers must not treat it as atomic
+    with any later systemd operation.
+    """
+    if not isinstance(expected, dict) or set(expected) != {
+            'boot_id', 'unit', 'invocation_id', 'cgroup'}:
+        raise ValueError('invalid expected unit identity')
+    actual = observe_unit(expected['unit'])
+    if actual != expected:
+        raise ValueError('unit identity changed')
+    return actual
+
+
 def _unique_object(pairs):
     result = {}
     for key, value in pairs:

@@ -9,11 +9,27 @@ import tempfile
 import unittest
 from unittest import mock
 
-from guard_recovery_record import create_record, recovery_lock, persist_recovery_failure, observe_unit, observe_cgroup_populated
+from guard_recovery_record import create_record, recovery_lock, persist_recovery_failure, observe_unit, observe_cgroup_populated, recheck_unit
 from guard_recovery_decision import REQUIRED_OBSERVATIONS
 
 
 class RecordTests(unittest.TestCase):
+    def test_recheck_rejects_changed_or_unobservable_unit(self):
+        expected = {'boot_id': 'boot', 'unit': 'job.service',
+                    'invocation_id': 'first', 'cgroup': '/job'}
+        with mock.patch('guard_recovery_record.observe_unit', return_value=dict(expected)) as observe:
+            self.assertEqual(recheck_unit(expected), expected)
+            observe.assert_called_once_with('job.service')
+            for field in expected:
+                observe.return_value = dict(expected, **{field: 'changed'})
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    recheck_unit(expected)
+            with self.assertRaises(ValueError):
+                recheck_unit({'unit': 'job.service'})
+            observe.side_effect = OSError('observation failed')
+            with self.assertRaises(OSError):
+                recheck_unit(expected)
+
     def test_cgroup_population_fails_closed(self):
         with tempfile.TemporaryDirectory(dir=os.environ['ZEO_TEST_TMP']) as base:
             group = Path(base) / 'slice' / 'job'

@@ -1,6 +1,14 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision fg, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision fh, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision fh: invocation recheck primitive
+
+Added `recheck_unit` to `retrieval-comparison/guard_recovery_record.py`: it observes the named unit again and rejects any mismatch in boot, unit, invocation or cgroup, propagating observation failures. Twelve local recovery and decision tests passed, including each changed identity field and an observation error; diff check passed. This is a point-in-time comparison only: trusted launch binding is absent and a later stop can race with unit reuse, so it is not connected to cleanup and does not authorize recovery. Guard remains unapproved.
+
+After drive access was restored, retried `guard_stop_timeout_probe.py` via the installed gate: tests-03 timed out on its runner lock after 45 seconds and tests-04 refused the job at 10,178 MiB free against the 10,240 MiB floor. Neither ran; no new Linux receipt exists.
+
+Next run the updated recovery suite and `retrieval-comparison/guard_stop_timeout_probe.py` on tests-03/04 via the gate at the 10 GiB floor and verify sealed archives. Implement trusted launch binding and resolve the recheck-to-stop race, independently verify termination and cgroup state, and test host-crash durability. Build and verify the independent fail-closed harness before synthetic setup or cells; bind fixture driver source, build and receipts. Deliver runnable pinned streaming workload and invocation to rust-perf; check council's private Category C proposal and report only separation outcome to Architect. Rights, assessors, frozen protocol, Linux runtime/model smoke, manifest binding, reviews and exact-head gate remain open.
 
 ## Revision fg: fixture driver integration review
 

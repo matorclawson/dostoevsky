@@ -1,6 +1,7 @@
-# The Node addon
+# Dostoevsky for Node
 
-A store of the Rust engine, opened and used from JavaScript in the same process. The library speaks Node-API, the C
+A Node package for the same Dostoevsky project as the Python and Rust packages: a store of the Rust engine,
+opened and used from JavaScript in the same process. The library speaks Node-API, the C
 interface Node keeps stable across its releases, so one build serves every Node from 18 on. Its declarations of
 that interface are written out in `src/napi.rs`: the crate uses no outside crate and needs no Node headers.
 
@@ -69,8 +70,8 @@ python3 scripts/node_addon_built.py --into rust/crates/dostoevsky-node
 
 `package.json` beside `index.js` describes an npm package of the addon: `index.js`, `index.d.ts` and one compiled
 library for each system it was built for, under `prebuilds/<platform>-<arch>/dostoevsky.node`. It has no
-dependency and no install script, and installing it downloads nothing. **It is not published:** the manifest is
-marked `private` and its name is a placeholder until a name on a registry is decided. Linux x64 is currently
+dependency and no install script, and installing it downloads nothing. The repository's development manifest is
+private; the native release package is named `dostoevsky`. Linux x64 is currently
 unsupported. A Linux x64 build and offline package smoke have passed on one Ubuntu runner and Node version;
 this limited check does not establish broader compatibility or a released artifact.
 
@@ -110,6 +111,6 @@ the same bytes; a library built without the feature does not have them.
 - Offsets beyond 2^53 - 1: an offset is a JavaScript number.
 - Asynchronous calls. Nothing here returns a promise.
 - Windows: the engine is not built there, and the library is linked as Linux and macOS link one.
-- A published package: nothing is sent to a registry, and the package of this directory is marked private.
+- Publishing from this checkout: its development manifest is marked private.
 
 Release builds use the checked-in Cargo lockfile. With vendored or cached dependencies, pass `--offline` to `scripts/node_addon_built.py` to prevent Cargo network access.

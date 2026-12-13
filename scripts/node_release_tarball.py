@@ -40,6 +40,10 @@ def main():
         for addon in args.addon:
             command.extend(['--addon', addon])
         common.run(command, env=env)
+        for platform, digest in addons.items():
+            with open(os.path.join(stage, 'prebuilds', platform, 'dostoevsky.node'), 'rb') as f:
+                if common.sha256(f.read()) != digest:
+                    raise common.Failed('staged addon does not match its input: ' + platform)
         common.renamed(stage, 'dostoevsky')
         packed = json.loads(common.run([args.npm, 'pack', '--json', '--pack-destination', out], cwd=stage, env=env))
         if len(packed) != 1:
@@ -66,7 +70,8 @@ def main():
             raise common.Failed('installed addon smoke failed')
         if common.described(path) != before:
             raise common.Failed('tarball changed during installation')
-        if common.run(['git', '-C', common.ROOT, 'status', '--porcelain']).strip():
+        if (common.run(['git', '-C', common.ROOT, 'status', '--porcelain']).strip() or
+                common.run(['git', '-C', common.ROOT, 'rev-parse', 'HEAD', 'HEAD^{tree}']).splitlines() != source):
             raise common.Failed('source changed during packaging')
         record = {'published': False, 'source_commit': source[0], 'source_tree': source[1],
                   'cargo_lock_sha256': lock_hash, 'addon_sha256': addons, 'tarball': before,

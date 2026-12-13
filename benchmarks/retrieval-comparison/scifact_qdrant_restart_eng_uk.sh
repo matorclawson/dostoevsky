@@ -11,6 +11,20 @@ previous="$root/jobs/dostoevsky-benchmarks-scifact-indexed-20261213-04/qdrant"
 data="$root/jobs/dostoevsky-benchmarks-scifact-20261213-01/canonical"
 vectors="$root/jobs/dostoevsky-benchmarks-scifact-vectors-20261213-01/vectors"
 lock_job=dostoevsky-benchmarks-qdrant-restart
+server='' active='' monitor='' stage=preflight
+cleanup() {
+  status=$?
+  trap - EXIT TERM INT HUP
+  test -z "$active" || kill "$active" 2>/dev/null || true
+  test -z "$server" || kill "$server" 2>/dev/null || true
+  test -z "$monitor" || kill "$monitor" 2>/dev/null || true
+  wait 2>/dev/null || true
+  printf 'exit=%s\nstage=%s\n' "$status" "$stage" > job-status.txt
+}
+trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+trap 'exit 129' HUP
 "$venv/bin/python" host_lock_receipt.py --job "$lock_job" --out lock-start.json
 cat <<CHECK | shasum -a 256 -c -
 f2b95d1c938433cb249685a2f194db5621bce953890e3e12643e24b31c56cb74  $previous/qdrant
@@ -31,20 +45,7 @@ main_pid=$$
   fi
   sleep 5
 done) & monitor=$!
-server='' active='' stage=copy
-cleanup() {
-  status=$?
-  trap - EXIT TERM INT HUP
-  test -z "$active" || kill "$active" 2>/dev/null || true
-  test -z "$server" || kill "$server" 2>/dev/null || true
-  kill "$monitor" 2>/dev/null || true
-  wait 2>/dev/null || true
-  printf 'exit=%s\nstage=%s\n' "$status" "$stage" > job-status.txt
-}
-trap cleanup EXIT
-trap 'exit 143' TERM
-trap 'exit 130' INT
-trap 'exit 129' HUP
+stage=copy
 mkdir qdrant
 "$venv/bin/python" copy_baseline.py --source "$previous/storage" --destination "$PWD/qdrant/storage" --receipt copy-receipt.json & active=$!
 wait "$active"; active=''

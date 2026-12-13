@@ -337,3 +337,51 @@ func TestCallerCancellationCauseDoesNotChangeContextError(t *testing.T) {
 		t.Fatalf("caller cancellation: %v", err)
 	}
 }
+
+func TestCloseUnblocksWaitingBatch(t *testing.T) {
+	n, err := Open(t.TempDir(), dost.Config{Node: "a", Nodes: []string{"a"}, Topics: map[string]int{"orders": 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() {
+		_, err := n.ReadBatch(context.Background(), dost.Partition{Topic: "orders"}, 0, dost.Limits{Records: 2, Bytes: 100}, true)
+		result <- err
+	}()
+	// Confirm registration before initiating close; this does not prove entry into native code.
+	deadline := time.After(5 * time.Second)
+	for {
+		n.mu.Lock()
+		registered := len(n.operations) != 0
+		n.mu.Unlock()
+		if registered {
+			break
+		}
+		select {
+		case err := <-result:
+			t.Fatalf("batch returned before close: %v", err)
+		case <-deadline:
+			t.Fatal("batch did not register")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- n.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("close: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("close did not finish")
+	}
+	select {
+	case err := <-result:
+		if !errors.Is(err, dost.ErrClosed) {
+			t.Fatalf("batch after close: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("batch did not finish")
+	}
+}

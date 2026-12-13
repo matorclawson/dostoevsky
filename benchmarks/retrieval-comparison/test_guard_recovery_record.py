@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import select
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,8 @@ class RecordTests(unittest.TestCase):
             child = subprocess.Popen([sys.executable, '-c', script, str(path)],
                                      env=env, stdout=subprocess.PIPE, text=True)
             try:
+                self.assertTrue(select.select([child.stdout], [], [], 5)[0],
+                                'lock holder did not become ready')
                 self.assertEqual(child.stdout.readline().strip(), 'locked')
                 with self.assertRaises(BlockingIOError):
                     with recovery_lock(path):

@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision en, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision eo, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision eo: gate attempts and bounded readiness
+
+Submitted the revision en recovery tests through the installed gate runner at the 10 GiB floor on tests-03 and tests-04. The shared runner locks timed out after 45 and 30 seconds respectively (exit 75); neither job executed or produced test evidence. Bounded the new lock-holder test's readiness wait to five seconds so a broken child cannot hang it; all five recovery tests passed locally with scratch under `/Volumes/ZeoWorkCS/zeo/tmp`. The bounded version also needs a Linux gate run. Guard remains unapproved.
+
+Next run `retrieval-comparison/test_guard_recovery_record.py` and decision tests on tests-03/04 through the installed gate, verify the sealed archive and actual test log. Implement invocation identity binding, independent host/job/systemd/cgroup observations, cleanup and crash-safe transitions per `retrieval-comparison/GUARD-EXTERNAL-STATUS-20261213.md`, and test crash durability. Run `receipt-error` and `supervisor-error` and test actual stop and cleanup failures. Check council's private Category C proposal and report only separation outcome to Architect; resolve runtime, manifest binding, contracts, pins, rights, protocol, reviews and exact-head Linux gate.
 
 ## Revision en: lock holder death
 

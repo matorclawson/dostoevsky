@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision ei, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision ej, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision ej: implement conservative recovery decision
+
+Added `retrieval-comparison/guard_recovery_decision.py`, a pure experimental recovery decision that never returns passed: it returns failed only if all required exclusive ownership, identity, cleanup and termination observations are literally true, and unknown for missing, extra, malformed or unconfirmed observations. Three local unit tests in `retrieval-comparison/test_guard_recovery_decision.py` passed, including each missing or false observation and malformed inputs. This function trusts its caller's observations; it is not a controller, observer, durable record, lock, cleanup or admission mechanism. Retried receipt-error on tests-03 at the 10 GiB floor; its gate lock timed out after 20 seconds (75) before execution. Guard remains unapproved.
+
+Next implement and test durable exclusive records, independent identity and systemd/cgroup observation, cleanup and crash-safe reconciliation per `retrieval-comparison/GUARD-EXTERNAL-STATUS-20261213.md`; run `receipt-error` and `supervisor-error` on tests-03/04 and verify sealed results; test cleanup and actual stop failures. Check council's proposal privately for development/holdout separation and send only the outcome to Architect; resolve runtime and manifest binding, workload contracts and pins, rights and protocol, reviews and exact-head Linux gate.
 
 ## Revision ei: specify independent reconciliation
 

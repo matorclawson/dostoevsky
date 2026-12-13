@@ -32,4 +32,19 @@ func main() {
 	if !errors.Is(err, dostoevsky.ErrInvalid) {
 		panic("Go must reject the topic before size")
 	}
+	for _, tc := range []struct {
+		topic string
+		key   string
+		want  error
+	}{
+		{"events", string([]byte{0xff}), dostoevsky.ErrInvalid},
+		{"unknown", string([]byte{0xff}), dostoevsky.ErrInvalid},
+		{"events", string(make([]byte, 4097)), dostoevsky.ErrLimit},
+		{"unknown", string(make([]byte, 4097)), dostoevsky.ErrInvalid},
+	} {
+		_, err = node.Publish(context.Background(), tc.topic, dostoevsky.Message{Key: tc.key})
+		if !errors.Is(err, tc.want) {
+			panic("Go validation-order case returned the wrong error")
+		}
+	}
 }

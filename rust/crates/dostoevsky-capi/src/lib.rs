@@ -845,6 +845,31 @@ mod tests {
             },
             INVALID
         );
+        let short_invalid = [0xff];
+        let long_valid = vec![b'x'; 4097];
+        for (given_topic, key, expected) in [
+            (topic, &short_invalid[..], INVALID),
+            (input(b"unknown"), &short_invalid[..], INVALID),
+            (topic, &long_valid[..], LIMIT),
+            (input(b"unknown"), &long_valid[..], INVALID),
+        ] {
+            // SAFETY: input ranges and output storage remain valid; all calls must refuse without writing output.
+            assert_eq!(
+                unsafe {
+                    dost_node_publish(
+                        node,
+                        0,
+                        given_topic,
+                        input(key),
+                        input(b""),
+                        0,
+                        input(b""),
+                        out.as_mut_ptr(),
+                    )
+                },
+                expected
+            );
+        }
         // SAFETY: no previous call initialized `out`, and the topic range remains valid.
         assert_eq!(
             unsafe { dost_node_read(node, 0, topic, 0, 0, 0, out.as_mut_ptr()) },

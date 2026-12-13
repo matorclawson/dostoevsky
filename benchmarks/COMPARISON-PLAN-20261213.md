@@ -2,6 +2,27 @@
 
 Status: plan; no new benchmark numbers. Owner: dostoevsky-benchmarks. Base: upstream main `7cebc740943fd83b148adf26af825fb258cbdd98`. Deliverables are a versioned harness, complete raw results and a report limited to those results. Any unsupported or failed cell remains visible; do not substitute a different guarantee and call it equivalent.
 
+## Operator host and ceiling revision — 13 December
+
+The operator ruling conveyed by Architect mail `d551ee2a-0679-486d-bbaf-7fbe53d33153` supersedes the older ENG-UK and fallback wording below. All Linux-capable Dostoevsky tests, gates and benchmarks, including peers, run on tests-03 (`2.29.223.27`), tests-04 (`167.233.85.100`) and tests-05 (`5.222.52.106`), nominally 2 vCPU, about 4 GB RAM and 38 GB disk each. Until tests-05 is ready use tests-03/04 through the existing `/srv/zeo-gates` route; Darwin package checks run on the Mac mini. Send this revision to the Architect before running. Never use ENG-UK as a Linux fallback. Inventory actual CPU, memory, disk and resource limits, existing lock and host load; use the host's authorized gate/lock without overriding it. The former ENG-UK 50 GiB free-space floor cannot fit a nominal 38 GB host: define and document a feasible stop threshold and monitoring before runs, preserving sufficient space for the OS, receipts and cleanup. Do not fill the filesystem or induce host-wide OOM; use explicit per-job limits and retain failure evidence. No threshold or isolation is established by this plan.
+
+Each same-host comparison runs one engine at a time, with the same workload, resource envelope, client boundary and durability settings as far as supported. Report each host separately; do not pool measurements into a same-host claim. Fixed stages increase corpus/document count and bytes for retrieval, and message count/retained bytes for streaming, with payload, concurrency, load, duration and seed recorded. Prespecify actual stage values, timeouts and stop limits after host inventory and before measuring. Run each stage from a verified clean baseline; retain partial and failed stage receipts. The largest *completed* stage is a lower bound on the ceiling, not a maximum unless a larger stage was tested. Label explicit cgroup OOM, process allocation failure, disk exhaustion/stop threshold, timeout, unsupported platform, and infrastructure error separately; a proactive safety stop is not an actual OOM or full disk. Record service and driver peak RSS and their measurement method, total job memory where available, peak and final disk, completed throughput and p50/p99 with sample counts; include failure counts and raw timestamps. Retain comparable relevance and durability checks from the existing plan. When an embedding model cannot fit, separately account for generation and any external precomputation; do not represent excluded resources as an end-to-end host result.
+
+Ceiling results start **NOT RUN**; every host/engine cell must eventually identify the largest completed workload, host, observed failure or stop, peak RSS, disk, throughput and p50/p99, or explicitly state unsupported/unavailable. Kafka-family and Rust peer selection, versions, resource limits and matching durability remain to be pinned.
+
+| Engine or peer | tests-03 | tests-04 | tests-05 |
+| --- | --- | --- | --- |
+| Dostoevsky retrieval | NOT RUN | NOT RUN | NOT READY / NOT RUN |
+| Qdrant | NOT RUN | NOT RUN | NOT READY / NOT RUN |
+| Chroma | NOT RUN | NOT RUN | NOT READY / NOT RUN |
+| Dostoevsky streaming | NOT RUN | NOT RUN | NOT READY / NOT RUN |
+| Kafka-family peer, pin pending | NOT RUN | NOT RUN | NOT READY / NOT RUN |
+| Iggy, pin pending | NOT RUN | NOT RUN | NOT READY / NOT RUN |
+| Fluvio, pin pending | NOT RUN | NOT RUN | NOT READY / NOT RUN |
+| Redis Streams, pin pending | NOT RUN | NOT RUN | NOT READY / NOT RUN |
+
+No test or benchmark results are implied by this revision. Exact-head Linux gate and all workloads require an appropriate host-specific execution plan and receipts; the prior macOS-specific host-lock and artifact scripts are historical and must not be reused as Linux evidence.
+
 ## Retrieval
 
 Dostoevsky's current `mem search` is lexical BM25, not a vector API. Therefore compare **document relevance** against vector databases on the same text, queries, judged document IDs and qrels; do not call BM25's score ANN recall or compare it with exact vector-neighbour ground truth. Use BEIR SciFact and SciDocs (existing prior work in `rust/crates/dostoevsky-memory/README.md`), plus BrowseComp-Plus (existing `benchmarks/retrieval/README.md`) as a larger operationally relevant corpus. Freeze corpus, test query and qrel revisions and hashes, document construction, splits, permissions and preprocessing; use only common valid documents and record any exclusions. Predeclare tuning on a separate training/development split, never the test judgments; where no split exists, no qrel-based tuning on the test set.

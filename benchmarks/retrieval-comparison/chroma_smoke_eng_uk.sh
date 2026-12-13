@@ -6,8 +6,9 @@ case "$PWD" in "$root"/jobs/*) ;; *) echo 'run from a fresh ZEO_ROOT/jobs direct
 available=$(df -Pk "$root" | awk 'NR==2 {print $4}')
 test "$available" -ge 52428800 || { echo 'less than 50 GiB free' >&2; exit 1; }
 export TMPDIR="$root/tmp" UV_CACHE_DIR="$PWD/uv-cache" XDG_CACHE_HOME="$PWD/cache" ANONYMIZED_TELEMETRY=False PYTHONDONTWRITEBYTECODE=1
+/Users/Shared/zeo/bin/python3 -c 'import platform, sys; assert sys.version_info[:3] == (3, 12, 13) and platform.system() == "Darwin" and platform.machine() == "arm64", "requires ENG-UK CPython 3.12.13 on Darwin arm64"'
 /Users/Shared/zeo/bin/uv venv --python /Users/Shared/zeo/bin/python3 .venv
-/Users/Shared/zeo/bin/uv pip install --python .venv/bin/python 'chromadb==1.5.9'
+/Users/Shared/zeo/bin/uv pip install --python .venv/bin/python --require-hashes --only-binary :all: -r chroma-eng-uk-requirements.lock
 /Users/Shared/zeo/bin/uv pip freeze --python .venv/bin/python > installed.txt
 printf 'doc-a\ndoc-b\ndoc-c\n' > documents.txt
 printf 'q-a\tfirst\nq-b\tsecond\n' > queries.tsv

@@ -1,0 +1,84 @@
+import hashlib
+import importlib.util
+import json
+import tempfile
+import unittest
+import warnings
+import zipfile
+from pathlib import Path
+
+SPEC = importlib.util.spec_from_file_location("wheel_verifier", Path(__file__).resolve().parents[1] / "scripts/verify_publish_wheels.py")
+verifier = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(verifier)
+NAME = "pydostoevsky-0.6.0-cp310-abi3-manylinux_2_17_aarch64.whl"
+META = "pydostoevsky-0.6.0.dist-info/METADATA"
+
+
+class VerifyWheelsTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.artifacts = self.root / "artifacts"
+        self.artifacts.mkdir()
+        self.manifest = self.root / "manifest.json"
+        self.wheel = self.artifacts / NAME
+        self.make_wheel()
+        self.write_manifest()
+
+    def make_wheel(self, metadata=b"Name: pydostoevsky\nVersion: 0.6.0\n\n", duplicate=False):
+        with zipfile.ZipFile(self.wheel, "w") as archive:
+            archive.writestr(META, metadata)
+            if duplicate:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    archive.writestr(META, metadata)
+
+    def write_manifest(self, digest=None, name=NAME, version="0.6.0"):
+        digest = digest or hashlib.sha256(self.wheel.read_bytes()).hexdigest()
+        self.manifest.write_text(json.dumps({"version": version, "wheels": {name: digest}}))
+
+    def test_accepts_matching_wheel(self):
+        self.assertEqual(verifier.verify(self.artifacts, self.manifest), 1)
+
+    def test_rejects_modified_artifact(self):
+        self.wheel.write_bytes(self.wheel.read_bytes() + b"tamper")
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            verifier.verify(self.artifacts, self.manifest)
+
+    def test_rejects_extra_or_missing_artifacts(self):
+        (self.artifacts / "unexpected.tar.gz").write_bytes(b"sdist")
+        with self.assertRaisesRegex(ValueError, "directory does not match"):
+            verifier.verify(self.artifacts, self.manifest)
+        (self.artifacts / "unexpected.tar.gz").unlink()
+        self.wheel.unlink()
+        with self.assertRaisesRegex(ValueError, "directory does not match"):
+            verifier.verify(self.artifacts, self.manifest)
+
+    def test_rejects_wrong_metadata_even_with_matching_digest(self):
+        self.make_wheel(b"Name: other\nVersion: 0.6.0\n\n")
+        self.write_manifest()
+        with self.assertRaisesRegex(ValueError, "identity mismatch"):
+            verifier.verify(self.artifacts, self.manifest)
+
+    def test_rejects_duplicate_members_even_with_matching_digest(self):
+        self.make_wheel(duplicate=True)
+        self.write_manifest()
+        with self.assertRaisesRegex(ValueError, "duplicate wheel members"):
+            verifier.verify(self.artifacts, self.manifest)
+
+    def test_rejects_symlink_artifact(self):
+        target = self.root / NAME
+        self.wheel.rename(target)
+        self.wheel.symlink_to(target)
+        with self.assertRaisesRegex(ValueError, "directory does not match"):
+            verifier.verify(self.artifacts, self.manifest)
+
+    def test_rejects_manifest_version_mismatch(self):
+        self.write_manifest(version="0.6.1")
+        with self.assertRaisesRegex(ValueError, "version mismatch"):
+            verifier.verify(self.artifacts, self.manifest)
+
+
+if __name__ == "__main__":
+    unittest.main()

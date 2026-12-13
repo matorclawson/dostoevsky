@@ -32,7 +32,9 @@ def verify(directory, manifest_path):
         if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
             raise ValueError(f"invalid SHA-256 for {name}")
         path = directory / name
-        if hashlib.file_digest(path.open("rb"), "sha256").hexdigest() != digest:
+        with path.open("rb") as artifact:
+            actual_digest = hashlib.file_digest(artifact, "sha256").hexdigest()
+        if actual_digest != digest:
             raise ValueError(f"digest mismatch: {name}")
         with zipfile.ZipFile(path) as wheel:
             names = wheel.namelist()

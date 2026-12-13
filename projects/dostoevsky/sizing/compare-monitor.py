@@ -16,6 +16,7 @@ p.add_argument('--cli', type=Path, required=True)
 p.add_argument('--manifest', type=Path, required=True)
 p.add_argument('--job', type=Path, required=True)
 p.add_argument('--margin-gib', type=int, required=True)
+p.add_argument('--blocks', type=int, choices=(1, 2), default=1, help='balanced four-arm blocks')
 a = p.parse_args()
 root = Path(os.environ['ZEO_ROOT']).resolve(strict=True)
 job = a.job.resolve(strict=True)
@@ -37,7 +38,10 @@ for row in rows:
     if len(b) > 1_000_000 or hashlib.sha256(b).hexdigest() != fields[1]:
         p.error('payload size or digest mismatch')
     total += len(b)
-(job/'inputs.json').write_text(json.dumps({'manifest_sha256':hashlib.sha256(source.read_bytes()).hexdigest(), 'rows':len(rows), 'payload_bytes':total, 'cli_sha256':hashlib.sha256(a.cli.read_bytes()).hexdigest(), 'order':['monitored','unmonitored','unmonitored','monitored']}, sort_keys=True)+'\n')
+order = ['monitored', 'unmonitored', 'unmonitored', 'monitored']
+if a.blocks == 2:
+    order += ['unmonitored', 'monitored', 'monitored', 'unmonitored']
+(job/'inputs.json').write_text(json.dumps({'manifest_sha256':hashlib.sha256(source.read_bytes()).hexdigest(), 'rows':len(rows), 'payload_bytes':total, 'cli_sha256':hashlib.sha256(a.cli.read_bytes()).hexdigest(), 'order':order}, sort_keys=True)+'\n')
 
 def allocation(path):
     size = 0
@@ -49,7 +53,7 @@ def allocation(path):
                 pass
     return size
 
-for i, mode in enumerate(('monitored','unmonitored','unmonitored','monitored')):
+for i, mode in enumerate(order):
     arm = job / f'arm-{i}'
     arm.mkdir()
     store = arm / 'store'

@@ -1,8 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision ca, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision cb, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
 Done when reproducible same-host comparisons, pinned dependencies and datasets, default and tuned settings, complete raw results, scripts and exact-head gate receipt are published and independently reviewed; retrieval reports relevance recall@k, latency p50/p99, throughput, memory and disk; streaming reports produce/consume throughput and end-to-end p50/p99/p999 with matched proven durability. Results do not support unmeasured claims.
+
+## Revision cb: inspect actual host-lock ownership
+
+Added `retrieval-comparison/host_lock_receipt.py` to check that the current process group matches exactly one live, gated `dt host-lock` owner for the expected job on ENG-UK, recording an exclusive success or failure receipt. Under an actual ENG-UK lock the check passed; a separate unlocked invocation failed as intended. Synthetic checks rejected wrong groups, job names, dead owners and unheld slots. Successful receipt SHA-256 `5e9e5a003d769f8d6ae4e3bc678d7541313b8ccebefdb5a66561304d222bf37d`, failure receipt `f4fcfeee31a69c1bacda3d43ce5d8b12a137fb47242048fcf9afc11930553700`; completed job checksum-archived at `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-benchmarks-archive-20261213/dostoevsky-benchmarks-lock-check-20261213-01` and removed from ENG-UK. This is point-in-time owner evidence, not continuous supervision or proof of exclusive host use: the status inside the lock reported a single slot while the external status had reported multiple slots. The check is not yet integrated into the runner or manifest; lock loss and concurrent host activity remain open. Next integrate lock checks and failure handling into the runner, bind complete artifacts and independently establish host isolation, then integrate `copy_baseline.py` per cell; continue cleanup, streaming, exact-head gate and reviews.
 
 ## Revision ca: exercise floor monitor
 

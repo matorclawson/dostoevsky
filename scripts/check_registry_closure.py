@@ -23,6 +23,26 @@ def read(path):
         return tomllib.load(stream)
 
 
+def check_extra_dependencies(manifest, name, workspace_deps):
+    # Internal packages must use the reviewed, unrenamed normal-dependency
+    # edges. Check all Cargo dependency sections, including target tables.
+    sections = [(kind, manifest.get(kind, {})) for kind in
+                ("dependencies", "dev-dependencies", "build-dependencies")]
+    for target, config in manifest.get("target", {}).items():
+        sections.extend((f"target {target} {kind}", config.get(kind, {})) for kind in
+                        ("dependencies", "dev-dependencies", "build-dependencies"))
+    for section, deps in sections:
+        for key, spec in deps.items():
+            package = spec.get("package", key) if isinstance(spec, dict) else key
+            if isinstance(spec, dict) and spec.get("workspace") is True:
+                shared = workspace_deps.get(key, {})
+                if isinstance(shared, dict):
+                    package = shared.get("package", package)
+            internal = key.startswith("dostoevsky-") or package.startswith("dostoevsky-")
+            if internal and (section != "dependencies" or key != package):
+                raise ValueError(f"{name}: unexpected internal dependency {key} in {section}")
+
+
 def main():
     workspace = read(ROOT / "rust" / "Cargo.toml")["workspace"]
     version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
@@ -33,6 +53,7 @@ def main():
         package = manifest["package"]
         if package["name"] != name or package.get("version") != {"workspace": True}:
             raise ValueError(f"{name}: unexpected package name or version source")
+        check_extra_dependencies(manifest, name, workspace["dependencies"])
         deps = manifest.get("dependencies", {})
         internal = {key for key in deps if key.startswith("dostoevsky-")}
         if internal != EDGES[name]:

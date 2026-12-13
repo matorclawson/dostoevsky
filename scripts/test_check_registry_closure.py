@@ -56,6 +56,20 @@ class RegistryClosureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unexpected path or version pin'):
             self.run_check()
 
+    def test_renamed_internal_dependency_is_refused(self):
+        path = self.root / 'rust/crates/dostoevsky-core/Cargo.toml'
+        with path.open('a') as stream:
+            stream.write('\n[dependencies.hidden]\npackage = "dostoevsky-workflow"\nversion = "=0.6.0"\n')
+        with self.assertRaisesRegex(ValueError, 'unexpected internal dependency hidden'):
+            self.run_check()
+
+    def test_target_specific_internal_dependency_is_refused(self):
+        path = self.root / 'rust/crates/dostoevsky-core/Cargo.toml'
+        with path.open('a') as stream:
+            stream.write("\n[target.'cfg(unix)'.dependencies]\ndostoevsky-workflow = \"=0.6.0\"\n")
+        with self.assertRaisesRegex(ValueError, 'unexpected internal dependency dostoevsky-workflow'):
+            self.run_check()
+
     def test_disabled_facade_feature_is_refused(self):
         path = self.root / 'rust/crates/dostoevsky/Cargo.toml'
         self.replace(path, 'workflow = ["dep:dostoevsky-workflow"]', 'workflow = []')

@@ -2,6 +2,10 @@
 
 Revision cf, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
+## Revision cl: specify split-judgment handling
+
+CC confirmed retention of the frozen instructions and requested a query eligibility rule for split judgments (mail `e624ac81-9748-4811-87ca-7c622055c0b5` and `bae153a4-0ea4-4d2e-b3dc-1a0cdcff55be`). Added a draft rule to `retrieval-comparison/CATEGORY-C-HOLDOUT-20261213.md`: independent rows are retained; disagreements and uncertainty go to blinded Architect adjudication; eligibility requires a final relevant paraphrase pair, with unresolved cases explicitly excluded and reported pending resolution. Duplicate handling needs a predeclared representative rule. This does not change the frozen instructions or authorize screening. Next notify CC, resolve FiQA rights and council development IDs, finalize and freeze source and selection rules, sample size, bounds and stale-truth coverage before evaluation; advance model and dataset pins and harness isolation independently.
+
 ## Revision ck: freeze screening instructions
 
 The Architect accepted CX's suggestions and directed the packet frozen and sent to both assessors (mail `5412cff0-6540-4d3d-bc2a-b1f4027094aa`). Froze the instruction document `retrieval-comparison/CATEGORY-C-SCREENING-PACKET-20261213.md`, including the JSONL schema and flags from cj. This is an instructions-only freeze: source, source manifest, selection protocol, sample size and bounds are not frozen, and FiQA must not be screened until rights are resolved. Next send the same frozen document to both assessors, resolve FiQA source and publication rights and council development IDs, then complete source selection, screening, stale-truth coverage and preregistration before evaluation. Advance model and dataset pins and harness isolation independently.

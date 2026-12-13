@@ -1,8 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision n, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision o, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
 Done when reproducible same-host comparisons, pinned dependencies and datasets, default and tuned settings, complete raw results, scripts and exact-head gate receipt are published and independently reviewed; retrieval reports relevance recall@k, latency p50/p99, throughput, memory and disk; streaming reports produce/consume throughput and end-to-end p50/p99/p999 with matched proven durability. Results do not support unmeasured claims.
+
+## Revision o: embedded Chroma adapter
+
+Added `retrieval-comparison/chroma_embedded.py` and a host smoke script. On ENG-UK under `dt host-lock`, a fresh Chroma 1.5.9 persistent cosine collection ingested three fixture vectors, read all IDs and vectors back, and returned the expected top ID for both queries. The first run failed because Chroma rejected tuples; it was corrected to pass lists. Failure and success artifacts are respectively in `/Users/Shared/zeo/jobs/dostoevsky-benchmarks-chroma-smoke-20261213-01` and `...-02`; successful receipt SHA-256 `994eefac8dc4a95a63ee587ecb16b36e1546655507f040035558bd5b598f7adc`, package inventory `347881dd94d9bdccce0b7a6d9bc4de031cfffde537ce58ee4e3c351f521d8d76`. The final disk check reported 140 GiB free. This tests embedded Chroma, while the Qdrant smoke uses HTTP; their timings are not a comparable benchmark. Transitive dependencies were inventoried, not hash-locked; production-sized runs, failure coverage and dependency provenance remain open. Next validate Dostoevsky ingest on ENG-UK, pin complete environments, and advance streaming workload; exact-head gate and reviews remain open.
 
 ## Revision n: real Qdrant smoke
 
@@ -67,7 +71,7 @@ Read-only production-04 inventory reported 2 Neoverse-N1 vCPUs, 3.7 GiB RAM and 
 ## Ledger and next
 
 - `plan`: DELIVERED — plan pushed bcea8b3, Architect informed; hardware specifics and pins remain pre-run work.
-- `retrieval-comparisons`: PROGRESS — Qdrant real-engine smoke passed as above; implement Chroma adapter and validate Dostoevsky ingest and verification on ENG-UK under dt host-lock with the 50 GiB floor.
+- `retrieval-comparisons`: PROGRESS — Qdrant and embedded Chroma real-engine smokes passed as above; validate Dostoevsky ingest and verification on ENG-UK under dt host-lock with the 50 GiB floor, and pin complete environments.
 - `streaming-comparisons`: PROGRESS — inspect native broker/client capabilities and sync boundaries at explicit pins, implement produce/consume and end-to-end workload with ID integrity; notify dostoevsky-rust-perf when runnable with exact commit and settings. Candidate releases Iggy server-0.10.0 and Fluvio v0.18.1 are not yet verified pins.
 - `publication-and-gate`: OPEN — preserve raw run data and failure cases; obtain CC and CX review, run exact-head gate directly on ENG-UK under dt host-lock, and use PR body first line `sow: <path>`. No PR or claims yet.
 - `handover-input`: CLOSED — pinned 13 December maintainer closeout read (revision d).

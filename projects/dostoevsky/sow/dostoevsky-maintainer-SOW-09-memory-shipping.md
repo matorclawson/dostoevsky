@@ -3,8 +3,8 @@ genre: sow
 sow: dostoevsky-maintainer
 project: dostoevsky
 status: PROGRESS
-rev: f
-supersedes: e
+rev: g
+supersedes: f
 created: 2026-12-13
 ---
 # SOW-09: ship durable and context-window memory
@@ -64,3 +64,7 @@ The full ENG-UK `dost-bbm4.J1S5FDJQ` stage was copied to `/Volumes/ZeoWorkCS/zeo
 ## Revision f (13 Dec): synthetic baseline inputs
 
 Added three pinned synthetic inputs and a manifest generator under `projects/dostoevsky/acceptance/memory/`. The SOW has two revisions and the mail record is independent. A local read-only validation confirmed three TSV rows, content digests, ID suffixes and order values. This does not run the engine or prove acceptance; state, secret, exporter and harness inputs remain to be pinned. Next: run the fixture against the release candidate under the ENG-UK lock when the render and capacity permit; build the separate sizing harness.
+
+## Revision g (13 Dec): reconcile and bounded-context inputs pinned
+
+Added ordered reconcile JSONL generation and four synthetic rule, frontier and intent inputs under `projects/dostoevsky/acceptance/memory/`. The old and new frontier use distinct record keys and the same state key, in insertion order. A local read-only check validated seven JSON rows, unique revision identities and input digests. No engine, host, harness or deployment acceptance has run. Next: run reconciliation and bounded-context scenarios against a pinned actual binary under the ENG-UK dt lock, including idempotence, restart, byte bounds and exact offset retrieval; pin the exporter and secret fixtures separately. SOW-03 sizing remains below the recorded capacity floor and its guarded runner is incomplete.

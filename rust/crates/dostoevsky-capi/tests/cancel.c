@@ -71,7 +71,7 @@ int main(void) {
     assert(dost_record_free(&record) == DOST_OK);
     const char *group_name = "group";
     dost_bytes group = {(const uint8_t *)group_name, strlen(group_name)};
-    assert(dost_node_commit_batch(node, 0, topic.name, 0, group, 0, 1, value, 1) == DOST_OK);
+    assert(dost_node_commit(node, 0, topic.name, 0, group, 0, value, 1) == DOST_OK);
     dost_position position;
     assert(dost_node_position(node, 0, topic.name, 0, group, &position) == DOST_OK);
     assert(position.next == 1 && position.state_present == 1);

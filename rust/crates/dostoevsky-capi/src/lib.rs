@@ -584,6 +584,40 @@ pub unsafe extern "C" fn dost_node_commit_batch(
     })
 }
 
+/// Commits one record and its optional state.
+///
+/// # Safety
+/// All nonempty input ranges must be valid and stable during this call.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn dost_node_commit(
+    id: u64,
+    cancel_id: u64,
+    topic: DostBytes,
+    partition: i64,
+    group: DostBytes,
+    offset: i64,
+    state: DostBytes,
+    state_present: u8,
+) -> i32 {
+    guarded(|| {
+        // SAFETY: this function has the same input-range contract as `dost_node_commit_batch`.
+        unsafe {
+            dost_node_commit_batch(
+                id,
+                cancel_id,
+                topic,
+                partition,
+                group,
+                offset,
+                offset.wrapping_add(1),
+                state,
+                state_present,
+            )
+        }
+    })
+}
+
 struct Cancellation {
     context: Context,
     cancel: Cancel,

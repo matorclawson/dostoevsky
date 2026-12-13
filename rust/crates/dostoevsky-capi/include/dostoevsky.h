@@ -49,6 +49,8 @@ int32_t dost_position_free(dost_position *position);
 int32_t dost_node_commit_batch(uint64_t id, uint64_t cancel_id, dost_bytes topic,
                                int64_t partition, dost_bytes group, int64_t offset, int64_t next,
                                dost_bytes state, uint8_t state_present);
+int32_t dost_node_commit(uint64_t id, uint64_t cancel_id, dost_bytes topic, int64_t partition,
+                         dost_bytes group, int64_t offset, dost_bytes state, uint8_t state_present);
 /* A zero cancellation ID means an uncancellable background context in engine calls. */
 int32_t dost_cancel_create(uint64_t *out);
 int32_t dost_cancel_signal(uint64_t id);

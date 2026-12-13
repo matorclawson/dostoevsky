@@ -3,8 +3,8 @@ genre: sow
 sow: dostoevsky-maintainer
 project: dostoevsky
 status: PROGRESS
-rev: h
-supersedes: g
+rev: i
+supersedes: h
 created: 2026-12-13
 ---
 # SOW-09: ship durable and context-window memory
@@ -74,3 +74,9 @@ Added ordered reconcile JSONL generation and four synthetic rule, frontier and i
 Submitted `dostoevsky-maintainer-memaccept1` on ENG-UK under the dt host-lock; it acquired a slot at 05:45Z. Controller `/Users/Shared/zeo/jobs/dost-memaccept1-controller.t7mdqbIF`, stage `/Users/Shared/zeo/jobs/dost-memaccept1.CqnjUcgu`, local dispatch and pinned inputs `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-maintainer-memaccept1/`. The job builds source `7cebc740943fd83b148adf26af825fb258cbdd98` offline with the retained vendor archive, records the binary hash, then runs the seven-input reconcile fixture, repeated snapshot, exact gets, bounded role manifest and reindex. Its 65 GiB preflight is a reserve, not a guarantee against concurrent disk use. The job is running; no result or acceptance pass is claimed. The CLI check is recorded as `projects/dostoevsky/acceptance/memory/check-cli.py`; it does not yet assert manifest semantics or exact offset fetch, harness restart, deployment or seat acceptance.
 
 Next: collect the controller exit and stage packet, verify SHA256SUMS, inspect build and each command output, independently check chain/current, role rule and frontier membership and offset fetch against inputs, and record actual PASS/FAIL/NOT RUN. Extend the locked run for missing offset and copied-index recovery checks; pin synthetic exporter and secret inputs. SOW-03 remains held: observed 71,998,032 KiB free before this job, below the provisional 80 GiB for 1M.
+
+## Revision i (13 Dec, 05:47Z): first dispatch failed; corrected job submitted
+
+`memaccept1` exited 1 before acceptance: the build command selected the `dostoevsky` library, not `dostoevsky-cli`, and then could not find a CLI binary. Its packet was copied to `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-maintainer-memaccept1/packet` and SHA256SUMS verified. No engine checks ran. The corrected `memaccept2` builds `dostoevsky-cli` and uses the workspace's configured output path; submitted at 05:46Z under dt, controller `/Users/Shared/zeo/jobs/dost-memaccept2-controller.xl5Nxz49`, stage `/Users/Shared/zeo/jobs/dost-memaccept2.asWdSkKO`, inputs and dispatcher `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-maintainer-memaccept2/`. Result pending; no pass claimed.
+
+Next: collect and verify the corrected packet and its controller log; inspect build and all CLI outputs, then complete the semantic, exact-offset and recovery checks listed in rev h. Update this SOW with observed results and preserve failures.

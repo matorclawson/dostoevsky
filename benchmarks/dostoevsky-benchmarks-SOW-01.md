@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision ew, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision ex, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision ex: guard failure probes on Linux
+
+Ran `retrieval-comparison/linux_bound_guard_probe.py` receipt-error and supervisor-error through the tests-03 installed gate at the 10 GiB floor. Both probe runners exited 0: the first log reports the guard failed when its receipt path was obstructed and no receipt was written; the second reports a missing supervisor executable and no guard receipt. Both logs also show cleanup stop commands reporting unloaded units; the probe ignores their return codes, so these runs do not prove cleanup. Sealed archives under `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-benchmarks-errors-ex/` are `dostoevsky-benchmarks-receipt-error-ex.tS1Lq0Qf` (manifest SHA-256 `1af51d329efa6826c0f4cb693a78dbde899070a88ad95e989623112dfc178323`) and `dostoevsky-benchmarks-supervisor-ex.iys1J273` (`3dad03215979eb7c664c2fde79db55ee26c7688f45c9c027aa049fb6bbd23e62`); copy integrity and logs verified against remotely observed hashes. Hashes do not authenticate host, job or inputs. A redundant tests-04 supervisor submission was cancelled after tests-03 completed. Guard remains unapproved.
+
+Next implement trusted launch identity binding, recheck invocation before cleanup, and independently verify termination and cgroup emptiness in `retrieval-comparison/guard_recovery_record.py`; amend `retrieval-comparison/linux_bound_guard_probe.py` to account for cleanup outcomes and test actual stop and cleanup failures and host-crash durability. Deliver runnable pinned streaming workload, revision and invocation to rust-perf; check council's private Category C proposal and report only separation outcome to Architect. Rights, assessors, frozen protocol, Linux runtime/model smoke, manifest binding, reviews and exact-head gate remain open.
 
 ## Revision ew: Linux observer verification
 

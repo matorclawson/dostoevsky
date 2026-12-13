@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Small guarded integration smoke; deliberately rejects production-sized runs."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+p = argparse.ArgumentParser()
+p.add_argument('--cli', type=Path, required=True)
+p.add_argument('--sizes', type=Path, required=True)
+p.add_argument('--records', type=int, required=True)
+p.add_argument('--job', type=Path, required=True)
+p.add_argument('--margin-gib', type=int, required=True)
+a = p.parse_args()
+root = Path(os.environ['ZEO_ROOT']).resolve(strict=True)
+job = a.job.resolve(strict=True)
+if not job.is_relative_to(root / 'jobs') or not 1 <= a.records <= 1000 or a.margin_gib < 1:
+    p.error('job must be under ZEO_ROOT/jobs; smoke accepts 1–1000 records and margin >= 1 GiB')
+if list(job.iterdir()):
+    p.error('job directory must be empty')
+here = Path(__file__).resolve().parent
+cli = a.cli.resolve(strict=True)
+sizes = a.sizes.resolve(strict=True)
+store, inputs = job / 'store', job / 'inputs'
+
+def phase(name, command):
+    guard = [sys.executable, str(here/'space-guard.py'), '--path', str(job), '--margin-gib', str(a.margin_gib), '--', *map(str, command)]
+    start = time.monotonic_ns()
+    with (job/(name+'.stdout')).open('xb') as out, (job/(name+'.stderr')).open('xb') as err:
+        result = subprocess.run(guard, stdout=out, stderr=err, check=False)
+    receipt = {'phase':name, 'command':guard, 'exit':result.returncode, 'elapsed_ns':time.monotonic_ns()-start}
+    (job/(name+'.json')).write_text(json.dumps(receipt, sort_keys=True)+'\n')
+    if result.returncode:
+        raise SystemExit(f'{name} failed: {result.returncode}')
+
+(job/'inputs.json').write_text(json.dumps({'cli':str(cli), 'cli_sha256':hashlib.sha256(cli.read_bytes()).hexdigest(), 'sizes':str(sizes), 'sizes_sha256':hashlib.sha256(sizes.read_bytes()).hexdigest(), 'records':a.records}, sort_keys=True)+'\n')
+phase('generate', [sys.executable, here/'make-inputs.py', '--sizes', sizes, '--records', a.records, '--output', inputs])
+phase('ingest', [cli, 'mem', 'put-many', '--manifest', inputs/'manifest.tsv', '--store', store])
+phase('ids', [cli, 'mem', 'ids', '--prefix', 'sizing/fixture/', '--store', store])
+# Guard status shares stdout with the child; retain only the JSON array for the verifier.
+raw = (job/'ids.stdout').read_text().splitlines()
+ids = [line for line in raw if line.startswith('[')]
+if len(ids) != 1:
+    raise SystemExit('expected exactly one ids JSON array')
+(job/'ids.json').write_text(ids[0]+'\n')
+phase('verify-ids', [sys.executable, here/'verify-ids.py', '--manifest', inputs/'manifest.tsv', '--ids', job/'ids.json', '--records', a.records])
+phase('verify-sample', [sys.executable, here/'verify-sample.py', '--cli', cli, '--store', store, '--manifest', inputs/'manifest.tsv', '--records', a.records])
+print('PASS: small guarded sizing smoke; not a sizing result')

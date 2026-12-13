@@ -2,8 +2,10 @@
 
 mod handles;
 
+use dostoevsky_core::batch::Limits;
 use dostoevsky_core::node::{Cancel, Config, Context, Message, Node, Partition, Record};
 use handles::Handles;
+use std::collections::BTreeMap;
 use std::os::unix::ffi::OsStrExt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
@@ -45,6 +47,28 @@ pub struct DostRecord {
     pub value_present: u8,
     pub id: DostOwned,
     pub time_ns: i64,
+}
+
+#[repr(C)]
+pub struct DostPosition {
+    pub next: i64,
+    pub state: DostOwned,
+    pub state_present: u8,
+}
+
+#[repr(C)]
+pub struct DostPage {
+    pub records: *mut DostRecord,
+    pub len: usize,
+    pub next: i64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DostFloor {
+    pub topic: DostBytes,
+    pub partition: i64,
+    pub offset: i64,
 }
 
 fn owned(value: &[u8]) -> DostOwned {
@@ -318,6 +342,245 @@ pub unsafe extern "C" fn dost_record_free(record: *mut DostRecord) -> i32 {
             free_owned(record.id);
         }
         OK
+    })
+}
+
+/// Reads a bounded page. On success the caller owns the page and frees it exactly once.
+///
+/// # Safety
+/// The topic range and `out` must be valid, aligned and stable for the call; `out` must not own a live page.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn dost_node_read_batch(
+    id: u64,
+    cancel_id: u64,
+    topic: DostBytes,
+    partition: i64,
+    offset: i64,
+    records: i64,
+    byte_limit: i64,
+    wait: u8,
+    out: *mut DostPage,
+) -> i32 {
+    guarded(|| {
+        if out.is_null() || wait > 1 {
+            return INVALID;
+        }
+        let (Some(node), Some(context)) = (nodes().get(id), context_for(cancel_id)) else {
+            return INVALID;
+        };
+        // SAFETY: the caller promises the topic range is valid and stable.
+        let Some(topic) = (unsafe { bytes(topic) }) else {
+            return INVALID;
+        };
+        let Ok(topic) = std::str::from_utf8(topic) else {
+            return INVALID;
+        };
+        match node.read_batch(
+            &context,
+            &Partition::new(topic, partition),
+            offset,
+            Limits {
+                records,
+                bytes: byte_limit,
+            },
+            wait != 0,
+        ) {
+            Ok(page) => {
+                let entries: Vec<_> = page.records.into_iter().map(record_owned).collect();
+                let len = entries.len();
+                let records = if len == 0 {
+                    std::ptr::null_mut()
+                } else {
+                    Box::into_raw(entries.into_boxed_slice()).cast::<DostRecord>()
+                };
+                // SAFETY: the caller promises valid output storage with no live page.
+                unsafe {
+                    out.write(DostPage {
+                        records,
+                        len,
+                        next: page.next,
+                    })
+                };
+                OK
+            }
+            Err(error) => engine_status(&error),
+        }
+    })
+}
+
+/// Frees one unmodified page returned by `dost_node_read_batch`.
+///
+/// # Safety
+/// `page` must point to a live returned page, and must be freed exactly once; do not free its records separately.
+#[no_mangle]
+pub unsafe extern "C" fn dost_page_free(page: *mut DostPage) -> i32 {
+    guarded(|| {
+        if page.is_null() {
+            return INVALID;
+        }
+        // SAFETY: the caller promises this is a live, unmodified page.
+        let page = unsafe { page.read() };
+        if !page.records.is_null() {
+            // SAFETY: this is the unique array returned by the library with its original length.
+            let entries = unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(page.records, page.len)) };
+            for record in entries.into_vec() {
+                // SAFETY: every buffer belongs uniquely to this page.
+                unsafe {
+                    free_owned(record.topic);
+                    free_owned(record.key);
+                    free_owned(record.value);
+                    free_owned(record.id);
+                }
+            }
+        }
+        OK
+    })
+}
+
+/// Advances retention floors for distinct partitions.
+///
+/// # Safety
+/// A nonnull floors pointer must reference `count` initialized entries; every topic range must be valid and stable.
+#[no_mangle]
+pub unsafe extern "C" fn dost_node_retain(id: u64, cancel_id: u64, floors: *const DostFloor, count: usize) -> i32 {
+    guarded(|| {
+        if (count > 0 && floors.is_null()) || count > isize::MAX as usize / std::mem::size_of::<DostFloor>() {
+            return INVALID;
+        }
+        let (Some(node), Some(context)) = (nodes().get(id), context_for(cancel_id)) else {
+            return INVALID;
+        };
+        let input = if count == 0 {
+            &[][..]
+        } else {
+            // SAFETY: the caller promises `count` initialized entries in a valid aligned range.
+            unsafe { std::slice::from_raw_parts(floors, count) }
+        };
+        let mut parsed = BTreeMap::new();
+        for floor in input {
+            // SAFETY: each topic range is promised valid and stable by the caller.
+            let Some(topic) = (unsafe { bytes(floor.topic) }) else {
+                return INVALID;
+            };
+            let Ok(topic) = std::str::from_utf8(topic) else {
+                return INVALID;
+            };
+            if parsed
+                .insert(Partition::new(topic, floor.partition), floor.offset)
+                .is_some()
+            {
+                return INVALID;
+            }
+        }
+        node.retain(&context, &parsed)
+            .map_or_else(|error| engine_status(&error), |()| OK)
+    })
+}
+
+/// Reads the committed position. On success, `out` owns a state buffer.
+///
+/// # Safety
+/// Topic/group ranges and `out` must be valid, aligned and stable; `out` must not own a live position.
+#[no_mangle]
+pub unsafe extern "C" fn dost_node_position(
+    id: u64,
+    cancel_id: u64,
+    topic: DostBytes,
+    partition: i64,
+    group: DostBytes,
+    out: *mut DostPosition,
+) -> i32 {
+    guarded(|| {
+        if out.is_null() {
+            return INVALID;
+        }
+        let (Some(node), Some(context)) = (nodes().get(id), context_for(cancel_id)) else {
+            return INVALID;
+        };
+        // SAFETY: input ranges are promised valid and stable by the caller.
+        let (Some(topic), Some(group)) = (unsafe { bytes(topic) }, unsafe { bytes(group) }) else {
+            return INVALID;
+        };
+        let (Ok(topic), Ok(group)) = (std::str::from_utf8(topic), std::str::from_utf8(group)) else {
+            return INVALID;
+        };
+        match node.position(&context, &Partition::new(topic, partition), group) {
+            Ok(position) => {
+                let result = DostPosition {
+                    next: position.next,
+                    state: owned(position.state.as_deref().unwrap_or_default()),
+                    state_present: u8::from(position.state.is_some()),
+                };
+                // SAFETY: output is valid and contains no live position.
+                unsafe { out.write(result) };
+                OK
+            }
+            Err(error) => engine_status(&error),
+        }
+    })
+}
+
+/// Frees one unmodified position returned by `dost_node_position`.
+///
+/// # Safety
+/// `position` must point to a live returned position, and must be freed exactly once.
+#[no_mangle]
+pub unsafe extern "C" fn dost_position_free(position: *mut DostPosition) -> i32 {
+    guarded(|| {
+        if position.is_null() {
+            return INVALID;
+        }
+        // SAFETY: the caller promises one live position returned by this library.
+        let position = unsafe { position.read() };
+        // SAFETY: the state is its unique, unmodified owned buffer.
+        unsafe { free_owned(position.state) };
+        OK
+    })
+}
+
+/// Commits a half-open range `[offset, next)` and its optional state.
+///
+/// # Safety
+/// All nonempty input ranges must be valid and stable during this call.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn dost_node_commit_batch(
+    id: u64,
+    cancel_id: u64,
+    topic: DostBytes,
+    partition: i64,
+    group: DostBytes,
+    offset: i64,
+    next: i64,
+    state: DostBytes,
+    state_present: u8,
+) -> i32 {
+    guarded(|| {
+        if state_present > 1 {
+            return INVALID;
+        }
+        let (Some(node), Some(context)) = (nodes().get(id), context_for(cancel_id)) else {
+            return INVALID;
+        };
+        // SAFETY: input ranges are promised valid and stable by the caller.
+        let (Some(topic), Some(group), Some(state)) = (unsafe { bytes(topic) }, unsafe { bytes(group) }, unsafe {
+            bytes(state)
+        }) else {
+            return INVALID;
+        };
+        let (Ok(topic), Ok(group)) = (std::str::from_utf8(topic), std::str::from_utf8(group)) else {
+            return INVALID;
+        };
+        node.commit_batch(
+            &context,
+            &Partition::new(topic, partition),
+            group,
+            offset,
+            next,
+            (state_present != 0).then_some(state),
+        )
+        .map_or_else(|error| engine_status(&error), |()| OK)
     })
 }
 

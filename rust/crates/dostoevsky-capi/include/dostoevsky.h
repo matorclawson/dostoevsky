@@ -21,6 +21,9 @@ typedef struct {
     dost_owned topic; int64_t partition; int64_t offset; dost_owned key;
     dost_owned value; uint8_t value_present; dost_owned id; int64_t time_ns;
 } dost_record;
+typedef struct { int64_t next; dost_owned state; uint8_t state_present; } dost_position;
+typedef struct { dost_record *records; size_t len; int64_t next; } dost_page;
+typedef struct { dost_bytes topic; int64_t partition; int64_t offset; } dost_floor;
 /* All input ranges must be readable and stable until the call returns. Node and topic
    names are UTF-8. A null topics pointer with count zero requests engine defaults. */
 int32_t dost_node_open(dost_bytes directory, dost_bytes node_name,
@@ -35,6 +38,17 @@ int32_t dost_node_publish(uint64_t id, uint64_t cancel_id, dost_bytes topic, dos
 int32_t dost_node_read(uint64_t id, uint64_t cancel_id, dost_bytes topic,
                        int64_t partition, int64_t offset, uint8_t wait, dost_record *out);
 int32_t dost_record_free(dost_record *record);
+/* A page owns every record it contains; free only the page, exactly once. */
+int32_t dost_node_read_batch(uint64_t id, uint64_t cancel_id, dost_bytes topic, int64_t partition,
+                             int64_t offset, int64_t records, int64_t byte_limit, uint8_t wait, dost_page *out);
+int32_t dost_page_free(dost_page *page);
+int32_t dost_node_retain(uint64_t id, uint64_t cancel_id, const dost_floor *floors, size_t count);
+int32_t dost_node_position(uint64_t id, uint64_t cancel_id, dost_bytes topic,
+                           int64_t partition, dost_bytes group, dost_position *out);
+int32_t dost_position_free(dost_position *position);
+int32_t dost_node_commit_batch(uint64_t id, uint64_t cancel_id, dost_bytes topic,
+                               int64_t partition, dost_bytes group, int64_t offset, int64_t next,
+                               dost_bytes state, uint8_t state_present);
 /* A zero cancellation ID means an uncancellable background context in engine calls. */
 int32_t dost_cancel_create(uint64_t *out);
 int32_t dost_cancel_signal(uint64_t id);

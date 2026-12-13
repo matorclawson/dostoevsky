@@ -1,6 +1,6 @@
 # Benchmarks
 
-Every speed and memory figure on this page was measured on the **Go engine**. The Rust engine's throughput has not been compared with it yet. The [retrieval comparison](#retrieval-dostoevsky-mem-and-lucene-on-browsecomp-plus) at the end measures the memory store's search, which is Rust.
+The historical speed and memory figures on this page were measured on the **Go engine**, except where a section identifies another engine. They are not current Rust performance claims. The [retrieval comparison](#retrieval-dostoevsky-mem-and-lucene-on-browsecomp-plus) at the end measures the memory store's search, which is Rust.
 
 ## Measured results: native protocol server
 
@@ -77,7 +77,7 @@ The [trial lines](results/2026-11-27-rust-nodelay-ab.log) are published; They ar
 |---|---:|---:|---|
 | Throughput, 32 producers, median | **36,422 msg/s** (9x) | 4,020 msg/s | [publisher gate](publisher-gate-results.txt) |
 | Peak memory, 32 producers, median | **11.1 MiB** (4x less) | 43.6 MiB | [publisher gate](publisher-gate-results.txt) |
-| Runtime dependencies | **none** | NATS server and client | [go.mod](../go.mod) |
+| Runtime dependencies | **none** | NATS server and client | the historical Go engine module |
 
 Synchronous, fsync-backed publishes of 512-byte records to one topic, five alternating trials per point, on shared Linux AMD64 with an overlay filesystem and `GOMAXPROCS=2`. Medians are in [the table](publisher-gate.md); the chart shows every trial. Dostoevsky reopens much more slowly: it replays its whole journal when it opens (that run did not profile where the time goes), and on the ARM64 gate 16,000 records took about 200 ms against 14.5 to 16.9 ms for JetStream (see [reopen time](publisher-gate.md)). The table and chart here are from the AMD64 run; the ARM64 run of the same gate is in [publisher-gate.md](publisher-gate.md), and no macOS numbers are published. Reported percentiles from the newer benchmark receipts are upper bounds, at most 1% above the true value (the upper edge of a 1% histogram bin) for latencies from 1 microsecond to about 6.5 hours; outside that range the bound does not hold; older receipts use the exact sample value, and the two are never drawn in one chart.
 

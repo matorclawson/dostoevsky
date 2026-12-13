@@ -9,7 +9,7 @@ To run the Rust engine inside a Node process, with no server, see [the Node addo
 Start the gateway first, from the repository root, in its own terminal. It listens on loopback, port 8787:
 
 ```sh
-export DOSTOEVSKY_TOKEN=$(go run ./cmd/dostoevsky-gateway -gen-token)   # 32 random bytes; keep it secret
+export DOSTOEVSKY_TOKEN=$(.dev/bin/dostoevsky-gateway-rust -gen-token)   # 32 random bytes; keep it secret
 make dev-gateway
 ```
 

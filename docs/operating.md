@@ -1,5 +1,7 @@
 # Operating Dostoevsky
 
+> Historical Go-engine documentation: examples and commands on this page refer to the retained pre-retirement commit `fdb9f7f317f3f5b40b25c7390ee9df3c5628a56d`. Use the Rust [client guide](clients.md) for current operation.
+
 What is guaranteed and what is not, retention, backups and deployment. The mechanisms are explained in [how it works](how-it-works.md).
 
 ## Durability and operating limits

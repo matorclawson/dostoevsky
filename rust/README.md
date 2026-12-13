@@ -1,24 +1,6 @@
 # The Rust engine
 
-Dostoevsky is being rebuilt in Rust, in two phases. Phase 1, here, is a faithful port of the Go engine in the
-repository root: module by module, the same bytes on disk and on the wire, the same error codes. The Go engine keeps
-shipping until the Rust engine passes every gate.
-
-**State: rows 0 to 13, TLS, and the Node addon and the WebAssembly module of row 14 are done.** A store of either format opens, publishes, reads, commits, retains, is backed up,
-migrated, verified, inspected, repaired and upgraded, and both engines open what the other wrote. `dost-repair` and
-`dost-storage` are built and behave as Go's do. The workflow store runs on its log: definitions, runs, leases,
-signals and histories, with every conformance case passing in both directions. The wire server, the mesh of peers, the
-HTTP gateway and the sketches are ported too; the server and the gateway speak TLS (`rustls`). A store is opened from
-Node through an addon, and the frame format and the wire codec are built as a WebAssembly module. The Python
-binding is written (row 14a, `crates/dostoevsky-py`).
-
-| Read | For |
-| --- | --- |
-| `PORT-NOTES.md` | the map from Go files to Rust modules, what Go does and what Rust does, what is not yet known |
-| `DEPS.md` | the pinned toolchain, every outside crate with its reason, own code where a crate would be usual |
-| `differential/README.md` | the differential driver and its traces |
-| `testdata/README.md` | the vectors written by the Go engine, and how to write them again |
-| `receipts/` | the output of each row's gates |
+Dostoevsky is a Rust streaming engine. The tracked vectors and receipts record historical compatibility tests against the retired Go implementation; current Rust checks run with `make rust-verify` from the repository root.
 
 ## Crates
 

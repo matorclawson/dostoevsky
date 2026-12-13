@@ -314,6 +314,17 @@ pub fn scan_secrets(data: &[u8]) -> Vec<SecretMatch> {
     merged
 }
 
+/// Check a complete document draft without changing its bytes or writing to a store.
+/// This is a preparation primitive, not a filing command or a guarantee that all secrets are detected.
+#[allow(dead_code)]
+pub fn check_document_draft(data: &[u8]) -> Result<&[u8], &'static str> {
+    memory::document::Document::parse(data).map_err(|_| "invalid document envelope")?;
+    if !scan_secrets(data).is_empty() {
+        return Err("document contains a detected secret");
+    }
+    Ok(data)
+}
+
 /// Apply `policy` to `data`, refusing on the first match under [`SecretPolicy::Refuse`]
 /// or replacing every matched span with `[REDACTED:<rule>]` under [`SecretPolicy::Redact`].
 pub fn apply_secret_policy(data: &[u8], policy: SecretPolicy) -> Result<ScanOutcome, String> {
@@ -518,6 +529,18 @@ pub fn execute_spill(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn document_draft_is_scanned_without_spill_threshold_or_redaction() {
+        let clean = b"---\r\nunknown: kept\r\n---\r\nbody";
+        let checked = check_document_draft(clean).unwrap();
+        assert_eq!(checked, clean);
+        assert_eq!(checked.as_ptr(), clean.as_ptr());
+        let secret = b"---\ntoken: ghp_1234567890abcdefghij1234567890abcd\n---\nbody";
+        assert!(secret.len() < DEFAULT_SPILL_THRESHOLD);
+        assert_eq!(check_document_draft(secret), Err("document contains a detected secret"));
+        assert_eq!(check_document_draft(b"no frontmatter"), Err("invalid document envelope"));
+    }
 
     #[test]
     fn secret_scanner_refuses_and_redacts_common_secret_shapes() {

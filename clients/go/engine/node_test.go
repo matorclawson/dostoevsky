@@ -122,3 +122,63 @@ func TestRetainExpiresRecords(t *testing.T) {
 		t.Fatal(r, err)
 	}
 }
+
+func TestCheckpointNilAndEmpty(t *testing.T) {
+	n, err := Open(t.TempDir(), dost.Config{Node: "a", Topics: map[string]int{"orders": 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	p := dost.Partition{Topic: "orders"}
+	if _, err := n.Publish(context.Background(), "orders", dost.Message{Value: []byte("record")}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		group string
+		state []byte
+	}{{"nil", nil}, {"empty", []byte{}}} {
+		if err := n.Commit(context.Background(), p, tc.group, 0, tc.state); err != nil {
+			t.Fatal(err)
+		}
+		pos, err := n.Position(context.Background(), p, tc.group)
+		if err != nil || (pos.State == nil) != (tc.state == nil) || len(pos.State) != 0 {
+			t.Fatalf("%s: %#v, %v", tc.group, pos, err)
+		}
+	}
+}
+
+func TestConcurrentCloseReadAndCancel(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		n, err := Open(t.TempDir(), dost.Config{Node: "a", Topics: map[string]int{"orders": 1}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		started, done := make(chan struct{}), make(chan error, 1)
+		go func() {
+			close(started)
+			_, err := n.Read(ctx, dost.Partition{Topic: "orders"}, 0, true)
+			done <- err
+		}()
+		<-started
+		closed := make(chan error, 1)
+		go func() { closed <- n.Close() }()
+		cancel()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) && !errors.Is(err, dost.ErrClosed) && !errors.Is(err, dost.ErrInvalid) {
+				t.Fatalf("read: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("read did not finish")
+		}
+		select {
+		case err := <-closed:
+			if err != nil {
+				t.Fatalf("close: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("close did not finish")
+		}
+	}
+}

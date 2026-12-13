@@ -310,3 +310,18 @@ func TestCloseDrainsMultipleRegisteredReads(t *testing.T) {
 		t.Fatalf("read after close: %v", err)
 	}
 }
+
+func TestCallerCancellationCauseDoesNotChangeContextError(t *testing.T) {
+	n, err := Open(t.TempDir(), dost.Config{Node: "a", Topics: map[string]int{"orders": 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cause := errors.New("application detail")
+	cancel(cause)
+	_, err = n.Read(ctx, dost.Partition{Topic: "orders"}, 0, true)
+	if !errors.Is(err, context.Canceled) || errors.Is(err, cause) {
+		t.Fatalf("caller cancellation: %v", err)
+	}
+}

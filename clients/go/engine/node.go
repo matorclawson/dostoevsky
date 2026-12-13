@@ -150,6 +150,8 @@ func Open(dir string, config dost.Config) (*Node, error) {
 	return &Node{id: id}, nil
 }
 
+var errNodeClosing = errors.New("native node closing")
+
 type operation struct{ cancel context.CancelCauseFunc }
 
 // Close cancels in-flight operations before consuming their native handle.
@@ -162,7 +164,7 @@ func (n *Node) Close() error {
 	id := n.id
 	n.id = 0
 	for op := range n.operations {
-		op.cancel(dost.ErrClosed)
+		op.cancel(errNodeClosing)
 	}
 	n.mu.Unlock()
 	n.active.Wait()
@@ -192,9 +194,16 @@ func (n *Node) begin(ctx context.Context) (C.uint64_t, context.Context, func(), 
 	}, nil
 }
 
+func cancellationError(ctx context.Context) error {
+	if context.Cause(ctx) == errNodeClosing {
+		return dost.ErrClosed
+	}
+	return ctx.Err()
+}
+
 func withCancel(ctx context.Context, call func(C.uint64_t) error) error {
 	if ctx.Err() != nil {
-		return context.Cause(ctx)
+		return cancellationError(ctx)
 	}
 	if ctx.Done() == nil {
 		return call(0)
@@ -217,7 +226,7 @@ func withCancel(ctx context.Context, call func(C.uint64_t) error) error {
 	<-joined
 	C.dost_cancel_release(id)
 	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
-		return context.Cause(ctx)
+		return cancellationError(ctx)
 	}
 	return err
 }

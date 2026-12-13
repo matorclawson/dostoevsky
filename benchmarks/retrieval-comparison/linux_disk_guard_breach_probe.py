@@ -35,7 +35,9 @@ def simulated_statvfs(path):
 guard.os.statvfs = simulated_statvfs
 sys.argv = ['guard', '--min-free-mib', '10240', '--interval-seconds', '0.2',
             '--memory-mib', '128', '--cpu-percent', '25', '--',
-            '/bin/bash', '-c', 'echo $$ > "$ZEO_RESULT/workload.pid"; exec sleep 30']
+            '/bin/bash', '-c',
+            'echo $$ > "$ZEO_RESULT/workload.pid.tmp" && '
+            'mv "$ZEO_RESULT/workload.pid.tmp" "$ZEO_RESULT/workload.pid" && exec sleep 30']
 status = guard.main()
 receipt = json.loads((result / 'disk-guard.json').read_text())
 expected_reason = 'disk_floor' if mode == 'floor' else 'simulated_statvfs_failure'

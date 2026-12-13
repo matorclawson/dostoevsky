@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision cf, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision ee, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision ee: bound failure probes
+
+Extended the bound-service probe to run the existing injected post-start floor, sampling-error and simulated stop-error scenarios inside the expected supervisor service. All three passed through tests-03's installed gate at the 10 GiB floor; runner exits were zero and the probes checked failure receipts and PID disappearance. The stop-error injection prevents the stop command and lets the short workload exit naturally: it does not prove cleanup after an actual stop failure. Final cleanup reported already-unloaded units; the probe does not independently verify scope termination. Sealed archives copied to `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-benchmarks-bound-failures-20261213` passed integrity verification against remotely observed manifest hashes, respectively `3bcdf4e387d9cec1b46d1662888d66b0cd1384981c7fda2a46144110f7337564`, `ceb53420acf0a6da8b7825796673c198f983f7a17ebd97bee14e7067fbb1d938`, `22fe06a903a6f38aec8ff897d8baad63d0fe82d54151f0a8d6826c897983da6f`; copy integrity does not authenticate job or host. Local Python compilation and diff check passed. Guard remains unapproved.
+
+Next test startup and cleanup errors and actual stop failure; implement and test independent fail-closed status and reconciliation per `retrieval-comparison/GUARD-EXTERNAL-STATUS-20261213.md`. Check council's proposal privately for development/holdout separation and send only the outcome to Architect; resolve runtime and manifest binding, workload contracts and pins, rights and protocol, reviews and exact-head Linux gate.
 
 ## Revision ed: bound guard descendant cleanup
 

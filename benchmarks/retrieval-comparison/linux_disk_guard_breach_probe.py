@@ -10,7 +10,9 @@ import time
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--mode', choices=('floor', 'sample-error', 'stop-error'), default='floor')
-mode = parser.parse_args().mode
+parser.add_argument('--bind-service', action='store_true')
+args = parser.parse_args()
+mode = args.mode
 result = Path(os.environ['ZEO_RESULT'])
 ready = result / 'workload.pid'
 spec = importlib.util.spec_from_file_location('guard', 'input/linux_scoped_disk_guard.py')
@@ -40,7 +42,7 @@ if mode == 'stop-error':
             return guard.subprocess.CompletedProcess(command, 1)
         return real_run(command, **kwargs)
     guard.subprocess.run = simulated_stop
-sys.argv = ['guard', '--min-free-mib', '10240', '--interval-seconds', '0.2',
+sys.argv = ['guard'] + (['--bind-service'] if args.bind_service else []) + ['--min-free-mib', '10240', '--interval-seconds', '0.2',
             '--memory-mib', '128', '--cpu-percent', '25', '--',
             '/bin/bash', '-c',
             'echo $$$$ > "$ZEO_RESULT/workload.pid.tmp" && '

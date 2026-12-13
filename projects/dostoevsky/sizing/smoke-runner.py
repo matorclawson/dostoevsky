@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -27,12 +28,22 @@ cli = a.cli.resolve(strict=True)
 sizes = a.sizes.resolve(strict=True)
 store, inputs = job / 'store', job / 'inputs'
 
+def allocated(path):
+    total = 0
+    for base, dirs, files in os.walk(path):
+        for name in dirs + files:
+            total += (Path(base)/name).lstat().st_blocks * 512
+    return total
+
 def phase(name, command):
-    guard = [sys.executable, str(here/'space-guard.py'), '--path', str(job), '--margin-gib', str(a.margin_gib), '--', *map(str, command)]
+    before_free = shutil.disk_usage(job).free
+    before_allocated = allocated(job)
+    timed = ['/usr/bin/time', '-l', '-o', str(job/(name+'.time.txt')), *map(str, command)]
+    guard = [sys.executable, str(here/'space-guard.py'), '--path', str(job), '--margin-gib', str(a.margin_gib), '--', *timed]
     start = time.monotonic_ns()
     with (job/(name+'.stdout')).open('xb') as out, (job/(name+'.stderr')).open('xb') as err:
         result = subprocess.run(guard, stdout=out, stderr=err, check=False)
-    receipt = {'phase':name, 'command':guard, 'exit':result.returncode, 'elapsed_ns':time.monotonic_ns()-start}
+    receipt = {'phase':name, 'command':guard, 'exit':result.returncode, 'elapsed_ns':time.monotonic_ns()-start, 'free_before':before_free, 'free_after':shutil.disk_usage(job).free, 'job_allocated_before':before_allocated, 'job_allocated_after':allocated(job)}
     (job/(name+'.receipt.json')).write_text(json.dumps(receipt, sort_keys=True)+'\n')
     if result.returncode:
         raise SystemExit(f'{name} failed: {result.returncode}')

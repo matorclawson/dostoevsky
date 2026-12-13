@@ -3,8 +3,8 @@ genre: sow
 sow: dostoevsky-maintainer
 project: dostoevsky
 status: PROGRESS
-rev: l
-supersedes: k
+rev: m
+supersedes: l
 created: 2026-12-13
 ---
 # SOW-09: ship durable and context-window memory
@@ -100,3 +100,9 @@ Next: run held-store refusal and reopen after the holder exits; pin synthetic se
 ENG-UK `memaccept6` ran under the dt host-lock using the rev j pinned binary and a copy of the synthetic store. An independent process held the store's `journal.lock` with an exclusive flock; `mem snapshot` exited 3 with `lock data directory: resource temporarily unavailable`. After the holder exited cleanly, snapshot succeeded and matched the pre-lock bytes. The packet at `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-maintainer-memaccept6/packet` passed SHA256SUMS verification; checker `projects/dostoevsky/acceptance/memory/check-held-lock.py`. This simulates the engine's journal lock and does not demonstrate contention with a second engine process or live deployment.
 
 Next: pin synthetic secret and mail-exporter fixtures; run actual harness MCP restart and spill, oversize/conflict/domain refusals and real-seat acceptance. SOW-03 sizing remains NOT RUN.
+
+## Revision m (13 Dec, 06:32Z): synthetic secret spill
+
+ENG-UK `memaccept7` ran under dt host-lock on a copy of the synthetic store with the rev j pinned binary. The five dummy scanner shapes in `inputs/synthetic-secret.txt` were refused by default without a snapshot change. Redaction reported five matches; its response, fetched record and raw store files contained none of the five fixture markers. Exit 0 and packet checksums verified at `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-maintainer-memaccept7/packet`; checker `projects/dostoevsky/acceptance/memory/check-spill.py`. This is a local CLI check, not a harness restart or a live deployment receipt.
+
+Next: pin the approved synthetic mail exporter and exercise its update and repeat; run harness MCP restart and spill, oversize/conflict/domain refusals and real-seat acceptance. SOW-03 sizing remains NOT RUN.

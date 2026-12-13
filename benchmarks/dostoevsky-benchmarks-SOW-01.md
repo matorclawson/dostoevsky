@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision fa, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision fb, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision fb: live cgroup observation
+
+Extended `retrieval-comparison/guard_observer_live_probe.py` and ran it on tests-03 via the installed gate with the 10 GiB floor. A transient unit's cgroup was populated while live; the checked stop succeeded and the cgroup was removed, which the observer rejected as absence rather than reporting empty. The unit name was reused with a distinct invocation ID; runner exit 0. The copied sealed archive `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-benchmarks-cgroup-fb/dostoevsky-benchmarks-cgroup-fb.elmIAINY` passed integrity verification against remotely observed manifest SHA-256 `5ac12bdce58c8668250f12c55a4f4abd4214139e9c9c3bc7e444b8a7749f5c53`; this does not authenticate host, job or inputs. The remote archive remains. This does not prove safe recovery, identify a removed cgroup as empty, or test a real stop failure. Guard remains unapproved.
+
+Next distinguish absent units from failed cleanup using independent invocation and cgroup evidence; test actual stop failure and live cleanup races on tests-03/04 through the gate. Implement trusted launch binding and invocation recheck in `retrieval-comparison/guard_recovery_record.py`; test host-crash durability. Deliver runnable pinned streaming workload and invocation to rust-perf; check council's private Category C proposal and report only separation outcome to Architect. Rights, assessors, frozen protocol, Linux runtime/model smoke, manifest binding, reviews and exact-head gate remain open.
 
 ## Revision fa: conservative cgroup observation
 

@@ -2,8 +2,9 @@
 """Gate-only observation probe; it does not authorize recovery or reuse."""
 import os
 import subprocess
+import time
 
-from guard_recovery_record import observe_unit
+from guard_recovery_record import observe_unit, observe_cgroup_populated
 
 unit = f'dost-bench-observe-{os.getpid()}.service'
 
@@ -28,7 +29,21 @@ try:
         raise RuntimeError('missing unit accepted')
     launch()
     first = observe_unit(unit)
+    if not observe_cgroup_populated(first['cgroup']):
+        raise RuntimeError('live unit cgroup unexpectedly empty')
     systemctl('stop', unit)
+    for _ in range(100):
+        try:
+            populated = observe_cgroup_populated(first['cgroup'])
+        except FileNotFoundError:
+            print('stopped unit cgroup removed; absence is not empty evidence', flush=True)
+            break
+        if not populated:
+            print('stopped unit cgroup observed unpopulated', flush=True)
+            break
+        time.sleep(0.1)
+    else:
+        raise RuntimeError('stopped unit cgroup remains populated')
     systemctl('reset-failed', unit, check=False)
     launch()
     second = observe_unit(unit)

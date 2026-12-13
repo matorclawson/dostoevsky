@@ -662,6 +662,13 @@ fn guarded(f: impl FnOnce() -> i32) -> i32 {
     }
 }
 
+/// Test-only deterministic clock and random source; excluded from the normal library build.
+#[cfg(feature = "test-seam")]
+#[no_mangle]
+pub extern "C" fn dost_test_fix(start: i64, step: i64, seed: u64) -> i32 {
+    guarded(|| { dostoevsky_core::seam::fix(start, step, seed); OK })
+}
+
 /// Copies the last engine error detail from this native thread into an owned buffer.
 ///
 /// # Safety

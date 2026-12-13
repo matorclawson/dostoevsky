@@ -229,6 +229,13 @@ differential: rust-driver ## Compare the bytes both engines write for the same r
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/differential_selftest.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/differential.py --engine go=.dev/bin/dost-conform --engine rust=$(RUST_DRIVER)
 
+.PHONY: capi-differential
+capi-differential: ## Compare the C ABI against Go on a deterministic legacy trace (Linux)
+	@mkdir -p .dev/bin
+	@cd rust && "$(CARGO)" build --locked --offline --profile addon -p dostoevsky-capi --features test-seam
+	@CGO_ENABLED=0 "$(GO)" build -o .dev/bin/dost-conform ./cmd/dost-conform
+	@DOST_CAPI_LIBRARY="$(CURDIR)/.dev/rust-target/addon/libdostoevsky_capi.so" PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" scripts/differential.py --traces rust/crates/dostoevsky-node/traces --trace binding-surface --format legacy --engine go=.dev/bin/dost-conform --engine c=rust/crates/dostoevsky-capi/tests/driver.py
+
 .PHONY: capi-interop-test
 capi-interop-test: ## Build the C ABI and verify a Go -> C -> Go store round trip
 	@mkdir -p .dev/bin

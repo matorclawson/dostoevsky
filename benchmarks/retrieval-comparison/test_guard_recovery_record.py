@@ -9,11 +9,37 @@ import tempfile
 import unittest
 from unittest import mock
 
-from guard_recovery_record import create_record, recovery_lock, persist_recovery_failure
+from guard_recovery_record import create_record, recovery_lock, persist_recovery_failure, observe_unit
 from guard_recovery_decision import REQUIRED_OBSERVATIONS
 
 
 class RecordTests(unittest.TestCase):
+    def test_unit_snapshot_rejects_ambiguous_identity(self):
+        boot = '12345678-1234-1234-1234-123456789abc'
+        output = ('Id=job-supervisor.service\nInvocationID=' + 'a' * 32 +
+                  '\nControlGroup=/user.slice/job.service\nLoadState=loaded\n')
+        with mock.patch('guard_recovery_record.Path.read_text', return_value=boot), \
+             mock.patch('guard_recovery_record.subprocess.run') as run:
+            run.return_value.stdout = output
+            snapshot = observe_unit('job-supervisor.service')
+            self.assertEqual(snapshot['invocation_id'], 'a' * 32)
+            self.assertEqual(snapshot['boot_id'], boot)
+            for changed in (output.replace('a' * 32, '0' * 32),
+                            output.replace('job-supervisor.service', 'other.service'),
+                            output.replace('loaded', 'not-found'),
+                            output.replace('/user.slice/job.service', '/user.slice/../other'),
+                            output + 'Id=job-supervisor.service\n'):
+                run.return_value.stdout = changed
+                with self.subTest(output=changed), self.assertRaises(ValueError):
+                    observe_unit('job-supervisor.service')
+            with self.assertRaises(ValueError):
+                observe_unit('../other.service')
+        with mock.patch('guard_recovery_record.Path.read_text', side_effect=[boot, 'changed']), \
+             mock.patch('guard_recovery_record.subprocess.run') as run:
+            run.return_value.stdout = output
+            with self.assertRaises(ValueError):
+                observe_unit('job-supervisor.service')
+
     def test_killed_before_rename_leaves_unknown_and_releases_lock(self):
         with tempfile.TemporaryDirectory(dir=os.environ['ZEO_TEST_TMP']) as base:
             path = create_record(Path(base), 'job-interrupt', 'test-host', 'a' * 64)

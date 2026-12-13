@@ -5,8 +5,45 @@ import fcntl
 import os
 from pathlib import Path
 import re
+import subprocess
 from contextlib import contextmanager
 from guard_recovery_decision import decide_recovery
+
+
+def observe_unit(unit):
+    """Read one live systemd unit identity; never authorize cleanup or reuse.
+
+    The caller must run on a trusted Linux host outside workload control. A
+    successful snapshot is neither authentication nor a stable identity across
+    a later stop: a controller must recheck immediately before acting.
+    """
+    if not isinstance(unit, str) or not re.fullmatch(
+            r'[a-z0-9][a-z0-9-]{0,90}\.(service|scope)', unit):
+        raise ValueError('invalid unit name')
+    boot_path = Path('/proc/sys/kernel/random/boot_id')
+    boot_before = boot_path.read_text(encoding='ascii').strip()
+    result = subprocess.run(
+        ['systemctl', '--user', 'show', unit, '--property=Id',
+         '--property=InvocationID', '--property=ControlGroup', '--property=LoadState'],
+        check=True, capture_output=True, text=True, timeout=10)
+    boot_after = boot_path.read_text(encoding='ascii').strip()
+    fields = {}
+    for line in result.stdout.splitlines():
+        key, separator, value = line.partition('=')
+        if not separator or key in fields:
+            raise ValueError('malformed systemd observation')
+        fields[key] = value
+    if (not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', boot_before)
+            or boot_before != boot_after
+            or set(fields) != {'Id', 'InvocationID', 'ControlGroup', 'LoadState'}
+            or fields['Id'] != unit or fields['LoadState'] != 'loaded'
+            or not re.fullmatch(r'[0-9a-f]{32}', fields['InvocationID'])
+            or fields['InvocationID'] == '0' * 32
+            or not fields['ControlGroup'].startswith('/')
+            or any(part in ('', '.', '..') for part in fields['ControlGroup'][1:].split('/'))):
+        raise ValueError('incomplete or ambiguous unit observation')
+    return {'boot_id': boot_before, 'unit': unit,
+            'invocation_id': fields['InvocationID'], 'cgroup': fields['ControlGroup']}
 
 
 def _unique_object(pairs):

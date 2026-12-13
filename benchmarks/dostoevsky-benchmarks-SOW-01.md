@@ -1,6 +1,14 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision eu, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision ev, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision ev: unit observation prototype
+
+Added `observe_unit` in `retrieval-comparison/guard_recovery_record.py`: it reads the boot ID before and after a bounded systemd query and rejects missing, duplicate, inconsistent or malformed unit, invocation and cgroup fields. Added mocked validation tests, and both files passed an AST parse and diff check. The observer does not authenticate the host, bind an invocation at launch, prove cgroup emptiness or guard against unit reuse after the snapshot; it is not connected to the recovery transition or cleanup and must not authorize reuse. Guard remains unapproved.
+
+Submitted the recovery suite to tests-03, then retried on both tests-03 and tests-04, and submitted the supervisor-error probe to tests-04. All four installed-gate submissions used the 10 GiB floor and timed out on runner locks after 55 seconds (75), before execution; no new test results or archives were produced.
+
+Next run `retrieval-comparison/test_guard_recovery_record.py` and `test_guard_recovery_decision.py` on tests-03/04 and verify sealed logs; exercise the observer against actual transient units including missing and reused units. Implement trusted launch binding, independently verify identity immediately before cleanup and observe termination and cgroup emptiness; test host-crash durability and actual stop and cleanup failures. Retry receipt-error and supervisor-error in `retrieval-comparison/linux_bound_guard_probe.py` via the installed gate. Deliver runnable pinned streaming workload, revision and invocation to rust-perf; check council's private Category C proposal and report only separation outcome to Architect. Rights, assessors, frozen protocol, Linux runtime/model smoke, manifest binding, reviews and exact-head gate remain open.
 
 ## Revision eu: identity trust boundary and gate retries
 

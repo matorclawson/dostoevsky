@@ -8,11 +8,16 @@ import sys
 import tempfile
 
 
-def run_go(driver, requests):
+def run_go(driver, requests, errors=None):
     data = "".join(json.dumps(request) + "\n" for request in requests)
     result = subprocess.run([driver], input=data, text=True, capture_output=True, check=True)
     replies = [json.loads(line) for line in result.stdout.splitlines()]
-    if len(replies) != len(requests) or any(not reply.get("ok") for reply in replies):
+    expected = errors or {}
+    if len(replies) != len(requests) or any(
+        ((reply.get("ok") is not False or reply.get("error") != expected[index])
+         if index in expected else not reply.get("ok"))
+        for index, reply in enumerate(replies)
+    ):
         raise RuntimeError("Go driver refused a request: %s\n%s" % (replies, result.stderr))
     return replies
 
@@ -30,10 +35,11 @@ def main():
         opened = {"op": "open", "dir": store, "node": "a", "nodes": ["a"], "topics": {"events": 1}}
         run_go(go, [opened, {"op": "publish", "topic": "events", "value": encoded(b"\0g\0")}, {"op": "close"}])
         subprocess.run([c, store], check=True)
-        replies = run_go(go, [opened, {"op": "read", "topic": "events", "partition": 0, "offset": 1},
+        replies = run_go(go, [opened, {"op": "read", "topic": "events", "partition": 0, "offset": 0},
+                              {"op": "read", "topic": "events", "partition": 0, "offset": 1},
                               {"op": "position", "topic": "events", "partition": 0, "group": "workers"},
-                              {"op": "close"}])
-        record, position = replies[1]["result"], replies[2]["result"]
+                              {"op": "close"}], errors={1: "expired"})
+        record, position = replies[2]["result"], replies[3]["result"]
         if record["value"] != encoded(b"\0c\0") or record["id"] != "c-id":
             raise RuntimeError("Go did not read the C publication: %r" % record)
         if position["next"] != 1 or position["state"] != encoded(b"\0s\0"):

@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Gate-only prototype of the real guard bound to its supervisor service."""
+import argparse
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import time
+
+parser = argparse.ArgumentParser()
+parser.add_argument('mode', choices=('normal', 'kill'))
+mode = parser.parse_args().mode
+stage = Path(os.environ['ZEO_STAGE'])
+result = Path(os.environ['ZEO_RESULT'])
+service = stage.name + '-supervisor.service'
+scope = stage.name + '.scope'
+ready = result / 'bound-workload.pid'
+workload = "import os,time;open(os.environ['ZEO_RESULT']+'/bound-workload.pid','w').write(str(os.getpid()));time.sleep(" + ('1' if mode == 'normal' else '30') + ')'
+service_proc = None
+try:
+    service_proc = subprocess.Popen([
+        'systemd-run', '--user', '--quiet', '--wait', '--unit=' + service,
+        '--property=Type=exec', '--working-directory=' + str(stage),
+        '--setenv=ZEO_STAGE=' + str(stage), '--setenv=ZEO_RESULT=' + str(result),
+        '--', '/usr/bin/python3', str(stage / 'input/linux_scoped_disk_guard.py'),
+        '--bind-service', '--min-free-mib', '10240', '--interval-seconds', '0.2',
+        '--memory-mib', '128', '--cpu-percent', '25', '--',
+        '/usr/bin/python3', '-c', workload])
+    deadline = time.monotonic() + 15
+    while not ready.exists() or not ready.read_text().strip():
+        if service_proc.poll() is not None or time.monotonic() >= deadline:
+            raise RuntimeError('guard workload did not become ready')
+        time.sleep(0.1)
+    pid = int(ready.read_text())
+    if mode == 'normal':
+        if service_proc.wait(timeout=20) != 0:
+            raise RuntimeError('guard service failed')
+        receipt = json.loads((result / 'disk-guard.json').read_text())
+        if receipt['status'] != 'passed' or receipt['reason'] != 'completed':
+            raise RuntimeError(str(receipt))
+        print('normal service and guard receipt passed', flush=True)
+    else:
+        value = subprocess.run(['systemctl', '--user', 'show', service, '--property=MainPID', '--value'],
+                               check=True, timeout=10, capture_output=True, text=True).stdout.strip()
+        supervisor = int(value)
+        if supervisor <= 1:
+            raise RuntimeError('invalid guard PID')
+        os.kill(supervisor, signal.SIGKILL)
+        for _ in range(100):
+            try:
+                state = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0]
+            except FileNotFoundError:
+                state = 'absent'
+            if state in ('Z', 'absent'):
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError('workload survived guard SIGKILL')
+        service_proc.wait(timeout=15)
+        if (result / 'disk-guard.json').exists():
+            raise RuntimeError('unexpected completed receipt after guard SIGKILL')
+        print(f'actual guard killed; bound workload state={state}; no guard receipt', flush=True)
+finally:
+    subprocess.run(['systemctl', '--user', 'stop', scope, service], timeout=15, check=False)
+    if service_proc is not None:
+        try:
+            service_proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            service_proc.kill()
+            service_proc.wait()

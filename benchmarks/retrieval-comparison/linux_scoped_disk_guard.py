@@ -17,6 +17,8 @@ def main():
     parser.add_argument('--interval-seconds', type=float, default=1.0)
     parser.add_argument('--memory-mib', type=int, required=True)
     parser.add_argument('--cpu-percent', type=int, required=True)
+    parser.add_argument('--bind-service', action='store_true',
+                        help='experimental: bind scope to this stage supervisor service')
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.command and args.command[0] == '--':
@@ -34,6 +36,13 @@ def main():
     unit = stage.name + '.scope'
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,180}\.scope', unit):
         raise ValueError('unsafe scope name')
+    binding = []
+    if args.bind_service:
+        service = stage.name + '-supervisor.service'
+        cgroups = Path('/proc/self/cgroup').read_text().splitlines()
+        if not any(line.split(':', 2)[-1].endswith('/' + service) for line in cgroups):
+            raise RuntimeError('guard is not running in its expected supervisor service')
+        binding = ['-p', 'BindsTo=' + service, '-p', 'After=' + service]
     receipt_path = result / 'disk-guard.json'
     samples_path = result / 'disk-guard-samples.jsonl'
     if receipt_path.exists() or samples_path.exists():
@@ -63,7 +72,7 @@ def main():
             process = subprocess.Popen([
                 'systemd-run', '--user', '--scope', '--quiet', '--unit=' + unit,
                 '-p', f'MemoryMax={args.memory_mib}M', '-p', f'CPUQuota={args.cpu_percent}%',
-                '--', *args.command], stdin=subprocess.DEVNULL)
+                *binding, '--', *args.command], stdin=subprocess.DEVNULL)
             receipt['reason'] = 'running'
             while process.poll() is None:
                 if interrupted:

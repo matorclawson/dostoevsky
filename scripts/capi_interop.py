@@ -38,7 +38,9 @@ def main():
         replies = run_go(go, [opened, {"op": "read", "topic": "events", "partition": 0, "offset": 0},
                               {"op": "read", "topic": "events", "partition": 0, "offset": 1},
                               {"op": "position", "topic": "events", "partition": 0, "group": "workers"},
-                              {"op": "close"}], errors={1: "expired"})
+                              {"op": "commit_batch", "topic": "events", "partition": 0,
+                               "group": "workers", "offset": 0, "next": 1, "state": encoded(b"\0s\0")},
+                              {"op": "close"}], errors={1: "expired", 4: "conflict"})
         record, position = replies[2]["result"], replies[3]["result"]
         if record["value"] != encoded(b"\0c\0") or record["id"] != "c-id":
             raise RuntimeError("Go did not read the C publication: %r" % record)

@@ -9,7 +9,7 @@ import subprocess
 import time
 
 parser = argparse.ArgumentParser()
-parser.add_argument('mode', choices=('normal', 'kill', 'descendants', 'floor', 'sample-error', 'stop-error', 'startup-error', 'receipt-error'))
+parser.add_argument('mode', choices=('normal', 'kill', 'descendants', 'floor', 'sample-error', 'stop-error', 'startup-error', 'receipt-error', 'supervisor-error'))
 mode = parser.parse_args().mode
 stage = Path(os.environ['ZEO_STAGE'])
 result = Path(os.environ['ZEO_RESULT'])
@@ -37,6 +37,17 @@ try:
         if service_proc.wait(timeout=45) != 0:
             raise RuntimeError('bound failure probe failed')
         print('bound ' + mode + ' probe passed', flush=True)
+    elif mode == 'supervisor-error':
+        service_proc = subprocess.Popen([
+            'systemd-run', '--user', '--quiet', '--wait', '--unit=' + service,
+            '--property=Type=exec', '--working-directory=' + str(stage),
+            '--setenv=ZEO_STAGE=' + str(stage), '--setenv=ZEO_RESULT=' + str(result),
+            '--', str(stage / 'no-such-supervisor')])
+        if service_proc.wait(timeout=30) == 0 or (result / 'disk-guard.json').exists():
+            raise RuntimeError('missing supervisor did not fail without a guard receipt')
+        (result / 'supervisor-error-observed.txt').write_text(
+            'missing supervisor executable: service failed and no guard receipt exists\n')
+        print('missing supervisor executable: expected failure observed', flush=True)
     elif mode in ('startup-error', 'receipt-error'):
         command = ([str(stage / 'no-such-executable')] if mode == 'startup-error' else
                    ['/usr/bin/python3', '-c',

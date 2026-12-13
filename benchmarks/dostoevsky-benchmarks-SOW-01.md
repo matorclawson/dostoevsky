@@ -1,8 +1,14 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision b, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision c, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
 Done when reproducible same-host comparisons, pinned dependencies and datasets, default and tuned settings, complete raw results, scripts and exact-head gate receipt are published and independently reviewed; retrieval reports relevance recall@k, latency p50/p99, throughput, memory and disk; streaming reports produce/consume throughput and end-to-end p50/p99/p999 with matched proven durability. Results do not support unmeasured claims.
+
+## Revision c: retrieval query accounting
+
+Added `benchmarks/retrieval-comparison/dost_queries.py`, a first CLI BM25 adapter: it validates unique query IDs, records the input SHA-256, one JSONL entry per query with elapsed monotonic time, results or explicit error, and a final failure count. It refuses to overwrite a receipt and exits nonzero for any failed query. Local mock smoke checked success, no-valid-term failure, duplicate input and overwrite refusal; no engine performance was measured. It is process-per-query and not yet a common multi-engine harness, a qrels scorer, dataset validator, or a complete environment receipt. Next add those pieces and pinned inputs before any comparison.
+
+Architect identifies ENG-UK as `eng-uk-0006-1.tail29b7b0.ts.net`; plan the vector matrix on ENG-UK with the 50 GiB free-space floor under its existing dt host-lock. Linux production-03/04 are suitable only for small smoke/build jobs. The Architect located the maintainer closeout at 53a7bff4 and directed a request to the maintainer, which has been sent.
 
 ## Revision b: first open item advanced
 
@@ -15,7 +21,7 @@ Read-only production-04 inventory reported 2 Neoverse-N1 vCPUs, 3.7 GiB RAM and 
 ## Ledger and next
 
 - `plan`: DELIVERED — plan pushed bcea8b3, Architect informed; hardware specifics and pins remain pre-run work.
-- `retrieval-comparisons`: PROGRESS — audit above; next build a strict common input/query/results harness with every query accounted for, timestamps, pinned data and artifacts, and a baseline Dostoevsky adapter; add Chroma and Qdrant and validate data/quality boundaries before a controlled host run.
+- `retrieval-comparisons`: PROGRESS — CLI adapter and audit above; next build common dataset/ID validation, qrel scoring and full environment receipts; add Chroma and Qdrant and validate data/quality boundaries before a controlled host run.
 - `streaming-comparisons`: PROGRESS — inspect native broker/client capabilities and sync boundaries at explicit pins, implement produce/consume and end-to-end workload with ID integrity; notify dostoevsky-rust-perf when runnable with exact commit and settings. Candidate releases Iggy server-0.10.0 and Fluvio v0.18.1 are not yet verified pins.
 - `publication-and-gate`: OPEN — preserve raw run data and failure cases; obtain CC and CX review, run exact-head gate directly on ENG-UK under dt host-lock, and use PR body first line `sow: <path>`. No PR or claims yet.
 - `handover-input`: OPEN — find and read `projects/dostoevsky/sow/dostoevsky-maintainer-CLOSEOUT-20261213.md`; the local `org-sow` checkout ends 11 December. Continue independent work while locating it.

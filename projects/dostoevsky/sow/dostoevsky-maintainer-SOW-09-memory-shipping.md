@@ -3,8 +3,8 @@ genre: sow
 sow: dostoevsky-maintainer
 project: dostoevsky
 status: PROGRESS
-rev: i
-supersedes: h
+rev: j
+supersedes: i
 created: 2026-12-13
 ---
 # SOW-09: ship durable and context-window memory
@@ -80,3 +80,9 @@ Next: collect the controller exit and stage packet, verify SHA256SUMS, inspect b
 `memaccept1` exited 1 before acceptance: the build command selected the `dostoevsky` library, not `dostoevsky-cli`, and then could not find a CLI binary. Its packet was copied to `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-maintainer-memaccept1/packet` and SHA256SUMS verified. No engine checks ran. The corrected `memaccept2` builds `dostoevsky-cli` and uses the workspace's configured output path; submitted at 05:46Z under dt, controller `/Users/Shared/zeo/jobs/dost-memaccept2-controller.xl5Nxz49`, stage `/Users/Shared/zeo/jobs/dost-memaccept2.asWdSkKO`, inputs and dispatcher `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-maintainer-memaccept2/`. Result pending; no pass claimed.
 
 Next: collect and verify the corrected packet and its controller log; inspect build and all CLI outputs, then complete the semantic, exact-offset and recovery checks listed in rev h. Update this SOW with observed results and preserve failures.
+
+## Revision j (13 Dec, 05:48Z): bounded CLI fixture results
+
+`memaccept2` completed under the ENG-UK dt host-lock with controller and job exit 0. The packet was copied to `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-maintainer-memaccept2/packet` and all SHA256SUMS verified. Source `7cebc740943fd83b148adf26af825fb258cbdd98`, binary SHA-256 `e2ad409c3c5cef2bbe3509c44303283ff6beeeaff45ff5a69eab4e30f9c0855a`. The seven synthetic records reconciled; repeat reported seven recorded, zero puts and identical snapshot. All seven `get` outputs matched source bytes. Chain contained SOW orders 1 and 2, current was order 2. The 1,571-byte role manifest contained the rule and newer frontier, omitted the old frontier, and returned pointers; CLI reindex and separately reopened snapshot succeeded. These are local CLI results, not deployment or harness acceptance.
+
+NOT RUN: exact fetch of manifest offsets, explicit too-small rule bound, copied-index deletion and recovery, held-store refusal, actual harness restart and MCP/spill, synthetic secret refusal/redaction, oversize/conflict/domain refusal and approved mail exporter. Next: execute those under the lock with the pinned binary and record raw evidence; pin the missing fixtures and owners. SOW-03 1M/3M remains NOT RUN.

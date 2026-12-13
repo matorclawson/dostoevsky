@@ -1,0 +1,246 @@
+{
+  "domain": "dostoevsky-scifact-20261213-v1",
+  "schema": "scifact-schedule-v1",
+  "slots": [
+    {
+      "block": 1,
+      "cell": "qdrant-default",
+      "order_sha256": "0c5b8882c3f8bfb5c9f1022c3f5e05fb548241a0d14ed341683355128f85cd53",
+      "position": 1
+    },
+    {
+      "block": 1,
+      "cell": "chroma-ef50",
+      "order_sha256": "3d4b817f7141ff0491c33b7c9ec292513c313454e67ce66e72f7fa87eb65bfda",
+      "position": 2
+    },
+    {
+      "block": 1,
+      "cell": "chroma-ef200",
+      "order_sha256": "769ccc02e8ba2b3d4fbdc721f9852555583d7bf230d585b4ce647586ef588778",
+      "position": 3
+    },
+    {
+      "block": 1,
+      "cell": "chroma-ef100",
+      "order_sha256": "919558176379ab8f287813078ca563e115d746d3bd982c3cc8fb022cd261ad83",
+      "position": 4
+    },
+    {
+      "block": 1,
+      "cell": "qdrant-ef200",
+      "order_sha256": "988debe8f6933a567351103962bcd259b829f7569f8dfc461e11a22ef365133b",
+      "position": 5
+    },
+    {
+      "block": 1,
+      "cell": "chroma-default",
+      "order_sha256": "a6026224fa7e95363cb2d3286a3c606e5be1a93200bf8ec1fb0381bf8045826e",
+      "position": 6
+    },
+    {
+      "block": 1,
+      "cell": "qdrant-ef100",
+      "order_sha256": "c737beb0ecfebaa0adc9a4a42c1c154226765266d63c0157c4681300a6f3ef09",
+      "position": 7
+    },
+    {
+      "block": 1,
+      "cell": "qdrant-ef50",
+      "order_sha256": "fcd4cdf8b2e028175ffd1b4696c65f28ee4048f15e4e4fb87d4f636e069ba6de",
+      "position": 8
+    },
+    {
+      "block": 2,
+      "cell": "qdrant-ef100",
+      "order_sha256": "0933357f61cb64d21bd29c4626f039efd093d2e91f73886111c6b6d6f9545214",
+      "position": 1
+    },
+    {
+      "block": 2,
+      "cell": "chroma-ef100",
+      "order_sha256": "7d268d5456f6904818351cdbdf854b754518858b28c09adc67b0135c14d575a1",
+      "position": 2
+    },
+    {
+      "block": 2,
+      "cell": "qdrant-ef50",
+      "order_sha256": "8b91b884d40fb95e676c9b9e162a7be9cc15ccb90d72477b434ed720b394632f",
+      "position": 3
+    },
+    {
+      "block": 2,
+      "cell": "chroma-default",
+      "order_sha256": "c11b64664df03cf25d0c3b62ac1bfc31e955aa80e0dfb4b3e59389ab4f4b4996",
+      "position": 4
+    },
+    {
+      "block": 2,
+      "cell": "chroma-ef200",
+      "order_sha256": "c3e2753ead0fd60903485db8873be0bdedb285b1e0263ae96368424cbc168450",
+      "position": 5
+    },
+    {
+      "block": 2,
+      "cell": "qdrant-default",
+      "order_sha256": "ca5008ac088e03a44bcceb8654d64a2a885ef8e931acbaaf3e357360e2ca1bdf",
+      "position": 6
+    },
+    {
+      "block": 2,
+      "cell": "qdrant-ef200",
+      "order_sha256": "d3b3b17c7db4858cd18e2abf39d26ebb23b3a70c347c6fd329263e772bea118c",
+      "position": 7
+    },
+    {
+      "block": 2,
+      "cell": "chroma-ef50",
+      "order_sha256": "f4a2142be0a1fbac85fa34a05fd9d817f84f900a76873912639d32c88d2179ae",
+      "position": 8
+    },
+    {
+      "block": 3,
+      "cell": "chroma-ef50",
+      "order_sha256": "0557a93e8327cda4be27a1197394cc8ace034fa9a7c9b63ea49c407b49a29f44",
+      "position": 1
+    },
+    {
+      "block": 3,
+      "cell": "chroma-default",
+      "order_sha256": "05b738cfab3a9bfdbaa68b26aa12da005049cc0c35ef5722eb8d33cbc52a8f15",
+      "position": 2
+    },
+    {
+      "block": 3,
+      "cell": "qdrant-ef100",
+      "order_sha256": "06e1a48179164870e074ae973d68b2577e562374cd623b4cfcfec2dce4b65eb0",
+      "position": 3
+    },
+    {
+      "block": 3,
+      "cell": "qdrant-ef50",
+      "order_sha256": "18a72617d4f3d580b18d8e4c82830909e67f4331a2661418559910b1946e1765",
+      "position": 4
+    },
+    {
+      "block": 3,
+      "cell": "chroma-ef100",
+      "order_sha256": "463284521f08301292ece45bb6b8399e137f6db510f303fc51a595351f483f4e",
+      "position": 5
+    },
+    {
+      "block": 3,
+      "cell": "chroma-ef200",
+      "order_sha256": "56aa73b05fd7884a3191f058b00dd8ca7b8270a7d158cb32d1aa4bf82addf151",
+      "position": 6
+    },
+    {
+      "block": 3,
+      "cell": "qdrant-ef200",
+      "order_sha256": "d9691b47b39d05889e4c2d7e96e772f6f61adc82a52820bba8647e1014ec5ef3",
+      "position": 7
+    },
+    {
+      "block": 3,
+      "cell": "qdrant-default",
+      "order_sha256": "f8b19e82456c7fb74f2ec4e61ac1f88bd8358b9bcccd1104afe5318e7589c820",
+      "position": 8
+    },
+    {
+      "block": 4,
+      "cell": "chroma-ef50",
+      "order_sha256": "2d22c2d1977f2fbdae590e10664593c07550277dedfe914fd163ef9f88480d25",
+      "position": 1
+    },
+    {
+      "block": 4,
+      "cell": "qdrant-ef100",
+      "order_sha256": "495946d8715b176425c84077695a17fa9fc78210e20f30ac92ea579827a480bd",
+      "position": 2
+    },
+    {
+      "block": 4,
+      "cell": "chroma-ef200",
+      "order_sha256": "5d9970bfac5a5b8c504217b468a5ba29a9969597529c9c3c65cba6138c2c753d",
+      "position": 3
+    },
+    {
+      "block": 4,
+      "cell": "qdrant-default",
+      "order_sha256": "8301d28cea9b44e67dc7c64dfa71eea49e5261f923cc9d815b754fc3e4c2e5ad",
+      "position": 4
+    },
+    {
+      "block": 4,
+      "cell": "qdrant-ef50",
+      "order_sha256": "89872ccfc3b4e07319fc2b252aa2b3960f7a136e646f58ec0c3479cde605e5c1",
+      "position": 5
+    },
+    {
+      "block": 4,
+      "cell": "qdrant-ef200",
+      "order_sha256": "8da1de7a74cbdeb44c10527ddee0ba17b04507ceed0a40a70aca524a812fa263",
+      "position": 6
+    },
+    {
+      "block": 4,
+      "cell": "chroma-default",
+      "order_sha256": "99dad5033e767520d4cbecb379bda9cb34a2d5203f7b1bf2948aaaace6f3d3bb",
+      "position": 7
+    },
+    {
+      "block": 4,
+      "cell": "chroma-ef100",
+      "order_sha256": "cd4dd6ce63ad632411ef4f0f6c53e9faf2b71369cd9705f98e0fc050acb37e15",
+      "position": 8
+    },
+    {
+      "block": 5,
+      "cell": "chroma-ef200",
+      "order_sha256": "7e5286a63a4f03d78191a92564d19dbdd6347636b84ceff6d34747b459748b33",
+      "position": 1
+    },
+    {
+      "block": 5,
+      "cell": "chroma-default",
+      "order_sha256": "7e8acef3d13b47109641f9127ab271f6b7d4541d5357ebf7768330b632528960",
+      "position": 2
+    },
+    {
+      "block": 5,
+      "cell": "qdrant-ef200",
+      "order_sha256": "9dd1393aa07de93f4971d5ce45023e3c582d424105a8861dab7b7f9e971b95b8",
+      "position": 3
+    },
+    {
+      "block": 5,
+      "cell": "chroma-ef100",
+      "order_sha256": "b0f60bda4eaf048be0aa4602c2310d45df86d6a9b7351d0e1cabebd91895d92e",
+      "position": 4
+    },
+    {
+      "block": 5,
+      "cell": "qdrant-ef50",
+      "order_sha256": "e227c048a0498492acafbe1e81028af44f5b518e06dc1889fab4b91f01daf2af",
+      "position": 5
+    },
+    {
+      "block": 5,
+      "cell": "chroma-ef50",
+      "order_sha256": "f0815f68330197ac15d33cb80ba515fc45350c7936e150d1aac8efbc69fbbb33",
+      "position": 6
+    },
+    {
+      "block": 5,
+      "cell": "qdrant-default",
+      "order_sha256": "f81f01ec7c7abcce32b1625b6ea24a4ef7e7180cad42ec699229099f03584048",
+      "position": 7
+    },
+    {
+      "block": 5,
+      "cell": "qdrant-ef100",
+      "order_sha256": "ff829ab7d3d0e6dbe6feedb13bf9debdb7c858c75bf008b23f066bac34bcc050",
+      "position": 8
+    }
+  ]
+}

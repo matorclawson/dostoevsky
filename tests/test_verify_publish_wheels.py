@@ -2,6 +2,7 @@ import hashlib
 import base64
 import importlib.util
 import json
+import io
 import tempfile
 import unittest
 from unittest import mock
@@ -131,6 +132,19 @@ class VerifyWheelsTests(unittest.TestCase):
             with self.subTest(limit=constant), mock.patch.object(verifier, constant, limit):
                 with self.assertRaisesRegex(ValueError, "too many|expanded size"):
                     verifier.verify(self.artifacts, self.manifest)
+
+    def test_streamed_backstop_checks_actual_bytes(self):
+        original_open = zipfile.ZipFile.open
+
+        def inflated(archive, name, *args, **kwargs):
+            if name == META:
+                return io.BytesIO(b"x" * 513)
+            return original_open(archive, name, *args, **kwargs)
+
+        # Declared member sizes fit 512 bytes; the simulated stream exceeds it.
+        with mock.patch.object(verifier, "MAX_MEMBER_BYTES", 512), mock.patch.object(zipfile.ZipFile, "open", inflated):
+            with self.assertRaisesRegex(ValueError, "expanded size limit"):
+                verifier.verify(self.artifacts, self.manifest)
 
     def test_rejects_symlink_wheel_member(self):
         self.make_wheel()

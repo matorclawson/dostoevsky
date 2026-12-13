@@ -11,6 +11,8 @@ import sys
 import threading
 import time
 
+from memory_monitor import snapshot as memory_snapshot
+
 p = argparse.ArgumentParser()
 p.add_argument('--cli', type=Path, required=True)
 p.add_argument('--sizes', type=Path, required=True)
@@ -57,7 +59,8 @@ def phase(name, command):
                 started = time.monotonic_ns()
                 job_bytes = allocated(job)
                 free_bytes = shutil.disk_usage(job).free
-                samples.append({'monotonic_ns':started, 'scan_ns':time.monotonic_ns()-started, 'allocated_bytes':job_bytes, 'free_bytes':free_bytes})
+                memory = memory_snapshot()
+                samples.append({'monotonic_ns':started, 'scan_ns':time.monotonic_ns()-started, 'allocated_bytes':job_bytes, 'free_bytes':free_bytes, 'process_tree':memory})
                 stop.wait(.25)
         except Exception as exc:
             errors.append(repr(exc))
@@ -79,7 +82,7 @@ def phase(name, command):
     if result.returncode:
         raise SystemExit(f'{name} failed: {result.returncode}')
 
-(job/'inputs.json').write_text(json.dumps({'cli':str(cli), 'cli_sha256':hashlib.sha256(cli.read_bytes()).hexdigest(), 'sizes':str(sizes), 'sizes_sha256':hashlib.sha256(sizes.read_bytes()).hexdigest(), 'records':a.records, 'content':a.content, 'disk_monitor':not a.no_disk_monitor}, sort_keys=True)+'\n')
+(job/'inputs.json').write_text(json.dumps({'cli':str(cli), 'cli_sha256':hashlib.sha256(cli.read_bytes()).hexdigest(), 'sizes':str(sizes), 'sizes_sha256':hashlib.sha256(sizes.read_bytes()).hexdigest(), 'records':a.records, 'content':a.content, 'disk_monitor':not a.no_disk_monitor, 'process_memory_monitor':not a.no_disk_monitor}, sort_keys=True)+'\n')
 phase('generate', [sys.executable, here/'make-inputs.py', '--sizes', sizes, '--records', a.records, '--output', inputs, '--content', a.content])
 phase('ingest', [cli, 'mem', 'put-many', '--manifest', inputs/'manifest.tsv', '--store', store])
 phase('snapshot-before', [cli, 'mem', 'snapshot', '--store', store])
@@ -137,7 +140,7 @@ for base, dirs, files in os.walk(job, followlinks=False):
 if not a.no_disk_monitor:
     digest = json.loads((job/'inputs.json').read_text())['cli_sha256']
     with (job/'evidence-check.stdout').open('xb') as out, (job/'evidence-check.stderr').open('xb') as err:
-        result = subprocess.run([sys.executable, str(here/'validate-evidence.py'), str(job), '--records', str(a.records), '--cli-sha256', digest], stdout=out, stderr=err, check=False)
+        result = subprocess.run([sys.executable, str(here/'validate-evidence.py'), str(job), '--records', str(a.records), '--cli-sha256', digest, '--require-memory'], stdout=out, stderr=err, check=False)
     if result.returncode:
         raise SystemExit(f'evidence check failed: {result.returncode}')
 else:

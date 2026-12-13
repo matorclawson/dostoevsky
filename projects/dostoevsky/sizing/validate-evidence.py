@@ -11,6 +11,7 @@ p = argparse.ArgumentParser()
 p.add_argument('result', type=Path)
 p.add_argument('--records', type=int, required=True)
 p.add_argument('--cli-sha256', required=True)
+p.add_argument('--require-memory', action='store_true')
 a = p.parse_args()
 if a.records < 1 or not re.fullmatch('[0-9a-f]{64}', a.cli_sha256):
     p.error('positive record count and lowercase SHA-256 required')
@@ -31,12 +32,16 @@ try:
     inputs = json.loads((r/'inputs.json').read_text())
     require(inputs['records'] == a.records and inputs['cli_sha256'] == a.cli_sha256, 'input pin or record count mismatch')
     require(inputs.get('disk_monitor', True) is True, 'disk monitoring disabled')
+    if a.require_memory:
+        require(inputs.get('process_memory_monitor') is True, 'process memory monitoring disabled')
     for phase in phases:
         receipt = json.loads((r/(phase+'.receipt.json')).read_text())
         require(receipt['phase'] == phase and receipt['exit'] == 0 and type(receipt['elapsed_ns']) is int and receipt['elapsed_ns'] > 0, phase+': invalid receipt')
         monitoring = json.loads((r/(phase+'.disk-samples.json')).read_text())
         require(not monitoring['errors'] and bool(monitoring['samples']), phase+': missing disk samples or monitor error')
         require(all(type(s['free_bytes']) is int and s['free_bytes'] > 50*1024**3 and type(s['allocated_bytes']) is int and s['allocated_bytes'] >= 0 for s in monitoring['samples']), phase+': invalid or below-floor sample')
+        if a.require_memory:
+            require(all(type(s['process_tree']['rss_bytes']) is int and s['process_tree']['rss_bytes'] > 0 and type(s['process_tree']['process_count']) is int and s['process_tree']['process_count'] > 0 for s in monitoring['samples']), phase+': invalid process memory sample')
         # The IDs JSON is a single potentially huge line. Inspect guard lines
         # in bounded chunks rather than loading the export into this process.
         statuses = []

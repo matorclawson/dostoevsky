@@ -33,7 +33,7 @@ make python-binding-test
 ```
 
 It builds the module twice into `.dev/python/plain` and `.dev/python/seam`, each as `pydostoevsky.abi3.so`, runs
-`tests/test_binding.py` against both, and on Linux compares the binding with the Go engine. To use the module, put
+`tests/test_binding.py` against both. To use the module, put
 `.dev/python/plain` on `PYTHONPATH`, or copy the file from it.
 
 `make python-wheel` writes the package into `dist/python`: a wheel for the platform it runs on (Linux ARM64 or
@@ -83,20 +83,3 @@ epoch), and cannot be changed.
   way.
 
 What the engine has and the module does not: `rust/PORT-NOTES.md`, row 14a.
-
-## The comparison with the Go engine
-
-There is no Go binding. The reference is the Go engine, through its conformance driver `cmd/dost-conform`.
-`tests/driver.py` is the same driver written over this module: it reads the driver's request lines and writes its
-reply lines, as Go's `encoding/json` writes them. `scripts/python_binding_compare.py` then
-
-- runs `scripts/differential.py`, unchanged, on the stock traces `publish-read-commit` and `node-edges`, in the
-  legacy and the segmented format, with the retention requests taken out for both engines (the module has no
-  retention): every reply must be the same bytes but for the text of an error's message, and the two directory trees
-  the same bytes;
-- has both write a store from the same requests, then each open the store the other wrote, read all of it and write
-  more, then each open its own again; after each round the replies and the trees must be the same bytes.
-
-Bytes can only be equal with the engine's clock and random source fixed. The `seam` cargo feature adds
-`pydostoevsky._seam.fix(start, step, seed)` and `restore()` for that. It is off in a normal build: the module that
-`.dev/python/plain` holds has no `_seam`.

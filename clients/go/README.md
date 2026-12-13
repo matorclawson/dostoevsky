@@ -1,6 +1,6 @@
 # Go client
 
-The root package and `sketch` package are pure Go. The `engine` package wraps the in-process Rust engine through cgo and requires `CGO_ENABLED=1`, the `dost_native` build tag, a C compiler and a compatible `dostoevsky-capi` static library. The engine package is not available in pure Go builds.
+The root package contains pure Go client types. The `engine` package wraps the in-process Rust engine through cgo and requires `CGO_ENABLED=1`, the `dost_native` build tag, a C compiler and a compatible `dostoevsky-capi` static library. The engine package is not available in pure Go builds.
 
 Run the pure Go tests from the repository root without cgo or a native library:
 

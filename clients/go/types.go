@@ -57,25 +57,3 @@ type BatchCheckpointer interface {
 	Position(context.Context, Partition, string) (Position, error)
 	CommitBatch(context.Context, Partition, string, int64, int64, []byte) error
 }
-
-// ConsumePages waits for pages and invokes apply once per page. The callback
-// owns the transaction that writes its output and advances the expected cursor.
-// On failure restart from the durable cursor. Source cursor values may be sparse.
-func ConsumePages(ctx context.Context, r BatchReader, p Partition, start int64, l Limits, apply func(context.Context, int64, Page) error) error {
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		page, e := r.ReadBatch(ctx, p, start, l, true)
-		if e != nil {
-			return e
-		}
-		if page.Next <= start || len(page.Records) == 0 {
-			return ErrInvalid
-		}
-		if e = apply(ctx, start, page); e != nil {
-			return e
-		}
-		start = page.Next
-	}
-}

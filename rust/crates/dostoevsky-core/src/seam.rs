@@ -304,7 +304,7 @@ mod tests {
         advance(5); // nothing to move
 
         // Every step the Go program took, and what Go returned.
-        let steps = include_str!("../../../testdata/seam-go.txt");
+        let steps = include_str!("../testdata/seam-go.txt");
         let (mut readings, mut requests) = (0, 0);
         for line in steps.lines().filter(|l| !l.starts_with('#')) {
             let f: Vec<&str> = line.split(' ').collect();

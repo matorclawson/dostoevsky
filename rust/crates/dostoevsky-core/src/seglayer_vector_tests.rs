@@ -107,7 +107,7 @@ fn the_segment_layer_matches_go() {
     // `damaged` holds the checksum text of the damaged file (as a `files` line prints it), empty for a removed one.
     let mut removed: BTreeSet<u64> = BTreeSet::new();
     let mut damaged: BTreeMap<u64, String> = BTreeMap::new();
-    for (row, line) in include_str!("../../../testdata/seglayer-go.txt")
+    for (row, line) in include_str!("../testdata/seglayer-go.txt")
         .lines()
         .enumerate()
         .filter(|(_, l)| !l.starts_with('#'))

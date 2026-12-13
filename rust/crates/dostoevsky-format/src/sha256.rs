@@ -158,7 +158,7 @@ mod tests {
     /// Every padding boundary, against digests computed with another implementation (Python's hashlib).
     #[test]
     fn lengths_around_the_block_size() {
-        let want = include_str!("../../../testdata/sha256-lengths.txt");
+        let want = include_str!("../testdata/sha256-lengths.txt");
         let mut seen = 0;
         for line in want.lines().filter(|l| !l.starts_with('#')) {
             let (n, d) = line.split_once(' ').unwrap();

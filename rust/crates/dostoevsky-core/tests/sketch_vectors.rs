@@ -5,7 +5,7 @@ use dostoevsky_core::sketch::{HotTopics, HyperLogLog, LatencyHistogram};
 use dostoevsky_format::sha256;
 
 fn rows() -> impl Iterator<Item = Vec<&'static str>> {
-    include_str!("../../../testdata/sketch-go.txt")
+    include_str!("../testdata/sketch-go.txt")
         .lines()
         .filter(|l| !l.starts_with('#'))
         .map(|l| l.split(' ').collect())

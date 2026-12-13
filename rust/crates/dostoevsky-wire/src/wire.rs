@@ -701,8 +701,8 @@ mod tests {
     use super::*;
     use dostoevsky_format::gojson::{self, Value};
 
-    const VECTORS: &str = include_str!("../../../../contracts/v1/wire/vectors.json");
-    const GO_DECISIONS: &str = include_str!("../../../testdata/wire-go.txt");
+    const VECTORS: &str = include_str!("../testdata/wire-vectors.json");
+    const GO_DECISIONS: &str = include_str!("../testdata/wire-go.txt");
 
     fn unhex(h: &str) -> Vec<u8> {
         let h = h.trim_matches('-');

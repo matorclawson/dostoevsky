@@ -5,6 +5,9 @@ This checks artifact bytes and metadata; it does not authenticate the manifest
 or authorize a release. Those checks belong to the release handoff.
 """
 import argparse
+import base64
+import csv
+import io
 import hashlib
 import json
 import re
@@ -61,6 +64,32 @@ def verify(directory, manifest_path):
                 metadata = f"{expected_info}/METADATA"
                 if metadata not in names or wheel.getinfo(metadata).file_size > 1024 * 1024:
                     raise ValueError(f"missing or oversized distribution metadata: {name}")
+                wheel_info = f"{expected_info}/WHEEL"
+                record = f"{expected_info}/RECORD"
+                if any(item not in names or wheel.getinfo(item).file_size > 1024 * 1024 for item in (wheel_info, record)):
+                    raise ValueError(f"missing or oversized WHEEL/RECORD: {name}")
+                wheel_msg = BytesParser().parsebytes(wheel.read(wheel_info))
+                filename_tag = "-".join(name[:-4].split("-")[-3:])
+                if wheel_msg.get_all("Tag") != [filename_tag]:
+                    raise ValueError(f"wheel tag mismatch: {name}")
+                rows = list(csv.reader(io.StringIO(wheel.read(record).decode("utf-8")), strict=True))
+                if any(len(row) != 3 for row in rows) or len(rows) != len(names):
+                    raise ValueError(f"invalid RECORD: {name}")
+                listed = {row[0]: (row[1], row[2]) for row in rows}
+                if len(listed) != len(rows) or set(listed) != set(names) or listed.get(record) != ("", ""):
+                    raise ValueError(f"RECORD member mismatch: {name}")
+                for member in names:
+                    if member == record:
+                        continue
+                    sha = hashlib.sha256()
+                    length = 0
+                    with wheel.open(member) as content:
+                        while chunk := content.read(1024 * 1024):
+                            length += len(chunk)
+                            sha.update(chunk)
+                    digest64 = base64.urlsafe_b64encode(sha.digest()).rstrip(b"=").decode("ascii")
+                    if listed[member] != ("sha256=" + digest64, str(length)):
+                        raise ValueError(f"RECORD digest mismatch: {member}")
                 msg = BytesParser().parsebytes(wheel.read(metadata))
                 if msg.get_all("Name") != ["pydostoevsky"] or msg.get_all("Version") != [version]:
                     raise ValueError(f"wheel identity mismatch: {name}")
@@ -74,7 +103,7 @@ def main():
     args = parser.parse_args()
     try:
         count = verify(args.directory, args.manifest)
-    except (OSError, ValueError, zipfile.BadZipFile) as exc:
+    except (OSError, ValueError, csv.Error, UnicodeError, zipfile.BadZipFile) as exc:
         parser.exit(1, f"wheel verification failed: {exc}\n")
     print(f"verified {count} wheel(s); manifest authentication is separate")
 

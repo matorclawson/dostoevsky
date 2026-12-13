@@ -1,4 +1,5 @@
 import hashlib
+import base64
 import importlib.util
 import json
 import tempfile
@@ -27,8 +28,17 @@ class VerifyWheelsTests(unittest.TestCase):
         self.write_manifest()
 
     def make_wheel(self, metadata=b"Name: pydostoevsky\nVersion: 0.6.0\n\n", duplicate=False):
+        wheel_info = "pydostoevsky-0.6.0.dist-info/WHEEL"
+        record = "pydostoevsky-0.6.0.dist-info/RECORD"
+        files = {META: metadata, wheel_info: b"Wheel-Version: 1.0\nTag: cp310-abi3-manylinux_2_17_aarch64\n\n"}
+        rows = []
+        for name, content in files.items():
+            digest = base64.urlsafe_b64encode(hashlib.sha256(content).digest()).rstrip(b"=").decode()
+            rows.append(f"{name},sha256={digest},{len(content)}")
+        files[record] = ("\n".join(rows + [record + ",,", ""])).encode()
         with zipfile.ZipFile(self.wheel, "w") as archive:
-            archive.writestr(META, metadata)
+            for name, content in files.items():
+                archive.writestr(name, content)
             if duplicate:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore", UserWarning)
@@ -88,6 +98,21 @@ class VerifyWheelsTests(unittest.TestCase):
                     archive.writestr(member, b"bad")
                 self.write_manifest()
                 with self.assertRaises(ValueError):
+                    verifier.verify(self.artifacts, self.manifest)
+
+    def test_rejects_wheel_tag_and_record_tampering(self):
+        for target, replacement, error in (("WHEEL", b"Tag: cp311-abi3-other\n\n", "tag mismatch"), ("RECORD", b"bogus,,\n", "RECORD")):
+            with self.subTest(target=target):
+                self.make_wheel()
+                with zipfile.ZipFile(self.wheel) as archive:
+                    contents = {n: archive.read(n) for n in archive.namelist()}
+                key = next(n for n in contents if n.endswith("/" + target))
+                contents[key] = replacement
+                with zipfile.ZipFile(self.wheel, "w") as archive:
+                    for name, content in contents.items():
+                        archive.writestr(name, content)
+                self.write_manifest()
+                with self.assertRaisesRegex(ValueError, error):
                     verifier.verify(self.artifacts, self.manifest)
 
     def test_rejects_symlink_manifest_and_directory(self):

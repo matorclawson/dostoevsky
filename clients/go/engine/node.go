@@ -12,6 +12,16 @@ static int32_t open_with_detail(dost_bytes dir, dost_bytes name, dost_topic *top
     if (status != DOST_OK) (void)dost_error_copy(detail);
     return status;
 }
+static int32_t publish_with_detail(uint64_t id, uint64_t cancel, dost_bytes topic, dost_bytes key, dost_bytes value, uint8_t present, dost_bytes msgid, dost_record *out, dost_owned *detail) {
+    int32_t status = dost_node_publish(id, cancel, topic, key, value, present, msgid, out);
+    if (status != DOST_OK) (void)dost_error_copy(detail);
+    return status;
+}
+static int32_t read_with_detail(uint64_t id, uint64_t cancel, dost_bytes topic, int64_t part, int64_t offset, uint8_t wait, dost_record *out, dost_owned *detail) {
+    int32_t status = dost_node_read(id, cancel, topic, part, offset, wait, out);
+    if (status != DOST_OK) (void)dost_error_copy(detail);
+    return status;
+}
 static int32_t close_with_detail(uint64_t id, dost_owned *detail) {
     int32_t status = dost_node_close(id);
     if (status != DOST_OK) (void)dost_error_copy(detail);
@@ -21,8 +31,11 @@ static int32_t close_with_detail(uint64_t id, dost_owned *detail) {
 import "C"
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"sync"
+	"time"
 	"unsafe"
 
 	dost "github.com/rodriveracom/dostoevsky/clients/go"
@@ -63,6 +76,8 @@ func result(status C.int32_t, detail *C.dost_owned) error {
 		base = dost.ErrExpired
 	case C.DOST_EMPTY:
 		base = dost.ErrEmpty
+	case C.DOST_CANCELLED:
+		base = context.Canceled
 	default:
 		base = fmt.Errorf("native status %d", int(status))
 	}
@@ -128,4 +143,110 @@ func (n *Node) Close() error {
 	n.id = 0
 	var detail C.dost_owned
 	return result(C.close_with_detail(id, &detail), &detail)
+}
+
+// handle snapshots the ID without blocking Close during a waiting read. The ABI
+// retains handles that reached the native call before close and rejects stale IDs.
+func (n *Node) handle() (C.uint64_t, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.id == 0 {
+		return 0, dost.ErrClosed
+	}
+	return n.id, nil
+}
+
+func withCancel(ctx context.Context, call func(C.uint64_t) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if ctx.Done() == nil {
+		return call(0)
+	}
+	var id C.uint64_t
+	if status := C.dost_cancel_create(&id); status != C.DOST_OK {
+		return fmt.Errorf("create cancellation handle: native status %d", int(status))
+	}
+	done, joined := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(joined)
+		select {
+		case <-ctx.Done():
+			C.dost_cancel_signal(id)
+		case <-done:
+		}
+	}()
+	err := call(id)
+	close(done)
+	<-joined
+	C.dost_cancel_release(id)
+	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}
+
+func copyOwned(b C.dost_owned) []byte {
+	if b.len == 0 {
+		return []byte{}
+	}
+	return C.GoBytes(unsafe.Pointer(b.data), C.int(b.len))
+}
+func recordOf(r *C.dost_record) dost.Record {
+	var value []byte
+	if r.value_present != 0 {
+		value = copyOwned(r.value)
+	}
+	return dost.Record{Partition: dost.Partition{Topic: string(copyOwned(r.topic)), Number: int(r.partition)}, Message: dost.Message{Key: string(copyOwned(r.key)), Value: value, ID: string(copyOwned(r.id))}, Offset: int64(r.offset), Time: time.Unix(0, int64(r.time_ns)).UTC()}
+}
+
+func (n *Node) Publish(ctx context.Context, topic string, msg dost.Message) (dost.Record, error) {
+	id, err := n.handle()
+	if err != nil {
+		return dost.Record{}, err
+	}
+	ct, ft := input([]byte(topic))
+	defer ft()
+	ck, fk := input([]byte(msg.Key))
+	defer fk()
+	cv, fv := input(msg.Value)
+	defer fv()
+	ci, fi := input([]byte(msg.ID))
+	defer fi()
+	var present C.uint8_t
+	if msg.Value != nil {
+		present = 1
+	}
+	var out C.dost_record
+	err = withCancel(ctx, func(cancel C.uint64_t) error {
+		var detail C.dost_owned
+		return result(C.publish_with_detail(id, cancel, ct, ck, cv, present, ci, &out, &detail), &detail)
+	})
+	if err != nil {
+		return dost.Record{}, err
+	}
+	defer C.dost_record_free(&out)
+	return recordOf(&out), nil
+}
+func (n *Node) Read(ctx context.Context, p dost.Partition, offset int64, wait bool) (dost.Record, error) {
+	id, err := n.handle()
+	if err != nil {
+		return dost.Record{}, err
+	}
+	topic, free := input([]byte(p.Topic))
+	defer free()
+	var w C.uint8_t
+	if wait {
+		w = 1
+	}
+	var out C.dost_record
+	err = withCancel(ctx, func(cancel C.uint64_t) error {
+		var detail C.dost_owned
+		return result(C.read_with_detail(id, cancel, topic, C.int64_t(p.Number), C.int64_t(offset), w, &out, &detail), &detail)
+	})
+	if err != nil {
+		return dost.Record{}, err
+	}
+	defer C.dost_record_free(&out)
+	return recordOf(&out), nil
 }

@@ -3,9 +3,11 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	dost "github.com/rodriveracom/dostoevsky/clients/go"
 	"testing"
+	"time"
 )
 
 func TestLifecycle(t *testing.T) {
@@ -31,5 +33,35 @@ func TestOpenError(t *testing.T) {
 	_, err := Open(t.TempDir(), dost.Config{Node: "a", Topics: map[string]int{"invalid name": 1}})
 	if !errors.Is(err, dost.ErrInvalid) {
 		t.Fatalf("open error: %v", err)
+	}
+}
+
+func TestPublishReadAndCancellation(t *testing.T) {
+	n, err := Open(t.TempDir(), dost.Config{Node: "a", Topics: map[string]int{"orders": 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	ctx := context.Background()
+	for i, value := range [][]byte{nil, {}} {
+		got, err := n.Publish(ctx, "orders", dost.Message{Key: "k", Value: value})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Offset != int64(i) || (got.Value == nil) != (value == nil) {
+			t.Fatalf("published: %#v", got)
+		}
+		read, err := n.Read(ctx, dost.Partition{Topic: "orders"}, int64(i), false)
+		if err != nil || (read.Value == nil) != (value == nil) {
+			t.Fatalf("read: %#v %v", read, err)
+		}
+	}
+	if _, err := n.Read(ctx, dost.Partition{Topic: "orders"}, 2, false); !errors.Is(err, dost.ErrEmpty) {
+		t.Fatal(err)
+	}
+	cancelled, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
+	defer cancel()
+	if _, err := n.Read(cancelled, dost.Partition{Topic: "orders"}, 2, true); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
 	}
 }

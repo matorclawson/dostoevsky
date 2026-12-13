@@ -263,3 +263,50 @@ func TestCloseBeforeReadEntersNative(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCloseDrainsMultipleRegisteredReads(t *testing.T) {
+	n, err := Open(t.TempDir(), dost.Config{Node: "a", Topics: map[string]int{"orders": 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const readers = 8
+	results := make(chan error, readers)
+	// Register each read before close, then release all of them into native code.
+	release := make(chan struct{})
+	for i := 0; i < readers; i++ {
+		id, ctx, finish, err := n.begin(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			defer finish()
+			<-release
+			_, err := readHandle(ctx, id, dost.Partition{Topic: "orders"}, 0, true)
+			results <- err
+		}()
+	}
+	close(release)
+	closed := make(chan error, 1)
+	go func() { closed <- n.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("close did not drain registered reads")
+	}
+	for i := 0; i < readers; i++ {
+		select {
+		case err := <-results:
+			if !errors.Is(err, dost.ErrClosed) {
+				t.Fatalf("reader %d: %v", i, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("reader did not finish")
+		}
+	}
+	if _, err := n.Read(context.Background(), dost.Partition{Topic: "orders"}, 0, false); !errors.Is(err, dost.ErrClosed) {
+		t.Fatalf("read after close: %v", err)
+	}
+}

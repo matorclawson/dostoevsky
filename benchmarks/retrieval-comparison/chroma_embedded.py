@@ -84,7 +84,15 @@ def main():
                         seen.add(key)
                 if seen != set(docs):
                     raise ValueError('stored inventory incomplete')
-                result['collection_before_queries'] = {'configuration': collection.configuration, 'count': collection.count()}
+                def snapshot():
+                    refreshed = client.get_collection(name=a.collection, embedding_function=None)
+                    state = {'configuration': refreshed.configuration, 'count': refreshed.count()}
+                    try:
+                        state['indexing_status'] = refreshed.get_indexing_status()
+                    except Exception as error:
+                        state['indexing_status_error'] = f'{type(error).__name__}: {error}'
+                    return state
+                result['collection_before_queries'] = snapshot()
                 rows, timings = [], []
                 for q in queries:
                     start = time.monotonic_ns()
@@ -95,7 +103,7 @@ def main():
                         raise ValueError(f'{q}: incomplete, duplicate or unknown results')
                     rows.extend(f'{q}\t{d}\t{rank}\n' for rank, d in enumerate(ids, 1))
                     timings.append({'id': q, 'elapsed_ns': elapsed})
-                result['collection_after_queries'] = {'configuration': collection.configuration, 'count': collection.count()}
+                result['collection_after_queries'] = snapshot()
                 with a.out.open('x', encoding='utf-8') as out:
                     out.writelines(rows)
                 result.update(status='verified', timings=timings, run_sha256=hashlib.sha256(a.out.read_bytes()).hexdigest(),

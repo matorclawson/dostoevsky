@@ -20,22 +20,37 @@ for port in 16343 16344; do
 done
 main_pid=$$
 (while kill -0 "$main_pid" 2>/dev/null; do free=$(free_kib); printf '%s %s\n' "$(date -u +%FT%TZ)" "$free" >> free-kib.log; if test "$free" -lt 52428800; then kill -TERM "$main_pid"; exit 1; fi; sleep 5; done) & monitor=$!
-server=''
-cleanup() { test -z "$server" || kill "$server" 2>/dev/null || true; kill "$monitor" 2>/dev/null || true; wait 2>/dev/null || true; }
+server='' active='' stage=copy
+cleanup() {
+  status=$?
+  trap - EXIT TERM INT HUP
+  test -z "$active" || kill "$active" 2>/dev/null || true
+  test -z "$server" || kill "$server" 2>/dev/null || true
+  kill "$monitor" 2>/dev/null || true
+  wait 2>/dev/null || true
+  printf 'exit=%s\nstage=%s\n' "$status" "$stage" > job-status.txt
+}
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+trap 'exit 129' HUP
 mkdir qdrant
-"$venv/bin/python" copy_baseline.py --source "$previous/storage" --destination "$PWD/qdrant/storage" --receipt copy-receipt.json
+"$venv/bin/python" copy_baseline.py --source "$previous/storage" --destination "$PWD/qdrant/storage" --receipt copy-receipt.json & active=$!
+wait "$active"; active=''
 cp "$previous/qdrant" qdrant/qdrant
 printf '%s  %s\n' f2b95d1c938433cb249685a2f194db5621bce953890e3e12643e24b31c56cb74 qdrant/qdrant | shasum -a 256 -c -
 export QDRANT__SERVICE__HOST=127.0.0.1 QDRANT__SERVICE__HTTP_PORT=16343 QDRANT__SERVICE__GRPC_PORT=16344 QDRANT__TELEMETRY_DISABLED=true
 (cd qdrant && exec ./qdrant) > server.log 2>&1 & server=$!
+stage=readback
 for i in {1..60}; do if curl -fsS http://127.0.0.1:16343/ > server.json 2>/dev/null; then break; fi; kill -0 "$server"; sleep 1; done
-"$venv/bin/python" qdrant_verify.py --documents "$data/documents.txt" --document-vectors "$vectors/document-vectors.jsonl" --collection scifact_benchmarks --port 16343 --receipt readback.json
+"$venv/bin/python" qdrant_verify.py --documents "$data/documents.txt" --document-vectors "$vectors/document-vectors.jsonl" --collection scifact_benchmarks --port 16343 --receipt readback.json & active=$!
+wait "$active"; active=''
 kill "$server"
 if wait "$server"; then server_status=0; else server_status=$?; fi
 server=''
 printf '%s\n' "$server_status" > server-exit.txt
 case "$server_status" in 0|143) ;; *) echo 'unexpected server exit' >&2; exit 1;; esac
+stage=link
 "$venv/bin/python" - <<'PY'
 import hashlib, json
 from pathlib import Path
@@ -60,3 +75,4 @@ write('baseline-readback-link.json', link)
 PY
 shasum -a 256 copy-receipt.json baseline-inventory.json copy-check.json readback.json server-exit.txt baseline-readback-link.json > receipts.sha256
 df -Pk "$root" > disk-after.txt
+stage=complete

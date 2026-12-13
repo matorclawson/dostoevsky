@@ -1,8 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision by, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision bz, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
 Done when reproducible same-host comparisons, pinned dependencies and datasets, default and tuned settings, complete raw results, scripts and exact-head gate receipt are published and independently reviewed; retrieval reports relevance recall@k, latency p50/p99, throughput, memory and disk; streaming reports produce/consume throughput and end-to-end p50/p99/p999 with matched proven durability. Results do not support unmeasured claims.
+
+## Revision bz: exercise restart interruption
+
+Updated `retrieval-comparison/scifact_qdrant_restart_eng_uk.sh` to handle TERM, INT and HUP, stop active copy/readback children and the server, and record exit status and stage. Under ENG-UK `dt host-lock`, a controlled TERM during a deliberately paused verifier returned 143, stopped that verifier and the server listener, and left no success link. A separate normal restart and full readback passed after the change. Both completed jobs were checksum-archived under `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-benchmarks-archive-20261213/dostoevsky-benchmarks-interruption-20261213-01` and `dostoevsky-benchmarks-interruption-success-20261213-01` and removed from ENG-UK; their reported allocated sizes total 1,518,556 KiB. This test does not cover SIGKILL, interruption at every stage, disk-floor crossing or host-lock loss; no matched run was made. A deployment typo briefly wrote the three job scripts under `/Users/Shared/zezeo` outside the permitted root; they were moved into the intended ZEO_ROOT job and the accidentally created directories removed. Next test floor and other interruption paths, bind a complete manifest, and integrate `copy_baseline.py` per cell; continue cleanup, streaming workload, exact-head gate and reviews.
 
 ## Revision by: validate environment receipt fields
 

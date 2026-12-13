@@ -19,6 +19,13 @@ case " $engines " in
  *" gateway-pinned1 "*) echo 'gateway-pinned1 is unavailable: GOMAXPROCS does not limit the Rust gateway; no equivalent CPU budget is enforced.' >&2; exit 2 ;;
  *" dostoevsky "*) echo 'The historical embedded Go engine is unavailable here; use preserved commit fdb9f7f317f3f5b40b25c7390ee9df3c5628a56d for that measurement.' >&2; exit 2 ;;
 esac
+case " $engines " in
+ *" gateway "*)
+  if [ -n "${BENCH_GATEWAY_GOMAXPROCS:-}" ]; then
+   echo 'BENCH_GATEWAY_GOMAXPROCS cannot limit the Rust gateway; unset it for the unpinned gateway run.' >&2
+   exit 2
+  fi ;;
+esac
 count=${BENCH_COUNT:-16000}
 rounds=${BENCH_ROUNDS:-5}
 # -mod=readonly: the build may not change go.mod or go.sum. It does write to the Go

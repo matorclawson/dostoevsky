@@ -5,7 +5,7 @@ mod handles;
 use dostoevsky_core::batch::Limits;
 use dostoevsky_core::node::{Cancel, Config, Context, Message, Node, Partition, Record};
 use handles::Handles;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::ffi::OsStrExt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
@@ -194,6 +194,7 @@ pub unsafe extern "C" fn dost_node_open(
             // SAFETY: the caller promises `topics` points to `count` initialized entries.
             let input = unsafe { std::slice::from_raw_parts(topics, count) };
             let mut parsed = Vec::with_capacity(count);
+            let mut names = BTreeSet::new();
             for topic in input {
                 // SAFETY: the caller promises each topic name is a readable range.
                 let Some(name) = (unsafe { bytes(topic.name) }) else {
@@ -202,6 +203,9 @@ pub unsafe extern "C" fn dost_node_open(
                 let Ok(name) = std::str::from_utf8(name) else {
                     return INVALID;
                 };
+                if !names.insert(name) {
+                    return INVALID;
+                }
                 parsed.push((name.to_string(), topic.partitions));
             }
             config.topics = Some(parsed);
@@ -751,6 +755,39 @@ mod tests {
             INVALID
         );
         assert_eq!(id, 0);
+    }
+
+    #[test]
+    fn c_open_rejects_duplicate_topic_names_before_creating_a_store() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = std::env::temp_dir().join(format!("dost-capi-duplicates-{}", std::process::id()));
+        let topics = [
+            DostTopic {
+                name: input(b"events"),
+                partitions: 1,
+            },
+            DostTopic {
+                name: input(b"events"),
+                partitions: 2,
+            },
+        ];
+        let mut id = 0;
+        // SAFETY: all inputs and output storage remain valid for the call.
+        assert_eq!(
+            unsafe {
+                dost_node_open(
+                    input(dir.as_os_str().as_bytes()),
+                    input(b"a"),
+                    topics.as_ptr(),
+                    2,
+                    &mut id,
+                )
+            },
+            INVALID
+        );
+        assert_eq!(id, 0);
+        assert!(!dir.exists());
     }
 
     #[test]

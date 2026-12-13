@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -29,6 +30,17 @@ SYSTEM = re.compile(r"^[a-z0-9]+-[a-z0-9_]+$")
 def fail(message):
     print("node_package_staged: " + message, file=sys.stderr)
     return 1
+
+
+def linux_machine_matches(system, path):
+    """Verify the ELF machine before assigning a Linux prebuild directory."""
+    machines = {"linux-x64": 62, "linux-arm64": 183}
+    if system not in machines:
+        return False
+    with open(path, "rb") as f:
+        header = f.read(20)
+    return (len(header) == 20 and header[:6] == b"\x7fELF\x02\x01"
+            and struct.unpack_from("<H", header, 18)[0] == machines[system])
 
 
 def main():
@@ -46,6 +58,8 @@ def main():
             return fail("two libraries for %s" % system)
         if not os.path.isfile(path) or os.path.getsize(path) == 0:
             return fail("%s is not a library: no such file, or an empty one" % path)
+        if system.startswith("linux-") and not linux_machine_matches(system, path):
+            return fail("%s is not a matching 64-bit little-endian ELF library for %s" % (path, system))
         addons[system] = path
     if not addons:
         return fail("a package without a library loads nowhere: give one --addon at least")

@@ -91,12 +91,8 @@ def snapshot(name):
 if snapshot('snapshot-before') != snapshot('snapshot-after'):
     raise SystemExit('snapshot changed after repeat ingest')
 phase('ids', [cli, 'mem', 'ids', '--prefix', 'sizing/fixture/', '--store', store])
-# Guard status shares stdout with the child; retain only the JSON array for the verifier.
-raw = (job/'ids.stdout').read_text().splitlines()
-ids = [line for line in raw if line.startswith('[')]
-if len(ids) != 1:
-    raise SystemExit('expected exactly one ids JSON array')
-(job/'ids.json').write_text(ids[0]+'\n')
+# Extraction is a completed child phase, so its allocations cannot overlap the verifier.
+phase('extract-ids', [sys.executable, here/'extract-ids.py', job/'ids.stdout', job/'ids.json'])
 phase('verify-ids', [sys.executable, here/'verify-ids.py', '--manifest', inputs/'manifest.tsv', '--ids', job/'ids.json', '--records', a.records])
 phase('verify-sample', [sys.executable, here/'verify-sample.py', '--cli', cli, '--store', store, '--manifest', inputs/'manifest.tsv', '--records', a.records])
 phase('summarize-sample', [sys.executable, here/'summarize-sample.py', job/'verify-sample.stdout', '--records', a.records])

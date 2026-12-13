@@ -1,8 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision m, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision n, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
 Done when reproducible same-host comparisons, pinned dependencies and datasets, default and tuned settings, complete raw results, scripts and exact-head gate receipt are published and independently reviewed; retrieval reports relevance recall@k, latency p50/p99, throughput, memory and disk; streaming reports produce/consume throughput and end-to-end p50/p99/p999 with matched proven durability. Results do not support unmeasured claims.
+
+## Revision n: real Qdrant smoke
+
+Ran `retrieval-comparison/qdrant_smoke_eng_uk.sh` on ENG-UK under `dt host-lock`, after checking the 50 GiB floor. The official Qdrant 1.20.3 Apple Silicon release archive matched SHA-256 `aa68b0cfeb32a042b12af06de72f30c550e3407c851156693b0edd64b9db9729`; the server reported commit `0e7061a7ad2e0660ca7507ad154eb2e95e6f51c6`. In a fresh dedicated collection the adapter ingested and scrolled all three two-dimensional fixture vectors and both queries returned the expected top ID. Raw inputs, server log, run and receipts are at ENG-UK `/Users/Shared/zeo/jobs/dostoevsky-benchmarks-qdrant-smoke-20261213-0638`; ingest receipt SHA-256 `6f72e6f36b17c0b3da2a8e421c7e1124af139a696b8d3f63b4f556765aea5c58`, query receipt `a4ef987b0e2b17d44b5315c44e35b5e0a8aeda675a70e30aa6b91feda1d832f1`. Disk afterward reported 144 GiB available. This is a tiny correctness smoke, not a benchmark, image pin or production-sized validation. Next implement and verify Chroma, validate Dostoevsky ingest on ENG-UK, and advance the streaming workload; exact-head gate and reviews remain open.
 
 ## Revision m: Qdrant ingest and verification
 
@@ -63,7 +67,7 @@ Read-only production-04 inventory reported 2 Neoverse-N1 vCPUs, 3.7 GiB RAM and 
 ## Ledger and next
 
 - `plan`: DELIVERED — plan pushed bcea8b3, Architect informed; hardware specifics and pins remain pre-run work.
-- `retrieval-comparisons`: PROGRESS — CLI adapter and audit above; next validate Qdrant ingest/verification on the target and implement Chroma adapter; recheck ENG-UK free space and exercise ingest and verification under dt host-lock when the 50 GiB floor permits.
+- `retrieval-comparisons`: PROGRESS — Qdrant real-engine smoke passed as above; implement Chroma adapter and validate Dostoevsky ingest and verification on ENG-UK under dt host-lock with the 50 GiB floor.
 - `streaming-comparisons`: PROGRESS — inspect native broker/client capabilities and sync boundaries at explicit pins, implement produce/consume and end-to-end workload with ID integrity; notify dostoevsky-rust-perf when runnable with exact commit and settings. Candidate releases Iggy server-0.10.0 and Fluvio v0.18.1 are not yet verified pins.
 - `publication-and-gate`: OPEN — preserve raw run data and failure cases; obtain CC and CX review, run exact-head gate directly on ENG-UK under dt host-lock, and use PR body first line `sow: <path>`. No PR or claims yet.
 - `handover-input`: CLOSED — pinned 13 December maintainer closeout read (revision d).

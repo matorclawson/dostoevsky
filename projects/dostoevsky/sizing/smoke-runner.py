@@ -51,6 +51,17 @@ def phase(name, command):
 (job/'inputs.json').write_text(json.dumps({'cli':str(cli), 'cli_sha256':hashlib.sha256(cli.read_bytes()).hexdigest(), 'sizes':str(sizes), 'sizes_sha256':hashlib.sha256(sizes.read_bytes()).hexdigest(), 'records':a.records}, sort_keys=True)+'\n')
 phase('generate', [sys.executable, here/'make-inputs.py', '--sizes', sizes, '--records', a.records, '--output', inputs])
 phase('ingest', [cli, 'mem', 'put-many', '--manifest', inputs/'manifest.tsv', '--store', store])
+phase('snapshot-before', [cli, 'mem', 'snapshot', '--store', store])
+phase('repeat', [cli, 'mem', 'put-many', '--manifest', inputs/'manifest.tsv', '--store', store])
+phase('snapshot-after', [cli, 'mem', 'snapshot', '--store', store])
+def snapshot(name):
+    lines = (job/(name+'.stdout')).read_text().splitlines()
+    values = [line for line in lines if ':' in line and line.split(':', 1)[0].isdigit()]
+    if len(values) != 1:
+        raise SystemExit('expected one snapshot token')
+    return values[0]
+if snapshot('snapshot-before') != snapshot('snapshot-after'):
+    raise SystemExit('snapshot changed after repeat ingest')
 phase('ids', [cli, 'mem', 'ids', '--prefix', 'sizing/fixture/', '--store', store])
 # Guard status shares stdout with the child; retain only the JSON array for the verifier.
 raw = (job/'ids.stdout').read_text().splitlines()

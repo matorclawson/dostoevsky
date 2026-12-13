@@ -37,9 +37,8 @@ It builds the module twice into `.dev/python/plain` and `.dev/python/seam`, each
 `.dev/python/plain` on `PYTHONPATH`, or copy the file from it.
 
 `make python-wheel` writes the package into `dist/python`: a wheel for the platform it runs on (Linux ARM64 or
-macOS ARM64) and a source distribution, which builds the module with cargo where there is no wheel.
-`make python-wheel-test` installs both into fresh virtual environments and runs the tests against the installed
-module. Nothing is published yet.
+macOS ARM64). `make python-wheel-test` installs the wheel into a fresh virtual environment and runs the tests
+against the installed module. Nothing is published yet.
 
 By hand: `cd rust && cargo build --profile addon -p dostoevsky-py`, then copy `libdostoevsky_py.so` (on macOS
 `libdostoevsky_py.dylib`) from `.dev/rust-target/addon/` to `dostoevsky_engine.abi3.so`. The profile `addon` is the

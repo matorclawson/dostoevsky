@@ -1,11 +1,16 @@
-# The Python binding
+# Dostoevsky for Python
 
-The node of the Rust engine as the Python module `pydostoevsky`: open a store, publish, read, commit. It runs the
-engine inside the Python process; there is no server. One build serves every CPython from 3.10 on (the stable ABI).
+`pydostoevsky` is the Python package for the same Dostoevsky project as the Rust crate and Node package. Open a
+store, publish, read and commit with the Rust engine inside the Python process; there is no server. The package
+uses CPython's stable ABI and requires CPython 3.10 or later.
 
-Import name `pydostoevsky`; the install name, once there is a package, is `pydostoevsky`. The bare name
+The distribution and import names are both `pydostoevsky`. The bare name
 `dostoevsky` on PyPI is an unrelated package with that import name, and this module never uses it, so both can be
 installed together. The network client is the separate package `dostoevsky-client` (`clients/python`).
+
+Once the package is published, install it with `python -m pip install pydostoevsky`. For an offline install from a
+reviewed wheel, use `python -m pip install --no-index --no-deps` followed by the wheel's path.
+Wheels must match the machine's operating system and architecture; Linux wheels also require a compatible glibc.
 
 ```python
 import pydostoevsky
@@ -38,7 +43,7 @@ It builds the module twice into `.dev/python/plain` and `.dev/python/seam`, each
 
 `make python-wheel` writes the package into `dist/python`: a wheel for the platform it runs on (Linux ARM64 or
 macOS ARM64). `make python-wheel-test` installs the wheel into a fresh virtual environment and runs the tests
-against the installed module. Nothing is published yet.
+against the installed module. Building the wheel does not publish it.
 
 By hand: `cd rust && cargo build --profile addon -p dostoevsky-py`, then copy `libdostoevsky_py.so` (on macOS
 `libdostoevsky_py.dylib`) from `.dev/rust-target/addon/` to `pydostoevsky.abi3.so`. The profile `addon` is the

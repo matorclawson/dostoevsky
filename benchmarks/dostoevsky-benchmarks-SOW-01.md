@@ -2,6 +2,10 @@
 
 Revision cf, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
+## Revision cq: identify additional embedding candidate
+
+`retrieval-comparison/STRONG-EMBEDDING-20261213.md` records Qwen3-Embedding-0.6B, repository revision and remote model/tokenizer SHA-256 metadata, publisher license and reproducibility requirements. This is a candidate rather than a completed pin: files are not locally verified, runtime, prompt, precision and Linux resource feasibility remain open, and publisher results are not our comparison. Next verify acquisition and all file hashes, fix preprocessing and runtime without tuning on test, and test feasibility on the authorized small host after the authenticated route is established. Also resolve FiQA rights and council development IDs, selection and stale-truth protocol; inventory hosts, isolate workloads and predeclare ceiling stages before runs. No benchmark was run.
+
 ## Revision cp: check small-host access
 
 Sent the revised plan to the Architect (mail `4474bc4a-7dc9-4a70-b5b7-0d96f26fc89d`). Read-only SSH attempts to the ruled tests-03/04 addresses as root and ubuntu reached SSH but were denied by public-key authentication; neither inventory nor workload ran. The local `zeo-gate-run` command is not on PATH and the default `tests-03` SSH alias is unconfigured. Asked the Architect for the existing authenticated alias or gate route (mail `454e66e0-2d08-4742-ba5c-5cee7062b2d2`). Removed the obsolete ENG-UK fallback from `COMPARISON-PLAN-20261213.md`. Next use the established route to inventory -03/04 and verify lock and isolation, pin peers and set workload stages and safe resource limits; meanwhile continue category C rights, selection and model/data pins. No host suitability, lock or benchmark result is established.

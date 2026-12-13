@@ -10,8 +10,8 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 readme = "README.md"
-# The conformance driver is a test program; it is not part of the published package.
-exclude = ["src/bin/dost-conform.rs"]
+# The conformance driver and its process test are source-workspace checks, not published binaries.
+exclude = ["src/bin/dost-conform.rs", "tests/driver_process.rs"]
 
 [lints]
 workspace = true

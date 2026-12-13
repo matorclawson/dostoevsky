@@ -3,6 +3,8 @@ genre: sow
 sow: dostoevsky-maintainer
 project: dostoevsky
 status: PROGRESS
+rev: b
+supersedes: a
 created: 2026-12-13
 ---
 # SOW-09: ship durable and context-window memory
@@ -40,3 +42,9 @@ A documented, repeatable deployment ingests and reconciles the agreed SOW and ma
 - boot9 submitted to production-03 at 04:20Z under `zeo-gate-run`; result pending. This is cold boot evidence, not a sizing result.
 - ENG-UK reported approximately 52 GiB available at 04:18Z: insufficient for either sizing budget plus the floor. Architect informed of the estimate. Capacity can change; recheck under the host lock.
 - Streamem owner asked for the live inventory. Benchmarks, clients, performance, zeoruntime and ZEOconnect have been asked for their respective inputs. Their replies and acceptance evidence remain outstanding.
+
+## Revision b (13 Dec, 04:26Z)
+
+Client readiness at main `7cebc740`: the Rust facade is versioned 0.5.0 but publishing is disabled; Node and Python bindings exist, with current-head clean package jobs pending. WASM is a codec, not an embedded store. Go C ABI and Rust-backed module remain in the clients owner's SOW-08. Source: `/Volumes/ZeoWorkCS/zeo/work/dostoevsky-clients/READINESS-20261213.md`. No package publication or current-head package test pass is claimed. I own engine-crate publishing preparation; zeoruntime and ZEOconnect have been asked for the credential and signing handoff.
+
+At 04:25Z ENG-UK reported 49,558,428 KiB free (about 47.3 GiB), while the Rasa render was active; the Architect has held sizing. The 50 GiB condition is not met, so do not start a sizing build or run there. Old bbp1 and bbm4 folders occupy roughly 5.6 and 4.6 GiB; their result packets are locally verified, but a full folder copy has not been verified. Preserve them until safely copied and verified. The Architect has the space finding. Next: complete that copy-off and release, freeze and validate the memory acceptance fixture, and rebuild the sizing harness before dispatch becomes possible.

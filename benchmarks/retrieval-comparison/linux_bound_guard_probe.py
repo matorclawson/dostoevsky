@@ -9,7 +9,7 @@ import subprocess
 import time
 
 parser = argparse.ArgumentParser()
-parser.add_argument('mode', choices=('normal', 'kill', 'descendants', 'floor', 'sample-error', 'stop-error', 'startup-error'))
+parser.add_argument('mode', choices=('normal', 'kill', 'descendants', 'floor', 'sample-error', 'stop-error', 'startup-error', 'receipt-error'))
 mode = parser.parse_args().mode
 stage = Path(os.environ['ZEO_STAGE'])
 result = Path(os.environ['ZEO_RESULT'])
@@ -37,22 +37,33 @@ try:
         if service_proc.wait(timeout=45) != 0:
             raise RuntimeError('bound failure probe failed')
         print('bound ' + mode + ' probe passed', flush=True)
-    elif mode == 'startup-error':
+    elif mode in ('startup-error', 'receipt-error'):
+        command = ([str(stage / 'no-such-executable')] if mode == 'startup-error' else
+                   ['/usr/bin/python3', '-c',
+                    "import os; os.mkdir(os.path.join(os.environ['ZEO_RESULT'], 'disk-guard.json'))"])
         service_proc = subprocess.Popen([
             'systemd-run', '--user', '--quiet', '--wait', '--unit=' + service,
             '--property=Type=exec', '--working-directory=' + str(stage),
             '--setenv=ZEO_STAGE=' + str(stage), '--setenv=ZEO_RESULT=' + str(result),
             '--', '/usr/bin/python3', str(stage / 'input/linux_scoped_disk_guard.py'),
             '--bind-service', '--min-free-mib', '10240', '--interval-seconds', '0.2',
-            '--memory-mib', '128', '--cpu-percent', '25', '--',
-            str(stage / 'no-such-executable')])
+            '--memory-mib', '128', '--cpu-percent', '25', '--', *command])
         if service_proc.wait(timeout=30) == 0:
-            raise RuntimeError('invalid workload unexpectedly succeeded')
-        receipt = json.loads((result / 'disk-guard.json').read_text())
-        if (receipt.get('status') != 'failed' or receipt.get('reason') != 'command_failed'
-                or not isinstance(receipt.get('command_exit'), int) or receipt['command_exit'] == 0):
-            raise RuntimeError('unexpected startup failure receipt: ' + str(receipt))
-        print('missing workload executable: expected failure receipt observed', flush=True)
+            raise RuntimeError('guard service unexpectedly succeeded')
+        receipt_path = result / 'disk-guard.json'
+        if mode == 'startup-error':
+            receipt = json.loads(receipt_path.read_text())
+            if (receipt.get('status') != 'failed' or receipt.get('reason') != 'command_failed'
+                    or not isinstance(receipt.get('command_exit'), int) or receipt['command_exit'] == 0):
+                raise RuntimeError('unexpected startup failure receipt: ' + str(receipt))
+            print('missing workload executable: expected failure receipt observed', flush=True)
+        else:
+            if not receipt_path.is_dir():
+                raise RuntimeError('expected receipt obstruction is missing')
+            receipt_path.rmdir()
+            (result / 'receipt-error-observed.txt').write_text(
+                'guard service failed; receipt path was a directory and no receipt was written\n')
+            print('receipt write obstruction: service failed without a receipt', flush=True)
     else:
         service_proc = subprocess.Popen([
             'systemd-run', '--user', '--quiet', '--wait', '--unit=' + service,

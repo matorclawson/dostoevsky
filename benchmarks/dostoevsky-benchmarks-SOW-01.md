@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision ef, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision eg, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision eg: prepare receipt-write failure probe
+
+Extended `retrieval-comparison/linux_bound_guard_probe.py` with a receipt-write obstruction case: a bounded workload creates a directory at the final receipt path, and the probe expects supervisor failure and absence of a receipt, then removes the empty obstruction and records the observation. Both tests-03 and tests-04 submissions at the 10 GiB floor timed out after 45 seconds on their gate locks (exit 75), before execution. The case is unverified and there is no new gate receipt. Python compilation and diff check passed. Guard remains unapproved.
+
+Next run the `receipt-error` probe on tests-03/04 and verify its sealed result; test remaining supervisor startup, cleanup and actual stop failures; implement and test independent fail-closed status and reconciliation per `retrieval-comparison/GUARD-EXTERNAL-STATUS-20261213.md`. Check council's proposal privately for development/holdout separation and send only the outcome to Architect; resolve runtime and manifest binding, workload contracts and pins, rights and protocol, reviews and exact-head Linux gate.
 
 ## Revision ef: bound workload startup failure
 

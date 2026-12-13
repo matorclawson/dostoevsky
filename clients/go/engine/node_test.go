@@ -182,3 +182,26 @@ func TestConcurrentCloseReadAndCancel(t *testing.T) {
 		}
 	}
 }
+
+func TestInvalidArgumentsAndCanceledContext(t *testing.T) {
+	n, err := Open(t.TempDir(), dost.Config{Node: "a", Topics: map[string]int{"orders": 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	ctx := context.Background()
+	if _, err := n.Publish(ctx, "\xff", dost.Message{}); !errors.Is(err, dost.ErrInvalid) {
+		t.Fatalf("invalid UTF-8 topic: %v", err)
+	}
+	if _, err := n.Publish(ctx, "orders", dost.Message{Key: "\xff"}); !errors.Is(err, dost.ErrInvalid) {
+		t.Fatalf("invalid UTF-8 key: %v", err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := n.Read(canceled, dost.Partition{Topic: "orders"}, 0, true); !errors.Is(err, context.Canceled) {
+		t.Fatalf("already canceled read: %v", err)
+	}
+	if _, err := n.Publish(ctx, "orders", dost.Message{Value: []byte("still open")}); err != nil {
+		t.Fatalf("node after rejected calls: %v", err)
+	}
+}

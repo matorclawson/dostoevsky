@@ -1,8 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision bt, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision bu, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
 Done when reproducible same-host comparisons, pinned dependencies and datasets, default and tuned settings, complete raw results, scripts and exact-head gate receipt are published and independently reviewed; retrieval reports relevance recall@k, latency p50/p99, throughput, memory and disk; streaming reports produce/consume throughput and end-to-end p50/p99/p999 with matched proven durability. Results do not support unmeasured claims.
+
+## Revision bu: preserve and clear completed Chroma smokes
+
+Copied completed ENG-UK jobs `dostoevsky-benchmarks-chroma-smoke-20261213-01` and `-02`, and `dostoevsky-benchmarks-chroma-http-20261213-01` and `-02`, to `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-benchmarks-archive-20261213/`, then checked their copies with checksum-based `rsync` dry runs with no differences and removed the originals under `dt host-lock`. Their reported allocated sizes total 2,925,332 KiB (2.79 GiB); concurrent host activity makes filesystem free-space changes an unreliable measure of the isolated removal. Free space after removal was 175,207,560 KiB. The historical job paths in revisions o and t now refer to these archive copies. Other completed jobs still need copy-off, verification and removal; relocate active inputs and update dependent paths first. No Qdrant baseline-to-readback evidence or matched run was produced. Next continue cleanup and establish that Qdrant evidence and its binder validation; maintain the host-lock and 50 GiB floor. Streaming, exact-head gate and independent reviews remain open.
 
 ## Revision bt: preserve and clear completed reference job
 

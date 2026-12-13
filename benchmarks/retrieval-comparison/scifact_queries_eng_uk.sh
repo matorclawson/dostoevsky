@@ -1,0 +1,44 @@
+#!/bin/bash
+# Run under dt host-lock in a fresh ENG-UK ZEO_ROOT/jobs directory.
+set -euo pipefail
+root=/Users/Shared/zeo
+case "$PWD" in "$root"/jobs/*) ;; *) exit 1;; esac
+free_kib() { df -Pk "$root" | awk 'NR==2 {print $4}'; }
+test "$(free_kib)" -ge 52428800 || { echo 'less than 50 GiB free' >&2; exit 1; }
+export TMPDIR="$root/tmp" PYTHONDONTWRITEBYTECODE=1 ANONYMIZED_TELEMETRY=False
+data="$root/jobs/dostoevsky-benchmarks-scifact-20261213-01/canonical"
+vectors="$root/jobs/dostoevsky-benchmarks-scifact-vectors-20261213-01/vectors"
+venv="$root/jobs/dostoevsky-benchmarks-chroma-locked-20261213-01/.venv"
+qarchive="$root/jobs/dostoevsky-benchmarks-qdrant-smoke-20261213-0638/qdrant.tar.gz"
+cat <<CHECK | shasum -a 256 -c -
+bcb266241b6c749fe993de0353d1ce95cc3b9fbd47b86d356ba54acab09ccfd4  $data/documents.txt
+d7c7e6451a8ea46e3b02c30be57ecbf79d3e3a0bbb7fe04d0d74858a53431feb  $data/queries.tsv
+b0d1ab877793c173b86f2a48377de2a60ba572d22de4776839511a7952414178  $vectors/document-vectors.jsonl
+fce53eee53f4dbe75750e1efd09a67de88e63755c093ed4db131e2147938a1ce  $vectors/query-vectors.jsonl
+aa68b0cfeb32a042b12af06de72f30c550e3407c851156693b0edd64b9db9729  $qarchive
+ad0f3edbb039406f0bbaee01fc566ea6a36ccab1cf2ebdbda5520b1de39634f7  $data/qrels.tsv
+ff998017ccd31b61b586e5135cbabc8e781d9148ee8ef3e8b576012745298680  $root/jobs/dostoevsky-benchmarks-scifact-readback-20261213-01/chroma-run.tsv
+CHECK
+for port in 16333 16334; do
+  if lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null; then echo "port $port in use" >&2; exit 1; fi
+done
+# Monitor disk and terminate the locked run if its floor is crossed.
+main_pid=$$
+(while kill -0 "$main_pid" 2>/dev/null; do free=$(free_kib); printf '%s %s\n' "$(date -u +%FT%TZ)" "$free" >> free-kib.log; if test "$free" -lt 52428800; then kill -TERM "$main_pid"; exit 1; fi; sleep 5; done) &
+monitor=$!
+server=''
+cleanup() { test -z "$server" || kill "$server" 2>/dev/null || true; kill "$monitor" 2>/dev/null || true; wait 2>/dev/null || true; }
+trap cleanup EXIT
+mkdir qdrant
+(cd qdrant && tar -xzf "$qarchive")
+export QDRANT__SERVICE__HOST=127.0.0.1 QDRANT__SERVICE__HTTP_PORT=16333 QDRANT__SERVICE__GRPC_PORT=16334 QDRANT__TELEMETRY_DISABLED=true
+(cd qdrant && exec ./qdrant) > qdrant.log 2>&1 & server=$!
+for i in {1..60}; do if curl -fsS http://127.0.0.1:16333/ > qdrant-server.json 2>/dev/null; then break; fi; kill -0 "$server"; sleep 1; done
+"$venv/bin/python" qdrant_ingest.py --documents "$data/documents.txt" --document-vectors "$vectors/document-vectors.jsonl" --collection scifact_benchmarks --port 16333 --receipt qdrant-receipt.json
+"$venv/bin/python" qdrant_queries.py --documents "$data/documents.txt" --queries "$data/queries.tsv" --query-vectors "$vectors/query-vectors.jsonl" --collection scifact_benchmarks --port 16333 --k 100 --out qdrant-run.tsv --receipt qdrant-query-receipt.json
+for engine in qdrant chroma; do
+  if test "$engine" = chroma; then run="$root/jobs/dostoevsky-benchmarks-scifact-readback-20261213-01/chroma-run.tsv"; else run=qdrant-run.tsv; fi
+  "$venv/bin/python" score_run.py --documents "$data/documents.txt" --queries "$data/queries.tsv" --qrels "$data/qrels.tsv" --run "$run" --out "$engine-score.json"
+done
+shasum -a 256 qdrant-receipt.json qdrant-query-receipt.json qdrant-run.tsv qdrant-score.json chroma-score.json > receipts.sha256
+df -g "$root" > disk-after.txt

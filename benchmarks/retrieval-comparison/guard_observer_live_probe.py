@@ -4,7 +4,7 @@ import os
 import subprocess
 import time
 
-from guard_recovery_record import observe_unit, observe_cgroup_populated
+from guard_recovery_record import observe_unit, observe_cgroup_populated, recheck_unit
 
 unit = f'dost-bench-observe-{os.getpid()}.service'
 
@@ -29,6 +29,8 @@ try:
         raise RuntimeError('missing unit accepted')
     launch()
     first = observe_unit(unit)
+    if recheck_unit(first) != first:
+        raise RuntimeError('unchanged live unit failed recheck')
     if not observe_cgroup_populated(first['cgroup']):
         raise RuntimeError('live unit cgroup unexpectedly empty')
     missing = f'dost-bench-missing-{os.getpid()}.service'
@@ -57,6 +59,14 @@ try:
     second = observe_unit(unit)
     if first['boot_id'] != second['boot_id'] or first['invocation_id'] == second['invocation_id']:
         raise RuntimeError('reused unit did not produce a distinct invocation')
+    try:
+        recheck_unit(first)
+    except ValueError:
+        print('recheck rejected stale identity after unit reuse', flush=True)
+    else:
+        raise RuntimeError('recheck accepted stale invocation')
+    if recheck_unit(second) != second:
+        raise RuntimeError('new invocation failed recheck')
     print('live unit observed; reuse produced a distinct invocation ID', flush=True)
 finally:
     systemctl('stop', unit)

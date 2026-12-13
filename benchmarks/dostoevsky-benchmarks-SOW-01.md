@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision fh, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision fi, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision fi: live recheck probe prepared
+
+Extended `retrieval-comparison/guard_observer_live_probe.py` to check the current unit identity and reject the old identity after the unit name is reused, then accept the new snapshot. AST parse and diff check passed; the extension has not executed on Linux and cannot prove atomicity between recheck and stop. Submitted the updated recovery suite and timeout probe to tests-03 through the installed gate at the 10 GiB floor; its runner lock timed out after 50 seconds. Submitted the live recheck probe to tests-04; the runner refused at 10,178 MiB free, below the 10,240 MiB floor. Neither job executed and no new archive resulted. Guard remains unapproved.
+
+Next run `retrieval-comparison/test_guard_recovery_record.py`, `test_guard_recovery_decision.py`, `guard_stop_timeout_probe.py`, and `guard_observer_live_probe.py` via tests-03/04 gate at the 10 GiB floor; verify sealed logs. Implement trusted launch binding and resolve the recheck-to-stop race, independently verify termination and cgroup state, and test host-crash durability. Build and verify the independent fail-closed harness before synthetic setup or cells; bind fixture driver source, build and receipts. Deliver runnable pinned streaming workload and invocation to rust-perf; check council's private Category C proposal and report only separation outcome to Architect. Rights, assessors, frozen protocol, Linux runtime/model smoke, manifest binding, reviews and exact-head gate remain open.
 
 ## Revision fh: invocation recheck primitive
 

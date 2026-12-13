@@ -1167,19 +1167,25 @@ mod tests {
 
     #[test]
     fn error_detail_is_owned_and_thread_local() {
+        let ready = std::sync::Arc::new(std::sync::Barrier::new(2));
         let workers: Vec<_> = ["first error", "second error"]
             .into_iter()
             .map(|message| {
+                let ready = std::sync::Arc::clone(&ready);
                 std::thread::spawn(move || {
                     assert_eq!(
                         guarded(|| engine_status(&dostoevsky_core::errors::Error::other(message))),
                         OTHER
                     );
+                    // Both threads set different errors before either copies its detail.
+                    ready.wait();
                     let mut out = std::mem::MaybeUninit::<DostOwned>::uninit();
                     // SAFETY: `out` is valid uninitialized output storage.
                     assert_eq!(unsafe { dost_error_copy(out.as_mut_ptr()) }, OK);
                     // SAFETY: success initialized the owned buffer.
                     let mut out = unsafe { out.assume_init() };
+                    // Another ABI call clears the thread-local detail, not the owned copy.
+                    assert_eq!(dost_cancel_signal(0), INVALID);
                     // SAFETY: the nonempty buffer is owned by this thread until freed below.
                     let bytes = unsafe { std::slice::from_raw_parts(out.data, out.len) };
                     assert_eq!(bytes, message.as_bytes());

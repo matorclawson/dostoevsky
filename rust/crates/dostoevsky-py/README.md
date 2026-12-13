@@ -34,7 +34,11 @@ make python-binding-test
 
 It builds the module twice into `.dev/python/plain` and `.dev/python/seam`, each as `dostoevsky_engine.abi3.so`, runs
 `tests/test_binding.py` against both, and on Linux compares the binding with the Go engine. To use the module, put
-`.dev/python/plain` on `PYTHONPATH`, or copy the file from it. No wheel is built or published.
+`.dev/python/plain` on `PYTHONPATH`, or copy the file from it.
+
+`make python-wheel` writes the package into `dist/python`: a wheel for the platform it runs on (Linux ARM64 or
+macOS ARM64). `make python-wheel-test` installs the wheel into a fresh virtual environment and runs the tests
+against the installed module. Nothing is published yet.
 
 By hand: `cd rust && cargo build --profile addon -p dostoevsky-py`, then copy `libdostoevsky_py.so` (on macOS
 `libdostoevsky_py.dylib`) from `.dev/rust-target/addon/` to `dostoevsky_engine.abi3.so`. The profile `addon` is the

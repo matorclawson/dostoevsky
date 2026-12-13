@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision fd, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision fe, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision fe: live-target stop conflict
+
+Added `retrieval-comparison/guard_stop_conflict_probe.py` and ran it on tests-03 through the installed gate at the 10 GiB floor. A delayed restart was queued for a live transient unit; systemd rejected a conflicting `stop --job-mode=fail` with exit 4. Immediately afterward the original invocation still matched and its cgroup was populated. The probe then issued a replacement stop to cancel the queued restart; it did not independently verify final cleanup. Runner exit 0. The sealed archive `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-benchmarks-conflict-fe/dostoevsky-benchmarks-conflict-fe.a5p7GSMK` passed copy integrity verification against remotely observed manifest SHA-256 `3d4127ba98b78b8abb4cc983cad2a43f662f34de20754b2f30eac20ee7424906`; this does not authenticate host, job or inputs. The remote archive remains. This is one real transaction-conflict failure, not proof of all stop failures, race-safe cleanup or recovery. Guard remains unapproved.
+
+Next test cleanup races and independent final termination and cgroup evidence on tests-03/04 through the gate; implement trusted launch binding and invocation recheck in `retrieval-comparison/guard_recovery_record.py`, and test host-crash durability. Build the synthetic resource fixture and verify fail-closed controls before any cell; deliver runnable pinned streaming workload and invocation to rust-perf. Check council's private Category C proposal and report only separation outcome to Architect. Rights, assessors, frozen protocol, Linux runtime/model smoke, manifest binding, reviews and exact-head gate remain open.
 
 ## Revision fd: live-target stop timeout
 

@@ -134,4 +134,12 @@ for base, dirs, files in os.walk(job, followlinks=False):
         row['logical_bytes'] += stat.st_size
         row['allocated_bytes'] += stat.st_blocks * 512
 (job/'disk-by-kind.json').write_text(json.dumps(kinds, sort_keys=True, indent=2)+'\n')
+if not a.no_disk_monitor:
+    digest = json.loads((job/'inputs.json').read_text())['cli_sha256']
+    with (job/'evidence-check.stdout').open('xb') as out, (job/'evidence-check.stderr').open('xb') as err:
+        result = subprocess.run([sys.executable, str(here/'validate-evidence.py'), str(job), '--records', str(a.records), '--cli-sha256', digest], stdout=out, stderr=err, check=False)
+    if result.returncode:
+        raise SystemExit(f'evidence check failed: {result.returncode}')
+else:
+    print('comparison mode: completeness check skipped because disk monitoring is disabled')
 print('PASS: small guarded sizing smoke; not a sizing result')

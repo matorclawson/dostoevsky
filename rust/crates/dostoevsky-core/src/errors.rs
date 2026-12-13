@@ -181,7 +181,7 @@ mod tests {
     /// Frozen version-one driver codes, in precedence order.
     #[test]
     fn the_kinds_match_the_version_one_driver_codes() {
-        let expected: Vec<&str> = include_str!("../../../testdata/driver-codes-v1.txt").lines().collect();
+        let expected: Vec<&str> = include_str!("../testdata/driver-codes-v1.txt").lines().collect();
         let actual: Vec<&str> = Kind::ALL.iter().map(|k| k.code()).collect();
         assert_eq!(expected.len(), 19);
         assert_eq!(actual, expected);

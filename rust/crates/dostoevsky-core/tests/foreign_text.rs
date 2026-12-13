@@ -107,7 +107,7 @@ fn unhex(hex: &str) -> Vec<u8> {
 /// journal Go's `Backup` exports from it. Rust must export the same bytes.
 #[test]
 fn an_export_from_a_foreign_store_is_go_s() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/foreign-text-go.txt");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/foreign-text-go.txt");
     let text = std::fs::read_to_string(path).unwrap();
     let top = own_scratch();
     let ctx = Context::background();

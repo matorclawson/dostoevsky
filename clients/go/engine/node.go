@@ -34,6 +34,10 @@ static int32_t commit_with_detail(uint64_t id, uint64_t cancel, dost_bytes topic
     int32_t status = batch ? dost_node_commit_batch(id, cancel, topic, part, group, offset, next, state, present) : dost_node_commit(id, cancel, topic, part, group, offset, state, present);
     if (status != DOST_OK) (void)dost_error_copy(detail); return status;
 }
+static int32_t retain_with_detail(uint64_t id, uint64_t cancel, const dost_floor *floors, size_t count, dost_owned *detail) {
+    int32_t status = dost_node_retain(id, cancel, floors, count);
+    if (status != DOST_OK) (void)dost_error_copy(detail); return status;
+}
 static int32_t close_with_detail(uint64_t id, dost_owned *detail) {
     int32_t status = dost_node_close(id);
     if (status != DOST_OK) (void)dost_error_copy(detail);
@@ -343,4 +347,37 @@ func (n *Node) Commit(ctx context.Context, p dost.Partition, group string, offse
 }
 func (n *Node) CommitBatch(ctx context.Context, p dost.Partition, group string, offset, next int64, state []byte) error {
 	return n.commit(ctx, p, group, offset, next, state, true)
+}
+
+func (n *Node) Retain(ctx context.Context, floors map[dost.Partition]int64) error {
+	id, err := n.handle()
+	if err != nil {
+		return err
+	}
+	var ptr *C.dost_floor
+	var releases []func()
+	if len(floors) > 0 {
+		ptr = (*C.dost_floor)(C.calloc(C.size_t(len(floors)), C.size_t(unsafe.Sizeof(C.dost_floor{}))))
+		if ptr == nil {
+			return fmt.Errorf("allocating floors")
+		}
+		defer C.free(unsafe.Pointer(ptr))
+		entries := unsafe.Slice(ptr, len(floors))
+		i := 0
+		for part, offset := range floors {
+			topic, free := input([]byte(part.Topic))
+			releases = append(releases, free)
+			entries[i] = C.dost_floor{topic: topic, partition: C.int64_t(part.Number), offset: C.int64_t(offset)}
+			i++
+		}
+		defer func() {
+			for _, free := range releases {
+				free()
+			}
+		}()
+	}
+	return withCancel(ctx, func(cancel C.uint64_t) error {
+		var detail C.dost_owned
+		return result(C.retain_with_detail(id, cancel, ptr, C.size_t(len(floors)), &detail), &detail)
+	})
 }

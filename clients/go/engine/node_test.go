@@ -97,3 +97,28 @@ func TestBatchAndCheckpoints(t *testing.T) {
 		t.Fatal("page data lost after free")
 	}
 }
+
+func TestRetainExpiresRecords(t *testing.T) {
+	n, err := Open(t.TempDir(), dost.Config{Node: "a", Topics: map[string]int{"orders": 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	ctx := context.Background()
+	p := dost.Partition{Topic: "orders"}
+	for _, v := range []string{"one", "two"} {
+		if _, err := n.Publish(ctx, "orders", dost.Message{Value: []byte(v)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := n.Retain(ctx, map[dost.Partition]int64{p: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.Read(ctx, p, 0, false); !errors.Is(err, dost.ErrExpired) {
+		t.Fatal(err)
+	}
+	r, err := n.Read(ctx, p, 1, false)
+	if err != nil || string(r.Value) != "two" {
+		t.Fatal(r, err)
+	}
+}

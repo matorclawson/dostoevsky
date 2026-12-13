@@ -26,6 +26,17 @@ def launch(slow_stop=False):
 try:
     launch(slow_stop=True)
     first = observe_unit(unit)
+    pid_text = ctl('show', unit, '--property=MainPID', '--value').stdout.strip()
+    if not pid_text.isdigit() or int(pid_text) <= 1:
+        raise RuntimeError('missing main process identity')
+    pid = int(pid_text)
+    # Capture the start time to avoid treating a recycled PID as the original.
+    def start_time():
+        with open(f'/proc/{pid}/stat', encoding='ascii') as stream:
+            fields = stream.read().rsplit(')', 1)[1].split()
+        return fields[19]
+
+    original_start = start_time()
     assert observe_cgroup_populated(first['cgroup'])
     try:
         ctl('stop', unit, timeout=1)
@@ -45,6 +56,20 @@ try:
         time.sleep(.1)
     else:
         raise RuntimeError('delayed stop did not finish')
+    try:
+        same_process = start_time() == original_start
+    except FileNotFoundError:
+        same_process = False
+    if same_process:
+        raise RuntimeError('original main process still exists after stop')
+    try:
+        populated = observe_cgroup_populated(first['cgroup'])
+    except FileNotFoundError:
+        print('original main process absent; cgroup removed (not empty evidence)', flush=True)
+    else:
+        if populated:
+            raise RuntimeError('original cgroup remains populated')
+        print('original main process absent; cgroup observed unpopulated', flush=True)
     ctl('reset-failed', unit, check=False)
     launch()
     second = observe_unit(unit)

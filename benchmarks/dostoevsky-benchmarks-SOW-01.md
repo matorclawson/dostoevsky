@@ -1,6 +1,14 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision fe, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision ff, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision ff: cleanup observation prepared
+
+Extended `retrieval-comparison/guard_stop_timeout_probe.py` to capture the original main PID and process start time and check it after the delayed stop, then independently observe the old cgroup as unpopulated or missing. A missing cgroup is explicitly not empty evidence; PID reuse and this one-process check do not prove the whole tree terminated. AST parse and diff check passed, but the change has not run on Linux. Tests-03 gate attempts timed out on the runner lock after 55 and 15 seconds; tests-04 acquired its lock but refused the job at 10,178 MiB free, below the 10,240 MiB floor. No new archive or cleanup evidence resulted. Guard remains unapproved.
+
+Confirmed with memory that it owns the product-side synthetic fixture driver; benchmarks owns harness and independent measurement and requires verified fail-closed controls before any cell. Clarified to the Architect that revision fe's transaction conflict was deliberately induced between jobs on our own transient unit; no host change is needed.
+
+Next run the updated `retrieval-comparison/guard_stop_timeout_probe.py` on tests-03/04 through the gate when the lock and 10 GiB floor permit; verify archive and inspect final termination and cgroup evidence, then test cleanup races. Implement trusted launch binding and invocation recheck in `retrieval-comparison/guard_recovery_record.py`, and test host-crash durability. Verify fail-closed controls for the synthetic resource probe before any cell; deliver runnable pinned streaming workload and invocation to rust-perf. Check council's private Category C proposal and report only separation outcome to Architect. Rights, assessors, frozen protocol, Linux runtime/model smoke, manifest binding, reviews and exact-head gate remain open.
 
 ## Revision fe: live-target stop conflict
 

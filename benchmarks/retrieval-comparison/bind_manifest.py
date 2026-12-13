@@ -75,6 +75,27 @@ def verify_model_files(inventory_path, parent):
     return entries
 
 
+def validate_readback(receipt, engine):
+    expected = {'status': 'verified', 'collection': 'scifact_benchmarks',
+                'count': 5183, 'dimension': 384,
+                'documents_sha256': PINNED_SHA256['documents'],
+                'document_vectors_sha256': PINNED_SHA256['document_vectors']}
+    if engine == 'chroma':
+        expected.update(queries_sha256=PINNED_SHA256['queries'],
+                        query_vectors_sha256=PINNED_SHA256['query_vectors'],
+                        version='1.5.9', tolerance=1e-5)
+    elif engine == 'qdrant':
+        expected.update(tolerance=1e-5)
+        server = receipt.get('server')
+        if not isinstance(server, dict) or server.get('version') != '1.20.3' or server.get('commit') != '0e7061a7ad2e0660ca7507ad154eb2e95e6f51c6':
+            raise ValueError('qdrant readback server identity mismatch')
+    else:
+        raise ValueError('unknown readback engine')
+    for key, value in expected.items():
+        if type(receipt.get(key)) is not type(value) or receipt[key] != value:
+            raise ValueError(f'{engine} readback {key} mismatch')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--harness-commit', required=True)
@@ -98,6 +119,14 @@ def main():
     try:
         validate_pins(artifacts)
         inventory = Path(artifacts['model_inventory']['path'])
+        for engine in ('qdrant', 'chroma'):
+            receipt_path = Path(artifacts[engine + '_readback']['path'])
+            receipt = json.loads(receipt_path.read_text(encoding='utf-8'))
+            if not isinstance(receipt, dict):
+                raise ValueError(f'{engine} readback must be an object')
+            validate_readback(receipt, engine)
+            if fingerprint(receipt_path) != artifacts[engine + '_readback']:
+                raise ValueError(f'{engine} readback changed during validation')
         model_files = verify_model_files(inventory, a.model_parent)
         if fingerprint(inventory) != artifacts['model_inventory']:
             raise ValueError('model inventory changed during verification')

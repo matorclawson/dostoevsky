@@ -20,11 +20,11 @@ Dostoevsky is a Rust streaming engine. The tracked vectors and receipts record h
 From the repository root:
 
 ```sh
-make rust-check          # cargo fmt --check, cargo clippy -D warnings, cargo test
-make conformance-rust    # every case, each engine opening the other's stores
-make differential        # the same requests to both engines; the stores and replies must be equal
-make tools-compare       # dost-repair and dost-storage of both engines on the same command lines
-make python-binding-test # the Python module: built, its tests, and on Linux the same requests as the Go engine
+make rust-check          # format, lints and Rust workspace tests
+make conformance-rust    # engine conformance against Rust
+make contracts           # engine, wire and server contracts against Rust
+make rust-verify         # Rust checks, contracts and Python gateway interop
+make verify              # rust-verify plus documentation and utility checks
 ```
 
 The toolchain is pinned in `rust-toolchain.toml`. Build output goes to `.dev/rust-target`.

@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision es, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision et, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision et: recovery tests on Linux
+
+The revision es recovery suite ran through tests-03's installed gate at the 10 GiB floor: the actual log reports nine tests passed and runner exit 0. The sealed archive copied to `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-benchmarks-recovery-linux-20261213/dostoevsky-benchmarks-recovery-es.hXtr81FI` has manifest SHA-256 `011a202489ca421ece0c571ea67ef6b2e8e39f39aabc2a0c5dbe4631ec93c3a7`, matching the remotely observed hash; all listed files and the simple archive tree were verified. Copy integrity does not authenticate host, job or input identity. This is not host-crash durability evidence. Guard remains unapproved.
+
+Next implement authenticated invocation identity binding, independent host/job/systemd/cgroup observation and cleanup in `retrieval-comparison/guard_recovery_record.py` per `GUARD-EXTERNAL-STATUS-20261213.md`; test host-crash durability. Run `receipt-error` and `supervisor-error` in `retrieval-comparison/linux_bound_guard_probe.py` on tests-03/04 via the installed gate; test actual stop and cleanup failures. Deliver runnable pinned streaming comparison and invocation to rust-perf. Check council's private Category C proposal when received and report only separation outcome to Architect; resolve runtime, manifest binding, contracts, pins, rights, protocol, reviews and exact-head Linux gate.
 
 ## Revision es: interrupted recovery writer
 

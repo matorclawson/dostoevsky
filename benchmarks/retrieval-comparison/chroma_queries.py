@@ -16,6 +16,7 @@ p.add_argument('--host', default='127.0.0.1')
 p.add_argument('--port', type=int, default=8000)
 p.add_argument('--collection', required=True)
 p.add_argument('--k', type=int, default=100)
+p.add_argument('--ef-search', type=int, choices=(50, 100, 200), default=None)
 p.add_argument('--warmup-passes', type=int, default=0)
 p.add_argument('--measured-passes', type=int, default=1)
 p.add_argument('--all-results', type=Path)
@@ -37,6 +38,12 @@ with a.receipt.open('x', encoding='utf-8') as receipt:
             raise ValueError('unexpected client version')
         client = chromadb.HttpClient(host=a.host, port=a.port)
         collection = client.get_collection(a.collection, embedding_function=None)
+        result['requested_ef_search'] = a.ef_search
+        if a.ef_search is not None:
+            collection.modify(configuration={'hnsw': {'ef_search': a.ef_search}})
+            collection = client.get_collection(a.collection, embedding_function=None)
+            if collection.configuration.get('hnsw', {}).get('ef_search') != a.ef_search:
+                raise ValueError('readback ef_search differs from request')
         if collection.count() != len(docs):
             raise ValueError('collection count differs')
         result.update(client_version=chromadb.__version__, server_version=client.get_version(),

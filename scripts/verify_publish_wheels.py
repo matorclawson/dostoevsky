@@ -10,6 +10,8 @@ import csv
 import io
 import hashlib
 import json
+import os
+import stat
 import re
 import zipfile
 from email.parser import BytesParser
@@ -25,10 +27,26 @@ def unique_object(pairs):
     return result
 
 
+def open_regular(path):
+    # O_NOFOLLOW closes the final-component symlink race; callers must still
+    # arrange a trusted parent directory and prevent concurrent modification.
+    if not hasattr(os, "O_NOFOLLOW"):
+        raise ValueError("O_NOFOLLOW is required")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f"not a regular file: {path}")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def verify(directory, manifest_path):
     if directory.is_symlink() or manifest_path.is_symlink():
         raise ValueError("symlinked directory or manifest")
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+    with open_regular(manifest_path) as manifest_file:
+        manifest = json.load(manifest_file, object_pairs_hook=unique_object)
     if not isinstance(manifest, dict) or set(manifest) != {"version", "wheels", "targets"} or not isinstance(manifest["wheels"], dict) or not manifest["wheels"]:
         raise ValueError("expected version, targets and a nonempty wheels mapping")
     version = manifest["version"]
@@ -50,7 +68,7 @@ def verify(directory, manifest_path):
         if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
             raise ValueError(f"invalid SHA-256 for {name}")
         path = directory / name
-        with path.open("rb") as artifact:
+        with open_regular(path) as artifact:
             actual_digest = hashlib.file_digest(artifact, "sha256").hexdigest()
             if actual_digest != digest:
                 raise ValueError(f"digest mismatch: {name}")

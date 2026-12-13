@@ -140,6 +140,14 @@ class VerifyWheelsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "oversized"):
             verifier.verify(self.artifacts, self.manifest)
 
+    def test_open_regular_rejects_final_symlink_and_nonfile(self):
+        linked = self.root / "linked-file"
+        linked.symlink_to(self.wheel)
+        with self.assertRaises(OSError):
+            verifier.open_regular(linked)
+        with self.assertRaisesRegex(ValueError, "not a regular file"):
+            verifier.open_regular(self.artifacts)
+
     def test_rejects_symlink_artifact(self):
         target = self.root / NAME
         self.wheel.rename(target)

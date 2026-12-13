@@ -59,5 +59,9 @@ except BaseException:
         os.killpg(child.pid, signal.SIGKILL)
         child.wait()
     raise
-report("finished", free())
+available = free()
+if available <= limit:
+    report("finished-below-limit", available)
+    sys.exit(75)
+report("finished", available)
 sys.exit(child.returncode if child.returncode >= 0 else 128 - child.returncode)

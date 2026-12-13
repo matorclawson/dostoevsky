@@ -2,6 +2,10 @@
 
 Revision cf, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
+## Revision cv: prepare retained Linux inventory
+
+Added `retrieval-comparison/linux_gate_inventory.sh`, which requires `ZEO_RESULT` and redirects host inventory and cgroup readings to `inventory.log` for the runner archive. Attempted to execute it under the installed gate runner with a 10 GiB floor on tests-04 and then tests-03; each timed out after 45 seconds with runner exit 75 before execution. No retained inventory, script success, resource isolation or workload result is claimed. Next rerun under the Linux gate and collect and verify the sealed inventory archive; establish and verify per-job memory, CPU and disk controls before larger workloads. Continue model runtime and license, category C rights and protocol, and peer plans independently.
+
 ## Revision cu: collect preflight receipts
 
 Copied both tests-04 preflight archives to `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-benchmarks-preflight-receipts-20261213` and verified each sealed manifest's listed file hashes. The failed first job's manifest SHA-256 is `1d983973b8f0c2ff88dfd83595f4ef0f3c22ffbc782dde5d6a60eddd4a2c43a8` and runner exit 1; the corrected job's manifest SHA-256 is `34fc5fe8710e8259581ef0c66a6d0b1df947e06980d2386527378ce6b32a56be` and exit 0. Each archive contains only `RUNNER-EXIT.txt`: diagnostic stdout was streamed over SSH and was not archived, so these receipts verify exit status, not the host figures in ct. Future jobs must write inventory and logs into `$ZEO_RESULT` before exit. Remote archives remain in place. Next implement and verify captured inventory and safe per-job memory, CPU and disk controls via the gate route before larger workloads; then pin runtime and test offline model loading, and continue category C rights, protocol and peer plans.

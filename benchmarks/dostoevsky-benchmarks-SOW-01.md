@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision el, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision em, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision em: Linux recovery lock test
+
+Extended `retrieval-comparison/test_guard_recovery_record.py` to confirm a separate process cannot acquire the recovery lock while held. The four recovery tests passed locally and through tests-03's installed gate at the 10 GiB floor; the sealed archive under `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-benchmarks-recovery-linux-20261213/dostoevsky-benchmarks-recovery-verified-20261213.IGxRwggn` includes the test log and runner exit 0, and passed integrity verification against remotely observed manifest hash `ed4a25fa223eeb19baca4122594c3e1523733fd36131084b2b4164839daa7379`. Copy integrity does not authenticate host or job identity. Two earlier same-turn gate submissions returned zero without executing tests due to SSH shell quoting; those empty archives are invalid evidence. Lock behavior after process death, crash durability and independent controller integration remain untested. Guard remains unapproved.
+
+Next bind unit names to actual invocation identity, implement and test independent observations, recovery and crash-safe transitions per `retrieval-comparison/GUARD-EXTERNAL-STATUS-20261213.md`; run `receipt-error` and `supervisor-error` on tests-03/04 and verify sealed results; test cleanup and actual stop failures. Check council's proposal privately for development/holdout separation and send only the outcome to Architect; resolve runtime and manifest binding, workload contracts and pins, rights and protocol, reviews and exact-head Linux gate.
 
 ## Revision el: intended unit names and recovery lock
 

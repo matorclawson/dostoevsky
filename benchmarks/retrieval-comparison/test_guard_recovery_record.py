@@ -1,6 +1,8 @@
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -21,6 +23,14 @@ class RecordTests(unittest.TestCase):
                 with self.assertRaises(BlockingIOError):
                     with recovery_lock(path):
                         self.fail('concurrent recovery acquired lock')
+                script = ('import sys; from guard_recovery_record import recovery_lock; '
+                          'lock = recovery_lock(sys.argv[1]); lock.__enter__()')
+                env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parent),
+                           PYTHONDONTWRITEBYTECODE='1')
+                child = subprocess.run([sys.executable, '-c', script, str(path)],
+                                       env=env, capture_output=True, text=True, timeout=5)
+                self.assertNotEqual(child.returncode, 0)
+                self.assertIn('BlockingIOError', child.stderr)
             with recovery_lock(path):
                 pass
             with self.assertRaises(FileExistsError):

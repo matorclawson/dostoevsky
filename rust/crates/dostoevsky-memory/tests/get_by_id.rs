@@ -1,4 +1,4 @@
-#[path = "../../../tests/support/temp_dir.rs"]
+#[path = "../test-support/temp_dir.rs"]
 mod temp_dir;
 use dostoevsky_core::errors::Kind;
 use dostoevsky_core::node::{Context, Message};

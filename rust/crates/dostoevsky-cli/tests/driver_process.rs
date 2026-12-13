@@ -1,6 +1,6 @@
 //! The driver as a process: what a test runner on the other end of its pipes sees.
 
-#[path = "../../dostoevsky-core/src/testing.rs"]
+#[path = "../test-support/core_testing.rs"]
 mod testing;
 
 use std::io::{BufRead, BufReader, Write};

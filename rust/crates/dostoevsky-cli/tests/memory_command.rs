@@ -1,6 +1,6 @@
-#[path = "../../../tests/support/temp_dir.rs"]
+#[path = "../test-support/temp_dir.rs"]
 mod temp_dir;
-#[path = "../../dostoevsky-core/src/testing.rs"]
+#[path = "../test-support/core_testing.rs"]
 mod testing;
 use dostoevsky_format::sha256;
 use dostoevsky_memory::{current, ids, open, Current};

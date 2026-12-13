@@ -19,5 +19,5 @@ pub mod turn;
 #[cfg(test)]
 mod server_tests;
 #[cfg(test)]
-#[path = "../../dostoevsky-core/src/testing.rs"]
+#[path = "../test-support/core_testing.rs"]
 mod testing;

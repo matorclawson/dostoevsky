@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Builds the Node addon of the Rust workspace and copies it to a directory as dostoevsky.node.
 
-  node_addon_built.py --into DIR [--features test-seam]
+  node_addon_built.py --into DIR [--features test-seam] [--offline]
 
 Node loads an addon from a file whose name ends in .node; Cargo names the library for the system it builds on.
 Where Cargo puts it is its configuration's business, so this asks Cargo, with --message-format=json, and takes
@@ -24,8 +24,11 @@ def main():
     parser.add_argument("--cargo", default="cargo")
     parser.add_argument("--into", required=True)
     parser.add_argument("--features", help="features of the addon's crate, as cargo takes them")
+    parser.add_argument("--offline", action="store_true", help="build without network access using cached or vendored crates")
     args = parser.parse_args()
-    command = [args.cargo, "build", "--profile", "addon", "--message-format=json", "--package", "dostoevsky-node"]
+    command = [args.cargo, "build", "--locked", "--profile", "addon", "--message-format=json", "--package", "dostoevsky-node"]
+    if args.offline:
+        command.append("--offline")
     if args.features:
         command += ["--features", args.features]
     done = subprocess.run(command, cwd=os.path.join(ROOT, "rust"), stdout=subprocess.PIPE)

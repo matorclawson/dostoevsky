@@ -24,6 +24,12 @@ typedef struct {
 typedef struct { int64_t next; dost_owned state; uint8_t state_present; } dost_position;
 typedef struct { dost_record *records; size_t len; int64_t next; } dost_page;
 typedef struct { dost_bytes topic; int64_t partition; int64_t offset; } dost_floor;
+/* Every output pointer must refer to valid, aligned writable storage. Output slots
+   for owned values must not contain a live owned value: free it before reuse.
+   On DOST_OK, the relevant output is initialized; on failure it is untouched
+   and must not be read or freed as a newly returned value. Returned allocations
+   remain valid after node close. Never modify or duplicate an owning value before
+   its matching free, and free each successful owned result exactly once. */
 /* Copy the last engine error detail on the same native thread before any other ABI call.
    Free the returned standalone buffer exactly once with dost_owned_free. A language
    runtime that can switch threads must call the operation and copy detail in one shim. */
@@ -43,13 +49,15 @@ int32_t dost_node_publish(uint64_t id, uint64_t cancel_id, dost_bytes topic, dos
 int32_t dost_node_read(uint64_t id, uint64_t cancel_id, dost_bytes topic,
                        int64_t partition, int64_t offset, uint8_t wait, dost_record *out);
 int32_t dost_record_free(dost_record *record);
-/* A page owns every record it contains; free only the page, exactly once. */
+/* A page owns every record it contains. Its records and their buffers are borrowed
+   until page free; do not free them separately or retain them after freeing the page. */
 int32_t dost_node_read_batch(uint64_t id, uint64_t cancel_id, dost_bytes topic, int64_t partition,
                              int64_t offset, int64_t records, int64_t byte_limit, uint8_t wait, dost_page *out);
 int32_t dost_page_free(dost_page *page);
 int32_t dost_node_retain(uint64_t id, uint64_t cancel_id, const dost_floor *floors, size_t count);
 int32_t dost_node_position(uint64_t id, uint64_t cancel_id, dost_bytes topic,
                            int64_t partition, dost_bytes group, dost_position *out);
+/* On success position owns its state buffer; free the unmodified position once. */
 int32_t dost_position_free(dost_position *position);
 int32_t dost_node_commit_batch(uint64_t id, uint64_t cancel_id, dost_bytes topic,
                                int64_t partition, dost_bytes group, int64_t offset, int64_t next,

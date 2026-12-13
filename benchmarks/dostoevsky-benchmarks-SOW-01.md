@@ -1,8 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision f, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision g, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
 Done when reproducible same-host comparisons, pinned dependencies and datasets, default and tuned settings, complete raw results, scripts and exact-head gate receipt are published and independently reviewed; retrieval reports relevance recall@k, latency p50/p99, throughput, memory and disk; streaming reports produce/consume throughput and end-to-end p50/p99/p999 with matched proven durability. Results do not support unmeasured claims.
+
+## Revision g: prepare and verify ingest mapping
+
+Added `retrieval-comparison/dost_ingest.py` to construct deterministic safe keys, exact mapping, put-many manifest and title/newline/text bytes, rejecting oversized content. Verification checks the full store's IDs and keys and reads every document back for byte comparison. A synthetic mock accepted the fixture and rejected altered stored bytes and mapping; no engine ingest or benchmark was run. Verification assumes a quiescent dedicated store and uses a process per document. Next validate on the target engine, extend environment receipts and build pinned peer adapters.
 
 ## Revision f: connect CLI receipts to canonical runs
 
@@ -35,7 +39,7 @@ Read-only production-04 inventory reported 2 Neoverse-N1 vCPUs, 3.7 GiB RAM and 
 ## Ledger and next
 
 - `plan`: DELIVERED — plan pushed bcea8b3, Architect informed; hardware specifics and pins remain pre-run work.
-- `retrieval-comparisons`: PROGRESS — CLI adapter and audit above; next construct and verify canonical ingest mappings and stored contents, extend environment receipts; add Chroma and Qdrant and validate data/quality boundaries before a controlled host run.
+- `retrieval-comparisons`: PROGRESS — CLI adapter and audit above; next exercise ingest and verification against the target engine, extend environment receipts; add Chroma and Qdrant and validate data/quality boundaries before a controlled host run.
 - `streaming-comparisons`: PROGRESS — inspect native broker/client capabilities and sync boundaries at explicit pins, implement produce/consume and end-to-end workload with ID integrity; notify dostoevsky-rust-perf when runnable with exact commit and settings. Candidate releases Iggy server-0.10.0 and Fluvio v0.18.1 are not yet verified pins.
 - `publication-and-gate`: OPEN — preserve raw run data and failure cases; obtain CC and CX review, run exact-head gate directly on ENG-UK under dt host-lock, and use PR body first line `sow: <path>`. No PR or claims yet.
 - `handover-input`: CLOSED — pinned 13 December maintainer closeout read (revision d).

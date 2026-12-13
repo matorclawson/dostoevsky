@@ -1,0 +1,47 @@
+name: Node Linux x64 release proof
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'dostoevsky/clients-node-platform-20261213'
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  addon:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and offline install smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/node-proof" "$RUNNER_TEMP/node-tmp"
+          export TMPDIR="$RUNNER_TEMP/node-tmp"
+          test "$(uname -m)" = x86_64
+          test "$(node -p 'process.platform + "-" + process.arch')" = linux-x64
+          {
+            printf 'commit=%s\ntree=%s\n' "$(git rev-parse HEAD)" "$(git rev-parse HEAD^{tree})"
+            uname -a
+            node --version
+            npm --version
+            rustc --version
+            cargo --version
+          } | tee "$RUNNER_TEMP/node-proof/environment.txt"
+          make node-package-test 2>&1 | tee "$RUNNER_TEMP/node-proof/package-test.log"
+          file .dev/node-package/dostoevsky.node | tee "$RUNNER_TEMP/node-proof/addon-file.txt"
+          cp .dev/node-package/dostoevsky.node "$RUNNER_TEMP/node-proof/"
+          (cd "$RUNNER_TEMP/node-proof" && sha256sum environment.txt package-test.log addon-file.txt dostoevsky.node > SHA256SUMS)
+      - name: Upload proof
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: node-linux-x64-${{ github.sha }}
+          path: ${{ runner.temp }}/node-proof/
+          if-no-files-found: error
+          retention-days: 90

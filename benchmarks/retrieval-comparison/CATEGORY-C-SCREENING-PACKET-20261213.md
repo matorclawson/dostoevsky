@@ -1,6 +1,6 @@
 # Category C blind screening packet — draft, 13 December 2026
 
-Status: instructions only; no dataset is released or frozen. Do not screen FiQA until its source rights and distribution terms are resolved. This packet contains no system rankings or results. The final source, sample size, decision bounds and evaluation protocol remain open.
+Status: **frozen screening instructions**, 13 December 2026, per Architect mail `5412cff0-6540-4d3d-bc2a-b1f4027094aa`. This freeze covers this instruction document only; no dataset is released or frozen. Do not screen FiQA until its source rights and distribution terms are resolved and a separately frozen source manifest and final selection protocol are supplied. This packet contains no system rankings or results. The final source, sample size, decision bounds and evaluation protocol remain open. Any later instruction change requires a new version and notice to both assessors.
 
 ## Assignment
 

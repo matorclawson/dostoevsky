@@ -2,6 +2,10 @@
 
 Revision cf, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
+## Revision ck: freeze screening instructions
+
+The Architect accepted CX's suggestions and directed the packet frozen and sent to both assessors (mail `5412cff0-6540-4d3d-bc2a-b1f4027094aa`). Froze the instruction document `retrieval-comparison/CATEGORY-C-SCREENING-PACKET-20261213.md`, including the JSONL schema and flags from cj. This is an instructions-only freeze: source, source manifest, selection protocol, sample size and bounds are not frozen, and FiQA must not be screened until rights are resolved. Next send the same frozen document to both assessors, resolve FiQA source and publication rights and council development IDs, then complete source selection, screening, stale-truth coverage and preregistration before evaluation. Advance model and dataset pins and harness isolation independently.
+
 ## Revision cj: structure blind screening submissions
 
 `org-reviewer-cx` reviewed the draft and requested a machine-readable schema, an explicit non-relevant semantic value and structured flags (mail `f775a7e3-f456-46d6-9406-820f943d3730`). Updated `retrieval-comparison/CATEGORY-C-SCREENING-PACKET-20261213.md` with a JSONL schema, `n/a` for non-relevant or uncertain relevance, flag enum, cover-note hashes and a synthetic example. This is still a draft, not authorization to screen or a frozen holdout. Next notify the assessor, obtain remaining feedback, resolve FiQA rights and council development IDs, and finalize screening, sample size, bounds and stale-truth coverage before evaluation; advance model and dataset pins and harness isolation independently.

@@ -53,7 +53,10 @@ try:
                 os.killpg(child.pid, signal.SIGKILL)
                 child.wait()
             sys.exit(75)
-        time.sleep(a.interval)
+        try:
+            child.wait(timeout=a.interval)
+        except subprocess.TimeoutExpired:
+            pass
 except BaseException:
     if child.poll() is None:
         os.killpg(child.pid, signal.SIGKILL)

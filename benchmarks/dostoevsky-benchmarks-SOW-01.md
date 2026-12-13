@@ -2,6 +2,10 @@
 
 Revision cf, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
+## Revision dd: identify Python 3.14 runtime candidates
+
+A read-only tests-03 snapshot reports Python 3.14.4, aarch64 and glibc 2.43. Inspected PyPI metadata and recorded candidate Sentence Transformers, Transformers and CPython 3.14 aarch64 PyTorch wheel filenames, sizes and SHA-256 values in `retrieval-comparison/STRONG-EMBEDDING-20261213.md`; PyTorch 2.8.0 lists no matching CPython 3.14 aarch64 wheel. These are metadata candidates, not downloaded artifacts, a resolved dependency lock, a successful installation or evidence of host suitability. A tests-04 inventory retry with the 10 GiB floor timed out on the shared runner lock (75) before execution. Next obtain and verify Linux inventory, establish resource controls, resolve and hash the full dependency closure for the actual host and test offline Qwen loading; continue FiQA rights, category C protocol and peer pins before evaluation.
+
 ## Revision dc: verify model files and capture tokenizer inputs
 
 Extended `retrieval-comparison/qwen_offline_smoke.py` to compare all eleven previously retained model files against their recorded SHA-256 values before loading, and capture and check the actual synthetic query and document strings passed to the model's tokenization entry point. A local simulated altered-hash check verified rejection and failure-receipt retention; the actual loader, tokenizer capture and inference have not been exercised. A tests-03 inventory retry with the 10 GiB floor timed out on the shared lock (75) before execution. Additional loader files and the complete dependency environment remain to pin. Next collect and verify Linux gate inventory, establish tested resource controls, then run the smoke against verified artifacts on an authorized host; continue FiQA rights, category C protocol and peer pins.

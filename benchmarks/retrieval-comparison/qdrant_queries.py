@@ -23,6 +23,15 @@ def request(conn, method, path, body=None):
     return json.loads(raw)
 
 
+def query_body(vector, k, hnsw_ef):
+    body = {'query': vector, 'limit': k, 'with_payload': ['canonical_id'], 'with_vector': False}
+    if hnsw_ef is not None:
+        if hnsw_ef not in (50, 100, 200):
+            raise ValueError('hnsw_ef must be 50, 100 or 200')
+        body['params'] = {'hnsw_ef': hnsw_ef}
+    return body
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ('documents', 'queries', 'query-vectors', 'out', 'receipt'):
@@ -30,6 +39,7 @@ def main():
     p.add_argument('--host', default='127.0.0.1'); p.add_argument('--port', type=int, default=6333)
     p.add_argument('--collection', required=True); p.add_argument('--k', type=int, default=100)
     p.add_argument('--timeout', type=float, default=30)
+    p.add_argument('--hnsw-ef', type=int, choices=(50, 100, 200), default=None)
     p.add_argument('--warmup-passes', type=int, default=0)
     p.add_argument('--measured-passes', type=int, default=1)
     p.add_argument('--all-results', type=Path)
@@ -51,7 +61,7 @@ def main():
             raise ValueError(f'expected Qdrant {VERSION}, got {server.get("version")}')
         def fetch(q):
             return request(conn, 'POST', '/collections/' + quote(a.collection, safe='') + '/points/query',
-                             {'query': vectors[q], 'limit': a.k, 'with_payload': ['canonical_id'], 'with_vector': False})
+                             query_body(vectors[q], a.k, a.hnsw_ef))
         def extract(response):
             return [point['payload']['canonical_id'] for point in response['result']['points']]
         rows, timings, all_results, window_start_ns, window_end_ns = run_passes(
@@ -64,7 +74,7 @@ def main():
             all_results_hash = hashlib.sha256(a.all_results.read_bytes()).hexdigest()
         with a.out.open('x', encoding='utf-8') as out: out.writelines(rows)
         receipt = {'server': server, 'collection': a.collection, 'host': a.host, 'port': a.port,
-                   'k': a.k, 'dimension': dim, 'query_count': len(queries), 'warmup_passes': a.warmup_passes, 'measured_passes': a.measured_passes,
+                   'k': a.k, 'requested_hnsw_ef': a.hnsw_ef, 'dimension': dim, 'query_count': len(queries), 'warmup_passes': a.warmup_passes, 'measured_passes': a.measured_passes,
                    'total_measured_queries': len(timings), 'all_results_sha256': all_results_hash, 'timings': timings,
                    'query_window_monotonic_ns': {'start': window_start_ns, 'end': window_end_ns},
                    'query_vectors_sha256': vh, 'documents_sha256': hashlib.sha256(dr).hexdigest(),

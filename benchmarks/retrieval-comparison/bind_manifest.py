@@ -49,10 +49,37 @@ def fingerprint(path):
     return {'path': str(path), 'bytes': before.st_size, 'sha256': h.hexdigest()}
 
 
+def verify_model_files(inventory_path, parent):
+    """Verify inventory entries relative to an explicitly selected model parent."""
+    parent = parent.resolve(strict=True)
+    if not parent.is_dir():
+        raise ValueError('model parent must be a directory')
+    entries = {}
+    for line in inventory_path.read_text(encoding='utf-8').splitlines():
+        match = re.fullmatch(r'([0-9a-f]{64})  (model/[A-Za-z0-9_./-]+)', line)
+        if not match:
+            raise ValueError('invalid model inventory entry')
+        digest, name = match.groups()
+        parts = Path(name).parts
+        if any(part in ('.', '..') for part in name.split('/')) or name in entries:
+            raise ValueError('duplicate or unsafe model inventory path')
+        path = parent.joinpath(*parts).resolve(strict=True)
+        if parent not in path.parents:
+            raise ValueError('model inventory path escapes parent')
+        record = fingerprint(path)
+        if record['sha256'] != digest:
+            raise ValueError(f'model artifact hash mismatch: {name}')
+        entries[name] = record
+    if not entries:
+        raise ValueError('empty model inventory')
+    return entries
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--harness-commit', required=True)
     p.add_argument('--artifact', action='append', default=[], metavar='ROLE=PATH')
+    p.add_argument('--model-parent', type=Path, required=True, help='directory containing inventory paths under model/')
     p.add_argument('--out', type=Path, required=True)
     a = p.parse_args()
     if not re.fullmatch(r'[0-9a-f]{40}', a.harness_commit):
@@ -70,13 +97,17 @@ def main():
         p.error('missing roles: ' + ', '.join(sorted(ROLES - artifacts.keys())))
     try:
         validate_pins(artifacts)
+        inventory = Path(artifacts['model_inventory']['path'])
+        model_files = verify_model_files(inventory, a.model_parent)
+        if fingerprint(inventory) != artifacts['model_inventory']:
+            raise ValueError('model inventory changed during verification')
     except ValueError as error:
         p.error(str(error))
     # Exclusive creation prevents overwriting an earlier declaration. Hashes alone
     # do not prove baseline integrity, effective settings, or execution readiness.
     with a.out.open('x', encoding='utf-8') as out:
         json.dump({'schema': 'scifact-artifact-binding-v1', 'status': 'preliminary',
-                   'harness_commit': a.harness_commit, 'artifacts': artifacts}, out,
+                   'harness_commit': a.harness_commit, 'artifacts': artifacts, 'model_files': model_files}, out,
                   indent=2, sort_keys=True, allow_nan=False)
         out.write('\n')
 

@@ -1,8 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision w, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision x, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
 Done when reproducible same-host comparisons, pinned dependencies and datasets, default and tuned settings, complete raw results, scripts and exact-head gate receipt are published and independently reviewed; retrieval reports relevance recall@k, latency p50/p99, throughput, memory and disk; streaming reports produce/consume throughput and end-to-end p50/p99/p999 with matched proven durability. Results do not support unmeasured claims.
+
+## Revision x: common SciFact vectors
+
+Ran `retrieval-comparison/scifact_vectors_eng_uk.sh` on ENG-UK under `dt host-lock`, checking the frozen corpus and query hashes, the pinned MiniLM files, and the 50 GiB floor throughout generation. It produced one shared set of 5,183 document vectors and 300 query vectors; a separate full inventory check verified input order and IDs, 384 finite components and unit norm for each. Document vector SHA-256 is `b0d1ab877793c173b86f2a48377de2a60ba572d22de4776839511a7952414178`, query vector SHA-256 `fce53eee53f4dbe75750e1efd09a67de88e63755c093ed4db131e2147938a1ce`, generation receipt SHA-256 `d4df5d4788dc5f70d8f2c8c68ef7eea0991a5f46f4e463d8661fc2c0c3ef3b39`. Artifacts and free-space log are in `/Users/Shared/zeo/jobs/dostoevsky-benchmarks-scifact-vectors-20261213-01`; final free space was 129 GiB. The 256-token limit truncated 3,681 of 5,183 documents and no queries; this asymmetry with full-text BM25 must be disclosed. No engine comparison or quality claim follows from generation. Next exercise these same vectors in dedicated Chroma and Qdrant runs with complete readback, pin remaining environments and datasets, advance streaming, and obtain exact-head gate and reviews.
 
 ## Revision w: independent MiniLM reference check
 
@@ -103,7 +107,7 @@ Read-only production-04 inventory reported 2 Neoverse-N1 vCPUs, 3.7 GiB RAM and 
 ## Ledger and next
 
 - `plan`: DELIVERED — plan pushed bcea8b3, Architect informed; hardware specifics and pins remain pre-run work.
-- `retrieval-comparisons`: PROGRESS — Qdrant, Chroma embedded/HTTP and Dostoevsky smokes passed; SciFact data, Chroma package artifacts and MiniLM artifacts pinned; MiniLM fixture agrees with a separate PyTorch reference. Generate common vectors, pin remaining environments and validate real inputs and remaining datasets under dt host-lock with the 50 GiB floor.
+- `retrieval-comparisons`: PROGRESS — Qdrant, Chroma embedded/HTTP and Dostoevsky smokes passed; SciFact data and shared MiniLM vectors generated and validated. Exercise real vectors on both engines with full readback, pin remaining environments and validate remaining datasets under dt host-lock with the 50 GiB floor.
 - `streaming-comparisons`: PROGRESS — inspect native broker/client capabilities and sync boundaries at explicit pins, implement produce/consume and end-to-end workload with ID integrity; notify dostoevsky-rust-perf when runnable with exact commit and settings. Candidate releases Iggy server-0.10.0 and Fluvio v0.18.1 are not yet verified pins.
 - `publication-and-gate`: OPEN — preserve raw run data and failure cases; obtain CC and CX review, run exact-head gate directly on ENG-UK under dt host-lock, and use PR body first line `sow: <path>`. No PR or claims yet.
 - `handover-input`: CLOSED — pinned 13 December maintainer closeout read (revision d).

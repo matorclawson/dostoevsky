@@ -1,8 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision t, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision u, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
 Done when reproducible same-host comparisons, pinned dependencies and datasets, default and tuned settings, complete raw results, scripts and exact-head gate receipt are published and independently reviewed; retrieval reports relevance recall@k, latency p50/p99, throughput, memory and disk; streaming reports produce/consume throughput and end-to-end p50/p99/p999 with matched proven durability. Results do not support unmeasured claims.
+
+## Revision u: pin MiniLM model artifacts
+
+Selected the same `sentence-transformers/all-MiniLM-L6-v2` family used by the prior in-repo comparison and pinned [model revision `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/tree/1110a243fdf4706b3f48f1d95db1a4f5529b4d41). On ENG-UK under `dt host-lock`, `retrieval-comparison/minilm_fetch_eng_uk.sh` fetched its ONNX model and tokenizer/configuration files; the ONNX SHA-256 `6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452` matched publisher metadata, and all retained files passed `minilm-artifacts.sha256`. Artifacts are in `/Users/Shared/zeo/jobs/dostoevsky-benchmarks-minilm-20261213-01`, with 139 GiB free afterward. The model configuration specifies 384 dimensions, 256-token maximum, mean pooling and a normalization module; its model card declares Apache-2.0. No embeddings were generated and the ONNX tokenizer, pooling, numerical behavior and runtime reproducibility remain unverified. Next implement and validate generation against a reference, pin the runtime and Qdrant environment, generate common SciFact vectors and validate real inputs; advance streaming and obtain the exact-head gate and reviews.
 
 ## Revision t: Chroma HTTP server smoke
 
@@ -91,7 +95,7 @@ Read-only production-04 inventory reported 2 Neoverse-N1 vCPUs, 3.7 GiB RAM and 
 ## Ledger and next
 
 - `plan`: DELIVERED — plan pushed bcea8b3, Architect informed; hardware specifics and pins remain pre-run work.
-- `retrieval-comparisons`: PROGRESS — Qdrant, Chroma embedded/HTTP and Dostoevsky smokes passed; SciFact test data and Chroma package artifacts pinned. Pin remaining environments and model, prepare common vectors, validate real inputs and remaining datasets under dt host-lock with the 50 GiB floor.
+- `retrieval-comparisons`: PROGRESS — Qdrant, Chroma embedded/HTTP and Dostoevsky smokes passed; SciFact test data, Chroma package artifacts and MiniLM model artifacts pinned. Validate embedding generation and pin remaining environments, prepare common vectors, validate real inputs and remaining datasets under dt host-lock with the 50 GiB floor.
 - `streaming-comparisons`: PROGRESS — inspect native broker/client capabilities and sync boundaries at explicit pins, implement produce/consume and end-to-end workload with ID integrity; notify dostoevsky-rust-perf when runnable with exact commit and settings. Candidate releases Iggy server-0.10.0 and Fluvio v0.18.1 are not yet verified pins.
 - `publication-and-gate`: OPEN — preserve raw run data and failure cases; obtain CC and CX review, run exact-head gate directly on ENG-UK under dt host-lock, and use PR body first line `sow: <path>`. No PR or claims yet.
 - `handover-input`: CLOSED — pinned 13 December maintainer closeout read (revision d).

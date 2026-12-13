@@ -3,8 +3,8 @@ genre: sow
 sow: dostoevsky-maintainer
 project: dostoevsky
 status: PROGRESS
-rev: g
-supersedes: f
+rev: h
+supersedes: g
 created: 2026-12-13
 ---
 # SOW-09: ship durable and context-window memory
@@ -68,3 +68,9 @@ Added three pinned synthetic inputs and a manifest generator under `projects/dos
 ## Revision g (13 Dec): reconcile and bounded-context inputs pinned
 
 Added ordered reconcile JSONL generation and four synthetic rule, frontier and intent inputs under `projects/dostoevsky/acceptance/memory/`. The old and new frontier use distinct record keys and the same state key, in insertion order. A local read-only check validated seven JSON rows, unique revision identities and input digests. No engine, host, harness or deployment acceptance has run. Next: run reconciliation and bounded-context scenarios against a pinned actual binary under the ENG-UK dt lock, including idempotence, restart, byte bounds and exact offset retrieval; pin the exporter and secret fixtures separately. SOW-03 sizing remains below the recorded capacity floor and its guarded runner is incomplete.
+
+## Revision h (13 Dec, 05:46Z): CLI acceptance job dispatched
+
+Submitted `dostoevsky-maintainer-memaccept1` on ENG-UK under the dt host-lock; it acquired a slot at 05:45Z. Controller `/Users/Shared/zeo/jobs/dost-memaccept1-controller.t7mdqbIF`, stage `/Users/Shared/zeo/jobs/dost-memaccept1.CqnjUcgu`, local dispatch and pinned inputs `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-maintainer-memaccept1/`. The job builds source `7cebc740943fd83b148adf26af825fb258cbdd98` offline with the retained vendor archive, records the binary hash, then runs the seven-input reconcile fixture, repeated snapshot, exact gets, bounded role manifest and reindex. Its 65 GiB preflight is a reserve, not a guarantee against concurrent disk use. The job is running; no result or acceptance pass is claimed. The CLI check is recorded as `projects/dostoevsky/acceptance/memory/check-cli.py`; it does not yet assert manifest semantics or exact offset fetch, harness restart, deployment or seat acceptance.
+
+Next: collect the controller exit and stage packet, verify SHA256SUMS, inspect build and each command output, independently check chain/current, role rule and frontier membership and offset fetch against inputs, and record actual PASS/FAIL/NOT RUN. Extend the locked run for missing offset and copied-index recovery checks; pin synthetic exporter and secret inputs. SOW-03 remains held: observed 71,998,032 KiB free before this job, below the provisional 80 GiB for 1M.

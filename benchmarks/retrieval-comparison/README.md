@@ -11,6 +11,8 @@
 
 `dost_ingest.py prepare --corpus corpus.jsonl --documents documents.txt --out NEW_DIRECTORY` creates a `mem put-many` manifest and the exact `dost_to_run.py` mapping. The stored text is UTF-8 `title + newline + text`, with no truncation; documents over 1,000,000 bytes fail. Keys use SHA-256 of the canonical ID, and documents must appear in the same order as the ID list. Paths in the manifest are absolute, so retain the preparation directory in place. Failed preparation may leave an incomplete directory; use a new one. Ingest into a new, dedicated store using `dostoevsky mem put-many --manifest ... --store ...`; a failed ingest may leave a partial store.
 
+`dost_smoke_eng_uk.sh` builds a source snapshot in a fresh ENG-UK job directory and runs a three-document real-engine ingest and full verification under the host lock. SOW revision p records the source commit, binary hash and raw artifacts. The fixture is a correctness check, not a performance measurement.
+
 After ingest, `dost_ingest.py verify --corpus ... --documents ... --mapping ... --bin ... --store ... --out NEW_RECEIPT` requires an exact full-store record and key inventory and reads back every document to compare bytes. It is a correctness check, not a timed workload: it starts a CLI process for each document and may be slow. Run against a quiescent dedicated store and preserve the receipt, prepared artifacts, engine binary identity and inputs. Synthetic mock checks do not establish an engine run; this does not verify search completeness or eliminate the need for controlled runs.
 
 

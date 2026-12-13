@@ -1,8 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision o, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision p, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
 Done when reproducible same-host comparisons, pinned dependencies and datasets, default and tuned settings, complete raw results, scripts and exact-head gate receipt are published and independently reviewed; retrieval reports relevance recall@k, latency p50/p99, throughput, memory and disk; streaming reports produce/consume throughput and end-to-end p50/p99/p999 with matched proven durability. Results do not support unmeasured claims.
+
+## Revision p: real Dostoevsky ingest smoke
+
+Built the CLI from source snapshot `1d8b41d3b648fd2e4e4ac0a23900f6be71210fdc` with locked dependencies and Rust 1.97.0 on ENG-UK under `dt host-lock`. `retrieval-comparison/dost_smoke_eng_uk.sh` prepared three documents, ingested them into a fresh dedicated store and verified the complete ID and key listings and every stored byte. The debug binary SHA-256 is `46ec8f70a682f75f722ec3bbbdb96cee31291fc667e8f2a9a86766d2caaea073`; raw build, inputs, store and receipts are in `/Users/Shared/zeo/jobs/dostoevsky-benchmarks-dost-smoke-20261213-01`, with verification receipt SHA-256 `f585c54e9cd6a9a34fe87502142d31ec317d34cfd77d36fd0e406c38d9232c69`. Disk afterward reported 139 GiB available. This validates a small fixture only, not production-sized ingest or performance. Next establish fully pinned environments and common data, exercise real query/scoring paths, and advance streaming workload; exact-head gate and reviews remain open.
 
 ## Revision o: embedded Chroma adapter
 
@@ -71,7 +75,7 @@ Read-only production-04 inventory reported 2 Neoverse-N1 vCPUs, 3.7 GiB RAM and 
 ## Ledger and next
 
 - `plan`: DELIVERED — plan pushed bcea8b3, Architect informed; hardware specifics and pins remain pre-run work.
-- `retrieval-comparisons`: PROGRESS — Qdrant and embedded Chroma real-engine smokes passed as above; validate Dostoevsky ingest and verification on ENG-UK under dt host-lock with the 50 GiB floor, and pin complete environments.
+- `retrieval-comparisons`: PROGRESS — Qdrant, embedded Chroma and Dostoevsky ingest smokes passed as above; pin complete environments and data, exercise real query/scoring paths and production-sized validation under dt host-lock with the 50 GiB floor.
 - `streaming-comparisons`: PROGRESS — inspect native broker/client capabilities and sync boundaries at explicit pins, implement produce/consume and end-to-end workload with ID integrity; notify dostoevsky-rust-perf when runnable with exact commit and settings. Candidate releases Iggy server-0.10.0 and Fluvio v0.18.1 are not yet verified pins.
 - `publication-and-gate`: OPEN — preserve raw run data and failure cases; obtain CC and CX review, run exact-head gate directly on ENG-UK under dt host-lock, and use PR body first line `sow: <path>`. No PR or claims yet.
 - `handover-input`: CLOSED — pinned 13 December maintainer closeout read (revision d).

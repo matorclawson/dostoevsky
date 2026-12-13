@@ -1,6 +1,14 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision fo, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision fp, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision fp: canonical snapshot receipt checks
+
+Compared the fixture validator with `SnapshotPin::parse` at proposed driver revision `d4ce44b`: the prior validator accepted arbitrary nonempty snapshot text. Updated `retrieval-comparison/synthetic_fixture_receipt.py` to require canonical decimal u64 count and 64 lowercase hexadecimal hash in both setup and cell validation. Two local receipt tests passed, rejecting malformed, noncanonical and overflowing examples; diff check passed. Format validation does not establish that a token belongs to a real store or authenticate a receipt. The validator is not integrated into a harness and no setup or cell ran.
+
+Submitted the recovery suite and live probes through tests-03's installed gate at the 10 GiB floor; the runner lock timed out after 60 seconds, before execution. No new Linux receipt exists. Guard remains unapproved.
+
+Next run `retrieval-comparison/test_stop_timeout_cleanup.py`, `test_guard_recovery_record.py`, `test_guard_recovery_decision.py`, `test_synthetic_fixture_receipt.py`, `guard_stop_timeout_probe.py`, and `guard_observer_live_probe.py` via tests-03/04 gate at the 10 GiB floor and verify sealed logs. Establish trusted launch binding and invocation-bound stop or tested exclusive authority, independently verify termination and cgroup state, and test host-crash durability. Integrate receipt validation into an independently verified fail-closed harness before synthetic setup or cells; bind fixture driver source, build and receipts. Deliver runnable pinned streaming workload and invocation to rust-perf; check council's private Category C proposal and report only separation outcome to Architect. Rights, assessors, frozen protocol, Linux runtime/model smoke, manifest binding, reviews and exact-head gate remain open.
 
 ## Revision fo: synthetic cell receipt validation
 

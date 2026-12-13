@@ -3,6 +3,11 @@ import hashlib
 import re
 
 
+def valid_snapshot(token):
+    match = re.fullmatch(r'(0|[1-9][0-9]{0,19}):[0-9a-f]{64}', token)
+    return bool(match and int(match.group(1)) <= (1 << 64) - 1)
+
+
 def validate_setup(text):
     """Return the snapshot and output digest only for a complete v1 manifest.
 
@@ -22,14 +27,14 @@ def validate_setup(text):
         if line.split('\t') != ['record', key, str(len(body)), digest, f'{key}/a/{digest}']:
             raise ValueError('fixture record mismatch')
     parts = lines[-1].split('\t')
-    if len(parts) != 2 or parts[0] != 'snapshot' or not parts[1] or any(c.isspace() for c in parts[1]):
+    if len(parts) != 2 or parts[0] != 'snapshot' or not valid_snapshot(parts[1]):
         raise ValueError('missing or malformed snapshot')
     return {'snapshot': parts[1], 'stdout_sha256': hashlib.sha256(text.encode('utf-8')).hexdigest()}
 
 
 def validate_cell(text, snapshot, phrases, limit):
     """Validate a declared cell's receipt; do not infer origin or enforcement."""
-    if (not isinstance(text, str) or not isinstance(snapshot, str) or not snapshot
+    if (not isinstance(text, str) or not isinstance(snapshot, str) or not valid_snapshot(snapshot)
             or type(phrases) is not int or type(limit) is not int
             or (phrases, limit) not in {(1, 10), (8, 10), (1, 1000), (8, 1000), (8, 0)}):
         raise ValueError('invalid cell request')

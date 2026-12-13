@@ -11,7 +11,8 @@ from pathlib import Path
 ROLES = frozenset(('schedule', 'documents', 'queries', 'qrels', 'document_vectors',
                    'query_vectors', 'qdrant_binary', 'chroma_binding', 'dependency_lock',
                    'model_inventory', 'qdrant_baseline_inventory', 'chroma_baseline_inventory',
-                   'qdrant_readback', 'chroma_readback', 'chroma_copy_check', 'chroma_link', 'environment'))
+                   'qdrant_readback', 'chroma_readback', 'qdrant_copy_check', 'qdrant_link',
+                   'chroma_copy_check', 'chroma_link', 'environment'))
 
 
 # Fixed by the experiment and its existing canonical preparation receipts.
@@ -96,21 +97,28 @@ def validate_readback(receipt, engine):
             raise ValueError(f'{engine} readback {key} mismatch')
 
 
-def validate_chroma_link(link, copy, artifacts):
-    expected = {'schema': 'scifact-baseline-readback-link-v1', 'engine': 'chroma',
-                'copy_check_sha256': artifacts['chroma_copy_check']['sha256'],
-                'baseline_inventory_sha256': artifacts['chroma_baseline_inventory']['sha256'],
-                'readback_sha256': artifacts['chroma_readback']['sha256']}
+def validate_baseline_link(link, copy, artifacts, engine):
+    if engine not in ('chroma', 'qdrant'):
+        raise ValueError('unknown baseline engine')
+    expected = {'schema': 'scifact-baseline-readback-link-v1', 'engine': engine,
+                'copy_check_sha256': artifacts[engine + '_copy_check']['sha256'],
+                'baseline_inventory_sha256': artifacts[engine + '_baseline_inventory']['sha256'],
+                'readback_sha256': artifacts[engine + '_readback']['sha256']}
     for key, value in expected.items():
         if link.get(key) != value:
-            raise ValueError(f'chroma link {key} mismatch')
+            raise ValueError(f'{engine} link {key} mismatch')
     if type(link.get('server_exit')) is not int or link['server_exit'] not in (0, 143):
-        raise ValueError('chroma link server exit invalid')
+        raise ValueError(f'{engine} link server exit invalid')
     if (copy.get('status') != 'verified' or copy.get('inventory_sha256') != expected['baseline_inventory_sha256']
             or type(copy.get('file_count')) is not int or copy['file_count'] < 1
             or not isinstance(copy.get('source'), str) or not isinstance(copy.get('copy'), str)
             or not copy['source'] or not copy['copy'] or copy['source'] == copy['copy']):
-        raise ValueError('chroma copy check invalid')
+        raise ValueError(f'{engine} copy check invalid')
+
+
+def validate_chroma_link(link, copy, artifacts):
+    """Keep the existing validation entry point for prior fixture users."""
+    validate_baseline_link(link, copy, artifacts, 'chroma')
 
 
 def read_bound_json(artifact):
@@ -152,9 +160,10 @@ def main():
             validate_readback(receipt, engine)
             if fingerprint(receipt_path) != artifacts[engine + '_readback']:
                 raise ValueError(f'{engine} readback changed during validation')
-        link = read_bound_json(artifacts['chroma_link'])
-        copy = read_bound_json(artifacts['chroma_copy_check'])
-        validate_chroma_link(link, copy, artifacts)
+        for engine in ('qdrant', 'chroma'):
+            link = read_bound_json(artifacts[engine + '_link'])
+            copy = read_bound_json(artifacts[engine + '_copy_check'])
+            validate_baseline_link(link, copy, artifacts, engine)
         model_files = verify_model_files(inventory, a.model_parent)
         if fingerprint(inventory) != artifacts['model_inventory']:
             raise ValueError('model inventory changed during verification')

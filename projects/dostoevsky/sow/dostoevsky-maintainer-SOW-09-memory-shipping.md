@@ -3,8 +3,8 @@ genre: sow
 sow: dostoevsky-maintainer
 project: dostoevsky
 status: PROGRESS
-rev: c
-supersedes: b
+rev: d
+supersedes: c
 created: 2026-12-13
 ---
 # SOW-09: ship durable and context-window memory
@@ -52,3 +52,7 @@ At 04:25Z ENG-UK reported 49,558,428 KiB free (about 47.3 GiB), while the Rasa r
 ## Revision c (13 Dec, 04:28Z): acceptance cases frozen
 
 Added `projects/dostoevsky/acceptance/memory/README.md`, a reviewable fixture specification for reconciliation, exact retrieval, restart and rebuild, bounded context, agent MCP and spill, refusal, oversize and synthetic mail. It defines pass conditions and required raw evidence, including the actual harness and seat acceptance. This is a specification, not a test or proof of deployment. Next: implement pinned synthetic inputs and execute under the ENG-UK lock once space and the active render permit; continue the stage archive verification and collect boot9 when it ends.
+
+## Revision d (13 Dec, 04:29Z): bbp1 archived and released
+
+The full ENG-UK `dost-bbp1.XmbgQkG6` stage was streamed to `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-maintainer-stage-archive/bbp1.tar`; its SHA-256 matched a second remote tar stream (`bbp1.sha256` and `bbp1-remote.sha256` beside it). No stage holder was listed by lsof; the contents and empty stage directory were removed. ENG-UK then reported 50,985,676 KiB available, still below 50 GiB; concurrent render writes make a before/after attribution invalid. The bbm4 folder still requires verified copy-off and release. No sizing job has run.

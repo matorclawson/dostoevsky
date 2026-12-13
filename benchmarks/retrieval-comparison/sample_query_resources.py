@@ -38,7 +38,7 @@ with a.receipt.open('x') as receipt:
     result = {'status': 'failed', 'command': a.command, 'service_pid': a.service_pid,
               'interval_seconds': a.interval, 'timeout_seconds': a.timeout,
               'started_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
-              'boundary': 'sampled RSS of service PID and client PID, not descendants or continuous peak; sampling perturbs workload'}
+              'boundary': 'sampled RSS of service PID and client PID, not descendants or continuous peak; sampling perturbs workload; sample start/end bound both ps calls'}
     try:
         original = ps(a.service_pid)
         with a.samples.open('x') as out:
@@ -50,6 +50,7 @@ with a.receipt.open('x') as receipt:
                 elapsed = time.monotonic() - start
                 if elapsed >= a.timeout:
                     raise TimeoutError('client exceeded timeout')
+                sample_start_ns = time.monotonic_ns()
                 service = ps(a.service_pid)
                 if service['started'] != original['started']:
                     raise ValueError('service PID was reused')
@@ -59,7 +60,8 @@ with a.receipt.open('x') as receipt:
                     if child.poll() is not None:
                         break
                     raise
-                out.write(json.dumps({'elapsed_seconds': elapsed, 'service': service, 'client': client}) + '\n')
+                out.write(json.dumps({'elapsed_seconds': elapsed, 'sample_start_monotonic_ns': sample_start_ns,
+                                      'sample_end_monotonic_ns': time.monotonic_ns(), 'service': service, 'client': client}) + '\n')
                 out.flush()
                 count += 1
                 time.sleep(a.interval)

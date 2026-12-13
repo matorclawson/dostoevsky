@@ -40,6 +40,7 @@ with a.receipt.open('x', encoding='utf-8') as receipt:
                       documents_sha256=hashlib.sha256(dr).hexdigest(), queries_sha256=hashlib.sha256(qr).hexdigest(),
                       query_vectors_sha256=digest)
         rows, timings = [], []
+        window_start_ns = time.monotonic_ns()
         for q in queries:
             start = time.monotonic_ns()
             response = collection.query(query_embeddings=[list(qv[q])], n_results=a.k, include=['distances'])
@@ -49,9 +50,11 @@ with a.receipt.open('x', encoding='utf-8') as receipt:
                 raise ValueError(f'{q}: incomplete, duplicate or unknown results')
             rows.extend(f'{q}\t{d}\t{i}\n' for i,d in enumerate(ids, 1))
             timings.append({'id': q, 'elapsed_ns': elapsed})
+        window_end_ns = time.monotonic_ns()
         with a.out.open('x', encoding='utf-8') as out:
             out.writelines(rows)
         result.update(status='verified', query_count=len(queries), timings=timings,
+                      query_window_monotonic_ns={'start': window_start_ns, 'end': window_end_ns},
                       run_sha256=hashlib.sha256(a.out.read_bytes()).hexdigest(),
                       boundary='sequential persistent HTTP; precomputed normalized queries; request and response included')
     except Exception as error:

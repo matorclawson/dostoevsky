@@ -46,6 +46,7 @@ def main():
         if server.get('version') != VERSION:
             raise ValueError(f'expected Qdrant {VERSION}, got {server.get("version")}')
         rows = []; timings = []
+        window_start_ns = time.monotonic_ns()
         for q in queries:
             start = time.monotonic_ns()
             result = request(conn, 'POST', '/collections/' + quote(a.collection, safe='') + '/points/query',
@@ -57,9 +58,11 @@ def main():
                 raise ValueError(f'{q}: incomplete, duplicate or unknown results')
             rows.extend(f'{q}\t{d}\t{i}\n' for i, d in enumerate(ids, 1))
             timings.append({'id': q, 'elapsed_ns': elapsed})
+        window_end_ns = time.monotonic_ns()
         with a.out.open('x', encoding='utf-8') as out: out.writelines(rows)
         receipt = {'server': server, 'collection': a.collection, 'host': a.host, 'port': a.port,
                    'k': a.k, 'dimension': dim, 'query_count': len(queries), 'timings': timings,
+                   'query_window_monotonic_ns': {'start': window_start_ns, 'end': window_end_ns},
                    'query_vectors_sha256': vh, 'documents_sha256': hashlib.sha256(dr).hexdigest(),
                    'queries_sha256': hashlib.sha256(qr).hexdigest(), 'run_sha256': hashlib.sha256(a.out.read_bytes()).hexdigest(),
                    'boundary': 'sequential persistent HTTP; normalized precomputed query vectors; request and response included'}

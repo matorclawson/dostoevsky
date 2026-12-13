@@ -31,6 +31,14 @@ try:
     first = observe_unit(unit)
     if not observe_cgroup_populated(first['cgroup']):
         raise RuntimeError('live unit cgroup unexpectedly empty')
+    missing = f'dost-bench-missing-{os.getpid()}.service'
+    failed_stop = systemctl('stop', missing, check=False)
+    if failed_stop.returncode == 0:
+        raise RuntimeError('missing unit stop unexpectedly succeeded')
+    after_failure = observe_unit(unit)
+    if after_failure != first or not observe_cgroup_populated(first['cgroup']):
+        raise RuntimeError('live unit identity or population changed after unrelated stop failure')
+    print(f'missing unit stop failed ({failed_stop.returncode}); separate unit still live with same invocation and populated cgroup', flush=True)
     systemctl('stop', unit)
     for _ in range(100):
         try:

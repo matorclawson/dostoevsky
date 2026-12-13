@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision fb, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision fc, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision fc: missing-unit stop evidence
+
+Extended `retrieval-comparison/guard_observer_live_probe.py` and ran it on tests-03 through the installed gate at the 10 GiB floor. Systemd returned 5 when stopping a missing unit; an independently observed separate live unit retained its invocation identity and populated cgroup, then its checked stop succeeded and its cgroup disappeared. Runner exit 0. The sealed archive copied to `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-benchmarks-stop-fc/dostoevsky-benchmarks-stop-fc.ytIfg8uc` passed integrity verification against remotely observed manifest SHA-256 `fbb65f4d604e23e8a88bcf1c07adea6327f8e9455fbdbb39b1cbb8dd98200ead`; this does not authenticate host, job or inputs. The remote archive remains. This distinguishes one missing-unit error from evidence about a separate live unit; it does not test a failed stop of a live target, eliminate identity races or prove safe recovery. Guard remains unapproved.
+
+Next test live-target stop failure and cleanup races on tests-03/04 via the gate; implement trusted launch binding and invocation recheck in `retrieval-comparison/guard_recovery_record.py`, and test host-crash durability. Deliver runnable pinned streaming workload and invocation to rust-perf; check council's private Category C proposal and report only separation outcome to Architect. Rights, assessors, frozen protocol, Linux runtime/model smoke, manifest binding, reviews and exact-head gate remain open.
 
 ## Revision fb: live cgroup observation
 

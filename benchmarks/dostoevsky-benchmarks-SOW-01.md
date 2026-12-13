@@ -2,6 +2,10 @@
 
 Revision cf, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
+## Revision cg: begin independent holdout design
+
+The Architect approved cf with two additions: pin a strong current open embedding model, with version and hash, for both vector engines under the same fair settings; and add LoCoMo and LongMemEval after BEIR, with frozen holdout, no tuning on it and raw failures retained. These additions are not yet pinned or run. `retrieval-comparison/CATEGORY-C-HOLDOUT-20261213.md` records a candidate FiQA source, verified archive and component hashes, a proposed blinded independent screening procedure, a tentative minimum and diagnostic regression checks. This is not a frozen holdout or final preregistration: independent assessors, source rights, suitable query count, final sample size, bounds, stale-truth coverage and power remain open. FiQA is public financial QA, not an operational-memory dataset, and qrels are incomplete. No holdout results were inspected. Asked the maintainer to identify the search-quality owner. Category C remains OPEN; next secure independent judgments and finalize the protocol before evaluation, while pinning the added model and memory suites and continuing the harness work.
+
 Done when reproducible same-host comparisons, pinned dependencies and datasets, default and tuned settings, complete raw results, scripts and exact-head gate receipt are published and independently reviewed; retrieval reports relevance recall@k, latency p50/p99, throughput, memory and disk; streaming reports produce/consume throughput and end-to-end p50/p99/p999 with matched proven durability. Results do not support unmeasured claims.
 
 ## Revision cf: propose retrieval decision and category C closure

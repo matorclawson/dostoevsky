@@ -50,7 +50,9 @@ def allocation(path):
     return size
 
 for i, mode in enumerate(('monitored','unmonitored','unmonitored','monitored')):
-    store = job / f'store-{i}'
+    arm = job / f'arm-{i}'
+    arm.mkdir()
+    store = arm / 'store'
     for phase, cmd in (('ingest', [a.cli, 'mem', 'put-many', '--manifest', source, '--store', store]), ('reindex', [a.cli, 'mem', 'reindex', '--store', store])):
         label = f'{i}-{mode}-{phase}'
         guard = [sys.executable, str(Path(__file__).with_name('space-guard.py')), '--path', str(job), '--margin-gib', str(a.margin_gib), '--', '/usr/bin/time', '-l', '-o', str(job/(label+'.time')), *map(str,cmd)]
@@ -59,7 +61,7 @@ for i, mode in enumerate(('monitored','unmonitored','unmonitored','monitored')):
             try:
                 while not stop.is_set():
                     start = time.monotonic_ns()
-                    allocated = allocation(job)
+                    allocated = allocation(arm)
                     free = shutil.disk_usage(job).free
                     samples.append({'scan_ns':time.monotonic_ns()-start, 'allocated_bytes':allocated, 'free_bytes':free})
                     stop.wait(.25)

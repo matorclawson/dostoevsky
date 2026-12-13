@@ -25,13 +25,13 @@ if not a.command or a.service_pid <= 0 or not math.isfinite(a.interval) or not 0
     p.error('invalid command, PID, interval or timeout')
 
 def ps(pid):
-    result = subprocess.run(['ps', '-p', str(pid), '-o', 'rss=', '-o', 'lstart='],
+    result = subprocess.run(['ps', '-p', str(pid), '-o', 'rss=', '-o', 'stat=', '-o', 'lstart='],
                             capture_output=True, text=True, timeout=5, check=True)
     text = result.stdout.strip()
     if not text:
         raise ValueError(f'process {pid} missing')
-    rss, started = text.split(None, 1)
-    return {'pid': pid, 'rss_kib': int(rss), 'started': started}
+    rss, state, started = text.split(None, 2)
+    return {'pid': pid, 'rss_kib': int(rss), 'state': state, 'started': started}
 
 child = None
 with a.receipt.open('x') as receipt:
@@ -52,8 +52,8 @@ with a.receipt.open('x') as receipt:
                     raise TimeoutError('client exceeded timeout')
                 sample_start_ns = time.monotonic_ns()
                 service = ps(a.service_pid)
-                if service['started'] != original['started']:
-                    raise ValueError('service PID was reused')
+                if service['started'] != original['started'] or service['state'].startswith('Z') or service['rss_kib'] <= 0:
+                    raise ValueError('service identity changed or process is not live')
                 try:
                     client = ps(child.pid)
                 except (ValueError, subprocess.CalledProcessError):

@@ -1,8 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision bx, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision by, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
 Done when reproducible same-host comparisons, pinned dependencies and datasets, default and tuned settings, complete raw results, scripts and exact-head gate receipt are published and independently reviewed; retrieval reports relevance recall@k, latency p50/p99, throughput, memory and disk; streaming reports produce/consume throughput and end-to-end p50/p99/p999 with matched proven durability. Results do not support unmeasured claims.
+
+## Revision by: validate environment receipt fields
+
+Extended `retrieval-comparison/bind_manifest.py` to validate the bound environment receipt's ENG-UK host, ZEO_ROOT, macOS arm64 platform, UTC timestamp, CPU count, disk figures and at least 50 GiB floor, lock reference and successful essential inventory commands. A historical ENG-UK receipt passed; twelve synthetic altered cases were rejected, and `git diff --check` passed. These are assertions from an inventory receipt, not proof of lock ownership, host isolation, capacity throughout a run or complete environment pinning. No matched run or complete manifest was produced. Next validate interruption and failure handling in `retrieval-comparison/scifact_qdrant_restart_eng_uk.sh`, bind a complete manifest and integrate `copy_baseline.py` per cell; continue cleanup, streaming workload, exact-head gate and reviews.
 
 ## Revision bx: recheck Qdrant baseline inventory
 

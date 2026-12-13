@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bind a preliminary SciFact run manifest to exact files, without approving a run."""
 import argparse
+import datetime
 import hashlib
 import json
 import os
@@ -97,6 +98,38 @@ def validate_readback(receipt, engine):
             raise ValueError(f'{engine} readback {key} mismatch')
 
 
+def validate_environment(receipt):
+    """Check inventory assertions; this cannot establish actual lock ownership."""
+    if receipt.get('host') != 'ENG-UK-0006' or receipt.get('data_dir') != '/Users/Shared/zeo':
+        raise ValueError('environment host or data directory mismatch')
+    if not isinstance(receipt.get('platform'), str) or not receipt['platform'].startswith('macOS-') or 'arm64' not in receipt['platform']:
+        raise ValueError('environment platform mismatch')
+    try:
+        utc = datetime.datetime.fromisoformat(receipt['utc'])
+    except (KeyError, TypeError, ValueError):
+        raise ValueError('environment timestamp invalid') from None
+    if utc.tzinfo is None or utc.utcoffset() != datetime.timedelta(0):
+        raise ValueError('environment timestamp must be UTC')
+    disk = receipt.get('disk_bytes')
+    floor = receipt.get('min_free_bytes')
+    if (not isinstance(disk, dict) or any(type(disk.get(k)) is not int or disk[k] < 0 for k in ('total', 'used', 'free'))
+            or disk['total'] == 0 or disk['free'] > disk['total'] or disk['used'] > disk['total']
+            or type(floor) is not int or floor < 50 * 1024**3 or disk['free'] < floor
+            or receipt.get('free_floor_met') is not True):
+        raise ValueError('environment disk floor invalid')
+    if type(receipt.get('cpu_count')) is not int or receipt['cpu_count'] < 1:
+        raise ValueError('environment cpu count invalid')
+    if not isinstance(receipt.get('lock_receipt'), str) or not receipt['lock_receipt'].strip():
+        raise ValueError('environment lock reference missing')
+    commands = receipt.get('commands')
+    if not isinstance(commands, list):
+        raise ValueError('environment commands missing')
+    for argv in (['uname', '-a'], ['uptime'], ['sysctl', '-n', 'hw.memsize'], ['df', '-k', '/Users/Shared/zeo']):
+        matches = [x for x in commands if isinstance(x, dict) and x.get('argv') == argv]
+        if len(matches) != 1 or type(matches[0].get('exit_code')) is not int or matches[0]['exit_code'] != 0 or not isinstance(matches[0].get('stdout'), str) or not matches[0]['stdout'].strip():
+            raise ValueError(f'environment command failed or missing: {argv}')
+
+
 def validate_baseline_link(link, copy, artifacts, engine):
     if engine not in ('chroma', 'qdrant'):
         raise ValueError('unknown baseline engine')
@@ -164,6 +197,7 @@ def main():
             link = read_bound_json(artifacts[engine + '_link'])
             copy = read_bound_json(artifacts[engine + '_copy_check'])
             validate_baseline_link(link, copy, artifacts, engine)
+        validate_environment(read_bound_json(artifacts['environment']))
         model_files = verify_model_files(inventory, a.model_parent)
         if fingerprint(inventory) != artifacts['model_inventory']:
             raise ValueError('model inventory changed during verification')

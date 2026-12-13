@@ -81,7 +81,24 @@ for base, dirs, files in os.walk(job, followlinks=False):
             raise SystemExit(f'unexpected symlink: {path}')
         rel = path.relative_to(job)
         area = rel.parts[0] if len(rel.parts) > 1 else 'receipts'
-        kind = area + ':' + (path.suffix or '[no suffix]')
+        if area == 'store':
+            parts = rel.parts[1:]
+            if parts[0] == '.dostoevsky-memory':
+                kind = 'store:memory-index-and-staging'
+            elif parts[0] == 'segments' and path.suffix == '.log':
+                kind = 'store:segment-log'
+            elif parts[0] == 'segments' and path.suffix == '.idx':
+                kind = 'store:segment-index'
+            elif parts[0] == 'segments':
+                kind = 'store:segment-metadata-other'
+            elif parts[0] == 'journal.v1':
+                kind = 'store:journal'
+            elif parts[0] == 'journal.lock':
+                kind = 'store:lock'
+            else:
+                kind = 'store:other'
+        else:
+            kind = area + ':' + (path.suffix or '[no suffix]')
         stat = path.stat()
         row = kinds.setdefault(kind, {'files':0, 'logical_bytes':0, 'allocated_bytes':0})
         row['files'] += 1

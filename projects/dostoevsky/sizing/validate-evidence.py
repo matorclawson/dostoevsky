@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check sizing phase evidence for internal completeness, not capacity admission."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -36,6 +37,10 @@ try:
         require(inputs.get('process_memory_monitor') is True, 'process memory monitoring disabled')
     if inputs.get('protocol') == 'full':
         require(bool(re.fullmatch('[0-9a-f]{64}', inputs.get('reopen_probe_sha256') or '')), 'missing reopen probe hash')
+        build_bytes = (r/'build-receipt.json').read_bytes()
+        require(hashlib.sha256(build_bytes).hexdigest() == inputs.get('build_receipt_sha256'), 'build receipt hash mismatch')
+        build = json.loads(build_bytes)
+        require(build.get('source_commit') == inputs.get('source_commit') and build.get('source_tree') == inputs.get('source_tree') and build.get('cli_sha256') == inputs['cli_sha256'] and build.get('reopen_probe_sha256') == inputs['reopen_probe_sha256'], 'build receipt pin mismatch')
         phases = phases + ('reopen', 'host-before', 'host-after')
     for phase in phases:
         receipt = json.loads((r/(phase+'.receipt.json')).read_text())

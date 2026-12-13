@@ -17,6 +17,9 @@ p = argparse.ArgumentParser()
 p.add_argument('--protocol', choices=('smoke', 'full'), required=True)
 p.add_argument('--cli', type=Path, required=True)
 p.add_argument('--reopen-probe', type=Path)
+p.add_argument('--build-dir', type=Path)
+p.add_argument('--source-commit')
+p.add_argument('--source-tree')
 p.add_argument('--sizes', type=Path, required=True)
 p.add_argument('--records', type=int, required=True)
 p.add_argument('--job', type=Path, required=True)
@@ -28,14 +31,20 @@ root = Path(os.environ['ZEO_ROOT']).resolve(strict=True)
 job = a.job.resolve(strict=True)
 if not job.is_relative_to(root / 'jobs') or not 1 <= a.records <= 1000 or a.margin_gib < 1:
     p.error('job must be under ZEO_ROOT/jobs; both protocols are capped at 1–1000 records until large-run admission is implemented')
-if a.protocol == 'full' and (a.no_disk_monitor or a.reopen_probe is None):
-    p.error('full protocol requires monitoring and a reopen probe')
+if a.protocol == 'full' and (a.no_disk_monitor or a.reopen_probe is None or a.build_dir is None or not a.source_commit or not a.source_tree):
+    p.error('full protocol requires monitoring, a reopen probe and pinned build, commit and tree')
 if list(job.iterdir()):
     p.error('job directory must be empty')
 here = Path(__file__).resolve().parent
 cli = a.cli.resolve(strict=True)
 sizes = a.sizes.resolve(strict=True)
 probe = a.reopen_probe.resolve(strict=True) if a.reopen_probe else None
+build_report = None
+if a.protocol == 'full':
+    result = subprocess.run([sys.executable, str(here/'verify-build.py'), '--build', str(a.build_dir), '--cli', str(cli), '--probe', str(probe), '--commit', a.source_commit, '--tree', a.source_tree], capture_output=True, text=True)
+    if result.returncode:
+        p.error('build verification failed: ' + result.stderr.strip())
+    build_report = result.stdout
 store, inputs = job / 'store', job / 'inputs'
 
 def allocated(path):
@@ -87,7 +96,9 @@ def phase(name, command):
     if result.returncode:
         raise SystemExit(f'{name} failed: {result.returncode}')
 
-(job/'inputs.json').write_text(json.dumps({'cli':str(cli), 'cli_sha256':hashlib.sha256(cli.read_bytes()).hexdigest(), 'sizes':str(sizes), 'sizes_sha256':hashlib.sha256(sizes.read_bytes()).hexdigest(), 'records':a.records, 'protocol':a.protocol, 'content':a.content, 'disk_monitor':not a.no_disk_monitor, 'process_memory_monitor':not a.no_disk_monitor, 'reopen_probe_sha256':hashlib.sha256(probe.read_bytes()).hexdigest() if probe else None}, sort_keys=True)+'\n')
+if build_report is not None:
+    (job/'build-receipt.json').write_text(build_report)
+(job/'inputs.json').write_text(json.dumps({'cli':str(cli), 'cli_sha256':hashlib.sha256(cli.read_bytes()).hexdigest(), 'sizes':str(sizes), 'sizes_sha256':hashlib.sha256(sizes.read_bytes()).hexdigest(), 'records':a.records, 'protocol':a.protocol, 'content':a.content, 'disk_monitor':not a.no_disk_monitor, 'process_memory_monitor':not a.no_disk_monitor, 'reopen_probe_sha256':hashlib.sha256(probe.read_bytes()).hexdigest() if probe else None, 'source_commit':a.source_commit, 'source_tree':a.source_tree, 'build_receipt_sha256':hashlib.sha256(build_report.encode()).hexdigest() if build_report else None}, sort_keys=True)+'\n')
 if a.protocol == 'full':
     phase('host-before', [sys.executable, here/'host-evidence.py', '--path', job])
 phase('generate', [sys.executable, here/'make-inputs.py', '--sizes', sizes, '--records', a.records, '--output', inputs, '--content', a.content])

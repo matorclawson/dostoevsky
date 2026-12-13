@@ -18,7 +18,7 @@ Dostoevsky is an MIT-licensed Rust engine for durable messaging and stream proce
 
 ### Use the engine from Python, Node and WebAssembly
 
-- **Python module** `dostoevsky_engine` (CPython 3.10 and later) and a **Node addon**, both running the Rust engine inside your process, and a **WebAssembly module** of the frame format and the wire codec, which holds no store. All are built from this repository; no package is on PyPI or npm. See `docs/node.md` and `rust/crates/dostoevsky-py/README.md`.
+- **Python module** `pydostoevsky` (CPython 3.10 and later) and a **Node addon**, both running the Rust engine inside your process, and a **WebAssembly module** of the frame format and the wire codec, which holds no store. All are built from this repository; no package is on PyPI or npm. See `docs/node.md` and `rust/crates/dostoevsky-py/README.md`.
 
 ### Memory commands
 

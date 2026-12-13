@@ -47,9 +47,9 @@ if [ "$has_gateway" -eq 1 ]; then
   if command -v sha256sum >/dev/null 2>&1; then gwsum=$(sha256sum "$gw" | cut -d' ' -f1); else gwsum=$(shasum -a 256 "$gw" | cut -d' ' -f1); fi
   # A digest that could not be computed must stop the run, never print an empty one.
   case "$gwsum" in
-   [0-9a-f]????????????????????????????????????????????????????????????????) ;;
-   *) echo "cannot compute the sha256 of $gw" >&2; exit 2 ;;
+   *[!0-9a-f]*|'') echo "cannot compute the sha256 of $gw" >&2; exit 2 ;;
   esac
+  [ "${#gwsum}" -eq 64 ] || { echo "cannot compute the sha256 of $gw" >&2; exit 2; }
   printf 'gateway_bin=%s sha256=%s\n' "$gw" "$gwsum" | tee .dev/embedded/gateway.sha256 >&2
 fi
 export GOMAXPROCS="${GOMAXPROCS:-2}"

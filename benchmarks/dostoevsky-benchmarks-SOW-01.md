@@ -1,6 +1,14 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision fl, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision fm, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision fm: recheck-to-stop authority boundary
+
+Expanded `retrieval-comparison/GUARD-EXTERNAL-STATUS-20261213.md` with the concrete race in which invocation A is replaced by B after observation but before a name-based stop. The job lock does not exclude a same-credential manager actor; post-stop checks cannot undo a stop of B. The design requires a verified invocation-bound stop or tested exclusive authority over the unit name, neither of which is implemented. A unique name alone is not that authority. This is a design constraint, not proof that either mechanism is available; `recheck_unit` remains diagnostic only and the guard remains unapproved.
+
+Submitted the recovery suite and live probes through the installed gate at the 10 GiB floor. Tests-04 acquired the runner lock but refused at 10,167 MiB free; tests-03 timed out on the lock after 90 seconds. Neither ran; no new Linux receipt exists.
+
+Next run `retrieval-comparison/test_stop_timeout_cleanup.py`, `test_guard_recovery_record.py`, `test_guard_recovery_decision.py`, `guard_stop_timeout_probe.py`, and `guard_observer_live_probe.py` via tests-03/04 gate at the 10 GiB floor and verify sealed logs. Establish and test trusted launch binding and an invocation-bound stop or exclusive authority; independently verify termination and cgroup state, and test host-crash durability. Build and verify the independent fail-closed harness before synthetic setup or cells; bind fixture driver source, build and receipts. Deliver runnable pinned streaming workload and invocation to rust-perf; check council's private Category C proposal and report only separation outcome to Architect. Rights, assessors, frozen protocol, Linux runtime/model smoke, manifest binding, reviews and exact-head gate remain open.
 
 ## Revision fl: timeout error preservation
 

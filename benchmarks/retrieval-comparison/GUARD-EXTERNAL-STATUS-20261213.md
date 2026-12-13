@@ -65,3 +65,22 @@ state and cgroup observations must be tied to the same invocation; a successful
 stop request alone does not prove an empty cgroup. Host reboot and missing
 manager history need an explicit conservative reconciliation path. The current
 record writer implements none of these checks and must not authorize reuse.
+
+### Recheck-to-stop race
+
+An observer can read invocation A, then another actor can stop A and start B
+under the same unit name before the observer sends `stop` by name. The latter
+operation can affect B even if the preceding identity comparison succeeded.
+The job-local recovery lock excludes only cooperating recovery processes; it
+does not constrain the systemd manager or another process with the same user
+credentials. Checking again after stopping cannot undo a stop of B.
+
+An acceptable controller needs either a verified manager operation that binds
+the stop to the expected invocation, or a tested exclusive authority that
+prevents all other actors from replacing that name from launch through cleanup.
+An unpredictable, never-reused name can reduce accidental collisions, but
+does not itself establish that authority against a same-credential actor. A
+post-stop observation must separately establish the relevant termination and
+cgroup state; timeout, missing identity or ambiguous removal remains unknown.
+Neither alternative has been implemented or validated here. Until one is,
+`recheck_unit` is diagnostic only and must not be connected to a stop path.

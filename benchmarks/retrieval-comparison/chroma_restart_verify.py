@@ -23,14 +23,17 @@ qv, qd, qh = read_vectors(a.query_vectors, queries)
 if dd != qd:
     raise ValueError('dimension mismatch')
 with a.receipt.open('x') as receipt:
-    result = {'status': 'failed', 'documents': len(docs), 'queries': len(queries), 'dimension': dd,
+    result = {'status': 'failed', 'collection': 'scifact_benchmarks',
+              'documents': len(docs), 'queries': len(queries), 'dimension': dd,
+              'documents_sha256': hashlib.sha256(a.documents.read_bytes()).hexdigest(),
+              'queries_sha256': hashlib.sha256(a.queries.read_bytes()).hexdigest(),
               'document_vectors_sha256': dh, 'query_vectors_sha256': qh}
     try:
         if chromadb.__version__ != '1.5.9':
             raise ValueError('unexpected client version')
         client = chromadb.HttpClient(host='127.0.0.1', port=a.port)
         collection = client.get_collection('scifact_benchmarks', embedding_function=None)
-        result.update(client_version=chromadb.__version__, server_version=client.get_version(),
+        result.update(version=chromadb.__version__, client_version=chromadb.__version__, server_version=client.get_version(),
                       configuration=collection.configuration, count=collection.count())
         if result['count'] != len(docs):
             raise ValueError('stored count differs')

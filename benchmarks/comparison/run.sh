@@ -14,26 +14,31 @@
 # FAILED line and counted, never retried, and the script exits 1 at the end.
 set -u
 engines=${BENCH_ENGINES:?set BENCH_ENGINES to a space separated list}
-# The direct embedded Go engine was retired; never label a Rust gateway run as it.
-case " $engines " in
- *" gateway-pinned1 "*) echo 'gateway-pinned1 is unavailable: GOMAXPROCS does not limit the Rust gateway; no equivalent CPU budget is enforced.' >&2; exit 2 ;;
- *" dostoevsky "*) echo 'The historical embedded Go engine is unavailable here; use preserved commit fdb9f7f317f3f5b40b25c7390ee9df3c5628a56d for that measurement.' >&2; exit 2 ;;
-esac
-case " $engines " in
- *" gateway "*)
-  if [ -n "${BENCH_GATEWAY_GOMAXPROCS:-}" ]; then
-   echo 'BENCH_GATEWAY_GOMAXPROCS cannot limit the Rust gateway; unset it for the unpinned gateway run.' >&2
-   exit 2
-  fi ;;
-esac
+# Validate exactly the same whitespace-separated tokens used by dispatch. Disable
+# glob expansion so an engine name cannot depend on files in the working tree.
+set -f
+has_gateway=0
+engine_count=0
+for e in $engines; do
+ engine_count=$((engine_count + 1))
+ case "$e" in
+  gateway-pinned1) echo 'gateway-pinned1 is unavailable: GOMAXPROCS does not limit the Rust gateway; no equivalent CPU budget is enforced.' >&2; exit 2 ;;
+  dostoevsky) echo 'The historical embedded Go engine is unavailable here; use preserved commit fdb9f7f317f3f5b40b25c7390ee9df3c5628a56d for that measurement.' >&2; exit 2 ;;
+  gateway) has_gateway=1 ;;
+ esac
+done
+[ "$engine_count" -gt 0 ] || { echo 'BENCH_ENGINES must contain at least one engine.' >&2; exit 2; }
+if [ "$has_gateway" -eq 1 ] && [ -n "${BENCH_GATEWAY_GOMAXPROCS:-}" ]; then
+ echo 'BENCH_GATEWAY_GOMAXPROCS cannot limit the Rust gateway; unset it for the unpinned gateway run.' >&2
+ exit 2
+fi
 count=${BENCH_COUNT:-16000}
 rounds=${BENCH_ROUNDS:-5}
 # -mod=readonly: the build may not change go.mod or go.sum. It does write to the Go
 # module and build caches (GOMODCACHE, GOCACHE) and the binaries to .dev/embedded.
 (cd benchmarks/embedded && CGO_ENABLED=0 "${GO:-go}" build -mod=readonly -buildvcs=false -o ../../.dev/embedded/ ./cmd/...) || exit 2
 # The gateway control engine needs the gateway binary, built from the same checkout.
-case " $engines " in
- *" gateway "*)
+if [ "$has_gateway" -eq 1 ]; then
   if [ -z "${GATEWAY_BIN:-}" ]; then
    (PYTHONDONTWRITEBYTECODE=1 python3 scripts/cargo_built.py --cargo "${CARGO:-cargo}" --into .dev/embedded dostoevsky-gateway) || exit 2
   fi
@@ -45,8 +50,8 @@ case " $engines " in
    [0-9a-f]????????????????????????????????????????????????????????????????) ;;
    *) echo "cannot compute the sha256 of $gw" >&2; exit 2 ;;
   esac
-  printf 'gateway_bin=%s sha256=%s\n' "$gw" "$gwsum" | tee .dev/embedded/gateway.sha256 >&2 ;;
-esac
+  printf 'gateway_bin=%s sha256=%s\n' "$gw" "$gwsum" | tee .dev/embedded/gateway.sha256 >&2
+fi
 export GOMAXPROCS="${GOMAXPROCS:-2}"
 failed=0
 

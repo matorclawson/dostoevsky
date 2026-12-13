@@ -20,7 +20,10 @@ p.add_argument('--records', type=int, required=True)
 a = p.parse_args()
 if a.records < 1:
     p.error('records must be positive')
-indices = sorted({0, (a.records - 1) // 4, (a.records - 1) // 2, a.records - 1})
+# Fixed, evenly spaced indices include both ends; up to 1,000 distinct rows.
+# Each row produces one present and one absent process-level observation.
+sample_count = min(1000, a.records)
+indices = [0] if sample_count == 1 else [i * (a.records - 1) // (sample_count - 1) for i in range(sample_count)]
 selected = {}
 count = 0
 with a.manifest.open(encoding='utf-8') as f:

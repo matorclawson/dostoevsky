@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision ep, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision eq, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision eq: post-rename sync failure
+
+Submitted revision ep recovery tests to tests-03 and tests-04 using the gate route and 10 GiB floor; both timed out on the runner lock after 50 seconds (75), before execution, so no Linux evidence or archive resulted. Added a local injected directory-fsync failure test after the rename: the call raises, the failed record is visible and a retry is refused. Seven local recovery tests and diff check passed. This does not establish crash durability or independently authenticate observations; guard remains unapproved.
+
+Next run the updated `retrieval-comparison/test_guard_recovery_record.py` and `test_guard_recovery_decision.py` on tests-03/04 via the installed gate, verify sealed archive and actual test log. Implement authenticated invocation identity binding, independent host/job/systemd/cgroup observation and cleanup; test crash durability. Run `receipt-error` and `supervisor-error` in `retrieval-comparison/linux_bound_guard_probe.py` and test actual stop and cleanup failures. Check council's private Category C proposal when received and report only separation outcome to Architect; resolve runtime, manifest binding, contracts, pins, rights, protocol, reviews and exact-head Linux gate.
 
 ## Revision ep: recovery failure persistence
 

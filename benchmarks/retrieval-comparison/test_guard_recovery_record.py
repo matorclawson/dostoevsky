@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import select
+import stat
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,25 @@ from guard_recovery_decision import REQUIRED_OBSERVATIONS
 
 
 class RecordTests(unittest.TestCase):
+    def test_directory_sync_failure_after_rename_is_reported(self):
+        with tempfile.TemporaryDirectory(dir=os.environ['ZEO_TEST_TMP']) as base:
+            path = create_record(Path(base), 'job-sync', 'test-host', 'a' * 64)
+            observations = dict.fromkeys(REQUIRED_OBSERVATIONS, True)
+            real_fsync = os.fsync
+
+            def fail_directory_sync(fd):
+                if stat.S_ISDIR(os.fstat(fd).st_mode):
+                    raise OSError('injected directory sync failure')
+                return real_fsync(fd)
+
+            with mock.patch('guard_recovery_record.os.fsync', side_effect=fail_directory_sync):
+                with self.assertRaises(OSError):
+                    persist_recovery_failure(path, observations)
+            # Rename happened, but its crash durability is unknown to the caller.
+            self.assertEqual(json.loads((path / 'record.json').read_text())['decision'], 'failed')
+            with self.assertRaises(ValueError):
+                persist_recovery_failure(path, observations)
+
     def test_failure_transition_and_interrupted_rename(self):
         with tempfile.TemporaryDirectory(dir=os.environ['ZEO_TEST_TMP']) as base:
             path = create_record(Path(base), 'job-transition', 'test-host', 'a' * 64)

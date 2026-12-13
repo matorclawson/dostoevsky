@@ -3,8 +3,8 @@ genre: sow
 sow: dostoevsky-maintainer
 project: dostoevsky
 status: PROGRESS
-rev: j
-supersedes: i
+rev: k
+supersedes: j
 created: 2026-12-13
 ---
 # SOW-09: ship durable and context-window memory
@@ -86,3 +86,11 @@ Next: collect and verify the corrected packet and its controller log; inspect bu
 `memaccept2` completed under the ENG-UK dt host-lock with controller and job exit 0. The packet was copied to `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-maintainer-memaccept2/packet` and all SHA256SUMS verified. Source `7cebc740943fd83b148adf26af825fb258cbdd98`, binary SHA-256 `e2ad409c3c5cef2bbe3509c44303283ff6beeeaff45ff5a69eab4e30f9c0855a`. The seven synthetic records reconciled; repeat reported seven recorded, zero puts and identical snapshot. All seven `get` outputs matched source bytes. Chain contained SOW orders 1 and 2, current was order 2. The 1,571-byte role manifest contained the rule and newer frontier, omitted the old frontier, and returned pointers; CLI reindex and separately reopened snapshot succeeded. These are local CLI results, not deployment or harness acceptance.
 
 NOT RUN: exact fetch of manifest offsets, explicit too-small rule bound, copied-index deletion and recovery, held-store refusal, actual harness restart and MCP/spill, synthetic secret refusal/redaction, oversize/conflict/domain refusal and approved mail exporter. Next: execute those under the lock with the pinned binary and record raw evidence; pin the missing fixtures and owners. SOW-03 1M/3M remains NOT RUN.
+
+## Revision k (13 Dec, 05:50Z): exact offsets and copied-index recovery
+
+ENG-UK `memaccept5` ran under dt host-lock using the binary hash pinned in rev j and a copy of that synthetic store; exit 0. Offset fetches 3 and 5 decoded byte-for-byte to the rule and current frontier inputs. A 256-byte role-manifest limit exited 2 with a standing-rule refusal. Removing only the copied store's derived index caused it to rebuild; role manifest and snapshot matched the pre-removal values. Packet `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-maintainer-memaccept5/packet` has verified SHA256SUMS; the checker is `projects/dostoevsky/acceptance/memory/check-recovery.py`. This does not establish harness restart, held-store behavior or deployment recovery.
+
+Two preceding attempts are retained: `memaccept3` exited 1 because the checker expected a JSON array instead of the actual `items` envelope; `memaccept4` exited 1 because limit 1 is rejected by argument validation before the intended standing-rule check. Both packet checksums verified under `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-maintainer-memaccept{3,4}/packet`; neither failure is an engine failure.
+
+Next: run held-store refusal and reopen after the holder exits; pin synthetic secret and mail-exporter fixtures, run MCP/harness restart and spill, oversize/conflict/domain refusals and real-seat acceptance. SOW-03 sizing still needs the guarded runner and adequate reserve; 1M/3M remain NOT RUN.

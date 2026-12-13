@@ -1,8 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision x, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision y, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
 Done when reproducible same-host comparisons, pinned dependencies and datasets, default and tuned settings, complete raw results, scripts and exact-head gate receipt are published and independently reviewed; retrieval reports relevance recall@k, latency p50/p99, throughput, memory and disk; streaming reports produce/consume throughput and end-to-end p50/p99/p999 with matched proven durability. Results do not support unmeasured claims.
+
+## Revision y: full SciFact vector readback
+
+Ran `retrieval-comparison/scifact_readback_eng_uk.sh` on ENG-UK under `dt host-lock`, checking the canonical inputs, common vector hashes, Qdrant release archive and Chroma binding before launch. Fresh dedicated Qdrant 1.20.3 and Chroma 1.5.9 HTTP stores each read back all 5,183 document IDs and 384-dimensional vectors within `1e-5`; Chroma also completed 300 sequential top-100 queries. Raw stores, logs, free-space samples and receipts are in `/Users/Shared/zeo/jobs/dostoevsky-benchmarks-scifact-readback-20261213-01`. Qdrant receipt SHA-256 `2db2a922d9697d966b4866768e1688ef4c35bc72ff2daf4249f78da5f1cc9b66`, Chroma receipt `85db902b2b398b52bee50fc467c1914ecdb3de0637073fa039d17be952fd8f53`, Chroma run `ff998017ccd31b61b586e5135cbabc8e781d9148ee8ef3e8b576012745298680`; 129 GiB remained free. Chroma server identity rests on the checked launch binding, not its hardcoded version endpoint. The 256-token limit truncated 3,681 documents and no queries. This is correctness evidence, not a performance or relevance comparison. Next query Qdrant on the same inputs and independently score both ranked runs, pin remaining environments and datasets, advance streaming, and obtain exact-head gate and reviews.
 
 ## Revision x: common SciFact vectors
 
@@ -107,7 +111,7 @@ Read-only production-04 inventory reported 2 Neoverse-N1 vCPUs, 3.7 GiB RAM and 
 ## Ledger and next
 
 - `plan`: DELIVERED — plan pushed bcea8b3, Architect informed; hardware specifics and pins remain pre-run work.
-- `retrieval-comparisons`: PROGRESS — Qdrant, Chroma embedded/HTTP and Dostoevsky smokes passed; SciFact data and shared MiniLM vectors generated and validated. Exercise real vectors on both engines with full readback, pin remaining environments and validate remaining datasets under dt host-lock with the 50 GiB floor.
+- `retrieval-comparisons`: PROGRESS — Qdrant, Chroma embedded/HTTP and Dostoevsky smokes passed; SciFact data and shared MiniLM vectors generated and validated. Full SciFact vector readback passed on both engines; query Qdrant and score both ranked runs, pin remaining environments and validate remaining datasets under dt host-lock with the 50 GiB floor.
 - `streaming-comparisons`: PROGRESS — inspect native broker/client capabilities and sync boundaries at explicit pins, implement produce/consume and end-to-end workload with ID integrity; notify dostoevsky-rust-perf when runnable with exact commit and settings. Candidate releases Iggy server-0.10.0 and Fluvio v0.18.1 are not yet verified pins.
 - `publication-and-gate`: OPEN — preserve raw run data and failure cases; obtain CC and CX review, run exact-head gate directly on ENG-UK under dt host-lock, and use PR body first line `sow: <path>`. No PR or claims yet.
 - `handover-input`: CLOSED — pinned 13 December maintainer closeout read (revision d).

@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision er, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision es, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision es: interrupted recovery writer
+
+Submitted revision er recovery tests through the gate at the 10 GiB floor; tests-03 and tests-04 timed out on their runner locks after 90 and 45 seconds (75), before execution. Added a process-interruption test that kills the writer immediately before rename, confirms the record remains unknown, and verifies another recovery acquires the lock and can persist failure. Nine local recovery tests and diff check passed. This is process death, not a host crash or power-loss test; independent authenticated observations remain absent and guard remains unapproved. Replied to rust-perf that a pinned runnable streaming workload and invocation are not yet available.
+
+Next run updated `retrieval-comparison/test_guard_recovery_record.py` and `test_guard_recovery_decision.py` on tests-03/04 through the installed gate and verify sealed archive and actual test log. Implement authenticated invocation identity binding, independent host/job/systemd/cgroup observation and cleanup; test crash durability. Run `receipt-error` and `supervisor-error` in `retrieval-comparison/linux_bound_guard_probe.py` and test actual stop and cleanup failures. Deliver a runnable pinned streaming comparison and invocation to rust-perf when ready. Check council's private Category C proposal when received and report only separation outcome to Architect; resolve runtime, manifest binding, contracts, pins, rights, protocol, reviews and exact-head Linux gate.
 
 ## Revision er: recovery record validation
 

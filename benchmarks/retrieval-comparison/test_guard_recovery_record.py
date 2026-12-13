@@ -14,6 +14,37 @@ from guard_recovery_decision import REQUIRED_OBSERVATIONS
 
 
 class RecordTests(unittest.TestCase):
+    def test_killed_before_rename_leaves_unknown_and_releases_lock(self):
+        with tempfile.TemporaryDirectory(dir=os.environ['ZEO_TEST_TMP']) as base:
+            path = create_record(Path(base), 'job-interrupt', 'test-host', 'a' * 64)
+            script = '''
+import sys, time
+import guard_recovery_record as record
+from guard_recovery_decision import REQUIRED_OBSERVATIONS
+def pause(*args, **kwargs):
+    print("before-rename", flush=True)
+    time.sleep(60)
+record.os.replace = pause
+record.persist_recovery_failure(sys.argv[1], dict.fromkeys(REQUIRED_OBSERVATIONS, True))
+'''
+            env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parent),
+                       PYTHONDONTWRITEBYTECODE='1')
+            child = subprocess.Popen([sys.executable, '-c', script, str(path)], env=env,
+                                     stdout=subprocess.PIPE, text=True)
+            try:
+                self.assertTrue(select.select([child.stdout], [], [], 5)[0])
+                self.assertEqual(child.stdout.readline().strip(), 'before-rename')
+                child.kill()
+                child.wait(timeout=5)
+                self.assertEqual(json.loads((path / 'record.json').read_text())['decision'], 'unknown')
+                persist_recovery_failure(path, dict.fromkeys(REQUIRED_OBSERVATIONS, True))
+                self.assertEqual(json.loads((path / 'record.json').read_text())['decision'], 'failed')
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=5)
+                child.stdout.close()
+
     def test_malformed_records_cannot_become_failed(self):
         with tempfile.TemporaryDirectory(dir=os.environ['ZEO_TEST_TMP']) as base:
             path = create_record(Path(base), 'job-validation', 'test-host', 'a' * 64)

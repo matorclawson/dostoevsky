@@ -1,8 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision bs, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision bt, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
 Done when reproducible same-host comparisons, pinned dependencies and datasets, default and tuned settings, complete raw results, scripts and exact-head gate receipt are published and independently reviewed; retrieval reports relevance recall@k, latency p50/p99, throughput, memory and disk; streaming reports produce/consume throughput and end-to-end p50/p99/p999 with matched proven durability. Results do not support unmeasured claims.
+
+## Revision bt: preserve and clear completed reference job
+
+Following the Architect's ENG-UK cleanup instruction, copied the completed MiniLM reference job to `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-benchmarks-archive-20261213/dostoevsky-benchmarks-minilm-reference-20261213-01`, verified the copy with a checksum-based `rsync` dry run with no differences, then removed its ENG-UK folder. Available space increased from 172,313,844 to 173,601,192 KiB (1,287,348 KiB, approximately 1.23 GiB); concurrent activity may affect this difference. Other completed jobs still require copy-off and checksum verification; retain and relocate artifacts used by active benchmark scripts before deleting their originals. No new measurement or Qdrant baseline/readback link was produced. Next establish equivalent Qdrant stopped-baseline-to-readback evidence and validation, preserve and clear remaining finished jobs, validate environment and interruption handling, bind actual artifacts and integrate per-cell copies. Recheck the 50 GiB floor before and throughout ENG-UK dt host-lock jobs; streaming, exact-head gate and independent reviews remain open.
 
 ## Revision bs: validate Chroma baseline-readback link
 

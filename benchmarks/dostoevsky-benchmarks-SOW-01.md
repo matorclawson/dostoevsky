@@ -2,6 +2,10 @@
 
 Revision cf, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
+## Revision dw: retry revised post-start probe
+
+Submitted the revised `retrieval-comparison/linux_disk_guard_breach_probe.py` with `linux_scoped_disk_guard.py` through the installed runners on tests-03 and tests-04, each with the 10 GiB floor. Both exited 75 after their 45-second shared-lock waits, before execution; no receipt or validation result exists. Next run both the default floor and `--mode sample-error` cases through the gate and verify their sealed receipts, then test scope-stop failures and abnormal cleanup. Continue runtime and manifest binding, council's private separation proposal, workflow and streaming contracts and pins, rights and protocol, reviews and exact-head gate. The guard remains unapproved for workloads.
+
 ## Revision dv: remove probe readiness race
 
 Retried the post-start floor probe through tests-03 and tests-04 with the 10 GiB floor; each returned 75 after the 45-second shared-lock wait, before execution. Reviewed `retrieval-comparison/linux_disk_guard_breach_probe.py` and changed the workload readiness marker to write the PID to a temporary file and rename it into place, avoiding a reader observing the marker before the PID is written. The revised probe and both injected failure modes remain untested; no new gate receipt exists. Next run the floor and sampling-error cases through the gate, collect and verify each sealed receipt, then test stop failures and abnormal cleanup; resolve Linux runtime and manifest binding, council's private separation proposal, workload contracts and pins, rights, protocol and reviews. The guard remains unapproved for workloads.

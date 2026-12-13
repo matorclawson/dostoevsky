@@ -3,8 +3,8 @@ genre: sow
 sow: dostoevsky-maintainer
 project: dostoevsky
 status: PROGRESS
-rev: d
-supersedes: c
+rev: e
+supersedes: d
 created: 2026-12-13
 ---
 # SOW-09: ship durable and context-window memory
@@ -56,3 +56,7 @@ Added `projects/dostoevsky/acceptance/memory/README.md`, a reviewable fixture sp
 ## Revision d (13 Dec, 04:29Z): bbp1 archived and released
 
 The full ENG-UK `dost-bbp1.XmbgQkG6` stage was streamed to `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-maintainer-stage-archive/bbp1.tar`; its SHA-256 matched a second remote tar stream (`bbp1.sha256` and `bbp1-remote.sha256` beside it). No stage holder was listed by lsof; the contents and empty stage directory were removed. ENG-UK then reported 50,985,676 KiB available, still below 50 GiB; concurrent render writes make a before/after attribution invalid. The bbm4 folder still requires verified copy-off and release. No sizing job has run.
+
+## Revision e (13 Dec, 04:32Z): bbm4 archived and released
+
+The full ENG-UK `dost-bbm4.J1S5FDJQ` stage was copied to `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-maintainer-stage-archive/bbm4.tar`; its SHA-256 matched a second remote tar stream (`bbm4.sha256` and `bbm4-remote.sha256` beside it). No stage holder was listed by lsof; the contents and empty stage directory were removed. ENG-UK then reported 55,924,448 KiB available (about 53.3 GiB), while the render was active. This is above the 50 GiB floor but below the provisional 80 GiB required for 1M; sizing remains held. Next: implement the fixture inputs and rebuild the sizing job without running it on ENG-UK during the render; collect boot9 after it completes.

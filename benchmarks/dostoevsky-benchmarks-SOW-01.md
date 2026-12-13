@@ -1,6 +1,14 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision fc, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision fd, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision fd: live-target stop timeout
+
+Added `retrieval-comparison/guard_stop_timeout_probe.py` and ran it on tests-03 through the installed gate at the 10 GiB floor. A stop client timed out on a live service whose stop was deliberately delayed; immediately afterward the same invocation and populated cgroup were observed. The manager subsequently completed the queued stop, and the reused unit name had a different invocation ID. Runner exit 0. The sealed archive `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-benchmarks-timeout-fd/dostoevsky-benchmarks-timeout-fd.uFwZXLdz` passed copy integrity verification against remotely observed manifest SHA-256 `2c1a1f4c9867561dc9294082f61b1f81eed538206df33168d6698611492cf1bd`; this does not authenticate host, job or inputs. The remote archive remains. A client timeout is not a systemd stop failure: the job continued after the client exited. This does not close cleanup races or prove safe recovery; guard remains unapproved.
+
+Reviewed memory's synthetic resource probe proposal at `1d65964` and confirmed benchmarks owns its harness and independent measurements. Its fixture driver and verified fail-closed limits remain absent; feasibility on tests-03/04 is unconfirmed, and no unconstrained cell is authorized.
+
+Next test actual live-target stop failure and cleanup races via tests-03/04 gate; implement trusted launch binding and invocation recheck in `retrieval-comparison/guard_recovery_record.py`, and test host-crash durability. Deliver runnable pinned streaming workload and invocation to rust-perf; check council's private Category C proposal and report only separation outcome to Architect. Rights, assessors, frozen protocol, Linux runtime/model smoke, manifest binding, reviews and exact-head gate remain open.
 
 ## Revision fc: missing-unit stop evidence
 

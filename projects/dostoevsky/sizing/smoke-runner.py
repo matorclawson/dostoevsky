@@ -52,7 +52,10 @@ def phase(name, command):
     def monitor():
         try:
             while not stop.is_set():
-                samples.append({'monotonic_ns':time.monotonic_ns(), 'allocated_bytes':allocated(job), 'free_bytes':shutil.disk_usage(job).free})
+                started = time.monotonic_ns()
+                job_bytes = allocated(job)
+                free_bytes = shutil.disk_usage(job).free
+                samples.append({'monotonic_ns':started, 'scan_ns':time.monotonic_ns()-started, 'allocated_bytes':job_bytes, 'free_bytes':free_bytes})
                 stop.wait(.25)
         except Exception as exc:
             errors.append(repr(exc))

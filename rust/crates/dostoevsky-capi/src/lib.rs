@@ -5,6 +5,7 @@ mod handles;
 use dostoevsky_core::batch::Limits;
 use dostoevsky_core::node::{Cancel, Config, Context, Message, Node, Partition, Record, MAX_VALUE};
 use handles::Handles;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::ffi::OsStrExt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -19,6 +20,10 @@ const CLOSED: i32 = 4;
 const LIMIT: i32 = 6;
 const EMPTY: i32 = 10;
 const CANCELLED: i32 = 22;
+
+thread_local! {
+    static ERROR_DETAIL: RefCell<String> = const { RefCell::new(String::new()) };
+}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -133,6 +138,7 @@ unsafe fn bytes<'a>(value: DostBytes) -> Option<&'a [u8]> {
 }
 
 fn engine_status(error: &dostoevsky_core::errors::Error) -> i32 {
+    ERROR_DETAIL.with(|detail| *detail.borrow_mut() = error.message().to_string());
     if error.message() == "context canceled" {
         return CANCELLED;
     }
@@ -642,7 +648,56 @@ fn cancellations() -> &'static Handles<Cancellation> {
 }
 
 fn guarded(f: impl FnOnce() -> i32) -> i32 {
-    catch_unwind(AssertUnwindSafe(f)).unwrap_or(PANIC)
+    match catch_unwind(AssertUnwindSafe(|| {
+        ERROR_DETAIL.with(|detail| detail.borrow_mut().clear());
+        f()
+    })) {
+        Ok(status) => status,
+        Err(_) => {
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                ERROR_DETAIL.with(|detail| *detail.borrow_mut() = "panic in C ABI".to_string());
+            }));
+            PANIC
+        }
+    }
+}
+
+/// Copies the last engine error detail from this native thread into an owned buffer.
+///
+/// # Safety
+/// `out` must be null or valid, aligned writable storage; it must not contain a live owned buffer.
+#[no_mangle]
+pub unsafe extern "C" fn dost_error_copy(out: *mut DostOwned) -> i32 {
+    match catch_unwind(AssertUnwindSafe(|| {
+        if out.is_null() {
+            return INVALID;
+        }
+        let copy = ERROR_DETAIL.with(|detail| owned(detail.borrow().as_bytes()));
+        // SAFETY: the caller promises valid output storage without a live owned buffer.
+        unsafe { out.write(copy) };
+        OK
+    })) {
+        Ok(status) => status,
+        Err(_) => PANIC,
+    }
+}
+
+/// Frees one standalone buffer returned by `dost_error_copy`.
+///
+/// # Safety
+/// `buffer` must point to one live, unmodified buffer returned by this library, freed exactly once.
+#[no_mangle]
+pub unsafe extern "C" fn dost_owned_free(buffer: *mut DostOwned) -> i32 {
+    guarded(|| {
+        if buffer.is_null() {
+            return INVALID;
+        }
+        // SAFETY: caller promises a live, unique standalone owned buffer.
+        let buffer = unsafe { buffer.read() };
+        // SAFETY: its pointer and length are unmodified and uniquely owned.
+        unsafe { free_owned(buffer) };
+        OK
+    })
 }
 
 /// Creates a cancellation handle. On success, writes a nonzero ID to `out`.
@@ -1098,6 +1153,34 @@ mod tests {
     #[test]
     fn panic_is_converted_to_status() {
         assert_eq!(guarded(|| panic!("test panic")), PANIC);
+    }
+
+    #[test]
+    fn error_detail_is_owned_and_thread_local() {
+        let workers: Vec<_> = ["first error", "second error"]
+            .into_iter()
+            .map(|message| {
+                std::thread::spawn(move || {
+                    assert_eq!(
+                        guarded(|| engine_status(&dostoevsky_core::errors::Error::other(message))),
+                        OTHER
+                    );
+                    let mut out = std::mem::MaybeUninit::<DostOwned>::uninit();
+                    // SAFETY: `out` is valid uninitialized output storage.
+                    assert_eq!(unsafe { dost_error_copy(out.as_mut_ptr()) }, OK);
+                    // SAFETY: success initialized the owned buffer.
+                    let mut out = unsafe { out.assume_init() };
+                    // SAFETY: the nonempty buffer is owned by this thread until freed below.
+                    let bytes = unsafe { std::slice::from_raw_parts(out.data, out.len) };
+                    assert_eq!(bytes, message.as_bytes());
+                    // SAFETY: the buffer is live, unmodified and uniquely owned.
+                    assert_eq!(unsafe { dost_owned_free(&mut out) }, OK);
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().unwrap();
+        }
     }
 
     #[test]

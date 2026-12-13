@@ -24,6 +24,11 @@ typedef struct {
 typedef struct { int64_t next; dost_owned state; uint8_t state_present; } dost_position;
 typedef struct { dost_record *records; size_t len; int64_t next; } dost_page;
 typedef struct { dost_bytes topic; int64_t partition; int64_t offset; } dost_floor;
+/* Copy the last engine error detail on the same native thread before any other ABI call.
+   Free the returned standalone buffer exactly once with dost_owned_free. A language
+   runtime that can switch threads must call the operation and copy detail in one shim. */
+int32_t dost_error_copy(dost_owned *out);
+int32_t dost_owned_free(dost_owned *buffer);
 /* All input ranges must be readable and stable until the call returns. Node and topic
    names are UTF-8. A null topics pointer with count zero supplies a nil topic map. */
 int32_t dost_node_open(dost_bytes directory, dost_bytes node_name,

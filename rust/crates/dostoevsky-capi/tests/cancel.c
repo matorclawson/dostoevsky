@@ -79,6 +79,10 @@ int main(void) {
     assert(memcmp(position.state.data, payload, sizeof(payload)) == 0);
     assert(dost_position_free(&position) == DOST_OK);
     assert(dost_node_commit_batch(node, 0, topic.name, 0, group, 0, 1, empty, 0) == DOST_CONFLICT);
+    dost_owned detail;
+    assert(dost_error_copy(&detail) == DOST_OK);
+    assert(detail.len > 0 && detail.data != NULL);
+    assert(dost_owned_free(&detail) == DOST_OK);
     dost_floor floor = {topic.name, 0, 1};
     assert(dost_node_retain(node, 0, &floor, 1) == DOST_OK);
     assert(dost_node_read(node, 0, topic.name, 0, 0, 0, &record) == DOST_EXPIRED);

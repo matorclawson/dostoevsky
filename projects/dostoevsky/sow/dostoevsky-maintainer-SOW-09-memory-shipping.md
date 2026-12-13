@@ -3,8 +3,8 @@ genre: sow
 sow: dostoevsky-maintainer
 project: dostoevsky
 status: PROGRESS
-rev: e
-supersedes: d
+rev: f
+supersedes: e
 created: 2026-12-13
 ---
 # SOW-09: ship durable and context-window memory
@@ -60,3 +60,7 @@ The full ENG-UK `dost-bbp1.XmbgQkG6` stage was streamed to `/Volumes/ZeoWorkCS/z
 ## Revision e (13 Dec, 04:32Z): bbm4 archived and released
 
 The full ENG-UK `dost-bbm4.J1S5FDJQ` stage was copied to `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-maintainer-stage-archive/bbm4.tar`; its SHA-256 matched a second remote tar stream (`bbm4.sha256` and `bbm4-remote.sha256` beside it). No stage holder was listed by lsof; the contents and empty stage directory were removed. ENG-UK then reported 55,924,448 KiB available (about 53.3 GiB), while the render was active. This is above the 50 GiB floor but below the provisional 80 GiB required for 1M; sizing remains held. Next: implement the fixture inputs and rebuild the sizing job without running it on ENG-UK during the render; collect boot9 after it completes.
+
+## Revision f (13 Dec): synthetic baseline inputs
+
+Added three pinned synthetic inputs and a manifest generator under `projects/dostoevsky/acceptance/memory/`. The SOW has two revisions and the mail record is independent. A local read-only validation confirmed three TSV rows, content digests, ID suffixes and order values. This does not run the engine or prove acceptance; state, secret, exporter and harness inputs remain to be pinned. Next: run the fixture against the release candidate under the ENG-UK lock when the render and capacity permit; build the separate sizing harness.

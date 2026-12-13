@@ -12,3 +12,7 @@ This fixture defines the smallest end-to-end behavior to verify at the release c
 6. **Mail integration:** use the approved test mailbox exporter fixture to sync an initial synthetic message and an update, then repeat unchanged. Verify version history, unchanged repeat and the resume packet; record missing or refused mail rather than claiming completeness. The exact exporter and service topology must be pinned before running.
 
 The owner records each result independently as PASS, FAIL, or NOT RUN with evidence. Passing local CLI tests does not prove the live service, harness wiring, authorization boundary or deployment. An acceptance run cannot be declared complete until a real seat repeats its workflow on the intended deployment and the operation, backup, restore and access owners are named.
+
+## Pinned synthetic inputs
+
+`inputs/` contains two versions of one synthetic SOW and one synthetic mail record. `make-manifest.py` emits a three-row `put-many` TSV with absolute input paths and SHA-256 identifiers; redirect it only to a location under the host's ZEO_ROOT. It contains no real messages. The expected current SOW is `sow-v2.md` at order 2; `sow-v1.md` remains retrievable at order 1, and the mail key is independent. These files cover the initial put/get/history cases only; they do not replace the approved exporter, state, secret, or harness fixtures in the scenarios above.

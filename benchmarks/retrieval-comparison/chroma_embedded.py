@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ingest, verify and query normalized vectors in a fresh embedded Chroma database."""
+"""Ingest, verify and query vectors in a fresh embedded or dedicated HTTP Chroma collection."""
 import argparse
 import hashlib
 import json
@@ -14,8 +14,12 @@ VERSION = '1.5.9'
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    for name in ('documents', 'queries', 'document-vectors', 'query-vectors', 'database', 'out', 'receipt'):
+    for name in ('documents', 'queries', 'document-vectors', 'query-vectors', 'out', 'receipt'):
         p.add_argument('--' + name, type=Path, required=True)
+    target = p.add_mutually_exclusive_group(required=True)
+    target.add_argument('--database', type=Path)
+    target.add_argument('--host')
+    p.add_argument('--port', type=int, default=8000)
     p.add_argument('--collection', default='benchmark_vectors')
     p.add_argument('--k', type=int, default=100)
     p.add_argument('--batch-size', type=int, default=256)
@@ -32,8 +36,10 @@ def main():
         qv, qd, qh = read_vectors(a.query_vectors, queries)
         if dd != qd:
             raise ValueError('document and query dimensions differ')
-        if a.out.exists() or a.database.exists():
-            raise ValueError('output and database must not already exist')
+        if a.out.exists() or (a.database is not None and a.database.exists()):
+            raise ValueError('output and embedded database must not already exist')
+        if not 1 <= a.port <= 65535:
+            raise ValueError('invalid port')
         with a.receipt.open('x', encoding='utf-8') as receipt:
             result = {'status': 'failed', 'version_expected': VERSION, 'collection': a.collection,
                       'documents_sha256': hashlib.sha256(docs_raw).hexdigest(),
@@ -45,8 +51,19 @@ def main():
                 result['version'] = chromadb.__version__
                 if chromadb.__version__ != VERSION:
                     raise ValueError(f'expected Chroma {VERSION}, got {chromadb.__version__}')
-                a.database.mkdir()
-                client = chromadb.PersistentClient(path=str(a.database))
+                if a.database is not None:
+                    a.database.mkdir()
+                    client = chromadb.PersistentClient(path=str(a.database))
+                    boundary = 'embedded persistent Chroma'
+                else:
+                    client = chromadb.HttpClient(host=a.host, port=a.port)
+                    result['server_version'] = client.get_version()
+                    # The 1.5.9 Rust frontend hardcodes this response; it is not a server identity check.
+                    if result['server_version'] != '1.0.0':
+                        raise ValueError(f'unexpected server version response: {result["server_version"]}')
+                    result['server_identity'] = 'not established by version endpoint; verify launch artifact separately'
+                    result.update(host=a.host, port=a.port)
+                    boundary = 'persistent HTTP Chroma client and dedicated server'
                 collection = client.create_collection(name=a.collection, configuration={'hnsw': {'space': 'cosine'}}, embedding_function=None)
                 for start in range(0, len(docs), a.batch_size):
                     batch = docs[start:start + a.batch_size]
@@ -80,7 +97,7 @@ def main():
                 with a.out.open('x', encoding='utf-8') as out:
                     out.writelines(rows)
                 result.update(status='verified', timings=timings, run_sha256=hashlib.sha256(a.out.read_bytes()).hexdigest(),
-                              boundary='embedded persistent Chroma; normalized vectors; full readback; sequential queries', tolerance=1e-5)
+                              boundary=boundary + '; normalized vectors; full readback; sequential queries', tolerance=1e-5)
             except Exception as error:
                 result['error'] = f'{type(error).__name__}: {error}'
                 raise

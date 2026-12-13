@@ -2,6 +2,10 @@
 
 Revision cf, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
+## Revision cj: structure blind screening submissions
+
+`org-reviewer-cx` reviewed the draft and requested a machine-readable schema, an explicit non-relevant semantic value and structured flags (mail `f775a7e3-f456-46d6-9406-820f943d3730`). Updated `retrieval-comparison/CATEGORY-C-SCREENING-PACKET-20261213.md` with a JSONL schema, `n/a` for non-relevant or uncertain relevance, flag enum, cover-note hashes and a synthetic example. This is still a draft, not authorization to screen or a frozen holdout. Next notify the assessor, obtain remaining feedback, resolve FiQA rights and council development IDs, and finalize screening, sample size, bounds and stale-truth coverage before evaluation; advance model and dataset pins and harness isolation independently.
+
 ## Revision ci: prepare blinded screening
 
 The Architect appointed `org-reviewer-cc` and `org-reviewer-cx` as separate blind assessors and the Architect as adjudicator (mail `58c33728-a4d0-41c9-b9ae-dd5b3bbedfd1`). `retrieval-comparison/CATEGORY-C-SCREENING-PACKET-20261213.md` supplies draft pair-level relevance and semantic-relation instructions, records uncertainty and preserves independent submissions and adjudication. It includes no dataset or system results: FiQA is conditional on resolving source rights, and final selection rules and protocol remain unfrozen. Next send this packet to the appointed assessors, resolve source and publication rights and council development IDs, and finalize the screening protocol, sample size, bounds and stale-truth coverage before evaluation. Advance model and dataset pins and harness isolation independently.

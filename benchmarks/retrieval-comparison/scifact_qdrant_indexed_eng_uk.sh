@@ -6,6 +6,7 @@ case "$PWD" in "$root"/jobs/*) ;; *) exit 1;; esac
 free_kib() { df -Pk "$root" | awk 'NR==2 {print $4}'; }
 test "$(free_kib)" -ge 52428800 || { echo 'less than 50 GiB free' >&2; exit 1; }
 export TMPDIR="$root/tmp" PYTHONDONTWRITEBYTECODE=1 ANONYMIZED_TELEMETRY=False
+"$root/bin/python3" environment_receipt.py --data-dir "$root" --lock-receipt "dt host-lock dostoevsky-scifact-indexed-resources; see launch log" --out environment.json
 data="$root/jobs/dostoevsky-benchmarks-scifact-20261213-01/canonical"
 vectors="$root/jobs/dostoevsky-benchmarks-scifact-vectors-20261213-01/vectors"
 venv="$root/jobs/dostoevsky-benchmarks-chroma-locked-20261213-01/.venv"
@@ -56,7 +57,7 @@ PYWAIT
 "$venv/bin/python" qdrant_verify.py --documents "$data/documents.txt" --document-vectors "$vectors/document-vectors.jsonl" --collection scifact_benchmarks --port 16333 --receipt post-index-verify.json
 curl -fsS http://127.0.0.1:16333/collections/scifact_benchmarks > qdrant-before-query.json
 curl -fsS "http://127.0.0.1:16333/telemetry?details_level=6" > telemetry-before.json
-"$venv/bin/python" qdrant_queries.py --documents "$data/documents.txt" --queries "$data/queries.tsv" --query-vectors "$vectors/query-vectors.jsonl" --collection scifact_benchmarks --port 16333 --k 100 --out qdrant-run.tsv --receipt qdrant-query-receipt.json
+"$venv/bin/python" sample_query_resources.py --service-pid "$server" --samples resources.jsonl --receipt resources-receipt.json -- "$venv/bin/python" qdrant_queries.py --documents "$data/documents.txt" --queries "$data/queries.tsv" --query-vectors "$vectors/query-vectors.jsonl" --collection scifact_benchmarks --port 16333 --k 100 --out qdrant-run.tsv --receipt qdrant-query-receipt.json
 curl -fsS http://127.0.0.1:16333/collections/scifact_benchmarks > qdrant-after-query.json
 curl -fsS "http://127.0.0.1:16333/telemetry?details_level=6" > telemetry-after.json
 for engine in qdrant chroma; do
@@ -64,5 +65,5 @@ for engine in qdrant chroma; do
   "$venv/bin/python" score_run.py --documents "$data/documents.txt" --queries "$data/queries.tsv" --qrels "$data/qrels.tsv" --run "$run" --out "$engine-score.json"
 done
 "$venv/bin/python" ann_recall.py --documents "$data/documents.txt" --queries "$data/queries.tsv" --exact "$root/jobs/dostoevsky-benchmarks-scifact-exact-20261213-01/exact.tsv" --ann qdrant-run.tsv --k 100 --out qdrant-ann-100.json
-shasum -a 256 post-index-verify.json tune-response.json index-wait.jsonl qdrant-ann-100.json qdrant-receipt.json qdrant-before-query.json qdrant-after-query.json telemetry-before.json telemetry-after.json qdrant-query-receipt.json qdrant-run.tsv qdrant-score.json chroma-score.json > receipts.sha256
+shasum -a 256 environment.json resources.jsonl resources-receipt.json post-index-verify.json tune-response.json index-wait.jsonl qdrant-ann-100.json qdrant-receipt.json qdrant-before-query.json qdrant-after-query.json telemetry-before.json telemetry-after.json qdrant-query-receipt.json qdrant-run.tsv qdrant-score.json chroma-score.json > receipts.sha256
 df -g "$root" > disk-after.txt

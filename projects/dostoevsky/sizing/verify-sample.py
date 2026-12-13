@@ -24,11 +24,12 @@ if a.records < 1:
 # Each row produces one present and one absent process-level observation.
 sample_count = min(1000, a.records)
 indices = [0] if sample_count == 1 else [i * (a.records - 1) // (sample_count - 1) for i in range(sample_count)]
+index_set = set(indices)
 selected = {}
 count = 0
 with a.manifest.open(encoding='utf-8') as f:
     for count, line in enumerate(f, 1):
-        if count - 1 in indices:
+        if count - 1 in index_set:
             fields = line.rstrip('\n').split('\t')
             if len(fields) != 5:
                 p.error('malformed selected manifest row')

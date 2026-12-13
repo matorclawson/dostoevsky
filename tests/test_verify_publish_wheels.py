@@ -125,6 +125,17 @@ class VerifyWheelsTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, error):
                     verifier.verify(self.artifacts, self.manifest)
 
+    def test_rejects_symlink_wheel_member(self):
+        self.make_wheel()
+        info = zipfile.ZipInfo("pydostoevsky/link")
+        info.create_system = 3
+        info.external_attr = 0o120777 << 16
+        with zipfile.ZipFile(self.wheel, "a") as archive:
+            archive.writestr(info, "../outside")
+        self.write_manifest()
+        with self.assertRaisesRegex(ValueError, "non-regular wheel member"):
+            verifier.verify(self.artifacts, self.manifest)
+
     def test_rejects_symlink_manifest_and_directory(self):
         linked_manifest = self.root / "linked.json"
         linked_manifest.symlink_to(self.manifest)

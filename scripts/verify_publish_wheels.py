@@ -79,6 +79,11 @@ def verify(directory, manifest_path):
                     raise ValueError(f"duplicate wheel members: {name}")
                 if any("\\" in n or n.startswith("/") or any(part in (".", "..") for part in n.split("/")) for n in names):
                     raise ValueError(f"unsafe wheel member path: {name}")
+                for info in wheel.infolist():
+                    mode = info.external_attr >> 16 if info.create_system == 3 else 0
+                    kind = stat.S_IFMT(mode)
+                    if info.is_dir() or kind not in (0, stat.S_IFREG):
+                        raise ValueError(f"non-regular wheel member: {info.filename}")
                 dist_infos = {n.split("/", 1)[0] for n in names if n.split("/", 1)[0].endswith(".dist-info")}
                 expected_info = f"pydostoevsky-{version}.dist-info"
                 if dist_infos != {expected_info}:

@@ -1,6 +1,14 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision ey, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision ez, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision ez: Linux cleanup accounting verification
+
+Ran `retrieval-comparison/test_bound_guard_cleanup.py` on tests-03 via the installed gate at the 10 GiB floor: one injected stop-failure test passed, runner exit 0. Ran the actual `linux_bound_guard_probe.py supervisor-error` through the same route: the missing supervisor was observed, both stop targets were unloaded, and the checked stop exited 5, making the probe and runner exit 1 as intended. This verifies failure propagation on this path, not successful cleanup, cgroup emptiness or safe unit identity. Guard remains unapproved.
+
+Sealed archives copied to `/Volumes/ZeoWorkCS/zeo/jobs/dostoevsky-benchmarks-cleanup-ez/` are `dostoevsky-benchmarks-cleanup-ez.l5fCeIUz` (manifest SHA-256 `11e8a7eed8beb27d3ff07eff3c44a21523f63cbe9436872a05ab413b4aac8ab9`) and `dostoevsky-benchmarks-cleanup-live-ez.kbu01Sks` (`71f28c422a2961aaef2feb7dfb985ba9de9b71baecd8739b03eeb64c3db94217`); copied file hashes match the remotely observed manifests. Hashes do not authenticate host, job or inputs. The remote sealed copies remain in stage-archive.
+
+Next distinguish absent units from failed cleanup using independent cgroup and invocation evidence, test real live-unit cleanup and stop failure on tests-03/04, and implement trusted launch identity binding and invocation recheck in `retrieval-comparison/guard_recovery_record.py`; test host-crash durability. Deliver runnable pinned streaming workload and invocation to rust-perf; check council's private Category C proposal and report only separation outcome to Architect. Rights, assessors, frozen protocol, Linux runtime/model smoke, manifest binding, reviews and exact-head gate remain open.
 
 ## Revision ey: cleanup failure accounting
 

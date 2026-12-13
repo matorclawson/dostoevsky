@@ -46,7 +46,7 @@ class VerifyWheelsTests(unittest.TestCase):
 
     def write_manifest(self, digest=None, name=NAME, version="0.6.0"):
         digest = digest or hashlib.sha256(self.wheel.read_bytes()).hexdigest()
-        self.manifest.write_text(json.dumps({"version": version, "wheels": {name: digest}}))
+        self.manifest.write_text(json.dumps({"version": version, "wheels": {name: digest}, "targets": ["cp310-abi3-manylinux_2_17_aarch64"]}))
 
     def test_accepts_matching_wheel(self):
         self.assertEqual(verifier.verify(self.artifacts, self.manifest), 1)
@@ -76,6 +76,16 @@ class VerifyWheelsTests(unittest.TestCase):
         self.write_manifest()
         with self.assertRaisesRegex(ValueError, "duplicate wheel members"):
             verifier.verify(self.artifacts, self.manifest)
+
+    def test_rejects_missing_extra_and_duplicate_targets(self):
+        for targets in ([], ["cp310-abi3-macosx_11_0_arm64"], ["cp310-abi3-manylinux_2_17_aarch64", "cp310-abi3-manylinux_2_17_aarch64"], ["cp310-abi3-manylinux_2_17_aarch64", "cp310-abi3-macosx_11_0_arm64"]):
+            with self.subTest(targets=targets):
+                self.write_manifest()
+                manifest = json.loads(self.manifest.read_text())
+                manifest["targets"] = targets
+                self.manifest.write_text(json.dumps(manifest))
+                with self.assertRaises(ValueError):
+                    verifier.verify(self.artifacts, self.manifest)
 
     def test_rejects_duplicate_manifest_keys(self):
         digest = hashlib.sha256(self.wheel.read_bytes()).hexdigest()

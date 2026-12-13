@@ -29,12 +29,16 @@ def verify(directory, manifest_path):
     if directory.is_symlink() or manifest_path.is_symlink():
         raise ValueError("symlinked directory or manifest")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
-    if not isinstance(manifest, dict) or set(manifest) != {"version", "wheels"} or not isinstance(manifest["wheels"], dict) or not manifest["wheels"]:
-        raise ValueError("expected version and a nonempty wheels mapping")
+    if not isinstance(manifest, dict) or set(manifest) != {"version", "wheels", "targets"} or not isinstance(manifest["wheels"], dict) or not manifest["wheels"]:
+        raise ValueError("expected version, targets and a nonempty wheels mapping")
     version = manifest["version"]
     if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError("invalid release version")
     expected = manifest["wheels"]
+    targets = manifest["targets"]
+    if not isinstance(targets, list) or not targets or any(not isinstance(t, str) or not re.fullmatch(r"[A-Za-z0-9_.]+-[A-Za-z0-9_.]+-[A-Za-z0-9_.]+", t) for t in targets) or len(targets) != len(set(targets)):
+        raise ValueError("expected distinct target tags")
+    observed_targets = []
     entries = list(directory.iterdir())
     if any(not p.is_file() or p.is_symlink() for p in entries) or {p.name for p in entries} != set(expected):
         raise ValueError("artifact directory does not match the manifest")
@@ -70,6 +74,7 @@ def verify(directory, manifest_path):
                     raise ValueError(f"missing or oversized WHEEL/RECORD: {name}")
                 wheel_msg = BytesParser().parsebytes(wheel.read(wheel_info))
                 filename_tag = "-".join(name[:-4].split("-")[-3:])
+                observed_targets.append(filename_tag)
                 if wheel_msg.get_all("Tag") != [filename_tag]:
                     raise ValueError(f"wheel tag mismatch: {name}")
                 rows = list(csv.reader(io.StringIO(wheel.read(record).decode("utf-8")), strict=True))
@@ -93,6 +98,8 @@ def verify(directory, manifest_path):
                 msg = BytesParser().parsebytes(wheel.read(metadata))
                 if msg.get_all("Name") != ["pydostoevsky"] or msg.get_all("Version") != [version]:
                     raise ValueError(f"wheel identity mismatch: {name}")
+    if len(observed_targets) != len(set(observed_targets)) or set(observed_targets) != set(targets):
+        raise ValueError("wheel tags do not match the declared target set")
     return len(entries)
 
 

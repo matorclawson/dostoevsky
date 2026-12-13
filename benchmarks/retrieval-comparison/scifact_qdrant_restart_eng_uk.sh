@@ -1,0 +1,62 @@
+#!/bin/bash
+# Execute inside a fresh ENG-UK job under dt host-lock.
+set -euo pipefail
+root=/Users/Shared/zeo
+case "$PWD" in "$root"/jobs/*) ;; *) exit 1;; esac
+free_kib() { df -Pk "$root" | awk 'NR==2 {print $4}'; }
+test "$(free_kib)" -ge 52428800 || { echo 'less than 50 GiB free' >&2; exit 1; }
+export TMPDIR="$root/tmp" PYTHONDONTWRITEBYTECODE=1
+venv="$root/jobs/dostoevsky-benchmarks-chroma-locked-20261213-01/.venv"
+previous="$root/jobs/dostoevsky-benchmarks-scifact-indexed-20261213-04/qdrant"
+data="$root/jobs/dostoevsky-benchmarks-scifact-20261213-01/canonical"
+vectors="$root/jobs/dostoevsky-benchmarks-scifact-vectors-20261213-01/vectors"
+cat <<CHECK | shasum -a 256 -c -
+f2b95d1c938433cb249685a2f194db5621bce953890e3e12643e24b31c56cb74  $previous/qdrant
+bcb266241b6c749fe993de0353d1ce95cc3b9fbd47b86d356ba54acab09ccfd4  $data/documents.txt
+b0d1ab877793c173b86f2a48377de2a60ba572d22de4776839511a7952414178  $vectors/document-vectors.jsonl
+CHECK
+for port in 16343 16344; do
+  if lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null; then echo "port $port in use" >&2; exit 1; fi
+done
+main_pid=$$
+(while kill -0 "$main_pid" 2>/dev/null; do free=$(free_kib); printf '%s %s\n' "$(date -u +%FT%TZ)" "$free" >> free-kib.log; if test "$free" -lt 52428800; then kill -TERM "$main_pid"; exit 1; fi; sleep 5; done) & monitor=$!
+server=''
+cleanup() { test -z "$server" || kill "$server" 2>/dev/null || true; kill "$monitor" 2>/dev/null || true; wait 2>/dev/null || true; }
+trap cleanup EXIT
+mkdir qdrant
+"$venv/bin/python" copy_baseline.py --source "$previous/storage" --destination "$PWD/qdrant/storage" --receipt copy-receipt.json
+cp "$previous/qdrant" qdrant/qdrant
+printf '%s  %s\n' f2b95d1c938433cb249685a2f194db5621bce953890e3e12643e24b31c56cb74 qdrant/qdrant | shasum -a 256 -c -
+export QDRANT__SERVICE__HOST=127.0.0.1 QDRANT__SERVICE__HTTP_PORT=16343 QDRANT__SERVICE__GRPC_PORT=16344 QDRANT__TELEMETRY_DISABLED=true
+(cd qdrant && exec ./qdrant) > server.log 2>&1 & server=$!
+for i in {1..60}; do if curl -fsS http://127.0.0.1:16343/ > server.json 2>/dev/null; then break; fi; kill -0 "$server"; sleep 1; done
+"$venv/bin/python" qdrant_verify.py --documents "$data/documents.txt" --document-vectors "$vectors/document-vectors.jsonl" --collection scifact_benchmarks --port 16343 --receipt readback.json
+kill "$server"
+if wait "$server"; then server_status=0; else server_status=$?; fi
+server=''
+printf '%s\n' "$server_status" > server-exit.txt
+case "$server_status" in 0|143) ;; *) echo 'unexpected server exit' >&2; exit 1;; esac
+"$venv/bin/python" - <<'PY'
+import hashlib, json
+from pathlib import Path
+from bind_manifest import validate_baseline_link, validate_readback
+def digest(path): return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+def write(path, obj):
+    with open(path, 'x') as out: json.dump(obj, out, indent=2, sort_keys=True); out.write('\n')
+receipt = json.loads(Path('copy-receipt.json').read_text())
+readback = json.loads(Path('readback.json').read_text())
+validate_readback(readback, 'qdrant')
+if receipt['status'] != 'verified': raise ValueError('copy failed')
+write('baseline-inventory.json', {'inventory': receipt['inventory']})
+check = {'status': 'verified', 'inventory_sha256': digest('baseline-inventory.json'),
+         'source': receipt['source'], 'copy': receipt['destination'], 'file_count': receipt['file_count']}
+write('copy-check.json', check)
+link = {'schema': 'scifact-baseline-readback-link-v1', 'engine': 'qdrant',
+        'copy_check_sha256': digest('copy-check.json'), 'baseline_inventory_sha256': digest('baseline-inventory.json'),
+        'readback_sha256': digest('readback.json'), 'server_exit': int(Path('server-exit.txt').read_text())}
+artifacts = {name: {'sha256': digest(path)} for name, path in [('qdrant_copy_check', 'copy-check.json'), ('qdrant_baseline_inventory', 'baseline-inventory.json'), ('qdrant_readback', 'readback.json')]}
+validate_baseline_link(link, check, artifacts, 'qdrant')
+write('baseline-readback-link.json', link)
+PY
+shasum -a 256 copy-receipt.json baseline-inventory.json copy-check.json readback.json server-exit.txt baseline-readback-link.json > receipts.sha256
+df -Pk "$root" > disk-after.txt

@@ -14,8 +14,11 @@ ROLES = frozenset(('schedule', 'documents', 'queries', 'qrels', 'document_vector
                    'qdrant_readback', 'chroma_readback', 'environment'))
 
 
-# Fixed before measurement in SCIFACT-EXPERIMENT-20261213.md and SOW ax.
+# Fixed by the experiment and its existing canonical preparation receipts.
 PINNED_SHA256 = {
+    'documents': 'bcb266241b6c749fe993de0353d1ce95cc3b9fbd47b86d356ba54acab09ccfd4',
+    'queries': 'd7c7e6451a8ea46e3b02c30be57ecbf79d3e3a0bbb7fe04d0d74858a53431feb',
+    'qrels': 'ad0f3edbb039406f0bbaee01fc566ea6a36ccab1cf2ebdbda5520b1de39634f7',
     'schedule': 'c8210de174442df42c9f389e5d40ca663adcff75cef82ea53ecb2c1bae4df7b2',
     'document_vectors': 'b0d1ab877793c173b86f2a48377de2a60ba572d22de4776839511a7952414178',
     'query_vectors': 'fce53eee53f4dbe75750e1efd09a67de88e63755c093ed4db131e2147938a1ce',

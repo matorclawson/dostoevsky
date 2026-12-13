@@ -2,6 +2,10 @@
 
 Revision cf, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
+## Revision cx: inspect embedding preprocessing
+
+Inspected the verified Qwen model configuration and recorded its exact built-in query prompt, empty document prompt, 1,024-dimensional last-token pooling and Normalize module in `retrieval-comparison/STRONG-EMBEDDING-20261213.md`, with a proposed shared-vector configuration. The revision lists no file under the named Normalize module, so offline loader completeness must be established rather than assumed; runtime versions, truncation and dtype remain unpinned. A further tests-04 retained-inventory attempt timed out after 45 seconds on the runner lock (exit 75), before execution. Next execute and collect inventory on an available Linux gate, establish resource and disk controls, pin runtime and test offline loading; continue FiQA rights, category C protocol and peer planning. No inference or benchmark ran.
+
 ## Revision cw: retain model license text
 
 Retried `retrieval-comparison/linux_gate_inventory.sh` on tests-04 with the installed runner and 10 GiB floor; the lock remained busy for 45 seconds, runner exit 75, so the script did not execute. Independently saved Apache License 2.0 text alongside the pinned Qwen candidate and recorded its hash in `retrieval-comparison/STRONG-EMBEDDING-20261213.md`; publisher card labels the model Apache-2.0, but model-specific notices and loader completeness remain to verify. Next run and collect the retained Linux inventory when the runner lock is available, establish and verify resource and disk controls, pin model runtime and prompt and test offline loading; continue FiQA rights, category C protocol and peer planning. No benchmark or inference ran.

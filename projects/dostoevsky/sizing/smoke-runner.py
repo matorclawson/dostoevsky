@@ -18,6 +18,7 @@ p.add_argument('--records', type=int, required=True)
 p.add_argument('--job', type=Path, required=True)
 p.add_argument('--margin-gib', type=int, required=True)
 p.add_argument('--content', choices=('zero', 'text'), default='zero')
+p.add_argument('--no-disk-monitor', action='store_true', help='comparison smoke only; space guard remains active')
 a = p.parse_args()
 root = Path(os.environ['ZEO_ROOT']).resolve(strict=True)
 job = a.job.resolve(strict=True)
@@ -60,23 +61,25 @@ def phase(name, command):
                 stop.wait(.25)
         except Exception as exc:
             errors.append(repr(exc))
-    thread = threading.Thread(target=monitor)
-    thread.start()
+    thread = None if a.no_disk_monitor else threading.Thread(target=monitor)
+    if thread is not None:
+        thread.start()
     try:
         with (job/(name+'.stdout')).open('xb') as out, (job/(name+'.stderr')).open('xb') as err:
             result = subprocess.run(guard, stdout=out, stderr=err, check=False)
     finally:
         stop.set()
-        thread.join()
+        if thread is not None:
+            thread.join()
     (job/(name+'.disk-samples.json')).write_text(json.dumps({'interval_seconds':.25, 'samples':samples, 'errors':errors}, sort_keys=True)+'\n')
-    if errors or not samples:
+    if errors or (not a.no_disk_monitor and not samples):
         raise SystemExit(f'{name}: disk monitoring failed: {errors}')
     receipt = {'phase':name, 'command':guard, 'exit':result.returncode, 'elapsed_ns':time.monotonic_ns()-start, 'free_before':before_free, 'free_after':shutil.disk_usage(job).free, 'job_allocated_before':before_allocated, 'job_allocated_after':allocated(job)}
     (job/(name+'.receipt.json')).write_text(json.dumps(receipt, sort_keys=True)+'\n')
     if result.returncode:
         raise SystemExit(f'{name} failed: {result.returncode}')
 
-(job/'inputs.json').write_text(json.dumps({'cli':str(cli), 'cli_sha256':hashlib.sha256(cli.read_bytes()).hexdigest(), 'sizes':str(sizes), 'sizes_sha256':hashlib.sha256(sizes.read_bytes()).hexdigest(), 'records':a.records, 'content':a.content}, sort_keys=True)+'\n')
+(job/'inputs.json').write_text(json.dumps({'cli':str(cli), 'cli_sha256':hashlib.sha256(cli.read_bytes()).hexdigest(), 'sizes':str(sizes), 'sizes_sha256':hashlib.sha256(sizes.read_bytes()).hexdigest(), 'records':a.records, 'content':a.content, 'disk_monitor':not a.no_disk_monitor}, sort_keys=True)+'\n')
 phase('generate', [sys.executable, here/'make-inputs.py', '--sizes', sizes, '--records', a.records, '--output', inputs, '--content', a.content])
 phase('ingest', [cli, 'mem', 'put-many', '--manifest', inputs/'manifest.tsv', '--store', store])
 phase('snapshot-before', [cli, 'mem', 'snapshot', '--store', store])

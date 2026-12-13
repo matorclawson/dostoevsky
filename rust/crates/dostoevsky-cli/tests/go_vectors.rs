@@ -1,7 +1,7 @@
 //! Checks the driver's request binding against the Go driver's own, row for row. The rows are written by
 //! `rust/testdata/driver_vectors_test.go.txt` inside the Go driver's package.
 
-#[path = "../../dostoevsky-core/src/testing.rs"]
+#[path = "../test-support/core_testing.rs"]
 mod testing;
 
 use dostoevsky_cli::conform::{decode, Request, Slice};

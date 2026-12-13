@@ -12,5 +12,5 @@ pub mod server_tool;
 pub mod storage_tool;
 
 #[cfg(test)]
-#[path = "../../dostoevsky-core/src/testing.rs"]
+#[path = "../test-support/core_testing.rs"]
 mod testing;

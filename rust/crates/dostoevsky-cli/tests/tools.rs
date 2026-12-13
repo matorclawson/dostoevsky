@@ -1,7 +1,7 @@
 //! The two offline tools end with Go's statuses and say what Go's say. `scripts/cli_compare.py` runs each next to
 //! Go's over a few hundred command lines; this holds the edges that need no store.
 
-#[path = "../../dostoevsky-core/src/testing.rs"]
+#[path = "../test-support/core_testing.rs"]
 mod testing;
 
 use dostoevsky_cli::{repair_tool, storage_tool};

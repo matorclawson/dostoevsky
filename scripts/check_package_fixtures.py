@@ -13,6 +13,18 @@ for crate in ("dostoevsky-format", "dostoevsky-core", "dostoevsky-wire", "dostoe
         count += 1
         if not canonical.is_file() or canonical.read_bytes() != local.read_bytes():
             bad.append(str(local.relative_to(root)))
+for crate, filenames in {
+    "dostoevsky-cli": ("core_testing.rs", "temp_dir.rs"),
+    "dostoevsky-server": ("core_testing.rs",),
+    "dostoevsky-memory": ("temp_dir.rs",),
+}.items():
+    for name in filenames:
+        local = root / "rust" / "crates" / crate / "test-support" / name
+        canonical = (root / "rust" / "crates" / "dostoevsky-core" / "src" / "testing.rs"
+                     if name == "core_testing.rs" else root / "rust" / "tests" / "support" / "temp_dir.rs")
+        count += 1
+        if not local.is_file() or local.read_bytes() != canonical.read_bytes():
+            bad.append(str(local.relative_to(root)))
 if not count or bad:
     print("package fixture mismatch:", ", ".join(bad) or "no fixtures", file=sys.stderr)
     sys.exit(1)

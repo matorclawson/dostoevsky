@@ -1186,9 +1186,9 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "../../../../tests/support/temp_dir.rs"]
+#[path = "../../test-support/temp_dir.rs"]
 mod temp_dir;
 
 #[cfg(test)]
-#[path = "../../../dostoevsky-core/src/testing.rs"]
+#[path = "../../test-support/core_testing.rs"]
 mod testing;

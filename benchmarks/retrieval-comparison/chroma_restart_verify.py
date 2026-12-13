@@ -12,6 +12,7 @@ p = argparse.ArgumentParser(description=__doc__)
 for name in ('documents', 'queries', 'document-vectors', 'query-vectors', 'out', 'receipt'):
     p.add_argument('--' + name, type=Path, required=True)
 p.add_argument('--port', type=int, default=18000)
+p.add_argument('--readback-only', action='store_true')
 a = p.parse_args()
 docs = a.documents.read_text().splitlines()
 queries = [line.split('\t', 1)[0] for line in a.queries.read_text().splitlines()]
@@ -47,17 +48,19 @@ with a.receipt.open('x') as receipt:
                 seen.add(key)
         if seen != set(docs):
             raise ValueError('incomplete stored inventory')
-        rows = []
-        for q in queries:
-            response = collection.query(query_embeddings=[list(qv[q])], n_results=100, include=['distances'])
-            ids = response['ids'][0]
-            if len(ids) != 100 or len(set(ids)) != 100 or any(d not in dv for d in ids):
-                raise ValueError(f'{q}: invalid query result')
-            rows.extend(f'{q}\t{d}\t{rank}\n' for rank,d in enumerate(ids, 1))
-        with a.out.open('x') as out:
-            out.writelines(rows)
-        result.update(status='verified', tolerance=1e-5, run_sha256=hashlib.sha256(a.out.read_bytes()).hexdigest(),
-                      boundary='restarted copy of stopped dedicated HTTP store; full vector readback; sequential queries')
+        if not a.readback_only:
+            rows = []
+            for q in queries:
+                response = collection.query(query_embeddings=[list(qv[q])], n_results=100, include=['distances'])
+                ids = response['ids'][0]
+                if len(ids) != 100 or len(set(ids)) != 100 or any(d not in dv for d in ids):
+                    raise ValueError(f'{q}: invalid query result')
+                rows.extend(f'{q}\t{d}\t{rank}\n' for rank,d in enumerate(ids, 1))
+            with a.out.open('x') as out:
+                out.writelines(rows)
+            result['run_sha256'] = hashlib.sha256(a.out.read_bytes()).hexdigest()
+        result.update(status='verified', tolerance=1e-5, queries_executed=0 if a.readback_only else len(queries),
+                      boundary='restarted copy of stopped dedicated HTTP store; full vector readback')
     except Exception as error:
         result['error'] = f'{type(error).__name__}: {error}'
         raise

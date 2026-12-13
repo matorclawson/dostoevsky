@@ -43,10 +43,10 @@ print('copy matches prior stopped-store inventory')
 PY
 "$venv/bin/chroma" run --path "$PWD/chroma-db" --host 127.0.0.1 --port 18000 > server.log 2>&1 & server=$!
 for i in {1..60}; do if curl -fsS http://127.0.0.1:18000/api/v2/heartbeat > heartbeat.json 2>/dev/null; then break; fi; kill -0 "$server"; sleep 1; done
-"$venv/bin/python" chroma_restart_verify.py --documents "$data/documents.txt" --queries "$data/queries.tsv" --document-vectors "$vectors/document-vectors.jsonl" --query-vectors "$vectors/query-vectors.jsonl" --out run.tsv --receipt receipt.json
-"$venv/bin/python" sample_query_resources.py --service-pid "$server" --samples resources.jsonl --receipt resources-receipt.json -- "$venv/bin/python" chroma_queries.py --documents "$data/documents.txt" --queries "$data/queries.tsv" --query-vectors "$vectors/query-vectors.jsonl" --collection scifact_benchmarks --host 127.0.0.1 --port 18000 --k 100 --out query-run.tsv --receipt query-receipt.json
+"$venv/bin/python" chroma_restart_verify.py --documents "$data/documents.txt" --queries "$data/queries.tsv" --document-vectors "$vectors/document-vectors.jsonl" --query-vectors "$vectors/query-vectors.jsonl" --out run.tsv --receipt receipt.json --readback-only
+"$venv/bin/python" sample_query_resources.py --service-pid "$server" --samples resources.jsonl --receipt resources-receipt.json -- "$venv/bin/python" chroma_queries.py --documents "$data/documents.txt" --queries "$data/queries.tsv" --query-vectors "$vectors/query-vectors.jsonl" --collection scifact_benchmarks --host 127.0.0.1 --port 18000 --k 100 --warmup-passes 1 --out query-run.tsv --receipt query-receipt.json
 "$venv/bin/python" ann_recall.py --documents "$data/documents.txt" --queries "$data/queries.tsv" --exact "$root/jobs/dostoevsky-benchmarks-scifact-exact-20261213-01/exact.tsv" --ann query-run.tsv --k 100 --out query-ann-100.json
 kill "$server"; wait "$server" || true; server=''
 du -sk chroma-db > disk-kib.txt
-shasum -a 256 environment.json receipt.json run.tsv resources.jsonl resources-receipt.json query-run.tsv query-receipt.json query-ann-100.json disk-kib.txt > receipts.sha256
+shasum -a 256 environment.json receipt.json resources.jsonl resources-receipt.json query-run.tsv query-receipt.json query-ann-100.json disk-kib.txt > receipts.sha256
 df -g "$root" > disk-after.txt

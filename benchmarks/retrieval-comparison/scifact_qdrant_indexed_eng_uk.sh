@@ -57,7 +57,7 @@ PYWAIT
 "$venv/bin/python" qdrant_verify.py --documents "$data/documents.txt" --document-vectors "$vectors/document-vectors.jsonl" --collection scifact_benchmarks --port 16333 --receipt post-index-verify.json
 curl -fsS http://127.0.0.1:16333/collections/scifact_benchmarks > qdrant-before-query.json
 curl -fsS "http://127.0.0.1:16333/telemetry?details_level=6" > telemetry-before.json
-"$venv/bin/python" sample_query_resources.py --service-pid "$server" --samples resources.jsonl --receipt resources-receipt.json -- "$venv/bin/python" qdrant_queries.py --documents "$data/documents.txt" --queries "$data/queries.tsv" --query-vectors "$vectors/query-vectors.jsonl" --collection scifact_benchmarks --port 16333 --k 100 --out qdrant-run.tsv --receipt qdrant-query-receipt.json
+"$venv/bin/python" sample_query_resources.py --service-pid "$server" --samples resources.jsonl --receipt resources-receipt.json -- "$venv/bin/python" qdrant_queries.py --documents "$data/documents.txt" --queries "$data/queries.tsv" --query-vectors "$vectors/query-vectors.jsonl" --collection scifact_benchmarks --port 16333 --k 100 --warmup-passes 1 --out qdrant-run.tsv --receipt qdrant-query-receipt.json
 curl -fsS http://127.0.0.1:16333/collections/scifact_benchmarks > qdrant-after-query.json
 curl -fsS "http://127.0.0.1:16333/telemetry?details_level=6" > telemetry-after.json
 for engine in qdrant chroma; do

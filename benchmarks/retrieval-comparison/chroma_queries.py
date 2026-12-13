@@ -15,6 +15,7 @@ p.add_argument('--host', default='127.0.0.1')
 p.add_argument('--port', type=int, default=8000)
 p.add_argument('--collection', required=True)
 p.add_argument('--k', type=int, default=100)
+p.add_argument('--warmup-passes', type=int, default=0)
 a = p.parse_args()
 with a.receipt.open('x', encoding='utf-8') as receipt:
     result = {'status': 'failed', 'collection': a.collection, 'host': a.host, 'port': a.port, 'k': a.k}
@@ -25,7 +26,7 @@ with a.receipt.open('x', encoding='utf-8') as receipt:
         queries = [line.split('\t', 1)[0] for line in qr.decode('utf-8').splitlines()]
         if not docs or not queries or any(not x for x in docs + queries) or len(set(docs)) != len(docs) or len(set(queries)) != len(queries):
             raise ValueError('empty or duplicate IDs')
-        if not 1 <= a.k <= len(docs):
+        if not 1 <= a.k <= len(docs) or not 0 <= a.warmup_passes <= 10:
             raise ValueError('invalid k')
         doc_set = set(docs)
         qv, dim, digest = read_vectors(a.query_vectors, queries)
@@ -39,13 +40,20 @@ with a.receipt.open('x', encoding='utf-8') as receipt:
                       configuration=collection.configuration, dimension=dim,
                       documents_sha256=hashlib.sha256(dr).hexdigest(), queries_sha256=hashlib.sha256(qr).hexdigest(),
                       query_vectors_sha256=digest)
+        def fetch(q):
+            response = collection.query(query_embeddings=[list(qv[q])], n_results=a.k, include=['distances'])
+            return response['ids'][0]
+        for _ in range(a.warmup_passes):
+            for q in queries:
+                ids = fetch(q)
+                if len(ids) != a.k or len(set(ids)) != a.k or any(d not in doc_set for d in ids):
+                    raise ValueError(f'{q}: invalid warm-up results')
         rows, timings = [], []
         window_start_ns = time.monotonic_ns()
         for q in queries:
             start = time.monotonic_ns()
-            response = collection.query(query_embeddings=[list(qv[q])], n_results=a.k, include=['distances'])
+            ids = fetch(q)
             elapsed = time.monotonic_ns() - start
-            ids = response['ids'][0]
             if len(ids) != a.k or len(set(ids)) != a.k or any(d not in doc_set for d in ids):
                 raise ValueError(f'{q}: incomplete, duplicate or unknown results')
             rows.extend(f'{q}\t{d}\t{i}\n' for i,d in enumerate(ids, 1))
@@ -53,7 +61,7 @@ with a.receipt.open('x', encoding='utf-8') as receipt:
         window_end_ns = time.monotonic_ns()
         with a.out.open('x', encoding='utf-8') as out:
             out.writelines(rows)
-        result.update(status='verified', query_count=len(queries), timings=timings,
+        result.update(status='verified', query_count=len(queries), warmup_passes=a.warmup_passes, timings=timings,
                       query_window_monotonic_ns={'start': window_start_ns, 'end': window_end_ns},
                       run_sha256=hashlib.sha256(a.out.read_bytes()).hexdigest(),
                       boundary='sequential persistent HTTP; precomputed normalized queries; request and response included')

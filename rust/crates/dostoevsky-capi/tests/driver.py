@@ -17,6 +17,8 @@ class Owned(c.Structure):
 class Record(c.Structure):
     _fields_ = [("topic", Owned), ("partition", c.c_int64), ("offset", c.c_int64), ("key", Owned),
                 ("value", Owned), ("value_present", c.c_uint8), ("id", Owned), ("time_ns", c.c_int64)]
+class Floor(c.Structure):
+    _fields_ = [("topic", Bytes), ("partition", c.c_int64), ("offset", c.c_int64)]
 class Position(c.Structure):
     _fields_ = [("next", c.c_int64), ("state", Owned), ("state_present", c.c_uint8)]
 class Page(c.Structure):
@@ -30,6 +32,7 @@ signatures = {
     "dost_node_publish": ([U, U, B, B, B, c.c_uint8, B, c.POINTER(Record)], c.c_int32),
     "dost_node_read": ([U, U, B, I, I, c.c_uint8, c.POINTER(Record)], c.c_int32),
     "dost_node_read_batch": ([U, U, B, I, I, I, I, c.c_uint8, c.POINTER(Page)], c.c_int32),
+    "dost_node_retain": ([U, U, c.POINTER(Floor), c.c_size_t], c.c_int32),
     "dost_node_position": ([U, U, B, I, B, c.POINTER(Position)], c.c_int32),
     "dost_node_commit_batch": ([U, U, B, I, B, I, I, B, c.c_uint8], c.c_int32),
     "dost_record_free": ([c.POINTER(Record)], c.c_int32),
@@ -117,6 +120,12 @@ class Driver:
             raise Refused("other", "dost-conform: no node is open")
         if op == "close":
             checked(lib.dost_node_close(self.node)); self.node = 0
+            return None
+        if op == "retain":
+            floors = request.get("floors") or []
+            values = (Floor * len(floors))(*(Floor(self.data(f["topic"]), f["partition"], f["floor"]) for f in floors))
+            self.keep.append(values)
+            checked(lib.dost_node_retain(self.node, 0, values, len(values)))
             return None
         topic, part = self.data(request.get("topic") or ""), request.get("partition") or 0
         offset = request.get("offset") or 0

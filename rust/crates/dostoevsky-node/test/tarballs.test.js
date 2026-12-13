@@ -175,7 +175,13 @@ test('names are refused before anything is made: one without the other, one npm 
 
   const same = built([...rest, '--addon-name', 'one-name', '--wasm-name', 'one-name']);
   assert.equal(same.status, 1);
-  assert.match(same.stderr, /the two packages need two names/);
+  assert.match(same.stderr, /distinct tarball names/);
+
+  for (const [addon, wasm] of [['@review-kit/codec', 'review-kit-codec'], ['a-b-c', '@a-b/c'], ['@a/b-c', '@a-b/c']]) {
+    const collision = built([...rest, '--addon-name', addon, '--wasm-name', wasm]);
+    assert.equal(collision.status, 1, `${addon} ${wasm}`);
+    assert.match(collision.stderr, /distinct tarball names/);
+  }
 
   assert.equal(fs.existsSync(out), false, 'a refused run made the directory');
 });

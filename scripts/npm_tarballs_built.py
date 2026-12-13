@@ -168,8 +168,12 @@ def main():
         if name and (not NAME.match(name) or len(name) > 214):
             print("npm_tarballs_built: %r is not a name npm takes" % name, file=sys.stderr)
             return 1
-    if args.addon_name and args.addon_name == args.wasm_name:
-        print("npm_tarballs_built: the two packages need two names", file=sys.stderr)
+    # npm flattens @scope/name into scope-name in the tarball basename.
+    def pack_name(name):
+        return name.removeprefix("@").replace("/", "-")
+
+    if args.addon_name and pack_name(args.addon_name) == pack_name(args.wasm_name):
+        print("npm_tarballs_built: the two packages need distinct tarball names", file=sys.stderr)
         return 1
     if os.path.exists(args.into) and os.listdir(args.into):
         print("npm_tarballs_built: %s is not empty" % args.into, file=sys.stderr)
@@ -191,14 +195,25 @@ def main():
             renamed(stages["addon"], args.addon_name)
             renamed(stages["wasm"], args.wasm_name)
 
-        tarballs = {}
+        tarballs, packed_paths = {}, {}
         for kind, stage in stages.items():
-            packed = json.loads(run([args.npm, "pack", "--json", "--pack-destination", into], cwd=stage, env=env))
+            pack_dir = os.path.join(work, "pack-" + kind)
+            os.makedirs(pack_dir)
+            packed = json.loads(run([args.npm, "pack", "--json", "--pack-destination", pack_dir], cwd=stage, env=env))
             if len(packed) != 1:
                 raise Failed("npm pack answered with %d tarballs for the %s package" % (len(packed), kind))
-            tarballs[kind] = described(os.path.join(into, packed[0]["filename"]))
+            filename = packed[0]["filename"]
+            if not filename or os.path.basename(filename) != filename:
+                raise Failed("npm pack returned an invalid filename for the %s package" % kind)
+            packed_paths[kind] = os.path.join(pack_dir, filename)
+            tarballs[kind] = described(packed_paths[kind])
             if tarballs[kind]["integrity"] != packed[0].get("integrity", tarballs[kind]["integrity"]):
                 raise Failed("npm's integrity of %s is not the SHA-512 of the file" % packed[0]["filename"])
+
+        if tarballs["addon"]["file"] == tarballs["wasm"]["file"]:
+            raise Failed("the two packages produced the same tarball filename")
+        for kind, tarball in tarballs.items():
+            shutil.copyfile(packed_paths[kind], os.path.join(into, tarball["file"]))
 
         # Each tarball installed by itself into an empty directory, with no network, and used once from there.
         for kind, tarball in tarballs.items():

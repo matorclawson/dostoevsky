@@ -249,6 +249,11 @@ func (n *Node) Read(ctx context.Context, p dost.Partition, offset int64, wait bo
 	if err != nil {
 		return dost.Record{}, err
 	}
+	return readHandle(ctx, id, p, offset, wait)
+}
+
+// readHandle operates on a snapshot; Close may have consumed it already.
+func readHandle(ctx context.Context, id C.uint64_t, p dost.Partition, offset int64, wait bool) (dost.Record, error) {
 	topic, free := input([]byte(p.Topic))
 	defer free()
 	var w C.uint8_t
@@ -256,7 +261,7 @@ func (n *Node) Read(ctx context.Context, p dost.Partition, offset int64, wait bo
 		w = 1
 	}
 	var out C.dost_record
-	err = withCancel(ctx, func(cancel C.uint64_t) error {
+	err := withCancel(ctx, func(cancel C.uint64_t) error {
 		var detail C.dost_owned
 		return result(C.read_with_detail(id, cancel, topic, C.int64_t(p.Number), C.int64_t(offset), w, &out, &detail), &detail)
 	})

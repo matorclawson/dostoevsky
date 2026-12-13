@@ -241,3 +241,23 @@ func TestCloseUnblocksWaitingRead(t *testing.T) {
 		t.Fatal("waiting read did not finish after close")
 	}
 }
+
+// This reproduces the ABI ambiguity; a later fix should change the expected
+// result to ErrClosed while preserving ErrInvalid for malformed arguments.
+func TestReadWithConsumedHandleCurrentlyReturnsInvalid(t *testing.T) {
+	n, err := Open(t.TempDir(), dost.Config{Node: "a", Topics: map[string]int{"orders": 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := n.handle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = readHandle(context.Background(), id, dost.Partition{Topic: "orders"}, 0, false)
+	if !errors.Is(err, dost.ErrInvalid) {
+		t.Fatalf("consumed handle: %v", err)
+	}
+}

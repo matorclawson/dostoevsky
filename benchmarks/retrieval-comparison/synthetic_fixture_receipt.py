@@ -1,5 +1,6 @@
 """Validate the proposed synthetic fixture driver's setup output, not its origin."""
 import hashlib
+import re
 
 
 def validate_setup(text):
@@ -24,3 +25,31 @@ def validate_setup(text):
     if len(parts) != 2 or parts[0] != 'snapshot' or not parts[1] or any(c.isspace() for c in parts[1]):
         raise ValueError('missing or malformed snapshot')
     return {'snapshot': parts[1], 'stdout_sha256': hashlib.sha256(text.encode('utf-8')).hexdigest()}
+
+
+def validate_cell(text, snapshot, phrases, limit):
+    """Validate a declared cell's receipt; do not infer origin or enforcement."""
+    if (not isinstance(text, str) or not isinstance(snapshot, str) or not snapshot
+            or type(phrases) is not int or type(limit) is not int
+            or (phrases, limit) not in {(1, 10), (8, 10), (1, 1000), (8, 1000), (8, 0)}):
+        raise ValueError('invalid cell request')
+    lines = text.splitlines()
+    if not lines or lines[0] != 'receipt-v1':
+        raise ValueError('invalid receipt header')
+    fields = {}
+    for line in lines[1:]:
+        key, separator, value = line.partition('\t')
+        if not separator or key in fields:
+            raise ValueError('malformed or duplicate field')
+        fields[key] = value
+    depth = max(200, limit)
+    expected = {'snapshot': snapshot, 'phrases': str(phrases), 'phrase-bytes': 'quartz',
+                'prefix': 'probe/', 'rank': 'bm25', 'live-only': 'false',
+                'limit': str(limit), 'candidate-depth': str(depth),
+                'phrase-count-each': str(depth), 'phrase-total-each': '1000',
+                'fused-count': str(limit), 'fused-total': str(depth)}
+    digest = fields.pop('ordered-result-sha256', '')
+    if fields != expected or not re.fullmatch(r'[0-9a-f]{64}', digest):
+        raise ValueError('cell receipt mismatch')
+    return {'ordered_result_sha256': digest,
+            'stdout_sha256': hashlib.sha256(text.encode('utf-8')).hexdigest()}

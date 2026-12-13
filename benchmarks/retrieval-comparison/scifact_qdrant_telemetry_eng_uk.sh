@@ -36,10 +36,10 @@ export QDRANT__SERVICE__HOST=127.0.0.1 QDRANT__SERVICE__HTTP_PORT=16333 QDRANT__
 for i in {1..60}; do if curl -fsS http://127.0.0.1:16333/ > qdrant-server.json 2>/dev/null; then break; fi; kill -0 "$server"; sleep 1; done
 "$venv/bin/python" qdrant_ingest.py --documents "$data/documents.txt" --document-vectors "$vectors/document-vectors.jsonl" --collection scifact_benchmarks --port 16333 --receipt qdrant-receipt.json
 curl -fsS http://127.0.0.1:16333/collections/scifact_benchmarks > qdrant-before-query.json
-curl -fsS "http://127.0.0.1:16333/telemetry?details=3" > telemetry-before.json
+curl -fsS "http://127.0.0.1:16333/telemetry?details_level=6" > telemetry-before.json
 "$venv/bin/python" qdrant_queries.py --documents "$data/documents.txt" --queries "$data/queries.tsv" --query-vectors "$vectors/query-vectors.jsonl" --collection scifact_benchmarks --port 16333 --k 100 --out qdrant-run.tsv --receipt qdrant-query-receipt.json
 curl -fsS http://127.0.0.1:16333/collections/scifact_benchmarks > qdrant-after-query.json
-curl -fsS "http://127.0.0.1:16333/telemetry?details=3" > telemetry-after.json
+curl -fsS "http://127.0.0.1:16333/telemetry?details_level=6" > telemetry-after.json
 for engine in qdrant chroma; do
   if test "$engine" = chroma; then run="$root/jobs/dostoevsky-benchmarks-scifact-readback-20261213-01/chroma-run.tsv"; else run=qdrant-run.tsv; fi
   "$venv/bin/python" score_run.py --documents "$data/documents.txt" --queries "$data/queries.tsv" --qrels "$data/qrels.tsv" --run "$run" --out "$engine-score.json"

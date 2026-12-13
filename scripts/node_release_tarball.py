@@ -6,6 +6,19 @@ import os
 import sys
 
 import npm_tarballs_built as common
+import node_package_staged as staging
+
+
+def verify_members(files, addons):
+    expected = {'package/' + name for name in staging.PLAIN}
+    expected.update('package/prebuilds/' + platform + '/dostoevsky.node' for platform in addons)
+    paths = [item['path'] for item in files]
+    if len(paths) != len(expected) or set(paths) != expected:
+        raise common.Failed('tarball member set differs from the staged native package')
+    for item in files:
+        for platform, digest in addons.items():
+            if item['path'] == 'package/prebuilds/' + platform + '/dostoevsky.node' and item['sha256'] != digest:
+                raise common.Failed('packed addon does not match its input: ' + platform)
 
 
 def main():
@@ -58,6 +71,7 @@ def main():
         if (before['name'] != 'dostoevsky' or before['private'] or
                 before['version'] != expected_version or packed[0].get('integrity') != before['integrity']):
             raise common.Failed('tarball identity, version or npm integrity mismatch')
+        verify_members(before['files'], addons)
         app = os.path.join(work, 'app')
         os.makedirs(app)
         with open(os.path.join(app, 'package.json'), 'w') as f:

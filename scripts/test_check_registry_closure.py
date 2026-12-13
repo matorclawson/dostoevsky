@@ -70,6 +70,13 @@ class RegistryClosureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unexpected internal dependency dostoevsky-workflow'):
             self.run_check()
 
+    def test_facade_dependency_is_refused(self):
+        path = self.root / 'rust/crates/dostoevsky-core/Cargo.toml'
+        with path.open('a') as stream:
+            stream.write('\n[dependencies.dostoevsky]\nversion = "=0.6.0"\n')
+        with self.assertRaisesRegex(ValueError, 'internal dependency set changed'):
+            self.run_check()
+
     def test_disabled_facade_feature_is_refused(self):
         path = self.root / 'rust/crates/dostoevsky/Cargo.toml'
         self.replace(path, 'workflow = ["dep:dostoevsky-workflow"]', 'workflow = []')

@@ -23,6 +23,10 @@ def read(path):
         return tomllib.load(stream)
 
 
+def is_internal(name):
+    return name == "dostoevsky" or name.startswith("dostoevsky-")
+
+
 def check_extra_dependencies(manifest, name, workspace_deps):
     # Internal packages must use the reviewed, unrenamed normal-dependency
     # edges. Check all Cargo dependency sections, including target tables.
@@ -38,7 +42,7 @@ def check_extra_dependencies(manifest, name, workspace_deps):
                 shared = workspace_deps.get(key, {})
                 if isinstance(shared, dict):
                     package = shared.get("package", package)
-            internal = key.startswith("dostoevsky-") or package.startswith("dostoevsky-")
+            internal = is_internal(key) or is_internal(package)
             if internal and (section != "dependencies" or key != package):
                 raise ValueError(f"{name}: unexpected internal dependency {key} in {section}")
 
@@ -55,7 +59,7 @@ def main():
             raise ValueError(f"{name}: unexpected package name or version source")
         check_extra_dependencies(manifest, name, workspace["dependencies"])
         deps = manifest.get("dependencies", {})
-        internal = {key for key in deps if key.startswith("dostoevsky-")}
+        internal = {key for key in deps if is_internal(key)}
         if internal != EDGES[name]:
             raise ValueError(f"{name}: internal dependency set changed: {sorted(internal)}")
         for dep in sorted(internal):

@@ -14,6 +14,10 @@
 # FAILED line and counted, never retried, and the script exits 1 at the end.
 set -u
 engines=${BENCH_ENGINES:?set BENCH_ENGINES to a space separated list}
+# The direct embedded Go engine was retired; never label a Rust gateway run as it.
+case " $engines " in
+ *" dostoevsky "*) echo 'The historical embedded Go engine is unavailable here; use preserved commit fdb9f7f317f3f5b40b25c7390ee9df3c5628a56d for that measurement.' >&2; exit 2 ;;
+esac
 count=${BENCH_COUNT:-16000}
 rounds=${BENCH_ROUNDS:-5}
 # -mod=readonly: the build may not change go.mod or go.sum. It does write to the Go
@@ -23,10 +27,10 @@ rounds=${BENCH_ROUNDS:-5}
 case " $engines " in
  *" gateway "*|*" gateway-pinned1 "*)
   if [ -z "${GATEWAY_BIN:-}" ]; then
-   (CGO_ENABLED=0 "${GO:-go}" build -mod=readonly -buildvcs=false -o .dev/embedded/dostoevsky-gateway ./cmd/dostoevsky-gateway) || exit 2
+   (PYTHONDONTWRITEBYTECODE=1 python3 scripts/cargo_built.py --cargo "${CARGO:-cargo}" --into .dev/embedded dostoevsky-gateway) || exit 2
   fi
   # The gateway binary's identity goes on record whether it was built here or overridden.
-  gw="${GATEWAY_BIN:-.dev/embedded/dostoevsky-gateway}"
+  gw="${GATEWAY_BIN:-.dev/embedded/dostoevsky-gateway-rust}"
   if command -v sha256sum >/dev/null 2>&1; then gwsum=$(sha256sum "$gw" | cut -d' ' -f1); else gwsum=$(shasum -a 256 "$gw" | cut -d' ' -f1); fi
   # A digest that could not be computed must stop the run, never print an empty one.
   case "$gwsum" in
@@ -40,10 +44,9 @@ failed=0
 
 run_engine() { # engine workers
  case "$1" in
-  dostoevsky) .dev/embedded/dost -workers "$2" -count "$count" ;;
   jetstream) .dev/embedded/jet -workers "$2" -count "$count" ;;
-  gateway) BENCH_SERVER_BIN="${GATEWAY_BIN:-.dev/embedded/dostoevsky-gateway}" .dev/embedded/gateway -workers "$2" -count "$count" ;;
-  gateway-pinned1) GOMAXPROCS=1 BENCH_GATEWAY_GOMAXPROCS=1 BENCH_SERVER_BIN="${GATEWAY_BIN:-.dev/embedded/dostoevsky-gateway}" .dev/embedded/gateway -workers "$2" -count "$count" ;;
+  gateway) BENCH_SERVER_BIN="${GATEWAY_BIN:-.dev/embedded/dostoevsky-gateway-rust}" .dev/embedded/gateway -workers "$2" -count "$count" ;;
+  gateway-pinned1) GOMAXPROCS=1 BENCH_GATEWAY_GOMAXPROCS=1 BENCH_SERVER_BIN="${GATEWAY_BIN:-.dev/embedded/dostoevsky-gateway-rust}" .dev/embedded/gateway -workers "$2" -count "$count" ;;
   sqlite) .dev/embedded/sqlite -workers "$2" -count "$count" ;;
   redis) BENCH_ENGINE_LABEL=redis BENCH_SERVER_BIN="${REDIS_BIN:?set REDIS_BIN}" .dev/embedded/redis -workers "$2" -count "$count" ;;
   valkey) BENCH_ENGINE_LABEL=valkey BENCH_SERVER_BIN="${VALKEY_BIN:?set VALKEY_BIN}" .dev/embedded/redis -workers "$2" -count "$count" ;;

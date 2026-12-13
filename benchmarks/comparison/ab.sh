@@ -1,4 +1,5 @@
 #!/bin/sh
+# Historical Go-engine example commands below require preserved commit fdb9f7f317f3f5b40b25c7390ee9df3c5628a56d.
 # Alternate two builds of the Dostoevsky benchmark binary on the publisher gate's
 # workload, so a change is measured against its baseline in the same window.
 #   sh benchmarks/comparison/ab.sh BASELINE_BIN CANDIDATE_BIN
@@ -8,7 +9,7 @@
 # trial, labeled engine=baseline or engine=candidate, five rounds at 1, 8 and 32
 # producers with the order alternated each round; a failed trial is printed as a
 # FAILED line and never retried. Summarize with
-#   go run ./cmd/plots -summary -receipt ab.log -expect-engines baseline,candidate -trials 5
+#   .dev/bin/dost-plots -summary -receipt ab.log -expect-engines baseline,candidate -trials 5
 set -u
 base=${1:?usage: ab.sh BASELINE_BIN CANDIDATE_BIN}
 cand=${2:?usage: ab.sh BASELINE_BIN CANDIDATE_BIN}

@@ -5,16 +5,18 @@ DESTDIR ?=
 export DESTDIR
 VERSION := $(shell cat VERSION)
 
-.PHONY: help verify rust-verify terms syncproof-test build test release release-check contracts conformance-rust
+.PHONY: help verify rust-verify terms syncproof-test release-archive-test build test release release-check contracts conformance-rust
 help: ## List development, release and deployment commands
 	@awk 'BEGIN {FS=":.*## "} /^[a-z][a-z-]*:.*## / {printf "  %-18s %s\n", $$1, $$2}' Makefile
 
-verify: terms syncproof-test rust-install-test rust-verify ## Run Rust and contract checks without Go
+verify: terms syncproof-test release-archive-test rust-install-test rust-verify ## Run Rust and contract checks without Go
 rust-verify: rust-check contracts gateway-clients ## Check Rust and externally exercised engine, server and gateway
 terms: ## Check retired terminology in documentation
 	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) scripts/retired_terms.py
 syncproof-test: ## Check the syscall trace reader
 	@cd benchmarks/syncproof && PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest -q test_sync_proof.py
+release-archive-test: ## Check source archive membership, determinism and refusals
+	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) scripts/test_release_archive.py
 build: rust-build ## Build Rust server and gateway
 test: rust-check ## Run Rust workspace checks
 release: rust-verify ## Build a checked source archive
@@ -27,7 +29,7 @@ CARGO ?= cargo
 PYTHON ?= python3
 RUST_DRIVER = .dev/rust-target/release/dost-conform
 
-.PHONY: rust-check rust-driver conformance-rust differential tools-compare server-compare server-load gateway-compare gateway-clients
+.PHONY: rust-check rust-driver conformance-rust gateway-clients
 .PHONY: rust-install rust-install-test rust-build rust-gateway
 rust-build: ## Build the Rust gateway and server into .dev/bin
 	@mkdir -p .dev/bin

@@ -40,7 +40,7 @@ export TMPDIR="$PWD/$out/tmp"
 
 # Build, once per host: the server driver, the gateway, the Python venv (hash-pinned), the JavaScript packages (lockfile), the Java worker.
 (cd benchmarks/embedded && CGO_ENABLED=0 go build -mod=readonly -buildvcs=false -o ../../.dev/clients/serve ./cmd/serve)
-CGO_ENABLED=0 go build -mod=readonly -buildvcs=false -o .dev/clients/dostoevsky-gateway ./cmd/dostoevsky-gateway
+PYTHONDONTWRITEBYTECODE=1 "$py" scripts/cargo_built.py --cargo "${CARGO:-cargo}" --into .dev/clients dostoevsky-gateway
 [ -x .dev/bench-venv/bin/python ] || "$py" -m venv .dev/bench-venv
 .dev/bench-venv/bin/pip install --quiet --require-hashes -r benchmarks/clients/python/requirements.txt
 (cd benchmarks/clients/javascript && npm ci --ignore-scripts --silent)
@@ -61,14 +61,14 @@ JAVAC="$java_home/bin/javac" PATH="$java_home/bin:$PATH" sh benchmarks/clients/j
   echo "java=$("$java" -version 2>&1 | head -1) home=$java_home"
   echo "node=$(node --version) python=$(.dev/bench-venv/bin/python --version 2>&1)"
   echo "serve sha256=$(sha .dev/clients/serve)"
-  echo "gateway sha256=$(sha .dev/clients/dostoevsky-gateway)"
+  echo "gateway sha256=$(sha .dev/clients/dostoevsky-gateway-rust)"
   echo "memory_sources: servers and the Java and Python clients VmHWM on Linux, ps-sampled on macOS (never compared); JavaScript maxRSS"
 } > "$out/meta.txt"
 
 status=0
 env CLIENT_LANGS="${CLIENT_LANGS:-python javascript java}" CLIENT_ENGINES="${CLIENT_ENGINES:-dostoevsky kafka nats redis}" \
     SERVE_BIN=.dev/clients/serve PYTHON_BIN=.dev/bench-venv/bin/python \
-    BENCH_NATS_SERVER="$nats" BENCH_REDIS_SERVER="$redis" BENCH_GATEWAY_SERVER="$PWD/.dev/clients/dostoevsky-gateway" \
+    BENCH_NATS_SERVER="$nats" BENCH_REDIS_SERVER="$redis" BENCH_GATEWAY_SERVER="$PWD/.dev/clients/dostoevsky-gateway-rust" \
     BENCH_KAFKA_HOME="$kafka_home" BENCH_JAVA_HOME="$java_home" PATH="$java_home/bin:$PATH" \
     BENCH_ROUNDS=1 BENCH_WINDOW="$window" BENCH_TARGET="${BENCH_TARGET:-100000000}" \
     sh benchmarks/clients/run.sh > "$out/receipt.log" 2> "$out/stderr.log" || status=$?

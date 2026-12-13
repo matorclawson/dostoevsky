@@ -71,4 +71,21 @@ if len(ids) != 1:
 (job/'ids.json').write_text(ids[0]+'\n')
 phase('verify-ids', [sys.executable, here/'verify-ids.py', '--manifest', inputs/'manifest.tsv', '--ids', job/'ids.json', '--records', a.records])
 phase('verify-sample', [sys.executable, here/'verify-sample.py', '--cli', cli, '--store', store, '--manifest', inputs/'manifest.tsv', '--records', a.records])
+# Enumerate regular files without following symlinks; report logical and allocated
+# bytes by location and suffix. Snapshot, not peak allocation during a phase.
+kinds = {}
+for base, dirs, files in os.walk(job, followlinks=False):
+    for name in files:
+        path = Path(base)/name
+        if path.is_symlink():
+            raise SystemExit(f'unexpected symlink: {path}')
+        rel = path.relative_to(job)
+        area = rel.parts[0] if len(rel.parts) > 1 else 'receipts'
+        kind = area + ':' + (path.suffix or '[no suffix]')
+        stat = path.stat()
+        row = kinds.setdefault(kind, {'files':0, 'logical_bytes':0, 'allocated_bytes':0})
+        row['files'] += 1
+        row['logical_bytes'] += stat.st_size
+        row['allocated_bytes'] += stat.st_blocks * 512
+(job/'disk-by-kind.json').write_text(json.dumps(kinds, sort_keys=True, indent=2)+'\n')
 print('PASS: small guarded sizing smoke; not a sizing result')

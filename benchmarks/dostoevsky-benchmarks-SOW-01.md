@@ -1,8 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision u, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision v, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
 
 Done when reproducible same-host comparisons, pinned dependencies and datasets, default and tuned settings, complete raw results, scripts and exact-head gate receipt are published and independently reviewed; retrieval reports relevance recall@k, latency p50/p99, throughput, memory and disk; streaming reports produce/consume throughput and end-to-end p50/p99/p999 with matched proven durability. Results do not support unmeasured claims.
+
+## Revision v: MiniLM ONNX generator smoke
+
+Added `retrieval-comparison/minilm_vectors.py` for canonical document and query vectors using the pinned ONNX model and tokenizer, CPU execution, a 256-token limit, attention-masked mean pooling and L2 normalization; its receipt records hashes, versions, counts and truncation. On ENG-UK under `dt host-lock`, `minilm_smoke_eng_uk.sh` used the hash-locked Chroma environment (ONNX Runtime 1.32.0, tokenizers 0.23.3, NumPy 2.5.5) and tested two documents and two queries with batch sizes one and two. Both runs produced finite 384-dimensional unit vectors agreeing within `1e-5`, and the long document was counted as truncated. Raw fixture and receipts are in `/Users/Shared/zeo/jobs/dostoevsky-benchmarks-minilm-smoke-20261213-01`; batch-two receipt SHA-256 `a13787e6f2a927d212029feea151a307cf5c2db6b6c065d91bb3aee9915938cb`. Disk afterward reported 136 GiB free. This checks internal batch consistency, not agreement with an independent embedding implementation; no SciFact vectors or performance results were produced. Next validate tokenization and embeddings against an independent reference, then generate common SciFact vectors, pin remaining environments, validate real inputs, advance streaming and obtain exact-head gate and reviews.
 
 ## Revision u: pin MiniLM model artifacts
 
@@ -95,7 +99,7 @@ Read-only production-04 inventory reported 2 Neoverse-N1 vCPUs, 3.7 GiB RAM and 
 ## Ledger and next
 
 - `plan`: DELIVERED — plan pushed bcea8b3, Architect informed; hardware specifics and pins remain pre-run work.
-- `retrieval-comparisons`: PROGRESS — Qdrant, Chroma embedded/HTTP and Dostoevsky smokes passed; SciFact test data, Chroma package artifacts and MiniLM model artifacts pinned. Validate embedding generation and pin remaining environments, prepare common vectors, validate real inputs and remaining datasets under dt host-lock with the 50 GiB floor.
+- `retrieval-comparisons`: PROGRESS — Qdrant, Chroma embedded/HTTP and Dostoevsky smokes passed; SciFact data, Chroma package artifacts and MiniLM artifacts pinned; MiniLM generator passed an internal fixture. Compare embeddings against an independent reference, pin remaining environments, prepare common vectors and validate real inputs and remaining datasets under dt host-lock with the 50 GiB floor.
 - `streaming-comparisons`: PROGRESS — inspect native broker/client capabilities and sync boundaries at explicit pins, implement produce/consume and end-to-end workload with ID integrity; notify dostoevsky-rust-perf when runnable with exact commit and settings. Candidate releases Iggy server-0.10.0 and Fluvio v0.18.1 are not yet verified pins.
 - `publication-and-gate`: OPEN — preserve raw run data and failure cases; obtain CC and CX review, run exact-head gate directly on ENG-UK under dt host-lock, and use PR body first line `sow: <path>`. No PR or claims yet.
 - `handover-input`: CLOSED — pinned 13 December maintainer closeout read (revision d).

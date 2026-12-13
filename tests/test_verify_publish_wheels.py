@@ -80,6 +80,31 @@ class VerifyWheelsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "distribution metadata"):
             verifier.verify(self.artifacts, self.manifest)
 
+    def test_rejects_unsafe_and_foreign_members(self):
+        for member in ("../escape", "/absolute", "dir\\file", "other-1.dist-info/METADATA"):
+            with self.subTest(member=member):
+                self.make_wheel()
+                with zipfile.ZipFile(self.wheel, "a") as archive:
+                    archive.writestr(member, b"bad")
+                self.write_manifest()
+                with self.assertRaises(ValueError):
+                    verifier.verify(self.artifacts, self.manifest)
+
+    def test_rejects_symlink_manifest_and_directory(self):
+        linked_manifest = self.root / "linked.json"
+        linked_manifest.symlink_to(self.manifest)
+        linked_directory = self.root / "linked-dir"
+        linked_directory.symlink_to(self.artifacts, target_is_directory=True)
+        for directory, manifest in ((self.artifacts, linked_manifest), (linked_directory, self.manifest)):
+            with self.assertRaisesRegex(ValueError, "symlinked"):
+                verifier.verify(directory, manifest)
+
+    def test_rejects_oversized_metadata(self):
+        self.make_wheel(b"X" * (1024 * 1024 + 1))
+        self.write_manifest()
+        with self.assertRaisesRegex(ValueError, "oversized"):
+            verifier.verify(self.artifacts, self.manifest)
+
     def test_rejects_symlink_artifact(self):
         target = self.root / NAME
         self.wheel.rename(target)

@@ -23,6 +23,8 @@ def unique_object(pairs):
 
 
 def verify(directory, manifest_path):
+    if directory.is_symlink() or manifest_path.is_symlink():
+        raise ValueError("symlinked directory or manifest")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
     if not isinstance(manifest, dict) or set(manifest) != {"version", "wheels"} or not isinstance(manifest["wheels"], dict) or not manifest["wheels"]:
         raise ValueError("expected version and a nonempty wheels mapping")
@@ -43,18 +45,25 @@ def verify(directory, manifest_path):
         path = directory / name
         with path.open("rb") as artifact:
             actual_digest = hashlib.file_digest(artifact, "sha256").hexdigest()
-        if actual_digest != digest:
-            raise ValueError(f"digest mismatch: {name}")
-        with zipfile.ZipFile(path) as wheel:
-            names = wheel.namelist()
-            if len(names) != len(set(names)):
-                raise ValueError(f"duplicate wheel members: {name}")
-            metadata = [n for n in names if re.fullmatch(r"pydostoevsky-[^/]+\.dist-info/METADATA", n)]
-            if metadata != [f"pydostoevsky-{version}.dist-info/METADATA"]:
-                raise ValueError(f"expected one distribution metadata file: {name}")
-            msg = BytesParser().parsebytes(wheel.read(metadata[0]))
-            if msg.get_all("Name") != ["pydostoevsky"] or msg.get_all("Version") != [version]:
-                raise ValueError(f"wheel identity mismatch: {name}")
+            if actual_digest != digest:
+                raise ValueError(f"digest mismatch: {name}")
+            artifact.seek(0)
+            with zipfile.ZipFile(artifact) as wheel:
+                names = wheel.namelist()
+                if len(names) != len(set(names)):
+                    raise ValueError(f"duplicate wheel members: {name}")
+                if any("\\" in n or n.startswith("/") or any(part in (".", "..") for part in n.split("/")) for n in names):
+                    raise ValueError(f"unsafe wheel member path: {name}")
+                dist_infos = {n.split("/", 1)[0] for n in names if n.split("/", 1)[0].endswith(".dist-info")}
+                expected_info = f"pydostoevsky-{version}.dist-info"
+                if dist_infos != {expected_info}:
+                    raise ValueError(f"expected one distribution metadata directory: {name}")
+                metadata = f"{expected_info}/METADATA"
+                if metadata not in names or wheel.getinfo(metadata).file_size > 1024 * 1024:
+                    raise ValueError(f"missing or oversized distribution metadata: {name}")
+                msg = BytesParser().parsebytes(wheel.read(metadata))
+                if msg.get_all("Name") != ["pydostoevsky"] or msg.get_all("Version") != [version]:
+                    raise ValueError(f"wheel identity mismatch: {name}")
     return len(entries)
 
 

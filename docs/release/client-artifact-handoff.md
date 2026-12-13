@@ -15,6 +15,7 @@ provided beside the download is not sufficient authority for publication.
 
 ## Proposed handoff contents
 
+- Exact registry URL and protected environment, to prevent cross-registry replay.
 - Repository identity, immutable release commit and tree, tag and version, source
   archive and Cargo.lock SHA-256; the tag must resolve to the approved commit.
 - For each wheel: exact filename, SHA-256, platform and Python tags, builder and
@@ -38,8 +39,9 @@ provided beside the download is not sufficient authority for publication.
    extra files, symlinks, missing artifacts and unexpected source distributions.
    The current `scripts/verify_publish_wheels.py` checks only a subset of these
    conditions and does not authenticate its manifest or verify receipts.
-3. In a separately protected job, recheck the exact artifacts immediately before
-   the registry action. Limit OIDC permission to that job and use an approved,
+3. In a separately protected job, run the independently reviewed verifier pinned
+   to its immutable commit, recheck the exact artifacts immediately before the
+   registry action, and pass precisely those verified bytes (not a mutable glob). Limit OIDC permission to that job and use an approved,
    pinned publisher action and exact workflow/environment identity. Do not
    substitute a token if trusted publishing is unavailable.
 4. Retain the authenticated handoff, verification output, job identity and

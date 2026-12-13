@@ -2,6 +2,12 @@
 
 Status: **design in progress, not a preregistered or completed holdout**. No holdout retrieval results have been inspected. Category C remains open. The original synthetic queries are development diagnostics and must not be presented as independent evidence.
 
+## Coordination and rights check, 13 December
+
+The maintainer identified `dostoevsky-council` as implementation owner and will review its PRs; holdout queries remain independent. Asked council to identify its development corpus and query IDs and avoid FiQA test queries and rankings pending separation (mail `e117276a-5347-45c4-b900-680e127aa076`). No development set has yet been verified or shared. Asked the Architect to identify two independent blinded assessors and an adjudicator (mail `a352ea19-6cf0-40b4-af07-7a60a0c4ffb4`); appointments are pending.
+
+The [BEIR FiQA dataset card](https://huggingface.co/datasets/BeIR/fiqa) labels its hosted dataset CC BY-SA 4.0, while [MTEB's FiQA task page](https://leaderboard.mteb.org/tasks/FiQA2018) lists the license as not specified. These labels do not establish the rights of every underlying source or the precise retained archive. Resolve provenance, original terms, attribution and permitted publication of any extracted text and judgments before distributing data or freezing this source. Do not treat the paper's license as the dataset's license.
+
 ## Candidate source and limitations
 
 BEIR FiQA-2018 test provides a separately created financial question-answer retrieval collection, with 648 test queries and 57,638 documents according to the [BEIR dataset card](https://huggingface.co/datasets/BeIR/fiqa). It is a candidate for testing semantic mismatch, not an operational-memory corpus. Original qrels are incomplete: an unjudged result is not necessarily irrelevant. The archive alone does not establish which examples are paraphrases, independent adjudication, source licensing, suitability, or a frozen holdout. Confirm original dataset rights and attribution before publication.

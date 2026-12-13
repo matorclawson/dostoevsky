@@ -33,7 +33,11 @@ def allocated(path):
     total = 0
     for base, dirs, files in os.walk(path):
         for name in dirs + files:
-            total += (Path(base)/name).lstat().st_blocks * 512
+            try:
+                total += (Path(base)/name).lstat().st_blocks * 512
+            except FileNotFoundError:
+                # A concurrent rename or deletion makes this sample approximate.
+                continue
     return total
 
 def phase(name, command):

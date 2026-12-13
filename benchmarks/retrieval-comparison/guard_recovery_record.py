@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Experimental exclusive recovery record creation; not a controller."""
 import json
+import fcntl
 import os
 from pathlib import Path
 import re
+from contextlib import contextmanager
 
 
 def create_record(root, job_id, host_id, input_sha256):
@@ -25,8 +27,18 @@ def create_record(root, job_id, host_id, input_sha256):
         os.fsync(root_fd)
         job_fd = os.open(job_id, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
         try:
+            lock_fd = os.open('recovery.lock', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                              0o600, dir_fd=job_fd)
+            try:
+                os.fsync(lock_fd)
+            finally:
+                os.close(lock_fd)
+            # Unit names are deterministic, never taken from a recovery caller.
+            # They identify the intended units, not their actual invocation.
             record = {'version': 1, 'job_id': job_id, 'host_id': host_id,
-                      'input_sha256': input_sha256, 'decision': 'unknown'}
+                      'input_sha256': input_sha256,
+                      'service': job_id + '-supervisor.service',
+                      'scope': job_id + '.scope', 'decision': 'unknown'}
             data = (json.dumps(record, sort_keys=True, separators=(',', ':')) + '\n').encode()
             fd = os.open('record.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                          0o600, dir_fd=job_fd)
@@ -40,3 +52,18 @@ def create_record(root, job_id, host_id, input_sha256):
     finally:
         os.close(root_fd)
     return root / job_id
+
+
+@contextmanager
+def recovery_lock(job_dir):
+    """Acquire the existing job lock without waiting; trusted directory only."""
+    job_fd = os.open(job_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fd = os.open('recovery.lock', os.O_RDWR | os.O_NOFOLLOW, dir_fd=job_fd)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+        finally:
+            os.close(fd)
+    finally:
+        os.close(job_fd)

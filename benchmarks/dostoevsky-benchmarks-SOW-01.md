@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision ek, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision el, 13 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision el: intended unit names and recovery lock
+
+Extended `retrieval-comparison/guard_recovery_record.py` to record deterministic intended service and scope names and create a synced lock file with the initial record. A nonblocking flock context rejects a concurrent holder and permits reacquisition after release; local tests cover these and unit names, and all four recovery tests and diff check passed using `/Volumes/ZeoWorkCS/zeo/tmp`. This assumes a trusted job directory and cooperating processes. Names alone do not identify a particular systemd invocation; neither process death, filesystem crash nor Linux gate behavior was tested. No launcher, independent observation, cleanup, or decision transition is integrated. Guard remains unapproved.
+
+Next bind unit names to actual invocation identity, implement and test independent observations, exclusive recovery and crash-safe transitions per `retrieval-comparison/GUARD-EXTERNAL-STATUS-20261213.md`; run `receipt-error` and `supervisor-error` on tests-03/04 and verify sealed results; test cleanup and actual stop failures. Check council's proposal privately for development/holdout separation and send only the outcome to Architect; resolve runtime and manifest binding, workload contracts and pins, rights and protocol, reviews and exact-head Linux gate.
 
 ## Revision ek: prototype exclusive initial record
 

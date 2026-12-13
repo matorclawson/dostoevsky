@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from guard_recovery_record import create_record
+from guard_recovery_record import create_record, recovery_lock
 
 
 class RecordTests(unittest.TestCase):
@@ -15,6 +15,14 @@ class RecordTests(unittest.TestCase):
             record = json.loads((path / 'record.json').read_text())
             self.assertEqual(record['decision'], 'unknown')
             self.assertEqual(record['job_id'], 'job-1')
+            self.assertEqual(record['service'], 'job-1-supervisor.service')
+            self.assertEqual(record['scope'], 'job-1.scope')
+            with recovery_lock(path):
+                with self.assertRaises(BlockingIOError):
+                    with recovery_lock(path):
+                        self.fail('concurrent recovery acquired lock')
+            with recovery_lock(path):
+                pass
             with self.assertRaises(FileExistsError):
                 create_record(root, 'job-1', 'test-host', 'a' * 64)
             for job, host, digest in [('../bad', 'host', 'a' * 64), ('ok', '', 'a' * 64),

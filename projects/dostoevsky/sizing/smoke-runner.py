@@ -71,6 +71,7 @@ if len(ids) != 1:
 (job/'ids.json').write_text(ids[0]+'\n')
 phase('verify-ids', [sys.executable, here/'verify-ids.py', '--manifest', inputs/'manifest.tsv', '--ids', job/'ids.json', '--records', a.records])
 phase('verify-sample', [sys.executable, here/'verify-sample.py', '--cli', cli, '--store', store, '--manifest', inputs/'manifest.tsv', '--records', a.records])
+phase('reindex', [cli, 'mem', 'reindex', '--store', store])
 # Enumerate regular files without following symlinks; report logical and allocated
 # bytes by location and suffix. Snapshot, not peak allocation during a phase.
 kinds = {}

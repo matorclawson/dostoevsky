@@ -804,6 +804,58 @@ mod tests {
     }
 
     #[test]
+    fn returned_record_remains_owned_after_node_close() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = std::env::temp_dir().join(format!("dost-capi-owned-{}", std::process::id()));
+        let topic = input(b"events");
+        let topics = [DostTopic {
+            name: topic,
+            partitions: 1,
+        }];
+        let mut node = 0;
+        // SAFETY: all ranges and output storage are valid for the call.
+        assert_eq!(
+            unsafe {
+                dost_node_open(
+                    input(dir.as_os_str().as_bytes()),
+                    input(b"a"),
+                    topics.as_ptr(),
+                    1,
+                    &mut node,
+                )
+            },
+            OK
+        );
+        let mut out = std::mem::MaybeUninit::<DostRecord>::uninit();
+        // SAFETY: byte ranges and uninitialized output storage are valid for the call.
+        assert_eq!(
+            unsafe {
+                dost_node_publish(
+                    node,
+                    0,
+                    topic,
+                    input(b"key"),
+                    input(b"value"),
+                    1,
+                    input(b"id"),
+                    out.as_mut_ptr(),
+                )
+            },
+            OK
+        );
+        // SAFETY: successful publication initialized the record.
+        let mut record = unsafe { out.assume_init() };
+        assert_eq!(dost_node_close(node), OK);
+        // SAFETY: the record owns these buffers until the free call below.
+        let value = unsafe { std::slice::from_raw_parts(record.value.data, record.value.len) };
+        assert_eq!(value, b"value");
+        // SAFETY: the record is unmodified and still owns its buffers.
+        assert_eq!(unsafe { dost_record_free(&mut record) }, OK);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn cancellation_lifetime_and_invalid_handles() {
         let mut id = 0;
         // SAFETY: `id` is valid output storage.

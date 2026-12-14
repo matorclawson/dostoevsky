@@ -21,6 +21,13 @@ def compare_tokenizer_inputs(encoded, reference):
             raise ValueError(f"{name} differs")
 
 
+def check_fixture_ids(expected, observed, kind):
+    if any(not isinstance(key, str) or not key for key in expected) or len(set(expected)) != len(expected):
+        raise ValueError(f'{kind} fixture IDs must be nonempty and unique')
+    if expected != [row['id'] for row in observed]:
+        raise ValueError(f'{kind} fixture IDs differ')
+
+
 def compare_vectors(reference, observed, row_count, dimension=384):
     reference = np.asarray(reference, dtype=np.float64)
     observed = np.asarray(observed, dtype=np.float64)
@@ -54,11 +61,11 @@ def main():
     docs = [json.loads(x) for x in snapshots['corpus.jsonl'].decode('utf-8').splitlines()]
     queries = [line.split('\t', 1) for line in snapshots['queries.tsv'].decode('utf-8').splitlines()]
     rows = [(x['id'], x['title'] + '\n' + x['text']) for x in docs] + [(x[0], x[1]) for x in queries]
-    onnx = []
-    for kind in ('document', 'query'):
-        onnx.extend(json.loads(line) for line in snapshots['batch-2/' + kind + '-vectors.jsonl'].decode('utf-8').splitlines())
-    if [key for key, _ in rows] != [row['id'] for row in onnx]:
-        raise ValueError('fixture IDs differ')
+    vector_groups = {kind: [json.loads(line) for line in snapshots['batch-2/' + kind + '-vectors.jsonl'].decode('utf-8').splitlines()]
+                     for kind in ('document', 'query')}
+    check_fixture_ids([doc['id'] for doc in docs], vector_groups['document'], 'document')
+    check_fixture_ids([query[0] for query in queries], vector_groups['query'], 'query')
+    onnx = vector_groups['document'] + vector_groups['query']
     model = SentenceTransformer(str(a.model), device='cpu', local_files_only=True)
     if model.max_seq_length != 256:
         raise ValueError('unexpected reference sequence limit')

@@ -77,6 +77,17 @@ class ReferenceVectorsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'shapes'):
             compare([[1, 0]], [[1, 0]], 1)
 
+    def test_fixture_ids_are_unique_and_checked_per_group(self):
+        check = self.module.check_fixture_ids
+        check(['shared'], [{'id': 'shared'}], 'document')
+        check(['shared'], [{'id': 'shared'}], 'query')
+        for expected, observed in [(['a', 'a'], [{'id': 'a'}, {'id': 'a'}]),
+                                   ([''], [{'id': ''}]),
+                                   (['a'], []), ([], [{'id': 'a'}])]:
+            with self.subTest(expected=expected, observed=observed):
+                with self.assertRaises(ValueError):
+                    check(expected, observed, 'document')
+
     def test_report_hashes_the_bytes_compared(self):
         import hashlib
         import json

@@ -53,6 +53,26 @@ def validate_hidden_shape(hidden, attention_mask, batch_size):
         raise ValueError('unexpected ONNX hidden-state shape')
 
 
+def pool_hidden(hidden, attention_mask, batch_size):
+    """Pool valid hidden states and reject invalid masks and normalization."""
+    validate_hidden_shape(hidden, attention_mask, batch_size)
+    if not np.isfinite(hidden).all() or not np.isin(attention_mask, (0, 1)).all():
+        raise ValueError('invalid hidden state or attention mask')
+    mask = attention_mask[..., None].astype(np.float32)
+    counts = mask.sum(axis=1)
+    if np.any(counts == 0):
+        raise ValueError('empty attention mask')
+    with np.errstate(over='ignore', invalid='ignore', divide='ignore'):
+        pooled = (hidden * mask).sum(axis=1) / counts
+        norms = np.linalg.norm(pooled, axis=1, keepdims=True)
+        if not np.isfinite(norms).all() or np.any(norms == 0):
+            raise ValueError('invalid vector norms')
+        vectors = pooled / norms
+    if vectors.shape != (batch_size, 384) or not np.isfinite(vectors).all():
+        raise ValueError('invalid vectors')
+    return vectors
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ('corpus', 'documents', 'queries', 'model-dir', 'out'):
@@ -94,13 +114,7 @@ def main():
                               'attention_mask': np.asarray([e.attention_mask for e in encoded], dtype=np.int64),
                               'token_type_ids': np.asarray([e.type_ids for e in encoded], dtype=np.int64)}
                     hidden = session.run(None, inputs)[0]
-                    validate_hidden_shape(hidden, inputs['attention_mask'], len(batch))
-                    mask = inputs['attention_mask'][..., None].astype(np.float32)
-                    pooled = (hidden * mask).sum(axis=1) / mask.sum(axis=1)
-                    norms = np.linalg.norm(pooled, axis=1, keepdims=True)
-                    vectors = pooled / norms
-                    if vectors.shape != (len(batch), 384) or not np.isfinite(vectors).all() or np.any(norms == 0):
-                        raise ValueError('invalid vectors')
+                    vectors = pool_hidden(hidden, inputs['attention_mask'], len(batch))
                     for (key, _), vec in zip(batch, vectors):
                         write_vector(out, digest, key, vec.tolist())
             result['counts'][label] = {'rows': len(data), 'truncated': truncated, 'sha256': digest.hexdigest()}

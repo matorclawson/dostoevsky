@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision gn, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision go, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision go: inspect unit-object stop interface
+
+Read-only tests-04 user-bus `GetUnit` on the loaded `basic.target` returned a name-derived object path; its Unit interface exposes `Stop(s)` and `Kill(si)` without explicit invocation ID. No stop or kill was issued. Recorded this in `retrieval-comparison/GUARD-EXTERNAL-STATUS-20261213.md`; invocation binding across reuse is not established and remains an open verification requirement. Submitted revision gn input via tests-03/04 gates at 10 GiB: tests-03 timed out on its lock after 40 seconds; tests-04 refused at 10,139 MiB free. Neither started or produced an archive. Guard remains unapproved; no comparison ran.
+
+Next run `retrieval-comparison/run_guard_checks.sh` with committed input via tests-03/04 gate at 10 GiB and verify sealed logs. Establish trusted launch binding, a verified invocation-bound stop or tested exclusive authority, independent termination and cgroup checks, and crash durability; implement and independently verify `retrieval-comparison/SYNTHETIC-CELL-BOUNDARY-20261213.md` and receipt integration before setup or cells. Prepare pinned streaming workload for rust-perf; privately check Category C separation. Rights, protocol, runtime, manifest, reviews and exact-head gate remain open.
 
 ## Revision gn: observe stop API on tests-04
 

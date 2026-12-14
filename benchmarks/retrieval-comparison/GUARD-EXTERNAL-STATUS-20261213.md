@@ -96,3 +96,13 @@ observation covers that user-manager interface on this host at that time, not
 all possible interfaces or an access-control proof. It does not authorize a
 stop or establish exclusive authority. A viable controller still needs a
 verified invocation-bound operation or independently tested exclusive authority.
+
+A subsequent read-only `GetUnit` for the already loaded `basic.target` on
+that user manager returned `/org/freedesktop/systemd1/unit/basic_2etarget`;
+introspection of its `org.freedesktop.systemd1.Unit` interface reported `Stop`
+with input signature `s` (mode) and `Kill` with `si`. No method was invoked.
+The object method supplies no explicit invocation ID either. Whether an
+object reference has any invocation-specific guarantee across unit reuse has
+not been established by this observation; its name-derived path is not proof of
+such a guarantee. Do not connect it to cleanup without verifying that property
+or an alternative exclusive-authority mechanism.

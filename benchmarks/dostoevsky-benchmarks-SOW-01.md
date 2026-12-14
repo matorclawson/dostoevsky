@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision gr, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision gs, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision gs: bounded diagnostic receipt command
+
+Added `retrieval-comparison/check_synthetic_receipt.py` as a diagnostic stdin interface to existing setup and cell validators. It limits input to 1 MiB, decodes strict UTF-8, returns nonzero with no success JSON on invalid input, and labels successful output diagnostic only. Added its test to `run_guard_checks.sh`; local tests passed for a valid cell, missing newline, invalid UTF-8 and oversized input, alongside existing receipt tests and shell syntax. This does not bind captured output to an execution, binary, source, process status or controls; it is not an admission harness and does not permit setup or cells. Submitted revision gr via tests-03/04 gate at 10 GiB: tests-03 timed out on its lock after 40 seconds; tests-04 refused at 10,139 MiB free. Neither ran or produced an archive. Guard remains unapproved; no comparison ran.
+
+Next run updated `retrieval-comparison/run_guard_checks.sh` with committed input via tests-03/04 gate at 10 GiB and verify sealed logs, including object-path observation. Establish trusted launch binding, a verified invocation-bound stop or tested exclusive authority, independent termination and cgroup checks, and crash durability; integrate and independently verify `retrieval-comparison/check_synthetic_receipt.py` and `retrieval-comparison/SYNTHETIC-CELL-BOUNDARY-20261213.md` in a fail-closed harness before setup or cells. Prepare pinned streaming workload for rust-perf; privately check Category C separation. Rights, protocol, runtime, manifest, reviews and exact-head gate remain open.
 
 ## Revision gr: inspect user-bus credential boundary
 

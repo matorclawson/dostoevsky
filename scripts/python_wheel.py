@@ -204,9 +204,10 @@ def linux_floor(module, architecture="aarch64"):
 
     def loaded(section):
         address, offset, size = section[3:6]
-        matches = [p for p in loads if address >= p[3] and address + size <= p[3] + p[5]
+        overlaps = [p for p in loads if address < p[3] + p[6] and p[3] < address + size]
+        matches = [p for p in overlaps if address >= p[3] and address + size <= p[3] + p[5]
                    and offset == p[2] + address - p[3]]
-        if len(matches) != 1:
+        if len(overlaps) != 1 or len(matches) != 1:
             raise Unsound("%s section is not uniquely mapped by PT_LOAD" % module)
 
     needed, versions, undefined = set(), set(), set()
@@ -262,8 +263,10 @@ def linux_floor(module, architecture="aarch64"):
             for version_index in range(info):
                 if at < offset or at + 16 > offset + size:
                     raise Unsound("%s has invalid version needs" % module)
-                _, aux_count, provider_name, aux, following = struct.unpack_from("<HHIII", data, at)
-                if aux_count > size // 16 or (version_index + 1 < info and following < 16):
+                version, aux_count, provider_name, aux, following = struct.unpack_from("<HHIII", data, at)
+                if (version != 1 or not aux_count or aux < 16 or aux_count > size // 16 or
+                        (version_index + 1 < info and following < 16) or
+                        (version_index + 1 == info and following != 0)):
                     raise Unsound("%s has invalid version needs" % module)
                 provider = name(link, provider_name)
                 aux_at = at + aux
@@ -272,7 +275,8 @@ def linux_floor(module, architecture="aarch64"):
                         raise Unsound("%s has invalid version auxiliaries" % module)
                     _, _, _, version_name, aux_following = struct.unpack_from("<IHHII", data, aux_at)
                     versions.add((provider, name(link, version_name)))
-                    if aux_index + 1 < aux_count and aux_following < 16:
+                    if ((aux_index + 1 < aux_count and aux_following < 16) or
+                            (aux_index + 1 == aux_count and aux_following != 0)):
                         raise Unsound("%s has invalid version auxiliaries" % module)
                     aux_at += aux_following
                 at += following

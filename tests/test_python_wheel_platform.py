@@ -89,6 +89,35 @@ class LinuxWheelPlatform(unittest.TestCase):
             with self.assertRaisesRegex(wheel.Unsound, "PT_LOAD"):
                 wheel.linux_floor(module)
 
+    def test_rejects_malformed_version_chains(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory) / "module.so"
+            original = elf(183, "libc.so.6")
+            at = struct.unpack_from("<Q", original, 64 + 3 * 64 + 24)[0]
+            for relative, fmt, value in ((0, "<H", 2), (2, "<H", 0), (8, "<I", 0),
+                                         (12, "<I", 16), (28, "<I", 16)):
+                with self.subTest(relative=relative):
+                    broken = bytearray(original)
+                    struct.pack_into(fmt, broken, at + relative, value)
+                    module.write_bytes(broken)
+                    with self.assertRaises(wheel.Unsound):
+                        wheel.linux_floor(module)
+
+    def test_rejects_overlapping_load_segment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory) / "module.so"
+            broken = bytearray(elf(183, "libc.so.6"))
+            # Add a third program header in trailing bytes, with a partial overlapping mapping.
+            phoff = len(broken)
+            old_phoff = struct.unpack_from("<Q", broken, 0x20)[0]
+            broken.extend(broken[old_phoff:old_phoff + 112])
+            broken.extend(struct.pack("<IIQQQQQQ", 1, 4, 0, 1, 0, 1, len(broken), 1))
+            struct.pack_into("<Q", broken, 0x20, phoff)
+            struct.pack_into("<H", broken, 0x38, 3)
+            module.write_bytes(broken)
+            with self.assertRaisesRegex(wheel.Unsound, "PT_LOAD"):
+                wheel.linux_floor(module)
+
     def test_rejects_missing_or_unterminated_dynamic_section(self):
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / "module.so"

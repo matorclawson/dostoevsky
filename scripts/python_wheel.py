@@ -240,7 +240,7 @@ def linux_floor(module, architecture="aarch64"):
                     break
                 if tag in (15, 29, 35, 36, 37):  # RPATH, RUNPATH, RELRSZ, RELR, RELRENT
                     raise Unsound("%s has unsupported dynamic tag %d" % (module, tag))
-                if tag in (5, 6, 10, 11, 0x6ffffffe, 0x6fffffff):
+                if tag in (4, 5, 6, 10, 11, 0x6ffffef5, 0x6ffffffe, 0x6fffffff):
                     if tag in tags:
                         raise Unsound("%s has duplicate dynamic table tags" % module)
                     tags[tag] = value
@@ -306,6 +306,21 @@ def linux_floor(module, architecture="aarch64"):
             tags.get(6) != symbols[0] or tags.get(11) != 24 or
             tags.get(0x6ffffffe) != verneed[0] or tags.get(0x6fffffff) != verneed[4]):
         raise Unsound("%s loader tables do not match sections" % module)
+    if 4 in tags:  # DT_HASH: nchain is the loader's dynamic symbol count.
+        address = tags[4]
+        candidates = [p for p in loads if address >= p[3] and address + 8 <= p[3] + p[5]]
+        if len(candidates) != 1:
+            raise Unsound("%s has an unmapped ELF hash table" % module)
+        p = candidates[0]
+        offset = p[2] + address - p[3]
+        buckets, chains = struct.unpack_from("<II", data, offset)
+        size = 8 + 4 * (buckets + chains)
+        loaded((0, 5, 0, address, offset, size))
+        if not buckets or chains != symbols[2] // 24:
+            raise Unsound("%s ELF hash symbol count does not match section" % module)
+        entries = struct.unpack_from("<%dI" % (buckets + chains), data, offset + 8)
+        if any(entry >= chains for entry in entries):
+            raise Unsound("%s has an invalid ELF hash index" % module)
     # A conservative subset of PyPA auditwheel manylinux_2_17 aarch64 policy.
     gcc_allowed = {"GCC_3.0", "GCC_3.3", "GCC_4.2.0"}
     unexpected = sorted("%s:%s" % (lib, v) for lib, v in versions

@@ -50,6 +50,26 @@ def elf(machine, loader, version="GLIBC_2.17", extra_tag=None, symbol="safe_symb
 
 
 class LinuxWheelPlatform(unittest.TestCase):
+    def test_sysv_hash_bounds_symbol_section(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory) / "module.so"
+            original = bytearray(elf(183, "libc.so.6", extra_tag=4))
+            dynamic_at = struct.unpack_from("<Q", original, 64 + 2 * 64 + 24)[0]
+            hash_at = len(original)
+            struct.pack_into("<Q", original, dynamic_at + 7 * 16 + 8, hash_at)
+            original.extend(struct.pack("<5I", 1, 2, 1, 0, 0))
+            load_at = 64 + 5 * 64 + 56
+            struct.pack_into("<QQ", original, load_at + 32, len(original), len(original))
+            module.write_bytes(original)
+            self.assertEqual(wheel.linux_floor(module)[0], (2, 17))
+            for relative, value in ((4, 1), (8, 2), (0, 0)):
+                with self.subTest(relative=relative):
+                    broken = bytearray(original)
+                    struct.pack_into("<I", broken, hash_at + relative, value)
+                    module.write_bytes(broken)
+                    with self.assertRaises(wheel.Unsound):
+                        wheel.linux_floor(module)
+
     def test_rejects_dynamic_section_mismatched_with_program_header(self):
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / "module.so"

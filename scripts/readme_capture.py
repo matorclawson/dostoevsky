@@ -87,7 +87,7 @@ def run(command, env):
     return done.stdout.rstrip("\n").split("\n") if done.stdout.strip() else []
 
 
-def capture():
+def capture(check_privacy=True):
     """Return the transcript as (kind, text) pairs: "cmd", "out" or "note"."""
     if listening():
         sys.exit("port %d is already in use: refusing to talk to another server" % PORT)
@@ -128,14 +128,15 @@ def capture():
     if value != ["b'paid'"]:
         sys.exit("unexpected read after restart: %r" % value)
 
-    private = {token, os.getcwd(), os.path.realpath(os.getcwd()), os.path.expanduser("~"),
-               socket.gethostname(), socket.gethostname().split(".")[0], getpass.getuser()}
-    for _, text in lines:
-        for word in private:
-            if len(word) > 2 and word != "/root" and word != "root" and word in text:
-                sys.exit("the transcript names a private value; nothing written")
-        if any(p in text for p in ("/home/", "/Users/", "/Volumes/", "/private/", "/var/folders/")):
-            sys.exit("the transcript holds a local path; nothing written")
+    if check_privacy:
+        private = {token, os.getcwd(), os.path.realpath(os.getcwd()), os.path.expanduser("~"),
+                   socket.gethostname(), socket.gethostname().split(".")[0], getpass.getuser()}
+        for _, text in lines:
+            for word in private:
+                if len(word) > 2 and word != "/root" and word != "root" and word in text:
+                    sys.exit("the transcript names a private value; nothing written")
+            if any(p in text for p in ("/home/", "/Users/", "/Volumes/", "/private/", "/var/folders/")):
+                sys.exit("the transcript holds a local path; nothing written")
     return lines
 
 

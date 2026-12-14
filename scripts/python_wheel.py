@@ -356,18 +356,27 @@ def linux_floor(module, architecture="aarch64"):
             if index:
                 if index < first or index >= count:
                     raise Unsound("%s has an invalid GNU hash bucket" % module)
-                starts.append(index)
+                starts.append((index, i))
         starts.sort()
-        if (starts and starts[0] != first) or (not starts and first != count):
+        if (starts and starts[0][0] != first) or (not starts and first != count):
             raise Unsound("%s GNU hash does not cover its symbol range" % module)
-        for i, start in enumerate(starts):
-            end = starts[i + 1] if i + 1 < len(starts) else count
+        for i, (start, bucket) in enumerate(starts):
+            end = starts[i + 1][0] if i + 1 < len(starts) else count
             if start >= end:
                 raise Unsound("%s has overlapping GNU hash buckets" % module)
             for index in range(start, end):
                 value, = struct.unpack_from("<I", data, chain_at + 4 * (index - first))
                 if bool(value & 1) != (index == end - 1):
                     raise Unsound("%s has an invalid GNU hash chain boundary" % module)
+                symbol_name, = struct.unpack_from("<I", data, symbols[1] + index * 24)
+                symbol = name(string_index, symbol_name).encode("ascii")
+                hashed = 5381
+                for byte in symbol:
+                    hashed = (hashed * 33 + byte) & 0xffffffff
+                bloom, = struct.unpack_from("<Q", data, offset + 16 + 8 * ((hashed // 64) % bloom_size))
+                mask = (1 << (hashed % 64)) | (1 << ((hashed >> bloom_shift) % 64))
+                if (hashed % buckets != bucket or (value & ~1) != (hashed & ~1) or bloom & mask != mask):
+                    raise Unsound("%s has inconsistent GNU hash lookup metadata" % module)
     # A conservative subset of PyPA auditwheel manylinux_2_17 aarch64 policy.
     gcc_allowed = {"GCC_3.0", "GCC_3.3", "GCC_4.2.0"}
     unexpected = sorted("%s:%s" % (lib, v) for lib, v in versions

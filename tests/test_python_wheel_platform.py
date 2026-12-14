@@ -58,7 +58,11 @@ class LinuxWheelPlatform(unittest.TestCase):
             dynamic_at = struct.unpack_from("<Q", original, 64 + 2 * 64 + 24)[0]
             hash_at = len(original)
             struct.pack_into("<qQ", original, dynamic_at + 7 * 16, 0x6ffffef5, hash_at)
-            original.extend(struct.pack("<4IQII", 1, 1, 1, 5, 0, 1, 1))
+            hashed = 5381
+            for byte in b"safe_symbol":
+                hashed = (hashed * 33 + byte) & 0xffffffff
+            bloom = (1 << (hashed % 64)) | (1 << ((hashed >> 5) % 64))
+            original.extend(struct.pack("<4IQII", 1, 1, 1, 5, bloom, 1, hashed | 1))
             load_at = 64 + 5 * 64 + 56
             struct.pack_into("<QQ", original, load_at + 32, len(original), len(original))
             module.write_bytes(original)
@@ -70,6 +74,12 @@ class LinuxWheelPlatform(unittest.TestCase):
                     module.write_bytes(broken)
                     with self.assertRaises(wheel.Unsound):
                         wheel.linux_floor(module)
+            for relative, value in ((16, 0), (28, (hashed ^ 2) | 1)):
+                broken = bytearray(original)
+                struct.pack_into("<Q" if relative == 16 else "<I", broken, hash_at + relative, value)
+                module.write_bytes(broken)
+                with self.assertRaisesRegex(wheel.Unsound, "GNU hash lookup"):
+                    wheel.linux_floor(module)
             # Two buckets cannot both claim the same chain; all-empty buckets
             # cannot leave a nonempty hashed symbol range uncovered.
             duplicate = bytearray(original[:hash_at])

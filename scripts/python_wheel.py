@@ -175,18 +175,33 @@ def linux_floor(module, architecture="aarch64"):
         raise Unsound("%s is not built for Linux %s (ELF machine %d)" % (module, architecture, machine))
     section_at, = struct.unpack_from("<Q", data, 0x28)
     entry_size, count = struct.unpack_from("<HH", data, 0x3A)
-    if section_at == 0 or count == 0 or entry_size != 64:
+    if section_at == 0 or count == 0 or entry_size != 64 or section_at + count * 64 > len(data):
         raise Unsound("%s has no section table to read" % module)
     sections = [struct.unpack_from("<IIQQQQIIQQ", data, section_at + i * 64) for i in range(count)]
 
     def name(table, at):
-        start = sections[table][4] + at
-        return data[start:data.index(b"\0", start)].decode()
+        if table >= len(sections) or sections[table][1] != 3:
+            raise Unsound("%s has an invalid string table" % module)
+        offset, size = sections[table][4:6]
+        if offset + size > len(data) or at >= size:
+            raise Unsound("%s has an invalid string offset" % module)
+        start, end = offset + at, offset + size
+        terminator = data.find(b"\0", start, end)
+        if terminator < 0:
+            raise Unsound("%s has an unterminated string" % module)
+        try:
+            return data[start:terminator].decode("ascii")
+        except UnicodeDecodeError:
+            raise Unsound("%s has a non-ASCII ELF name" % module)
 
     needed, versions, undefined = set(), set(), set()
     dynamic_symbols = 0
     for _, kind, _, _, offset, size, link, info, _, _ in sections:
+        if kind in (6, 11, 0x6FFFFFFE) and offset + size > len(data):
+            raise Unsound("%s has an out-of-bounds section" % module)
         if kind == 6:  # SHT_DYNAMIC: pairs of tag and value; tag 1 is DT_NEEDED
+            if size % 16:
+                raise Unsound("%s has an invalid dynamic section" % module)
             for at in range(offset, offset + size, 16):
                 tag, value = struct.unpack_from("<qQ", data, at)
                 if tag == 0:  # DT_NULL terminates the dynamic table
@@ -204,14 +219,24 @@ def linux_floor(module, architecture="aarch64"):
                 if shndx == 0 and symbol_name:
                     undefined.add(name(link, symbol_name))
         elif kind == 0x6FFFFFFE:  # SHT_GNU_verneed: for each library, the symbol versions asked of it
+            if info > size // 16:
+                raise Unsound("%s has invalid version need count" % module)
             at = offset
-            for _ in range(info):
+            for version_index in range(info):
+                if at < offset or at + 16 > offset + size:
+                    raise Unsound("%s has invalid version needs" % module)
                 _, aux_count, provider_name, aux, following = struct.unpack_from("<HHIII", data, at)
+                if aux_count > size // 16 or (version_index + 1 < info and following < 16):
+                    raise Unsound("%s has invalid version needs" % module)
                 provider = name(link, provider_name)
                 aux_at = at + aux
-                for _ in range(aux_count):
+                for aux_index in range(aux_count):
+                    if aux_at < offset or aux_at + 16 > offset + size:
+                        raise Unsound("%s has invalid version auxiliaries" % module)
                     _, _, _, version_name, aux_following = struct.unpack_from("<IHHII", data, aux_at)
                     versions.add((provider, name(link, version_name)))
+                    if aux_index + 1 < aux_count and aux_following < 16:
+                        raise Unsound("%s has invalid version auxiliaries" % module)
                     aux_at += aux_following
                 at += following
     # A conservative subset of PyPA auditwheel manylinux_2_17 aarch64 policy.

@@ -39,6 +39,25 @@ def elf(machine, loader, version="GLIBC_2.17", extra_tag=None, symbol="safe_symb
 
 
 class LinuxWheelPlatform(unittest.TestCase):
+    def test_rejects_malformed_sections_and_strings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory) / "module.so"
+            original = elf(183, "libc.so.6")
+            variants = []
+            broken = bytearray(original)
+            struct.pack_into("<Q", broken, 0x28, len(broken) - 1)
+            variants.append(broken)
+            broken = bytearray(original)
+            struct.pack_into("<Q", broken, 64 + 64 + 32, 1)  # truncate string section
+            variants.append(broken)
+            broken = bytearray(original)
+            struct.pack_into("<Q", broken, 64 + 4 * 64 + 24, len(broken))  # dynsym offset
+            variants.append(broken)
+            for broken in variants:
+                module.write_bytes(broken)
+                with self.assertRaises(wheel.Unsound):
+                    wheel.linux_floor(module)
+
     def test_old_policy_blacklist(self):
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / "module.so"

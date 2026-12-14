@@ -13,7 +13,7 @@ wheel = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wheel)
 
 
-def elf(machine, loader, version="GLIBC_2.17", extra_tag=None, symbol="safe_symbol", definition=None, relocation=None):
+def elf(machine, loader, version="GLIBC_2.17", extra_tag=None, symbol="safe_symbol", definition=None, relocation=None, extra_tags=()):
     strings = b"\0" + loader.encode() + b"\0" + version.encode() + b"\0"
     symbol_offset = len(strings)
     strings += symbol.encode() + b"\0"
@@ -22,7 +22,7 @@ def elf(machine, loader, version="GLIBC_2.17", extra_tag=None, symbol="safe_symb
     vernaux = struct.pack("<IHHII", 0, 0, 2, len(loader) + 2, 0)
     section_count = 5 + (definition is not None)
     start = 64 + section_count * 64 + 2 * 56
-    dynamic_size = 16 * (11 + (extra_tag is not None) + 2 * (definition is not None) + 3 * (relocation is not None))
+    dynamic_size = 16 * (11 + (extra_tag is not None) + len(extra_tags) + 2 * (definition is not None) + 3 * (relocation is not None))
     dynamic_at = start + len(strings)
     verneed_at = dynamic_at + dynamic_size
     symbols_at = verneed_at + len(verneed + vernaux)
@@ -37,6 +37,7 @@ def elf(machine, loader, version="GLIBC_2.17", extra_tag=None, symbol="safe_symb
         tags += [(7, relocation_at), (8, 24), (9, 24)]
     if extra_tag is not None:
         tags.append((extra_tag, 0))
+    tags.extend(extra_tags)
     # A bogus DT_NEEDED after DT_NULL must not be interpreted.
     tags += [(0, 0), (1, 0)]
     dynamic = b"".join(struct.pack("<qQ", tag, value) for tag, value in tags)
@@ -65,6 +66,36 @@ def elf(machine, loader, version="GLIBC_2.17", extra_tag=None, symbol="safe_symb
 
 
 class LinuxWheelPlatform(unittest.TestCase):
+    def test_initialization_function_mapping_and_array_pairs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory) / "module.so"
+            for tag in (12, 13):
+                data = bytearray(elf(183, "libc.so.6", extra_tag=tag))
+                dynamic_at = struct.unpack_from("<Q", data, 64 + 2 * 64 + 24)[0]
+                program_at = struct.unpack_from("<Q", data, 0x20)[0]
+                # Make the fixture's load executable and point at a file-backed byte.
+                struct.pack_into("<I", data, program_at + 56 + 4, 7)
+                struct.pack_into("<Q", data, dynamic_at + 9 * 16 + 8, 1)
+                module.write_bytes(data)
+                self.assertEqual(wheel.linux_floor(module)[0], (2, 17))
+                struct.pack_into("<Q", data, dynamic_at + 9 * 16 + 8, len(data))
+                module.write_bytes(data)
+                with self.assertRaisesRegex(wheel.Unsound, "initialization function"):
+                    wheel.linux_floor(module)
+            for tag in (25, 26, 27, 28):
+                module.write_bytes(elf(183, "libc.so.6", extra_tag=tag))
+                with self.assertRaisesRegex(wheel.Unsound, "incomplete initialization array"):
+                    wheel.linux_floor(module)
+            for address_tag, size_tag in ((25, 27), (26, 28)):
+                for address, size, error in ((1, 8, None), (1, 7, "array size"),
+                                             (999999, 8, "unmapped initialization array")):
+                    module.write_bytes(elf(183, "libc.so.6", extra_tags=((address_tag, address), (size_tag, size))))
+                    if error:
+                        with self.assertRaisesRegex(wheel.Unsound, error):
+                            wheel.linux_floor(module)
+                    else:
+                        self.assertEqual(wheel.linux_floor(module)[0], (2, 17))
+
     def test_loader_relocation_tables_reject_copy_and_bad_metadata(self):
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / "module.so"

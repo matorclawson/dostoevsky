@@ -244,7 +244,7 @@ def linux_floor(module, architecture="aarch64"):
                     raise Unsound("%s has unsupported dynamic tag %d" % (module, tag))
                 if tag == 0x6ffffffb and value & ~1:  # DT_FLAGS_1: only DF_1_NOW is supported.
                     raise Unsound("%s has unsupported dynamic flags" % module)
-                if tag in (2, 4, 5, 6, 7, 8, 9, 10, 11, 20, 23, 0x6ffffef5, 0x6ffffff0, 0x6ffffff9, 0x6ffffffb, 0x6ffffffc, 0x6ffffffd, 0x6ffffffe, 0x6fffffff):
+                if tag in (2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 20, 23, 25, 26, 27, 28, 0x6ffffef5, 0x6ffffff0, 0x6ffffff9, 0x6ffffffb, 0x6ffffffc, 0x6ffffffd, 0x6ffffffe, 0x6fffffff):
                     if tag in tags:
                         raise Unsound("%s has duplicate dynamic table tags" % module)
                     tags[tag] = value
@@ -355,6 +355,26 @@ def linux_floor(module, architecture="aarch64"):
             tags.get(6) != symbols[0] or tags.get(11) != 24 or
             tags.get(0x6ffffffe) != verneed[0] or tags.get(0x6fffffff) != verneed[4]):
         raise Unsound("%s loader tables do not match sections" % module)
+    # Init and fini functions must point into executable, file-backed segments.
+    for tag in (12, 13):
+        if tag in tags and tags[tag]:
+            address = tags[tag]
+            overlaps = [p for p in loads if p[3] <= address < p[3] + p[6]]
+            if (len(overlaps) != 1 or not overlaps[0][1] & 1 or
+                    address >= overlaps[0][3] + overlaps[0][5]):
+                raise Unsound("%s has an invalid initialization function" % module)
+    for address_tag, size_tag in ((25, 27), (26, 28)):
+        if (address_tag in tags) != (size_tag in tags):
+            raise Unsound("%s has incomplete initialization array tags" % module)
+        if address_tag in tags:
+            address, size = tags[address_tag], tags[size_tag]
+            if size % 8:
+                raise Unsound("%s has an invalid initialization array size" % module)
+            if size:
+                matches = [p for p in loads if address >= p[3] and address + size <= p[3] + p[5]]
+                if len(matches) != 1:
+                    raise Unsound("%s has an unmapped initialization array" % module)
+                loaded((0, 0, 0, address, matches[0][2] + address - matches[0][3], size))
     # Inspect the tables the loader actually uses, not merely SHT_RELA sections.
     # REL and packed RELR are rejected above; supported 64-bit targets use RELA.
     rela = (7, 8, 9)

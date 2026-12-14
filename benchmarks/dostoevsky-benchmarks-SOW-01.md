@@ -1,6 +1,14 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision fx, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision fy, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision fy: independent baseline recheck identity
+
+Hardened `retrieval-comparison/verify_baseline_inventory.py` to reject final-component symlinks and changes in file identity or metadata around hashing. Five local copy and recheck tests passed, including a symlink substituted between stat and open; the failed recheck retained a failed receipt. This does not secure all directory races, establish quiescence or authenticate inputs. Guard remains unapproved; no comparison ran.
+
+Submitted the revision fx suite and live probes through tests-03/04 gates at the 10 GiB floor; tests-03 timed out on its lock after 30 seconds and tests-04 refused at 10,161 MiB free. Neither job started or produced an archive.
+
+Next run `retrieval-comparison/test_copy_baseline.py`, `test_verify_baseline_inventory.py`, `test_stop_timeout_cleanup.py`, `test_guard_recovery_record.py`, `test_guard_recovery_decision.py`, `test_synthetic_fixture_receipt.py`, `guard_stop_timeout_probe.py`, and `guard_observer_live_probe.py` via tests-03/04 gate at the 10 GiB floor, setting `ZEO_TEST_TMP` to the gate's `TMPDIR`, and verify sealed logs. Establish trusted launch binding and invocation-bound stop or tested exclusive authority, independently verify termination and cgroup state, and test host-crash durability. Implement and verify the whole-cell peak boundary in `retrieval-comparison/SYNTHETIC-CELL-BOUNDARY-20261213.md` and integrate receipt validation into an independently verified fail-closed harness before synthetic setup or cells; bind fixture source, build and receipts. Deliver runnable pinned streaming workload and invocation to rust-perf; check council's private Category C proposal and report only separation outcome to Architect. Rights, assessors, frozen protocol, Linux runtime/model smoke, manifest binding, reviews and exact-head gate remain open.
 
 ## Revision fx: baseline file identity
 

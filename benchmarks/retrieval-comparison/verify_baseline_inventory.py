@@ -38,12 +38,16 @@ def main():
                         actual.append({'path': rel, 'type': 'directory'})
                     elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
                         h = hashlib.sha256()
-                        with path.open('rb') as src:
+                        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                        with os.fdopen(fd, 'rb') as src:
                             before = os.fstat(src.fileno())
+                            identity = lambda s: (s.st_dev, s.st_ino, s.st_mode, s.st_nlink, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+                            if not stat.S_ISREG(before.st_mode) or identity(info) != identity(before):
+                                raise ValueError(f'file changed before reading: {rel}')
                             for block in iter(lambda: src.read(1024 * 1024), b''):
                                 h.update(block)
                             after = os.fstat(src.fileno())
-                        if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns) != (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                        if identity(before) != identity(after):
                             raise ValueError(f'file changed while reading: {rel}')
                         actual.append({'path': rel, 'type': 'file', 'size': info.st_size, 'sha256': h.hexdigest()})
                     else:

@@ -239,9 +239,9 @@ def linux_floor(module, architecture="aarch64"):
                 if tag == 0:  # DT_NULL terminates the dynamic table
                     terminated = True
                     break
-                if tag in (15, 29, 35, 36, 37):  # RPATH, RUNPATH, RELRSZ, RELR, RELRENT
+                if tag in (15, 17, 18, 19, 29, 35, 36, 37):  # RPATH, RUNPATH, RELRSZ, RELR, RELRENT
                     raise Unsound("%s has unsupported dynamic tag %d" % (module, tag))
-                if tag in (4, 5, 6, 10, 11, 0x6ffffef5, 0x6ffffff0, 0x6ffffffc, 0x6ffffffd, 0x6ffffffe, 0x6fffffff):
+                if tag in (2, 4, 5, 6, 7, 8, 9, 10, 11, 20, 23, 0x6ffffef5, 0x6ffffff0, 0x6ffffffc, 0x6ffffffd, 0x6ffffffe, 0x6fffffff):
                     if tag in tags:
                         raise Unsound("%s has duplicate dynamic table tags" % module)
                     tags[tag] = value
@@ -352,6 +352,36 @@ def linux_floor(module, architecture="aarch64"):
             tags.get(6) != symbols[0] or tags.get(11) != 24 or
             tags.get(0x6ffffffe) != verneed[0] or tags.get(0x6fffffff) != verneed[4]):
         raise Unsound("%s loader tables do not match sections" % module)
+    # Inspect the tables the loader actually uses, not merely SHT_RELA sections.
+    # REL and packed RELR are rejected above; supported 64-bit targets use RELA.
+    rela = (7, 8, 9)
+    plt = (23, 2, 20)
+    ranges = []
+    for group in (rela, plt):
+        present = [tag in tags for tag in group]
+        if any(present) and not all(present):
+            raise Unsound("%s has incomplete relocation tags" % module)
+        if not all(present):
+            continue
+        addr, length, encoding = (tags[tag] for tag in group)
+        if encoding != (24 if group == rela else 7) or length % 24:
+            raise Unsound("%s has unsupported relocation encoding" % module)
+        if not length:
+            continue
+        candidates = [p for p in loads if addr >= p[3] and addr + length <= p[3] + p[5]]
+        if len(candidates) != 1:
+            raise Unsound("%s has an unmapped relocation table" % module)
+        offset = candidates[0][2] + addr - candidates[0][3]
+        loaded((0, 0, 0, addr, offset, length))
+        if any(addr < end and start < addr + length for start, end in ranges):
+            raise Unsound("%s has overlapping relocation tables" % module)
+        ranges.append((addr, addr + length))
+        for at in range(offset, offset + length, 24):
+            _, info, _ = struct.unpack_from("<QQq", data, at)
+            if info >> 32 >= symbols[2] // 24:
+                raise Unsound("%s has an invalid relocation symbol index" % module)
+            if info & 0xffffffff == {"aarch64": 1024, "x86_64": 5}[architecture]:
+                raise Unsound("%s has unsupported COPY relocation" % module)
     address = tags.get(0x6ffffff0)  # DT_VERSYM has one halfword per dynamic symbol.
     size = symbols[2] // 24 * 2
     candidates = [p for p in loads if address is not None and address >= p[3] and address + size <= p[3] + p[5]]

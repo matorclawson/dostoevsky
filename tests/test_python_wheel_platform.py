@@ -11,7 +11,7 @@ wheel = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wheel)
 
 
-def elf(machine, loader, version="GLIBC_2.17", extra_tag=None, symbol="safe_symbol", definition=None):
+def elf(machine, loader, version="GLIBC_2.17", extra_tag=None, symbol="safe_symbol", definition=None, relocation=None):
     strings = b"\0" + loader.encode() + b"\0" + version.encode() + b"\0"
     symbol_offset = len(strings)
     strings += symbol.encode() + b"\0"
@@ -20,7 +20,7 @@ def elf(machine, loader, version="GLIBC_2.17", extra_tag=None, symbol="safe_symb
     vernaux = struct.pack("<IHHII", 0, 0, 2, len(loader) + 2, 0)
     section_count = 5 + (definition is not None)
     start = 64 + section_count * 64 + 2 * 56
-    dynamic_size = 16 * (11 + (extra_tag is not None) + 2 * (definition is not None))
+    dynamic_size = 16 * (11 + (extra_tag is not None) + 2 * (definition is not None) + 3 * (relocation is not None))
     dynamic_at = start + len(strings)
     verneed_at = dynamic_at + dynamic_size
     symbols_at = verneed_at + len(verneed + vernaux)
@@ -30,6 +30,9 @@ def elf(machine, loader, version="GLIBC_2.17", extra_tag=None, symbol="safe_symb
     definition_at = symbols_at + len(dynsym) + 4 + 20
     if definition is not None:
         tags += [(0x6ffffffc, definition_at), (0x6ffffffd, 1)]
+    if relocation is not None:
+        relocation_at = definition_at + (28 if definition is not None else 0)
+        tags += [(7, relocation_at), (8, 24), (9, 24)]
     if extra_tag is not None:
         tags.append((extra_tag, 0))
     # A bogus DT_NEEDED after DT_NULL must not be interpreted.
@@ -53,13 +56,38 @@ def elf(machine, loader, version="GLIBC_2.17", extra_tag=None, symbol="safe_symb
     if definition is not None:
         definition_data = struct.pack("<HHHHIII", 1, 0, definition, 1, 0, 20, 0) + struct.pack("<II", 1, 0)
         table += section(0x6ffffffd, definition_at, len(definition_data), 1, 1)
-    total = symbols_at + len(dynsym) + 4 + len(hash_data) + len(definition_data)
+    total = symbols_at + len(dynsym) + 4 + len(hash_data) + len(definition_data) + (24 if relocation is not None else 0)
     dynamic_program = struct.pack("<IIQQQQQQ", 2, 6, dynamic_at, dynamic_at, 0, len(dynamic), len(dynamic), 8)
     load = struct.pack("<IIQQQQQQ", 1, 4, 0, 0, 0, total, total, 4096)
-    return bytes(header) + table + dynamic_program + load + strings + dynamic + verneed + vernaux + dynsym + struct.pack("<HH", 0, 2) + hash_data + definition_data
+    return bytes(header) + table + dynamic_program + load + strings + dynamic + verneed + vernaux + dynsym + struct.pack("<HH", 0, 2) + hash_data + definition_data + (struct.pack("<QQq", 0, relocation, 0) if relocation is not None else b"")
 
 
 class LinuxWheelPlatform(unittest.TestCase):
+    def test_loader_relocation_tables_reject_copy_and_bad_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory) / "module.so"
+            baseline = bytearray(elf(183, "libc.so.6", relocation=(1 << 32) | 1025))
+            module.write_bytes(baseline)
+            self.assertEqual(wheel.linux_floor(module)[0], (2, 17))
+            copy = bytearray(baseline)
+            struct.pack_into("<Q", copy, len(copy) - 16, (1 << 32) | 1024)
+            module.write_bytes(copy)
+            with self.assertRaisesRegex(wheel.Unsound, "COPY relocation"):
+                wheel.linux_floor(module)
+            bad_symbol = bytearray(baseline)
+            struct.pack_into("<Q", bad_symbol, len(bad_symbol) - 16, (2 << 32) | 1025)
+            module.write_bytes(bad_symbol)
+            with self.assertRaisesRegex(wheel.Unsound, "relocation symbol"):
+                wheel.linux_floor(module)
+            dynamic_at = struct.unpack_from("<Q", baseline, 64 + 2 * 64 + 24)[0]
+            # The RELASZ tag is the second of the three inserted before DT_NULL.
+            for delta, value in ((10 * 16 + 8, 25), (9 * 16 + 8, len(baseline) + 1)):
+                broken = bytearray(baseline)
+                struct.pack_into("<Q", broken, dynamic_at + delta, value)
+                module.write_bytes(broken)
+                with self.assertRaises(wheel.Unsound):
+                    wheel.linux_floor(module)
+
     def test_version_definition_namespace_and_mapping(self):
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / "module.so"

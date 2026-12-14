@@ -1,0 +1,59 @@
+"""Exercise architecture and dependency checks using small ELF fixtures."""
+import importlib.util
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+spec = importlib.util.spec_from_file_location("python_wheel", Path(__file__).resolve().parents[1] / "scripts/python_wheel.py")
+wheel = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wheel)
+
+
+def elf(machine, loader):
+    strings = b"\0" + loader.encode() + b"\0GLIBC_2.17\0"
+    dynamic = struct.pack("<qQ", 1, 1)
+    verneed = struct.pack("<HHIII", 1, 1, 0, 16, 0)
+    vernaux = struct.pack("<IHHII", 0, 0, 0, len(loader) + 2, 0)
+    header = bytearray(64)
+    header[:6] = b"\x7fELF\x02\x01"
+    struct.pack_into("<H", header, 0x12, machine)
+    struct.pack_into("<Q", header, 0x28, 64)
+    struct.pack_into("<HH", header, 0x3a, 64, 4)
+    start = 64 + 4 * 64
+    def section(kind, offset, size, link=0, info=0):
+        return struct.pack("<IIQQQQIIQQ", 0, kind, 0, 0, offset, size, link, info, 0, 0)
+    table = section(0, 0, 0) + section(3, start, len(strings))
+    table += section(6, start + len(strings), len(dynamic), 1)
+    table += section(0x6ffffffe, start + len(strings) + len(dynamic), len(verneed + vernaux), 1, 1)
+    return bytes(header) + table + strings + dynamic + verneed + vernaux
+
+
+class LinuxWheelPlatform(unittest.TestCase):
+    def test_matching_architecture_and_loader_and_wrong_architecture(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory) / "module.so"
+            for arch, machine, loader, other in (("aarch64", 183, "ld-linux-aarch64.so.1", "x86_64"),
+                                                  ("x86_64", 62, "ld-linux-x86-64.so.2", "aarch64")):
+                with self.subTest(arch=arch):
+                    module.write_bytes(elf(machine, loader))
+                    self.assertEqual(wheel.linux_floor(module, arch), ((2, 17), [loader]))
+                    with self.assertRaisesRegex(wheel.Unsound, "not built for Linux"):
+                        wheel.linux_floor(module, other)
+                    with mock.patch.object(wheel.sys, "platform", "linux"), mock.patch.object(wheel.platform, "machine", return_value=arch):
+                        self.assertEqual(wheel.platform_tag(module), "manylinux_2_17_" + arch)
+
+    def test_rejects_foreign_loader_and_unsupported_host(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory) / "module.so"
+            module.write_bytes(elf(62, "ld-linux-aarch64.so.1"))
+            with self.assertRaisesRegex(wheel.Unsound, "libraries a manylinux wheel may not need"):
+                wheel.linux_floor(module, "x86_64")
+            with mock.patch.object(wheel.sys, "platform", "linux"), mock.patch.object(wheel.platform, "machine", return_value="riscv64"):
+                with self.assertRaisesRegex(wheel.Unsound, "unsupported Linux wheel architecture"):
+                    wheel.platform_tag(module)
+
+
+if __name__ == "__main__":
+    unittest.main()

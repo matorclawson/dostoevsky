@@ -22,17 +22,17 @@ def sha(path):
 
 
 def read_inputs(corpus, documents, queries):
-    ids = documents.read_text(encoding='utf-8').splitlines()
+    ids = documents.decode('utf-8').splitlines()
     if not ids or len(ids) != len(set(ids)) or any(not identifier(x) for x in ids):
         raise ValueError('invalid document IDs')
-    rows = [json.loads(line) for line in corpus.read_text(encoding='utf-8').splitlines()]
+    rows = [json.loads(line) for line in corpus.decode('utf-8').splitlines()]
     if any(not isinstance(row, dict) or any(not isinstance(row.get(k), str) for k in ('id', 'title', 'text')) for row in rows):
         raise ValueError('invalid corpus rows')
     if [row['id'] for row in rows] != ids:
         raise ValueError('corpus IDs or order differ')
     docs = [(row['id'], row['title'] + '\n' + row['text']) for row in rows]
     qs = []
-    for line in queries.read_text(encoding='utf-8').splitlines():
+    for line in queries.decode('utf-8').splitlines():
         qid, sep, value = line.partition('\t')
         if not sep or not identifier(qid) or not value.strip():
             raise ValueError('invalid query')
@@ -54,7 +54,8 @@ def main():
         model, tokenizer_path = a.model_dir / 'onnx/model.onnx', a.model_dir / 'tokenizer.json'
         if sha(model) != MODEL_SHA or sha(tokenizer_path) != TOKENIZER_SHA:
             raise ValueError('model or tokenizer hash mismatch')
-        docs, queries = read_inputs(a.corpus, a.documents, a.queries)
+        sources = {name: path.read_bytes() for name, path in [('corpus', a.corpus), ('documents', a.documents), ('queries', a.queries)]}
+        docs, queries = read_inputs(sources['corpus'], sources['documents'], sources['queries'])
         a.out.mkdir()
         started = time.monotonic_ns()
         tok = Tokenizer.from_file(str(tokenizer_path))
@@ -64,7 +65,7 @@ def main():
         if [i.name for i in session.get_inputs()] != ['input_ids', 'attention_mask', 'token_type_ids']:
             raise ValueError('unexpected ONNX inputs')
         result = {'model_sha256': MODEL_SHA, 'tokenizer_sha256': TOKENIZER_SHA,
-                  'source_sha256': {name: sha(path) for name, path in [('corpus', a.corpus), ('documents', a.documents), ('queries', a.queries)]},
+                  'source_sha256': {name: hashlib.sha256(raw).hexdigest() for name, raw in sources.items()},
                   'python': sys.version, 'onnxruntime': ort.__version__, 'tokenizers': tokenizers.__version__, 'numpy': np.__version__,
                   'batch_size': a.batch_size, 'provider': session.get_providers(), 'max_tokens': 256,
                   'document_text': 'title + newline + text', 'pooling': 'attention-masked mean then L2 normalize', 'counts': {}}

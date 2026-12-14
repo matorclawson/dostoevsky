@@ -34,15 +34,19 @@ def main():
     tokenizer = Tokenizer.from_file(str(a.model / 'tokenizer.json'))
     tokenizer.enable_truncation(max_length=256)
     tokenizer.enable_padding(pad_id=0, pad_token='[PAD]')
-    ids = np.asarray([x.ids for x in tokenizer.encode_batch([text for _, text in rows])])
-    if not np.array_equal(ids, reference_ids['input_ids']):
-        raise ValueError('token IDs differ')
+    encoded = tokenizer.encode_batch([text for _, text in rows])
+    for name, attribute in (('input_ids', 'ids'), ('attention_mask', 'attention_mask'),
+                            ('token_type_ids', 'type_ids')):
+        if name not in reference_ids or not np.array_equal(
+                np.asarray([getattr(item, attribute) for item in encoded]), reference_ids[name]):
+            raise ValueError(f'{name} differs')
     vectors = model.encode([text for _, text in rows], batch_size=2, normalize_embeddings=True, convert_to_numpy=True, show_progress_bar=False)
     observed = np.asarray([row['vector'] for row in onnx])
     differences = np.max(np.abs(vectors - observed), axis=1)
     cosine = np.sum(vectors * observed, axis=1) / (np.linalg.norm(vectors, axis=1) * np.linalg.norm(observed, axis=1))
     result = {'sentence_transformers': sentence_transformers.__version__, 'transformers': transformers.__version__,
               'torch': torch.__version__, 'max_sequence_length': model.max_seq_length, 'token_ids_equal': True,
+              'attention_mask_equal': True, 'token_type_ids_equal': True,
               'fixture_sha256': {name: hashlib.sha256((a.fixture / name).read_bytes()).hexdigest() for name in ('corpus.jsonl', 'queries.tsv')},
               'max_absolute_difference': differences.tolist(), 'cosine_similarity': cosine.tolist(),
               'reference_vectors': vectors.tolist(), 'ids': [key for key, _ in rows]}

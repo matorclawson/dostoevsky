@@ -178,6 +178,12 @@ def linux_floor(module, architecture="aarch64"):
     if section_at == 0 or count == 0 or entry_size != 64 or section_at + count * 64 > len(data):
         raise Unsound("%s has no section table to read" % module)
     sections = [struct.unpack_from("<IIQQQQIIQQ", data, section_at + i * 64) for i in range(count)]
+    program_at, = struct.unpack_from("<Q", data, 0x20)
+    program_size, program_count = struct.unpack_from("<HH", data, 0x36)
+    if not program_at or not program_count or program_size != 56 or program_at + program_count * 56 > len(data):
+        raise Unsound("%s has no valid program table" % module)
+    programs = [struct.unpack_from("<IIQQQQQQ", data, program_at + i * 56) for i in range(program_count)]
+    dynamic_programs = [(p[2], p[5]) for p in programs if p[0] == 2]  # PT_DYNAMIC
 
     def name(table, at):
         if table >= len(sections) or sections[table][1] != 3:
@@ -202,6 +208,8 @@ def linux_floor(module, architecture="aarch64"):
             raise Unsound("%s has an out-of-bounds section" % module)
         if kind == 6:  # SHT_DYNAMIC: pairs of tag and value; tag 1 is DT_NEEDED
             dynamic_sections += 1
+            if dynamic_programs != [(offset, size)]:
+                raise Unsound("%s dynamic section does not match PT_DYNAMIC" % module)
             if size % 16:
                 raise Unsound("%s has an invalid dynamic section" % module)
             terminated = False

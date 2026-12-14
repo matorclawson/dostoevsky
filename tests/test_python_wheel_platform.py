@@ -27,18 +27,31 @@ def elf(machine, loader, version="GLIBC_2.17", extra_tag=None, symbol="safe_symb
     header[:6] = b"\x7fELF\x02\x01"
     struct.pack_into("<HH", header, 0x10, 3, machine)
     struct.pack_into("<Q", header, 0x28, 64)
+    struct.pack_into("<Q", header, 0x20, 64 + 5 * 64)
+    struct.pack_into("<HH", header, 0x36, 56, 1)
     struct.pack_into("<HH", header, 0x3a, 64, 5)
-    start = 64 + 5 * 64
+    start = 64 + 5 * 64 + 56
     def section(kind, offset, size, link=0, info=0):
         return struct.pack("<IIQQQQIIQQ", 0, kind, 0, 0, offset, size, link, info, 0, 0)
     table = section(0, 0, 0) + section(3, start, len(strings))
     table += section(6, start + len(strings), len(dynamic), 1)
     table += section(0x6ffffffe, start + len(strings) + len(dynamic), len(verneed + vernaux), 1, 1)
     table += section(11, start + len(strings) + len(dynamic) + len(verneed + vernaux), len(dynsym), 1)
-    return bytes(header) + table + strings + dynamic + verneed + vernaux + dynsym
+    program = struct.pack("<IIQQQQQQ", 2, 6, start + len(strings), 0, 0, len(dynamic), len(dynamic), 8)
+    return bytes(header) + table + program + strings + dynamic + verneed + vernaux + dynsym
 
 
 class LinuxWheelPlatform(unittest.TestCase):
+    def test_rejects_dynamic_section_mismatched_with_program_header(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory) / "module.so"
+            broken = bytearray(elf(183, "libc.so.6"))
+            struct.pack_into("<Q", broken, 64 + 2 * 64 + 24, len(broken))
+            broken.extend(b"\0" * 48)
+            module.write_bytes(broken)
+            with self.assertRaisesRegex(wheel.Unsound, "does not match PT_DYNAMIC"):
+                wheel.linux_floor(module)
+
     def test_rejects_missing_or_unterminated_dynamic_section(self):
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / "module.so"

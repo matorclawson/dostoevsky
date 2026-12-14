@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision go, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision gp, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision gp: prepare object-path reuse observation
+
+Extended `retrieval-comparison/guard_observer_live_probe.py` to query and report the systemd unit-object path before and after its existing transient-unit reuse test. This will test whether a new invocation reuses the same D-Bus path; it does not itself stop through that object or establish safe cleanup. Local prelaunch failure test and Python syntax check passed; the new live path has not run. Submitted revision go input via tests-03/04 gate at 10 GiB: tests-03 timed out on its lock after 40 seconds; tests-04 refused at 10,142 MiB free. Neither job started or produced an archive. Guard remains unapproved; no comparison ran.
+
+Next run updated `retrieval-comparison/run_guard_checks.sh` with committed input via tests-03/04 gate at 10 GiB and verify sealed logs, including object-path observation. Establish trusted launch binding, a verified invocation-bound stop or tested exclusive authority, independent termination and cgroup checks, and crash durability; implement and independently verify `retrieval-comparison/SYNTHETIC-CELL-BOUNDARY-20261213.md` and receipt integration before setup or cells. Prepare pinned streaming workload for rust-perf; privately check Category C separation. Rights, protocol, runtime, manifest, reviews and exact-head gate remain open.
 
 ## Revision go: inspect unit-object stop interface
 

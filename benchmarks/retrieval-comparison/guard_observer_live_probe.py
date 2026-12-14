@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Gate-only observation probe; it does not authorize recovery or reuse."""
 import os
+import re
 import subprocess
 import time
 import uuid
@@ -14,6 +15,17 @@ launch_attempted = False
 def systemctl(*args, check=True):
     return subprocess.run(['systemctl', '--user', *args], check=check,
                           capture_output=True, text=True, timeout=15)
+
+
+def unit_object_path():
+    result = subprocess.run(['busctl', '--user', 'call', 'org.freedesktop.systemd1',
+                             '/org/freedesktop/systemd1', 'org.freedesktop.systemd1.Manager',
+                             'GetUnit', 's', unit], check=True, capture_output=True,
+                            text=True, timeout=15)
+    match = re.fullmatch(r'o "(/org/freedesktop/systemd1/unit/[A-Za-z0-9_]+)"\n', result.stdout)
+    if not match:
+        raise ValueError('unexpected GetUnit result')
+    return match.group(1)
 
 
 def launch():
@@ -32,6 +44,7 @@ try:
     launch_attempted = True
     launch()
     first = observe_unit(unit)
+    first_path = unit_object_path()
     if recheck_unit(first) != first:
         raise RuntimeError('unchanged live unit failed recheck')
     if not observe_cgroup_populated(first['cgroup']):
@@ -60,6 +73,8 @@ try:
     systemctl('reset-failed', unit, check=False)
     launch()
     second = observe_unit(unit)
+    second_path = unit_object_path()
+    print(f'unit object path reused={first_path == second_path}', flush=True)
     if first['boot_id'] != second['boot_id'] or first['invocation_id'] == second['invocation_id']:
         raise RuntimeError('reused unit did not produce a distinct invocation')
     try:

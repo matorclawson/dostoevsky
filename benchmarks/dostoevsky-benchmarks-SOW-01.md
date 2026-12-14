@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision gu, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision gv, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision gv: identify candidate fixture build inputs
+
+Recorded the full fixture source commit, source blob and SHA-256, and Cargo lock SHA-256 in `retrieval-comparison/SYNTHETIC-CELL-BOUNDARY-20261213.md`, calculated from local Git objects. These are candidate input identifiers, not authenticated provenance, a complete source or toolchain binding, or evidence of a binary execution. No build or cell ran. Submitted revision gu via tests-03/04 gate at 10 GiB: tests-03 timed out on its lock after 40 seconds; tests-04 refused at 10,136 MiB free. Neither started or produced an archive. Guard remains unapproved; no comparison ran.
+
+Next run `retrieval-comparison/run_guard_checks.sh` with committed input via tests-03/04 gate at 10 GiB and verify sealed logs, including object-path observation. Establish trusted launch binding, a verified invocation-bound stop or tested exclusive authority, independent termination and cgroup checks, and crash durability; bind a verified complete source tree and build environment to the launched binary and integrate and independently verify `retrieval-comparison/check_synthetic_receipt.py` and `retrieval-comparison/SYNTHETIC-CELL-BOUNDARY-20261213.md` in a fail-closed harness before setup or cells. Prepare pinned streaming workload for rust-perf; privately check Category C separation. Rights, protocol, runtime, manifest, reviews and exact-head gate remain open.
 
 ## Revision gu: exercise all declared cell receipt shapes
 

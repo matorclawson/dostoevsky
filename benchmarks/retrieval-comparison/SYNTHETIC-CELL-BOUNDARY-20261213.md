@@ -24,3 +24,17 @@ Before any setup or cell, independently establish and test launch identity,
 resource limits, disk-floor enforcement, failure handling, process-tree cleanup,
 receipt validation and sealed evidence binding. A syntactically valid receipt
 or successful process exit alone does not authorize or validate a measurement.
+
+## Candidate source inputs for build binding
+
+At product commit `4a0e6e1878a62236818056b75e81231c865c9aa8`, the Git blob
+for `rust/crates/dostoevsky-memory/examples/synthetic_resource_fixture.rs` is
+`5d9cd2f3e854bcbfe5dd2dd1a2983bc919a38724`; the source bytes have SHA-256
+`6b400bb4ac0c303d4f8e1b5ec7bf147ec5bd118d8ab94e8806b84ce9e7d13923`.
+The same commit's `rust/Cargo.lock` has SHA-256
+`7a37385bb6f5f97327f5bd625e5b8d752ec03b49ea970f491e1dd3911ac33a45`.
+These were calculated from local Git objects on 14 December 2026. They identify
+candidate inputs, not their provenance or a complete build: other source files,
+toolchain and dependencies also affect the executable. The trusted harness must
+bind a verified complete source tree and build environment to the executable
+actually launched and to its captured receipts. No build or cell was run here.

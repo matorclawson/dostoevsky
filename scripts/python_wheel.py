@@ -239,7 +239,8 @@ def linux_floor(module, architecture="aarch64"):
                 if tag == 0:  # DT_NULL terminates the dynamic table
                     terminated = True
                     break
-                if tag in (15, 17, 18, 19, 29, 35, 36, 37):  # RPATH, RUNPATH, RELRSZ, RELR, RELRENT
+                if tag in (15, 17, 18, 19, 29, 35, 36, 37, 0x6ffffefb, 0x6ffffefc, 0x7ffffffd, 0x7fffffff):
+                    # Search paths, REL/RELR, auditing and auxiliary/filter objects are unsupported.
                     raise Unsound("%s has unsupported dynamic tag %d" % (module, tag))
                 if tag in (2, 4, 5, 6, 7, 8, 9, 10, 11, 20, 23, 0x6ffffef5, 0x6ffffff0, 0x6ffffff9, 0x6ffffffc, 0x6ffffffd, 0x6ffffffe, 0x6fffffff):
                     if tag in tags:

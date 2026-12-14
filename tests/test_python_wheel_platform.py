@@ -510,7 +510,7 @@ class LinuxWheelPlatform(unittest.TestCase):
             module.write_bytes(elf(183, "libgcc_s.so.1", version="GCC_7.0.0"))
             with self.assertRaisesRegex(wheel.Unsound, "unsupported symbol versions"):
                 wheel.linux_floor(module, "aarch64")
-            for tag in (15, 29, 35, 36, 37):
+            for tag in (15, 29, 35, 36, 37, 0x6ffffefb, 0x6ffffefc, 0x7ffffffd, 0x7fffffff):
                 with self.subTest(tag=tag):
                     module.write_bytes(elf(183, "libc.so.6", extra_tag=tag))
                     with self.assertRaisesRegex(wheel.Unsound, "unsupported dynamic tag"):

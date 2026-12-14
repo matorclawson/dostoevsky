@@ -363,7 +363,8 @@ def linux_floor(module, architecture="aarch64"):
     for i in range(symbols[2] // 24):
         index, = struct.unpack_from("<H", data, offset + 2 * i)
         shndx, = struct.unpack_from("<H", data, symbols[1] + 24 * i + 6)
-        if shndx == 0 and (index & 0x7fff) > 1 and (index & 0x7fff) not in need_indices:
+        if ((index & 0x7fff) > 1 and
+                (index & 0x7fff) not in (need_indices if shndx == 0 else definition_indices)):
             raise Unsound("%s has an unknown symbol version index" % module)
     if 4 not in tags and 0x6ffffef5 not in tags:
         raise Unsound("%s has no loader hash table" % module)

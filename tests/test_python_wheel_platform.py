@@ -91,6 +91,22 @@ class LinuxWheelPlatform(unittest.TestCase):
             with self.assertRaisesRegex(wheel.Unsound, "unknown symbol version"):
                 wheel.linux_floor(module)
 
+    def test_defined_symbol_requires_known_version_definition(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory) / "module.so"
+            data = bytearray(elf(183, "libc.so.6", definition=3))
+            section_offset = 64 + 4 * 64
+            symbols_at = struct.unpack_from("<Q", data, section_offset + 24)[0]
+            struct.pack_into("<H", data, symbols_at + 24 + 6, 1)
+            for index in (1, 3, 0x8003):
+                struct.pack_into("<H", data, symbols_at + 48 + 2, index)
+                module.write_bytes(data)
+                self.assertEqual(wheel.linux_floor(module)[0], (2, 17))
+            struct.pack_into("<H", data, symbols_at + 48 + 2, 32766)
+            module.write_bytes(data)
+            with self.assertRaisesRegex(wheel.Unsound, "unknown symbol version"):
+                wheel.linux_floor(module)
+
     def test_gnu_hash_bounds_and_required_hash(self):
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / "module.so"
@@ -163,6 +179,7 @@ class LinuxWheelPlatform(unittest.TestCase):
             omitted = bytearray(original)
             symbol_at = struct.unpack_from("<Q", omitted, 64 + 4 * 64 + 24)[0] + 24
             struct.pack_into("<H", omitted, symbol_at + 6, 1)
+            struct.pack_into("<H", omitted, symbol_at + 24 + 2, 1)
             struct.pack_into("<I", omitted, hash_at + 8, 0)
             module.write_bytes(omitted)
             with self.assertRaisesRegex(wheel.Unsound, "unindexed ELF hash definition"):

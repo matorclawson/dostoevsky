@@ -4,7 +4,7 @@ use std::path::Path;
 
 fn main() {
     let path = std::env::args().nth(1).expect("supply a new workflow directory");
-    assert!(!Path::new(&path).exists(), "workflow directory already exists");
+    std::fs::create_dir(&path).expect("create a new workflow directory");
     let store = Store::open(Path::new(&path)).expect("open store");
     store
         .register(

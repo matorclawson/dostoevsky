@@ -58,8 +58,8 @@ def elf(machine, loader, version="GLIBC_2.17", extra_tag=None, symbol="safe_symb
         table += section(0x6ffffffd, definition_at, len(definition_data), 1, 1)
     total = symbols_at + len(dynsym) + 4 + len(hash_data) + len(definition_data) + (24 if relocation is not None else 0)
     dynamic_program = struct.pack("<IIQQQQQQ", 2, 6, dynamic_at, dynamic_at, 0, len(dynamic), len(dynamic), 8)
-    load = struct.pack("<IIQQQQQQ", 1, 4, 0, 0, 0, total, total, 4096)
-    return bytes(header) + table + dynamic_program + load + strings + dynamic + verneed + vernaux + dynsym + struct.pack("<HH", 0, 2) + hash_data + definition_data + (struct.pack("<QQq", 0, relocation, 0) if relocation is not None else b"")
+    load = struct.pack("<IIQQQQQQ", 1, 6, 0, 0, 0, total, total, 4096)
+    return bytes(header) + table + dynamic_program + load + strings + dynamic + verneed + vernaux + dynsym + struct.pack("<HH", 0, 2) + hash_data + definition_data + (struct.pack("<QQq", total - 8, relocation, 0) if relocation is not None else b"")
 
 
 class LinuxWheelPlatform(unittest.TestCase):
@@ -73,6 +73,22 @@ class LinuxWheelPlatform(unittest.TestCase):
             struct.pack_into("<Q", copy, len(copy) - 16, (1 << 32) | 1024)
             module.write_bytes(copy)
             with self.assertRaisesRegex(wheel.Unsound, "COPY relocation"):
+                wheel.linux_floor(module)
+            bad_type = bytearray(baseline)
+            struct.pack_into("<Q", bad_type, len(bad_type) - 16, (1 << 32) | 0xffffffff)
+            module.write_bytes(bad_type)
+            with self.assertRaisesRegex(wheel.Unsound, "relocation type"):
+                wheel.linux_floor(module)
+            bad_target = bytearray(baseline)
+            struct.pack_into("<Q", bad_target, len(bad_target) - 24, len(bad_target) - 7)
+            module.write_bytes(bad_target)
+            with self.assertRaisesRegex(wheel.Unsound, "relocation target"):
+                wheel.linux_floor(module)
+            readonly = bytearray(baseline)
+            program_at = struct.unpack_from("<Q", readonly, 0x20)[0]
+            struct.pack_into("<I", readonly, program_at + 56 + 4, 4)
+            module.write_bytes(readonly)
+            with self.assertRaisesRegex(wheel.Unsound, "relocation target"):
                 wheel.linux_floor(module)
             bad_symbol = bytearray(baseline)
             struct.pack_into("<Q", bad_symbol, len(bad_symbol) - 16, (2 << 32) | 1025)

@@ -5,6 +5,8 @@ import hashlib
 import json
 from pathlib import Path
 
+from validate_inputs import identifier
+
 
 def ranked(path, docs, queries, k):
     raw = path.read_bytes()
@@ -37,9 +39,15 @@ def main():
     try:
         dr = a.documents.read_bytes(); qr = a.queries.read_bytes()
         docs = dr.decode('utf-8').splitlines()
-        queries = [line.split('\t', 1)[0] for line in qr.decode('utf-8').splitlines()]
-        if not docs or not queries or any(not x for x in docs + queries) or len(set(docs)) != len(docs) or len(set(queries)) != len(queries):
-            raise ValueError('empty or duplicate canonical IDs')
+        queries = []
+        for line in qr.decode('utf-8').splitlines():
+            qid, sep, query = line.partition('\t')
+            if not sep or not identifier(qid) or not query.strip():
+                raise ValueError('invalid canonical query')
+            queries.append(qid)
+        if (not docs or not queries or any(not identifier(x) for x in docs)
+                or len(set(docs)) != len(docs) or len(set(queries)) != len(queries)):
+            raise ValueError('empty, invalid or duplicate canonical IDs')
         if not 1 <= a.k <= len(docs):
             raise ValueError('k must be between 1 and corpus size')
         exact, eh = ranked(a.exact, set(docs), queries, a.k)

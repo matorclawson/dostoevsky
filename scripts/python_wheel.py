@@ -190,6 +190,8 @@ def linux_floor(module, architecture="aarch64"):
                 tag, value = struct.unpack_from("<qQ", data, at)
                 if tag == 0:  # DT_NULL terminates the dynamic table
                     break
+                if tag in (15, 29, 35, 36, 37):  # RPATH, RUNPATH, RELRSZ, RELR, RELRENT
+                    raise Unsound("%s has unsupported dynamic tag %d" % (module, tag))
                 if tag == 1:
                     needed.add(name(link, value))
         elif kind == 0x6FFFFFFE:  # SHT_GNU_verneed: for each library, the symbol versions asked of it
@@ -202,6 +204,9 @@ def linux_floor(module, architecture="aarch64"):
                     versions.add(name(link, version_name))
                     aux_at += aux_following
                 at += following
+    unexpected = sorted(v for v in versions if not re.fullmatch(r"GLIBC_\d+\.\d+(?:\.\d+)?", v))
+    if unexpected:
+        raise Unsound("%s needs unsupported symbol versions: %s" % (module, ", ".join(unexpected)))
     glibc = [(int(m.group(1)), int(m.group(2))) for m in (re.fullmatch(r"GLIBC_(\d+)\.(\d+)(\.\d+)?", v) for v in versions) if m]
     if not glibc:
         raise Unsound("%s asks for no GLIBC symbol version: not linked against glibc" % module)

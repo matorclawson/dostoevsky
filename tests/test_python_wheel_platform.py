@@ -11,10 +11,13 @@ wheel = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wheel)
 
 
-def elf(machine, loader):
-    strings = b"\0" + loader.encode() + b"\0GLIBC_2.17\0"
+def elf(machine, loader, version="GLIBC_2.17", extra_tag=None):
+    strings = b"\0" + loader.encode() + b"\0" + version.encode() + b"\0"
     # A bogus DT_NEEDED after DT_NULL must not be interpreted.
-    dynamic = struct.pack("<qQqQqQ", 1, 1, 0, 0, 1, 0)
+    dynamic = struct.pack("<qQ", 1, 1)
+    if extra_tag is not None:
+        dynamic += struct.pack("<qQ", extra_tag, 0)
+    dynamic += struct.pack("<qQqQ", 0, 0, 1, 0)
     verneed = struct.pack("<HHIII", 1, 1, 0, 16, 0)
     vernaux = struct.pack("<IHHII", 0, 0, 0, len(loader) + 2, 0)
     header = bytearray(64)
@@ -48,6 +51,20 @@ class LinuxWheelPlatform(unittest.TestCase):
                                 wheel.platform_tag(module)
                         else:
                             self.assertEqual(wheel.platform_tag(module), "manylinux_2_17_" + arch)
+
+    def test_rejects_unverified_versions_and_dynamic_tags(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory) / "module.so"
+            for version in ("GLIBC_PRIVATE", "GLIBC_ABI_DT_RELR", "GCC_99.0"):
+                with self.subTest(version=version):
+                    module.write_bytes(elf(183, "libc.so.6", version=version))
+                    with self.assertRaisesRegex(wheel.Unsound, "unsupported symbol versions"):
+                        wheel.linux_floor(module, "aarch64")
+            for tag in (15, 29, 35, 36, 37):
+                with self.subTest(tag=tag):
+                    module.write_bytes(elf(183, "libc.so.6", extra_tag=tag))
+                    with self.assertRaisesRegex(wheel.Unsound, "unsupported dynamic tag"):
+                        wheel.linux_floor(module, "aarch64")
 
     def test_rejects_foreign_loader_and_unsupported_host(self):
         with tempfile.TemporaryDirectory() as directory:

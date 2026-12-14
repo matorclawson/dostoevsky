@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Compare ONNX fixture embeddings and token IDs to Sentence Transformers/PyTorch."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -28,15 +30,22 @@ EXPECTED_MODEL_SHA256 = {
 }
 
 
-def verify_model_artifacts(root, expected=EXPECTED_MODEL_SHA256):
-    """Check expected artifacts; callers must still protect subsequent path-based loads."""
-    for name, digest in expected.items():
-        actual = hashlib.sha256()
-        with (root / name).open('rb') as source:
-            for chunk in iter(lambda: source.read(1024 * 1024), b''):
-                actual.update(chunk)
-        if actual.hexdigest() != digest:
-            raise ValueError(f'model artifact hash differs: {name}')
+@contextmanager
+def snapshot_model_artifacts(root, scratch_root, expected=EXPECTED_MODEL_SHA256):
+    """Copy only expected artifacts and verify the exact copied bytes before loading."""
+    with tempfile.TemporaryDirectory(prefix='minilm-reference-', dir=scratch_root) as directory:
+        snapshot = Path(directory)
+        for name, digest in expected.items():
+            destination = snapshot / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            actual = hashlib.sha256()
+            with (root / name).open('rb') as source, destination.open('xb') as target:
+                for chunk in iter(lambda: source.read(1024 * 1024), b''):
+                    actual.update(chunk)
+                    target.write(chunk)
+            if actual.hexdigest() != digest:
+                raise ValueError(f'model artifact hash differs: {name}')
+        yield snapshot
 
 
 def compare_tokenizer_inputs(encoded, reference):
@@ -79,6 +88,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--model', type=Path, required=True)
     p.add_argument('--fixture', type=Path, required=True)
+    p.add_argument('--scratch-root', type=Path, required=True)
     p.add_argument('--out', type=Path, required=True)
     a = p.parse_args()
     names = ('corpus.jsonl', 'queries.tsv', 'batch-2/document-vectors.jsonl',
@@ -92,25 +102,25 @@ def main():
     check_fixture_ids([doc['id'] for doc in docs], vector_groups['document'], 'document')
     check_fixture_ids([query[0] for query in queries], vector_groups['query'], 'query')
     onnx = vector_groups['document'] + vector_groups['query']
-    verify_model_artifacts(a.model)
-    model = SentenceTransformer(str(a.model), device='cpu', local_files_only=True)
-    if model.max_seq_length != 256:
-        raise ValueError('unexpected reference sequence limit')
-    reference_ids = model.tokenizer([text for _, text in rows], padding=True, truncation=True, max_length=256, return_tensors='np')
-    tokenizer = Tokenizer.from_file(str(a.model / 'tokenizer.json'))
-    tokenizer.enable_truncation(max_length=256)
-    tokenizer.enable_padding(pad_id=0, pad_token='[PAD]')
-    encoded = tokenizer.encode_batch([text for _, text in rows])
-    compare_tokenizer_inputs(encoded, reference_ids)
-    vectors = model.encode([text for _, text in rows], batch_size=2, normalize_embeddings=True, convert_to_numpy=True, show_progress_bar=False)
-    observed = np.asarray([row['vector'] for row in onnx])
-    differences, cosine = compare_vectors(vectors, observed, len(rows))
-    result = {'sentence_transformers': sentence_transformers.__version__, 'transformers': transformers.__version__,
-              'torch': torch.__version__, 'max_sequence_length': model.max_seq_length, 'token_ids_equal': True,
-              'attention_mask_equal': True, 'token_type_ids_equal': True,
-              'fixture_sha256': {name: hashlib.sha256(data).hexdigest() for name, data in snapshots.items()},
-              'max_absolute_difference': differences.tolist(), 'cosine_similarity': cosine.tolist(),
-              'reference_vectors': vectors.tolist(), 'ids': [key for key, _ in rows]}
+    with snapshot_model_artifacts(a.model, a.scratch_root) as snapshot:
+        model = SentenceTransformer(str(snapshot), device='cpu', local_files_only=True)
+        if model.max_seq_length != 256:
+            raise ValueError('unexpected reference sequence limit')
+        reference_ids = model.tokenizer([text for _, text in rows], padding=True, truncation=True, max_length=256, return_tensors='np')
+        tokenizer = Tokenizer.from_file(str(snapshot / 'tokenizer.json'))
+        tokenizer.enable_truncation(max_length=256)
+        tokenizer.enable_padding(pad_id=0, pad_token='[PAD]')
+        encoded = tokenizer.encode_batch([text for _, text in rows])
+        compare_tokenizer_inputs(encoded, reference_ids)
+        vectors = model.encode([text for _, text in rows], batch_size=2, normalize_embeddings=True, convert_to_numpy=True, show_progress_bar=False)
+        observed = np.asarray([row['vector'] for row in onnx])
+        differences, cosine = compare_vectors(vectors, observed, len(rows))
+        result = {'sentence_transformers': sentence_transformers.__version__, 'transformers': transformers.__version__,
+                  'torch': torch.__version__, 'max_sequence_length': model.max_seq_length, 'token_ids_equal': True,
+                  'attention_mask_equal': True, 'token_type_ids_equal': True,
+                  'fixture_sha256': {name: hashlib.sha256(data).hexdigest() for name, data in snapshots.items()},
+                  'max_absolute_difference': differences.tolist(), 'cosine_similarity': cosine.tolist(),
+                  'reference_vectors': vectors.tolist(), 'ids': [key for key, _ in rows]}
     with a.out.open('x', encoding='utf-8') as dest:
         json.dump(result, dest, indent=2, allow_nan=False)
         dest.write('\n')

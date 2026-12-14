@@ -60,19 +60,26 @@ class ReferenceVectorsTest(unittest.TestCase):
             sys.modules.pop('minilm_reference_check', None)
             cls.module = importlib.import_module('minilm_reference_check')
 
-    def test_model_artifact_hash_and_missing_file(self):
+    def test_snapshot_verifies_bytes_and_excludes_extra_files(self):
         import hashlib
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / 'artifact').write_bytes(b'expected')
+            source = root / 'source'
+            source.mkdir()
+            (source / 'artifact').write_bytes(b'expected')
+            (source / 'extra').write_bytes(b'untrusted')
             expected = {'artifact': hashlib.sha256(b'expected').hexdigest()}
-            self.module.verify_model_artifacts(root, expected)
-            (root / 'artifact').write_bytes(b'altered')
+            with self.module.snapshot_model_artifacts(source, root, expected) as snapshot:
+                (source / 'artifact').write_bytes(b'altered')
+                self.assertEqual((snapshot / 'artifact').read_bytes(), b'expected')
+                self.assertFalse((snapshot / 'extra').exists())
             with self.assertRaisesRegex(ValueError, 'artifact hash differs'):
-                self.module.verify_model_artifacts(root, expected)
-            (root / 'artifact').unlink()
+                with self.module.snapshot_model_artifacts(source, root, expected):
+                    pass
+            (source / 'artifact').unlink()
             with self.assertRaises(FileNotFoundError):
-                self.module.verify_model_artifacts(root, expected)
+                with self.module.snapshot_model_artifacts(source, root, expected):
+                    pass
 
     def test_vector_validation(self):
         compare = self.module.compare_vectors
@@ -124,8 +131,8 @@ class ReferenceVectorsTest(unittest.TestCase):
                 return module.np.asarray([[1] + [0] * 383] * 2)
             model.encode.side_effect = encode
             output = root / 'result.json'
-            with mock.patch.object(sys, 'argv', ['check', '--model', str(root), '--fixture', str(root), '--out', str(output)]), \
-                 mock.patch.object(module, 'verify_model_artifacts'), \
+            with mock.patch.object(sys, 'argv', ['check', '--model', str(root), '--fixture', str(root), '--scratch-root', str(root), '--out', str(output)]), \
+                 mock.patch.object(module, 'snapshot_model_artifacts', return_value=__import__('contextlib').nullcontext(root)), \
                  mock.patch.object(module, 'SentenceTransformer', return_value=model), \
                  mock.patch.object(module, 'Tokenizer'), \
                  mock.patch.object(module, 'compare_tokenizer_inputs'):
@@ -147,8 +154,8 @@ class ReferenceVectorsTest(unittest.TestCase):
             model = mock.Mock(max_seq_length=256)
             model.encode.return_value = [[1, 0] + [0] * 382] * 2
             output = root / 'result.json'
-            with mock.patch.object(sys, 'argv', ['check', '--model', str(root), '--fixture', str(root), '--out', str(output)]), \
-                 mock.patch.object(module, 'verify_model_artifacts'), \
+            with mock.patch.object(sys, 'argv', ['check', '--model', str(root), '--fixture', str(root), '--scratch-root', str(root), '--out', str(output)]), \
+                 mock.patch.object(module, 'snapshot_model_artifacts', return_value=__import__('contextlib').nullcontext(root)), \
                  mock.patch.object(module, 'SentenceTransformer', return_value=model), \
                  mock.patch.object(module, 'Tokenizer'), \
                  mock.patch.object(module, 'compare_tokenizer_inputs'):

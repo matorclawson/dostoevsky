@@ -46,6 +46,21 @@ def snapshot_model_artifacts(root, scratch_root, expected=EXPECTED_MODEL_SHA256)
             if actual.hexdigest() != digest:
                 raise ValueError(f'model artifact hash differs: {name}')
         yield snapshot
+        # Detect persistent changes before the caller may publish its report.
+        actual_names = {str(path.relative_to(snapshot)) for path in snapshot.rglob('*')
+                        if path.is_file() or path.is_symlink()}
+        if actual_names != set(expected):
+            raise ValueError('snapshot artifact inventory changed')
+        for name, digest in expected.items():
+            path = snapshot / name
+            if path.is_symlink():
+                raise ValueError(f'snapshot artifact replaced: {name}')
+            actual = hashlib.sha256()
+            with path.open('rb') as source:
+                for chunk in iter(lambda: source.read(1024 * 1024), b''):
+                    actual.update(chunk)
+            if actual.hexdigest() != digest:
+                raise ValueError(f'snapshot artifact changed: {name}')
 
 
 def compare_tokenizer_inputs(encoded, reference):

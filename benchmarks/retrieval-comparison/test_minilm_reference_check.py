@@ -81,6 +81,21 @@ class ReferenceVectorsTest(unittest.TestCase):
                 with self.module.snapshot_model_artifacts(source, root, expected):
                     pass
 
+    def test_snapshot_rejects_persistent_changes(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'source'
+            source.mkdir()
+            (source / 'artifact').write_bytes(b'expected')
+            expected = {'artifact': hashlib.sha256(b'expected').hexdigest()}
+            with self.assertRaisesRegex(ValueError, 'artifact changed'):
+                with self.module.snapshot_model_artifacts(source, root, expected) as snapshot:
+                    (snapshot / 'artifact').write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'inventory changed'):
+                with self.module.snapshot_model_artifacts(source, root, expected) as snapshot:
+                    (snapshot / 'extra').write_bytes(b'extra')
+
     def test_vector_validation(self):
         compare = self.module.compare_vectors
         compare([[1, 0], [0, 1]], [[1, 0], [0, 1]], 2, dimension=2)

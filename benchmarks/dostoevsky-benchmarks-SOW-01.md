@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision ga, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision gb, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision gb: gate wrapper control-flow check
+
+Exercised `retrieval-comparison/run_guard_checks.sh` locally with stub Python commands: a simulated unit-test failure propagated exit 7 and prevented both probe calls; a successful stub produced three calls and an observer log. This checks wrapper control flow only, not the real suite, Linux, probe safety, or archive authentication. Submitted committed revision ga through tests-03/04 gates at the 10 GiB floor: tests-03 timed out waiting 35 seconds for its lock, and tests-04 refused at 10,158 MiB free. Neither ran or produced an archive. Guard remains unapproved.
+
+Next run `retrieval-comparison/run_guard_checks.sh` via tests-03/04 gate at the 10 GiB floor with its input tree and verify sealed logs. Establish trusted launch binding and invocation-bound stop or tested exclusive authority, independently verify termination and cgroup state, and test host-crash durability. Implement and verify the whole-cell peak boundary in `retrieval-comparison/SYNTHETIC-CELL-BOUNDARY-20261213.md` and integrate receipt validation into an independently verified fail-closed harness before synthetic setup or cells; bind fixture source, build and receipts. Deliver runnable pinned streaming workload and invocation to rust-perf; check council's private Category C proposal and report only separation outcome to Architect. Rights, assessors, frozen protocol, Linux runtime/model smoke, manifest binding, reviews and exact-head gate remain open.
 
 ## Revision ga: repeatable gate diagnostic command
 

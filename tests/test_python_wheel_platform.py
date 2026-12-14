@@ -7,6 +7,8 @@ from pathlib import Path
 from unittest import mock
 
 spec = importlib.util.spec_from_file_location("python_wheel", Path(__file__).resolve().parents[1] / "scripts/python_wheel.py")
+if spec is None or spec.loader is None:
+    raise ImportError("Cannot load scripts/python_wheel.py")
 wheel = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wheel)
 

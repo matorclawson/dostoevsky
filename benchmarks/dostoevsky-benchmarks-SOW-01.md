@@ -1,6 +1,14 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision gy, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision gz, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision gz: bind diagnostic recovery writes to the locked directory
+
+Changed `retrieval-comparison/guard_recovery_record.py` to retain and use the directory descriptor on which it opened the recovery lock, instead of reopening the path after taking the lock. A local injected directory replacement now leaves the replacement record unknown and writes the failure only in the locked directory. All 16 recovery-record and decision tests passed locally. This primitive still requires a trusted directory: it does not detect a renamed directory, authenticate observations, prove crash durability or authorize recovery or workloads.
+
+Submitted committed diagnostic tree `74c2b845` (input tar SHA-256 `e4cee768980dee3be0478e13835e876b67e85061630b8c33a9772816e39cc7fd`) to tests-03/04 at 10,240 MiB. Tests-03 timed out on its lock after 40 seconds; tests-04 refused at 9,426 MiB. Neither job started or produced an archive. Guard remains unapproved; no fixture setup, cell or comparison ran.
+
+Next retry `retrieval-comparison/run_guard_checks.sh` on tests-03/04 and verify any sealed archive using `retrieval-comparison/verify_gate_archive.py`. Advance trusted launch binding, safe stop, termination, cgroup and durability controls in `retrieval-comparison/GUARD-EXTERNAL-STATUS-20261213.md`, and source/build binding and independent receipt and peak-boundary verification before setup or cells. Prepare the pinned streaming workload and privately check Category C separation. When the current slice is complete, refresh upstream, inspect the final diff, open the ready fork PR, gate its exact head and request Architect reviews.
 
 ## Revision gy: inspect landing scope and retry guard diagnostics
 

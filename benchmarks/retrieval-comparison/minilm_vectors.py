@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Generate normalized MiniLM ONNX vectors from canonical corpus and query files."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import sys
+import time
+
+import numpy as np
+import onnxruntime as ort
+import tokenizers
+from tokenizers import Tokenizer
+from validate_inputs import identifier
+
+MODEL_SHA = '6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452'
+TOKENIZER_SHA = 'be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037'
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def read_inputs(corpus, documents, queries):
+    ids = documents.read_text(encoding='utf-8').splitlines()
+    if not ids or len(ids) != len(set(ids)) or any(not identifier(x) for x in ids):
+        raise ValueError('invalid document IDs')
+    rows = [json.loads(line) for line in corpus.read_text(encoding='utf-8').splitlines()]
+    if any(not isinstance(row, dict) or any(not isinstance(row.get(k), str) for k in ('id', 'title', 'text')) for row in rows):
+        raise ValueError('invalid corpus rows')
+    if [row['id'] for row in rows] != ids:
+        raise ValueError('corpus IDs or order differ')
+    docs = [(row['id'], row['title'] + '\n' + row['text']) for row in rows]
+    qs = []
+    for line in queries.read_text(encoding='utf-8').splitlines():
+        qid, sep, value = line.partition('\t')
+        if not sep or not identifier(qid) or not value.strip():
+            raise ValueError('invalid query')
+        qs.append((qid, value))
+    if not qs or len({qid for qid, _ in qs}) != len(qs):
+        raise ValueError('empty or duplicate queries')
+    return docs, qs
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    for name in ('corpus', 'documents', 'queries', 'model-dir', 'out'):
+        p.add_argument('--' + name, type=Path, required=True)
+    p.add_argument('--batch-size', type=int, default=32)
+    a = p.parse_args()
+    try:
+        if a.batch_size < 1:
+            raise ValueError('batch size must be positive')
+        model, tokenizer_path = a.model_dir / 'onnx/model.onnx', a.model_dir / 'tokenizer.json'
+        if sha(model) != MODEL_SHA or sha(tokenizer_path) != TOKENIZER_SHA:
+            raise ValueError('model or tokenizer hash mismatch')
+        docs, queries = read_inputs(a.corpus, a.documents, a.queries)
+        a.out.mkdir()
+        started = time.monotonic_ns()
+        tok = Tokenizer.from_file(str(tokenizer_path))
+        tok.enable_truncation(max_length=256)
+        tok.enable_padding(pad_id=0, pad_token='[PAD]')
+        session = ort.InferenceSession(str(model), providers=['CPUExecutionProvider'])
+        if [i.name for i in session.get_inputs()] != ['input_ids', 'attention_mask', 'token_type_ids']:
+            raise ValueError('unexpected ONNX inputs')
+        result = {'model_sha256': MODEL_SHA, 'tokenizer_sha256': TOKENIZER_SHA,
+                  'source_sha256': {name: sha(path) for name, path in [('corpus', a.corpus), ('documents', a.documents), ('queries', a.queries)]},
+                  'python': sys.version, 'onnxruntime': ort.__version__, 'tokenizers': tokenizers.__version__, 'numpy': np.__version__,
+                  'batch_size': a.batch_size, 'provider': session.get_providers(), 'max_tokens': 256,
+                  'document_text': 'title + newline + text', 'pooling': 'attention-masked mean then L2 normalize', 'counts': {}}
+        for label, data in [('document', docs), ('query', queries)]:
+            path = a.out / (label + '-vectors.jsonl')
+            truncated = 0
+            with path.open('x', encoding='utf-8') as out:
+                for start in range(0, len(data), a.batch_size):
+                    batch = data[start:start + a.batch_size]
+                    encoded = tok.encode_batch([text for _, text in batch])
+                    truncated += sum(bool(item.overflowing) for item in encoded)
+                    inputs = {'input_ids': np.asarray([e.ids for e in encoded], dtype=np.int64),
+                              'attention_mask': np.asarray([e.attention_mask for e in encoded], dtype=np.int64),
+                              'token_type_ids': np.asarray([e.type_ids for e in encoded], dtype=np.int64)}
+                    hidden = session.run(None, inputs)[0]
+                    mask = inputs['attention_mask'][..., None].astype(np.float32)
+                    pooled = (hidden * mask).sum(axis=1) / mask.sum(axis=1)
+                    norms = np.linalg.norm(pooled, axis=1, keepdims=True)
+                    vectors = pooled / norms
+                    if vectors.shape != (len(batch), 384) or not np.isfinite(vectors).all() or np.any(norms == 0):
+                        raise ValueError('invalid vectors')
+                    for (key, _), vec in zip(batch, vectors):
+                        out.write(json.dumps({'id': key, 'vector': vec.tolist()}, allow_nan=False) + '\n')
+            result['counts'][label] = {'rows': len(data), 'truncated': truncated, 'sha256': sha(path)}
+        result['elapsed_ns'] = time.monotonic_ns() - started
+        with (a.out / 'receipt.json').open('x', encoding='utf-8') as out:
+            json.dump(result, out, indent=2, allow_nan=False)
+            out.write('\n')
+    except Exception as error:
+        p.exit(1, f'MiniLM generation failed (output may be incomplete): {error}\n')
+
+
+if __name__ == '__main__':
+    main()

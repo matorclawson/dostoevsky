@@ -1,6 +1,14 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision hd, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision he, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision he: inspect gate namespace ownership
+
+A read-only tests-04 SSH check found UID 999 owns the gate root, jobs and tmp directories and runner; each reported mode 0755. Recorded the observation in `retrieval-comparison/GUARD-EXTERNAL-STATUS-20261213.md`. This does not establish launched workload credentials or audit ACLs; it means same-UID ownership alone cannot protect the controller namespace from a same-UID workload. An independently tested credential and access boundary remains necessary.
+
+Retried committed `74c2b845` diagnostic input through tests-03/04 at 10,240 MiB: tests-03 timed out on the lock after 40 seconds; tests-04 refused at 9,310 MiB. Neither started or produced an archive. Guard remains unapproved; no setup, cell or comparison ran.
+
+Next retry `retrieval-comparison/run_guard_checks.sh` through tests-03/04 and verify any archive using `retrieval-comparison/verify_gate_archive.py`. Establish protected recovery authority, trusted launch, safe stop, termination, cgroup and crash durability per `retrieval-comparison/GUARD-EXTERNAL-STATUS-20261213.md`; verify source/build/binary binding, receipt integration and the peak boundary before setup or cells. Prepare pinned streaming workload and privately check Category C separation. After the slice refresh upstream, inspect the final diff, open a ready fork PR, gate its exact head and request Architect reviews.
 
 ## Revision hd: test recovery lock replacement
 

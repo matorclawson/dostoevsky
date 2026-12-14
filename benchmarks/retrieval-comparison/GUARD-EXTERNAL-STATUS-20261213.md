@@ -79,6 +79,16 @@ and lock lifecycle outside workload control; checking an inode once is not an
 atomic guarantee against a later replacement. This local experiment is not a
 Linux gate result and does not authorize cleanup or reuse.
 
+On 14 December 2026 a read-only tests-04 SSH check reported account UID 999
+and group 984; `/srv/zeo-gates`, its `jobs` and `tmp` directories, and
+`bin/zeo-gate-run` were all owned by UID 999, group 984, mode 0755. These
+are point-in-time path metadata, not an ACL audit or evidence of the actual
+credentials of a launched workload. They do not provide ownership separation
+from a workload running as that same UID: owner-controlled directory entries
+and runner files cannot be treated as a protected controller namespace on that
+assumption. Establish and test a real credential and access boundary before
+using that namespace for trusted lock, record or launch authority.
+
 ### Recheck-to-stop race
 
 An observer can read invocation A, then another actor can stop A and start B

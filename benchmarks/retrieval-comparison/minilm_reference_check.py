@@ -13,6 +13,14 @@ from sentence_transformers import SentenceTransformer
 from tokenizers import Tokenizer
 
 
+def compare_tokenizer_inputs(encoded, reference):
+    for name, attribute in (("input_ids", "ids"), ("attention_mask", "attention_mask"),
+                            ("token_type_ids", "type_ids")):
+        if name not in reference or not np.array_equal(
+                np.asarray([getattr(item, attribute) for item in encoded]), reference[name]):
+            raise ValueError(f"{name} differs")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--model', type=Path, required=True)
@@ -35,11 +43,7 @@ def main():
     tokenizer.enable_truncation(max_length=256)
     tokenizer.enable_padding(pad_id=0, pad_token='[PAD]')
     encoded = tokenizer.encode_batch([text for _, text in rows])
-    for name, attribute in (('input_ids', 'ids'), ('attention_mask', 'attention_mask'),
-                            ('token_type_ids', 'type_ids')):
-        if name not in reference_ids or not np.array_equal(
-                np.asarray([getattr(item, attribute) for item in encoded]), reference_ids[name]):
-            raise ValueError(f'{name} differs')
+    compare_tokenizer_inputs(encoded, reference_ids)
     vectors = model.encode([text for _, text in rows], batch_size=2, normalize_embeddings=True, convert_to_numpy=True, show_progress_bar=False)
     observed = np.asarray([row['vector'] for row in onnx])
     differences = np.max(np.abs(vectors - observed), axis=1)

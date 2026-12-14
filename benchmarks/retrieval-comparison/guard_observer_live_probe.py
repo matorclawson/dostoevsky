@@ -3,10 +3,12 @@
 import os
 import subprocess
 import time
+import uuid
 
 from guard_recovery_record import observe_unit, observe_cgroup_populated, recheck_unit
 
-unit = f'dost-bench-observe-{os.getpid()}.service'
+unit = f'dost-bench-observe-{uuid.uuid4().hex}.service'
+launch_attempted = False
 
 
 def systemctl(*args, check=True):
@@ -27,6 +29,7 @@ try:
         print('missing unit rejected', flush=True)
     else:
         raise RuntimeError('missing unit accepted')
+    launch_attempted = True
     launch()
     first = observe_unit(unit)
     if recheck_unit(first) != first:
@@ -69,4 +72,5 @@ try:
         raise RuntimeError('new invocation failed recheck')
     print('live unit observed; reuse produced a distinct invocation ID', flush=True)
 finally:
-    systemctl('stop', unit)
+    if launch_attempted:
+        systemctl('stop', unit)

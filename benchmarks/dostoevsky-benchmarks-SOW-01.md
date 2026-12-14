@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision gj, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision gk, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision gk: observer probe prelaunch cleanup
+
+Changed diagnostic `retrieval-comparison/guard_observer_live_probe.py` to use a random unit name and only request final cleanup after a launch was attempted, preventing a prelaunch observation error from issuing a stop. Added `test_guard_observer_probe.py` to the gate wrapper; its injected prelaunch failure passed locally, as did shell syntax and diff checks. Revision gj's 28 unit tests also passed locally. Random names reduce accidental collisions but do not establish exclusive authority, safe invocation-bound stop, or cleanup; the probe remains diagnostic and guard unapproved. Submitted revision gj to tests-03/04 through the gate at 10 GiB: tests-03 timed out on its lock after 40 seconds and tests-04 refused at 10,147 MiB free; neither started or produced an archive. No comparison ran.
+
+Next run updated `retrieval-comparison/run_guard_checks.sh` and committed input via tests-03/04 gate at 10 GiB and verify sealed logs. Establish trusted launch binding, safe invocation-bound stop or exclusive authority, independent termination and cgroup checks, and crash durability; implement and independently verify `retrieval-comparison/SYNTHETIC-CELL-BOUNDARY-20261213.md` and receipt integration before setup or cells. Prepare pinned streaming workload for rust-perf; privately check Category C separation. Rights, protocol, runtime, manifest, reviews and exact-head gate remain open.
 
 ## Revision gj: canonical synthetic receipt lines
 

@@ -125,6 +125,30 @@ class ReferenceVectorsTest(unittest.TestCase):
                     (snapshot / 'artifact').unlink()
                     os.mkfifo(snapshot / 'artifact')
 
+    def test_snapshot_detects_growth_after_stat_and_cleans_up(self):
+        import hashlib
+        import os
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'source'
+            source.mkdir()
+            artifact = source / 'artifact'
+            artifact.write_bytes(b'1234')
+            expected = {'artifact': hashlib.sha256(b'1234').hexdigest()}
+            real_fstat = os.fstat
+
+            def grow_after_stat(fd):
+                info = real_fstat(fd)
+                with artifact.open('ab') as output:
+                    output.write(b'5')
+                return info
+
+            with mock.patch.object(self.module.os, 'fstat', side_effect=grow_after_stat):
+                with self.assertRaisesRegex(ValueError, 'exceeds size limit'):
+                    with self.module.snapshot_model_artifacts(source, root, expected, 4):
+                        self.fail('oversized artifact accepted')
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ['source'])
+
     def test_vector_validation(self):
         compare = self.module.compare_vectors
         compare([[1, 0], [0, 1]], [[1, 0], [0, 1]], 2, dimension=2)

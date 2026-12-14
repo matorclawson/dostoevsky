@@ -8,6 +8,17 @@ def valid_snapshot(token):
     return bool(match and int(match.group(1)) <= (1 << 64) - 1)
 
 
+def canonical_lines(text):
+    # The driver's line protocol is LF terminated; splitlines() accepts other
+    # Unicode separators and silently accepts a missing final terminator.
+    if not isinstance(text, str) or not text.endswith('\n'):
+        raise ValueError('output must be LF terminated text')
+    lines = text[:-1].split('\n')
+    if any(any(c in line for c in '\r\v\f\x1c\x1d\x1e\x85\u2028\u2029') for line in lines):
+        raise ValueError('noncanonical line separator')
+    return lines
+
+
 def validate_setup(text):
     """Return the snapshot and output digest only for a complete v1 manifest.
 
@@ -17,7 +28,7 @@ def validate_setup(text):
     """
     if not isinstance(text, str):
         raise ValueError('setup output must be text')
-    lines = text.splitlines()
+    lines = canonical_lines(text)
     if len(lines) != 1002 or lines[0] != 'fixture-v1\tkey\tlength\tbody-sha256\trevision-id':
         raise ValueError('incomplete or malformed setup output')
     body = b'quartz cobalt marker\n'
@@ -38,7 +49,7 @@ def validate_cell(text, snapshot, phrases, limit):
             or type(phrases) is not int or type(limit) is not int
             or (phrases, limit) not in {(1, 10), (8, 10), (1, 1000), (8, 1000), (8, 0)}):
         raise ValueError('invalid cell request')
-    lines = text.splitlines()
+    lines = canonical_lines(text)
     if not lines or lines[0] != 'receipt-v1':
         raise ValueError('invalid receipt header')
     fields = {}

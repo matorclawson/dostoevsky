@@ -14,7 +14,9 @@ class SetupReceiptTests(unittest.TestCase):
         self.assertEqual(validate_cell(receipt, token, 8, 0)['ordered_result_sha256'], 'a' * 64)
         for bad in (receipt.replace('fused-total\t200', 'fused-total\t201'),
                     receipt + 'limit\t0\n', receipt.replace(token, '1001:' + 'b' * 64),
-                    receipt.replace('a' * 64, 'invalid')):
+                    receipt.replace('a' * 64, 'invalid'), receipt.rstrip('\n'),
+                    receipt.replace('receipt-v1\n', 'receipt-v1\r\n'),
+                    receipt.replace('receipt-v1\n', 'receipt-v1\u2028')):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 validate_cell(bad, token, 8, 0)
         with self.assertRaises(ValueError):
@@ -31,6 +33,9 @@ class SetupReceiptTests(unittest.TestCase):
         lines.append('snapshot\t' + token)
         receipt = '\n'.join(lines) + '\n'
         self.assertEqual(validate_setup(receipt)['snapshot'], token)
+        for bad_text in (receipt.rstrip('\n'), receipt.replace('\n', '\r\n', 1)):
+            with self.assertRaises(ValueError):
+                validate_setup(bad_text)
         for bad in (lines[:-2] + lines[-1:], lines[:5] + lines[6:],
                     lines[:2] + [lines[1]] + lines[3:], lines[:-1] + ['snapshot\t'],
                     lines[:-1] + ['snapshot\t01:' + 'b' * 64],

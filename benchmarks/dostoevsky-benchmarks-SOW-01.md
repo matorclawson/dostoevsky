@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision gi, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision gj, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision gj: canonical synthetic receipt lines
+
+The diagnostic `retrieval-comparison/synthetic_fixture_receipt.py` now requires LF-terminated lines and rejects other line separators; the pinned driver at `4a0e6e18` emits LF using `println!`. Local receipt tests passed including CRLF, Unicode separator and missing final newline rejection. Receipt syntax does not authenticate source, binary, execution or resource controls and does not authorize setup or cells. Submitted revision gi input to tests-03/04 through the gate at 10 GiB: tests-03 timed out on its lock after 40 seconds, tests-04 refused at 10,147 MiB free; neither ran or produced an archive. Guard remains unapproved; no comparison ran.
+
+Next run updated `retrieval-comparison/run_guard_checks.sh` and committed input via tests-03/04 gate at 10 GiB and verify sealed logs. Establish trusted launch binding, safe invocation-bound stop or exclusive authority, independent termination and cgroup checks, and crash durability; implement and independently verify `retrieval-comparison/SYNTHETIC-CELL-BOUNDARY-20261213.md` and receipt integration before setup or cells. Prepare pinned streaming workload for rust-perf; privately check Category C separation. Rights, protocol, runtime, manifest, reviews and exact-head gate remain open.
 
 ## Revision gi: cgroup observer rejects blocking non-files
 

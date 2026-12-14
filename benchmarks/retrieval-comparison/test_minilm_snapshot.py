@@ -11,6 +11,44 @@ from unittest import mock
 
 
 class SnapshotTest(unittest.TestCase):
+    def test_success_receipt_binds_generated_vectors(self):
+        numpy = types.ModuleType('numpy')
+        numpy.__version__ = 'stub'
+        numpy.int64 = object()
+        numpy.asarray = lambda value, dtype=None: value
+        ort = types.ModuleType('onnxruntime')
+        ort.__version__ = 'stub'
+        session = mock.Mock()
+        session.run.return_value = [object()]
+        session.get_inputs.return_value = [types.SimpleNamespace(name=n) for n in ('input_ids', 'attention_mask', 'token_type_ids')]
+        session.get_providers.return_value = ['stub']
+        ort.InferenceSession = mock.Mock(return_value=session)
+        tokenizers = types.ModuleType('tokenizers')
+        tokenizers.__version__ = 'stub'
+        tokenizers.Tokenizer = mock.Mock()
+        tokenizers.Tokenizer.from_str.return_value.encode_batch.return_value = [types.SimpleNamespace(ids=[1], attention_mask=[1], type_ids=[0], overflowing=[])]
+        with mock.patch.dict(sys.modules, {'numpy': numpy, 'onnxruntime': ort, 'tokenizers': tokenizers}):
+            sys.modules.pop('minilm_vectors', None)
+            module = importlib.import_module('minilm_vectors')
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / 'onnx').mkdir()
+                (root / 'onnx/model.onnx').write_bytes(b'model')
+                (root / 'tokenizer.json').write_bytes(b'tokenizer')
+                (root / 'corpus').write_text('{"id":"d","title":"","text":"text"}\n')
+                (root / 'documents').write_text('d\n')
+                (root / 'queries').write_text('q\tquery\n')
+                args = ['minilm_vectors', '--corpus', str(root / 'corpus'), '--documents', str(root / 'documents'), '--queries', str(root / 'queries'), '--model-dir', str(root), '--out', str(root / 'out')]
+                vector = types.SimpleNamespace(tolist=lambda: [1.0, 2.0])
+                with mock.patch.object(module, 'MODEL_SHA', hashlib.sha256(b'model').hexdigest()), mock.patch.object(module, 'TOKENIZER_SHA', hashlib.sha256(b'tokenizer').hexdigest()), mock.patch.object(module, 'pool_hidden', return_value=[vector]), mock.patch.object(sys, 'argv', args):
+                    module.main()
+                receipt = json.loads((root / 'out/receipt.json').read_text())
+                for label, key in [('document', 'd'), ('query', 'q')]:
+                    raw = (root / 'out' / (label + '-vectors.jsonl')).read_bytes()
+                    self.assertEqual(json.loads(raw), {'id': key, 'vector': [1.0, 2.0]})
+                    self.assertEqual(receipt['counts'][label]['sha256'], hashlib.sha256(raw).hexdigest())
+                    self.assertEqual(receipt['counts'][label]['rows'], 1)
+
     def test_hidden_shape_rejects_broadcasting(self):
         numpy = types.ModuleType('numpy')
         ort = types.ModuleType('onnxruntime')

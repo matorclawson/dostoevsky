@@ -33,6 +33,11 @@ class WheelhouseCheckTest(unittest.TestCase):
             with mock.patch.multiple(check, MANIFEST_SHA256=sha(manifest_data),
                                      REQUIREMENTS_SHA256=sha(requirements_data), PIP_SHA256=sha(b'pip')):
                 self.assertEqual(check.verify(wheels, bootstrap), 33)
+                with check.snapshot_inputs(wheels, bootstrap, root) as (wheel_copy, boot_copy):
+                    (wheels / 'pkg0-1-py3-none-any.whl').write_bytes(b'replaced')
+                    self.assertEqual(check.verify(wheel_copy, boot_copy), 33)
+                    (wheels / 'pkg0-1-py3-none-any.whl').write_bytes(b'pkg0-1-py3-none-any.whl')
+                self.assertFalse(wheel_copy.exists())
                 original_read = Path.read_bytes
                 def replace_after_read(path):
                     data = original_read(path)
@@ -49,6 +54,9 @@ class WheelhouseCheckTest(unittest.TestCase):
                 victim.write_bytes(b'changed')
                 with self.assertRaisesRegex(ValueError, 'wheel hash differs'):
                     check.verify(wheels, bootstrap)
+                with self.assertRaisesRegex(ValueError, 'wheel hash differs'):
+                    with check.snapshot_inputs(wheels, bootstrap, root):
+                        pass
                 victim.write_bytes(victim.name.encode())
                 (wheels / 'extra-1-py3-none-any.whl').write_bytes(b'extra')
                 with self.assertRaisesRegex(ValueError, 'inventory differs'):

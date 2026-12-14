@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Verify the preliminary offline MiniLM reference wheelhouse before installation."""
 import argparse
+from contextlib import contextmanager
 import hashlib
+import shutil
+import tempfile
 from pathlib import Path
 
 MANIFEST_SHA256 = '245337df143a174e3cb3886a40d5ca2449b1b5090122d8bbc094369827a9429f'
@@ -49,6 +52,33 @@ def verify(wheels, bootstrap):
     if requirements_bytes.decode('utf-8') != ''.join(expected_requirements):
         raise ValueError('requirements do not match manifest')
     return len(names)
+
+
+@contextmanager
+def snapshot_inputs(wheels, bootstrap, scratch_root):
+    """Copy and verify the candidate; the caller must protect it while in use."""
+    manifest_bytes = (wheels / 'SHA256SUMS').read_bytes()
+    if hashlib.sha256(manifest_bytes).hexdigest() != MANIFEST_SHA256:
+        raise ValueError('manifest hash differs')
+    names = []
+    for line in manifest_bytes.decode('utf-8').splitlines():
+        _, name = line.split('  ', 1)
+        if Path(name).name != name or not name.endswith('.whl') or name in names:
+            raise ValueError('invalid or duplicate wheel filename')
+        names.append(name)
+    with tempfile.TemporaryDirectory(prefix='reference-wheels-', dir=scratch_root) as directory:
+        root = Path(directory)
+        wheel_copy = root / 'wheels'
+        boot_copy = root / 'bootstrap'
+        wheel_copy.mkdir()
+        boot_copy.mkdir()
+        (wheel_copy / 'SHA256SUMS').write_bytes(manifest_bytes)
+        for name in names:
+            shutil.copyfile(wheels / name, wheel_copy / name)
+        for name in ('exact-requirements.txt', 'pip-26.1.2-py3-none-any.whl'):
+            shutil.copyfile(bootstrap / name, boot_copy / name)
+        verify(wheel_copy, boot_copy)
+        yield wheel_copy, boot_copy
 
 
 def main():

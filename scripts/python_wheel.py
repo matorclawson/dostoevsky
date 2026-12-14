@@ -56,7 +56,7 @@ PYTHON_TAG, ABI_TAG = "cp310", "abi3"
 MACOS_TARGET = (11, 0)
 # What a manylinux wheel may ask the system for, of the libraries a Rust library with no C dependency links.
 LINUX_ALLOWED = {"libc.so.6", "libm.so.6", "libgcc_s.so.1", "libpthread.so.0", "libdl.so.2", "librt.so.1",
-                 "ld-linux-aarch64.so.1"}
+                 }
 # 1 January 1980, the earliest time a zip entry can carry; the source distribution's entries carry it too.
 FIXED_TIME = (1980, 1, 1, 0, 0, 0)
 FIXED_SECONDS = 315532800
@@ -159,15 +159,16 @@ def built_module(cargo, offline):
     return built[0]
 
 
-def linux_floor(module):
+def linux_floor(module, architecture="aarch64"):
     """The glibc floor of a 64-bit little-endian ELF file and the libraries it needs, read from its sections."""
     with open(module, "rb") as f:
         data = f.read()
     if len(data) < 64 or data[:6] != b"\x7fELF\x02\x01":
         raise Unsound("%s is not a 64-bit little-endian ELF file" % module)
     machine, = struct.unpack_from("<H", data, 0x12)
-    if machine != 183:  # EM_AARCH64
-        raise Unsound("%s is not built for Linux aarch64 (ELF machine %d)" % (module, machine))
+    expected = {"aarch64": 183, "x86_64": 62}[architecture]  # EM_AARCH64, EM_X86_64
+    if machine != expected:
+        raise Unsound("%s is not built for Linux %s (ELF machine %d)" % (module, architecture, machine))
     section_at, = struct.unpack_from("<Q", data, 0x28)
     entry_size, count = struct.unpack_from("<HH", data, 0x3A)
     if section_at == 0 or count == 0 or entry_size != 64:
@@ -198,7 +199,8 @@ def linux_floor(module):
     glibc = [(int(m.group(1)), int(m.group(2))) for m in (re.fullmatch(r"GLIBC_(\d+)\.(\d+)(\.\d+)?", v) for v in versions) if m]
     if not glibc:
         raise Unsound("%s asks for no GLIBC symbol version: not linked against glibc" % module)
-    other = sorted(needed - LINUX_ALLOWED)
+    loader = {"aarch64": "ld-linux-aarch64.so.1", "x86_64": "ld-linux-x86-64.so.2"}[architecture]
+    other = sorted(needed - LINUX_ALLOWED - {loader})
     if other:
         raise Unsound("%s needs libraries a manylinux wheel may not need: %s" % (module, ", ".join(other)))
     return max(glibc), sorted(needed)
@@ -229,11 +231,11 @@ def platform_tag(module):
     """The tag of a wheel that is to be given to others: read from the file, for the two platforms built here."""
     machine = platform.machine()
     if sys.platform.startswith("linux"):
-        if machine != "aarch64":
-            raise Unsound("a wheel for others is built here for Linux aarch64 only, and this is %s" % machine)
-        (major, minor), needed = linux_floor(module)
+        if machine not in ("aarch64", "x86_64"):
+            raise Unsound("unsupported Linux wheel architecture: %s" % machine)
+        (major, minor), needed = linux_floor(module, machine)
         print("glibc floor %d.%d; needs %s" % (major, minor, ", ".join(needed)), flush=True)
-        return "manylinux_%d_%d_aarch64" % (major, minor)
+        return "manylinux_%d_%d_%s" % (major, minor, machine)
     if sys.platform == "darwin":
         if machine != "arm64":
             raise Unsound("a wheel for others is built here for macOS arm64 only, and this is %s" % machine)

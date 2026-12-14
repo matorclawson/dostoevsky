@@ -54,6 +54,8 @@ class ReferenceVectorsTest(unittest.TestCase):
                         'torch': types.ModuleType('torch'),
                         'transformers': types.ModuleType('transformers'),
                         'tokenizers': tokenizers}
+        for dependency in (sentence, dependencies['torch'], dependencies['transformers']):
+            dependency.__version__ = 'stub'
         with mock.patch.dict(sys.modules, dependencies):
             sys.modules.pop('minilm_reference_check', None)
             cls.module = importlib.import_module('minilm_reference_check')
@@ -74,6 +76,36 @@ class ReferenceVectorsTest(unittest.TestCase):
                     compare(reference, observed, count, dimension=2)
         with self.assertRaisesRegex(ValueError, 'shapes'):
             compare([[1, 0]], [[1, 0]], 1)
+
+    def test_report_hashes_the_bytes_compared(self):
+        import hashlib
+        import json
+        module = self.module
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'batch-2').mkdir()
+            contents = {
+                'corpus.jsonl': b'{"id":"d","title":"t","text":"x"}\n',
+                'queries.tsv': b'q\tquery\n',
+                'batch-2/document-vectors.jsonl': (json.dumps({'id': 'd', 'vector': [1] + [0] * 383}) + '\n').encode(),
+                'batch-2/query-vectors.jsonl': (json.dumps({'id': 'q', 'vector': [1] + [0] * 383}) + '\n').encode(),
+            }
+            for name, data in contents.items():
+                (root / name).write_bytes(data)
+            model = mock.Mock(max_seq_length=256)
+            def encode(*args, **kwargs):
+                for name in contents:
+                    (root / name).write_bytes(b'replaced')
+                return module.np.asarray([[1] + [0] * 383] * 2)
+            model.encode.side_effect = encode
+            output = root / 'result.json'
+            with mock.patch.object(sys, 'argv', ['check', '--model', str(root), '--fixture', str(root), '--out', str(output)]), \
+                 mock.patch.object(module, 'SentenceTransformer', return_value=model), \
+                 mock.patch.object(module, 'Tokenizer'), \
+                 mock.patch.object(module, 'compare_tokenizer_inputs'):
+                module.main()
+            self.assertEqual(json.loads(output.read_text())['fixture_sha256'],
+                             {name: hashlib.sha256(data).hexdigest() for name, data in contents.items()})
 
     def test_rejection_does_not_publish(self):
         module = self.module

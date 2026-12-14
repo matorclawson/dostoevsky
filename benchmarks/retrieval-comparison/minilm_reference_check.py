@@ -48,12 +48,15 @@ def main():
     p.add_argument('--fixture', type=Path, required=True)
     p.add_argument('--out', type=Path, required=True)
     a = p.parse_args()
-    docs = [json.loads(x) for x in (a.fixture / 'corpus.jsonl').read_text().splitlines()]
-    queries = [line.split('\t', 1) for line in (a.fixture / 'queries.tsv').read_text().splitlines()]
+    names = ('corpus.jsonl', 'queries.tsv', 'batch-2/document-vectors.jsonl',
+             'batch-2/query-vectors.jsonl')
+    snapshots = {name: (a.fixture / name).read_bytes() for name in names}
+    docs = [json.loads(x) for x in snapshots['corpus.jsonl'].decode('utf-8').splitlines()]
+    queries = [line.split('\t', 1) for line in snapshots['queries.tsv'].decode('utf-8').splitlines()]
     rows = [(x['id'], x['title'] + '\n' + x['text']) for x in docs] + [(x[0], x[1]) for x in queries]
     onnx = []
     for kind in ('document', 'query'):
-        onnx.extend(json.loads(line) for line in (a.fixture / 'batch-2' / (kind + '-vectors.jsonl')).read_text().splitlines())
+        onnx.extend(json.loads(line) for line in snapshots['batch-2/' + kind + '-vectors.jsonl'].decode('utf-8').splitlines())
     if [key for key, _ in rows] != [row['id'] for row in onnx]:
         raise ValueError('fixture IDs differ')
     model = SentenceTransformer(str(a.model), device='cpu', local_files_only=True)
@@ -71,7 +74,7 @@ def main():
     result = {'sentence_transformers': sentence_transformers.__version__, 'transformers': transformers.__version__,
               'torch': torch.__version__, 'max_sequence_length': model.max_seq_length, 'token_ids_equal': True,
               'attention_mask_equal': True, 'token_type_ids_equal': True,
-              'fixture_sha256': {name: hashlib.sha256((a.fixture / name).read_bytes()).hexdigest() for name in ('corpus.jsonl', 'queries.tsv')},
+              'fixture_sha256': {name: hashlib.sha256(data).hexdigest() for name, data in snapshots.items()},
               'max_absolute_difference': differences.tolist(), 'cosine_similarity': cosine.tolist(),
               'reference_vectors': vectors.tolist(), 'ids': [key for key, _ in rows]}
     with a.out.open('x', encoding='utf-8') as dest:

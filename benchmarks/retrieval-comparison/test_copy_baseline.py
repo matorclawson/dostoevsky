@@ -1,4 +1,7 @@
 import os
+import json
+import runpy
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +11,22 @@ from copy_baseline import digest, inventory
 
 
 class CopyInventoryTests(unittest.TestCase):
+    def test_complete_copy_produces_verified_isolated_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            source, destination = base / 'source', base / 'copy'
+            source.mkdir()
+            (source / 'data').write_bytes(b'baseline')
+            receipt = base / 'receipt.json'
+            script = Path(__file__).with_name('copy_baseline.py')
+            argv = [str(script), '--source', str(source), '--destination', str(destination),
+                    '--receipt', str(receipt)]
+            with mock.patch.object(sys, 'argv', argv):
+                runpy.run_path(str(script), run_name='__main__')
+            self.assertEqual(json.loads(receipt.read_text())['status'], 'verified')
+            self.assertEqual((destination / 'data').read_bytes(), b'baseline')
+            self.assertNotEqual((source / 'data').stat().st_ino, (destination / 'data').stat().st_ino)
+
     def test_changed_or_symlinked_file_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

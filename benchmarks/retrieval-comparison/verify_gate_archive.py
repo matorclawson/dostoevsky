@@ -56,9 +56,19 @@ if expected_tree != (root / '.zeo-archive.tree').read_bytes():
 lines = []
 for rel, p in sorted(files, key=lambda pair: ('./' + pair[0]).encode()):
     digest = hashlib.sha256()
-    with p.open('rb') as f:
+    before = p.lstat()
+    if not stat.S_ISREG(before.st_mode):
+        raise ValueError(f'archive file is not regular: {rel}')
+    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, 'rb') as f:
+        opened = os.fstat(f.fileno())
+        if not stat.S_ISREG(opened.st_mode) or (before.st_dev, before.st_ino) != (opened.st_dev, opened.st_ino):
+            raise ValueError(f'archive file changed before open: {rel}')
         for block in iter(lambda: f.read(1024 * 1024), b''):
             digest.update(block)
+        after = os.fstat(f.fileno())
+        if (opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+            raise ValueError(f'archive file changed while reading: {rel}')
     lines.append(f'{digest.hexdigest()}  ./{rel}\n')
 if ''.join(lines).encode() != manifest:
     raise ValueError('archive file manifest mismatch')

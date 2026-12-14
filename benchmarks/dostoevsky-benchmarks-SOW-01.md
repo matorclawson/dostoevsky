@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision ge, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision gf, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision gf: archive file substitution checks
+
+Advanced retrieval-comparisons evidence handling: `retrieval-comparison/verify_gate_archive.py` opens each listed file without following a final symlink, checks its identity against the preceding stat and detects metadata changes while reading. Two local unit tests passed, including an injected symlink substitution; the retained conflict archive again passed copy-integrity verification against manifest SHA-256 `3d4127ba98b78b8abb4cc983cad2a43f662f34de20754b2f30eac20ee7424906`. These checks do not secure parent-directory races, authenticate the source, or prove an immutable archive. No workload or comparison ran; guard remains unapproved.
+
+Next run `retrieval-comparison/run_guard_checks.sh` at tests-03/04 through the gate with the 10 GiB floor and verify any sealed archive. Establish trusted launch binding and safe invocation-bound stop or tested exclusive authority, independent termination and cgroup verification, and crash durability; implement and independently verify `retrieval-comparison/SYNTHETIC-CELL-BOUNDARY-20261213.md` and fixture receipt integration before setup or cells. Prepare the pinned streaming workload for rust-perf and privately check Category C separation; rights, protocol, runtime, manifest, reviews and exact-head gate remain open.
 
 ## Revision ge: gate retry after handover
 

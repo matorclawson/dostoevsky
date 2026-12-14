@@ -104,6 +104,30 @@ class LinuxWheelPlatform(unittest.TestCase):
                 with self.assertRaises(wheel.Unsound):
                     wheel.linux_floor(module)
 
+    def test_relocation_target_width_and_zero_fill_boundaries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory) / "module.so"
+            for kind, width in ((1025, 8), (1031, 16)):
+                baseline = bytearray(elf(183, "libc.so.6", relocation=(1 << 32) | kind))
+                for target, accepted in ((len(baseline) - width, True),
+                                         (len(baseline) - width + 1, False)):
+                    with self.subTest(kind=kind, target=target):
+                        data = bytearray(baseline)
+                        struct.pack_into("<Q", data, len(data) - 24, target)
+                        module.write_bytes(data)
+                        if accepted:
+                            self.assertEqual(wheel.linux_floor(module)[0], (2, 17))
+                        else:
+                            with self.assertRaisesRegex(wheel.Unsound, "relocation target"):
+                                wheel.linux_floor(module)
+                # A writable zero-fill tail is mapped even though it is not file-backed.
+                data = bytearray(baseline)
+                program_at = struct.unpack_from("<Q", data, 0x20)[0]
+                struct.pack_into("<Q", data, program_at + 56 + 40, len(data) + 32)
+                struct.pack_into("<Q", data, len(data) - 24, len(data) + 32 - width)
+                module.write_bytes(data)
+                self.assertEqual(wheel.linux_floor(module)[0], (2, 17))
+
     def test_version_definition_namespace_and_mapping(self):
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / "module.so"

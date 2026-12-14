@@ -338,30 +338,24 @@ def linux_floor(module, architecture="aarch64"):
         loaded((0, 0, 0, address, offset, size))
         bucket_at = offset + 16 + 8 * bloom_size
         chain_at = bucket_at + 4 * buckets
-        ends = []
-        chain_ends = {}
+        starts = []
         for i in range(buckets):
             index, = struct.unpack_from("<I", data, bucket_at + 4 * i)
-            if index == 0:
-                continue
-            if index < first or index >= count:
-                raise Unsound("%s has an invalid GNU hash bucket" % module)
-            visited = []
-            while index < count and index not in chain_ends:
-                visited.append(index)
+            if index:
+                if index < first or index >= count:
+                    raise Unsound("%s has an invalid GNU hash bucket" % module)
+                starts.append(index)
+        starts.sort()
+        if (starts and starts[0] != first) or (not starts and first != count):
+            raise Unsound("%s GNU hash does not cover its symbol range" % module)
+        for i, start in enumerate(starts):
+            end = starts[i + 1] if i + 1 < len(starts) else count
+            if start >= end:
+                raise Unsound("%s has overlapping GNU hash buckets" % module)
+            for index in range(start, end):
                 value, = struct.unpack_from("<I", data, chain_at + 4 * (index - first))
-                index += 1
-                if value & 1:
-                    break
-            else:
-                if index == count:
-                    raise Unsound("%s has an unterminated GNU hash chain" % module)
-                index = chain_ends[index]
-            for entry in visited:
-                chain_ends[entry] = index
-            ends.append(index)
-        if max(ends, default=first) != count:
-            raise Unsound("%s GNU hash symbol count does not match section" % module)
+                if bool(value & 1) != (index == end - 1):
+                    raise Unsound("%s has an invalid GNU hash chain boundary" % module)
     # A conservative subset of PyPA auditwheel manylinux_2_17 aarch64 policy.
     gcc_allowed = {"GCC_3.0", "GCC_3.3", "GCC_4.2.0"}
     unexpected = sorted("%s:%s" % (lib, v) for lib, v in versions

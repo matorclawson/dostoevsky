@@ -70,6 +70,17 @@ class LinuxWheelPlatform(unittest.TestCase):
                     module.write_bytes(broken)
                     with self.assertRaises(wheel.Unsound):
                         wheel.linux_floor(module)
+            # Two buckets cannot both claim the same chain; all-empty buckets
+            # cannot leave a nonempty hashed symbol range uncovered.
+            duplicate = bytearray(original[:hash_at])
+            duplicate.extend(struct.pack("<4IQIII", 2, 1, 1, 5, 0, 1, 1, 1))
+            struct.pack_into("<QQ", duplicate, load_at + 32, len(duplicate), len(duplicate))
+            for first_bucket, second_bucket in ((1, 1), (0, 0)):
+                broken = bytearray(duplicate)
+                struct.pack_into("<II", broken, hash_at + 24, first_bucket, second_bucket)
+                module.write_bytes(broken)
+                with self.assertRaises(wheel.Unsound):
+                    wheel.linux_floor(module)
             struct.pack_into("<qQ", original, dynamic_at + 7 * 16, 21, 0)
             module.write_bytes(original)
             with self.assertRaisesRegex(wheel.Unsound, "no loader hash"):

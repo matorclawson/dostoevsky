@@ -51,6 +51,16 @@ class LinuxWheelPlatform(unittest.TestCase):
             module.write_bytes(broken)
             with self.assertRaisesRegex(wheel.Unsound, "does not match PT_DYNAMIC"):
                 wheel.linux_floor(module)
+            broken = bytearray(elf(183, "libc.so.6"))
+            struct.pack_into("<Q", broken, 64 + 2 * 64 + 16, 0x1000)  # section virtual address
+            module.write_bytes(broken)
+            with self.assertRaisesRegex(wheel.Unsound, "does not match PT_DYNAMIC"):
+                wheel.linux_floor(module)
+            broken = bytearray(elf(183, "libc.so.6"))
+            struct.pack_into("<Q", broken, 64 + 5 * 64 + 40, 0)  # segment memory size
+            module.write_bytes(broken)
+            with self.assertRaisesRegex(wheel.Unsound, "does not match PT_DYNAMIC"):
+                wheel.linux_floor(module)
 
     def test_rejects_missing_or_unterminated_dynamic_section(self):
         with tempfile.TemporaryDirectory() as directory:

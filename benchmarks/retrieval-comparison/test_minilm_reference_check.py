@@ -197,6 +197,39 @@ class ReferenceVectorsTest(unittest.TestCase):
             self.assertEqual(len(seen), 1)
             self.assertFalse(seen[0].exists())
 
+    def test_snapshot_mutation_prevents_report_publication(self):
+        import hashlib
+        import json
+        module = self.module
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'model'
+            source.mkdir()
+            (source / 'tokenizer.json').write_bytes(b'verified')
+            (root / 'batch-2').mkdir()
+            (root / 'corpus.jsonl').write_text('{"id":"d","title":"t","text":"x"}\n')
+            (root / 'queries.tsv').write_text('q\tquery\n')
+            vector = [1] + [0] * 383
+            for kind, key in [('document', 'd'), ('query', 'q')]:
+                (root / 'batch-2' / (kind + '-vectors.jsonl')).write_text(
+                    json.dumps({'id': key, 'vector': vector}) + '\n')
+            model = mock.Mock(max_seq_length=256)
+            model.encode.return_value = module.np.asarray([vector, vector])
+            snapshot = module.snapshot_model_artifacts
+            expected = {'tokenizer.json': hashlib.sha256(b'verified').hexdigest()}
+            output = root / 'result'
+            def load_model(path, **kwargs):
+                (Path(path) / 'tokenizer.json').write_bytes(b'mutated')
+                return model
+            with mock.patch.object(sys, 'argv', ['check', '--model', str(source), '--fixture', str(root), '--scratch-root', str(root), '--out', str(output)]), \
+                 mock.patch.object(module, 'snapshot_model_artifacts', side_effect=lambda a, b: snapshot(a, b, expected)), \
+                 mock.patch.object(module, 'SentenceTransformer', side_effect=load_model), \
+                 mock.patch.object(module, 'Tokenizer'), \
+                 mock.patch.object(module, 'compare_tokenizer_inputs'):
+                with self.assertRaisesRegex(ValueError, 'snapshot artifact changed'):
+                    module.main()
+            self.assertFalse(output.exists())
+
     def test_rejection_does_not_publish(self):
         module = self.module
         with tempfile.TemporaryDirectory() as directory:

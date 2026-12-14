@@ -1,6 +1,10 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision gd, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision ge, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision ge: gate retry after handover
+
+Submitted the committed `eb17ad04` diagnostic input tree through tests-03/04 gates at the 10 GiB floor. Tests-03 returned 75 after its lock remained busy for 40 seconds; tests-04 returned 73 with 10,150 MiB free. Neither job started or produced an archive. No diagnostic result or performance claim follows; the guard remains unapproved. The next steps and outstanding controls remain those in revision gd below.
 
 ## Revision gd: archive traversal verification
 

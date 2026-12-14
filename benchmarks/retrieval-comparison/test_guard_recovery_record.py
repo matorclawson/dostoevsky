@@ -9,11 +9,31 @@ import tempfile
 import unittest
 from unittest import mock
 
-from guard_recovery_record import create_record, recovery_lock, persist_recovery_failure, observe_unit, observe_cgroup_populated, recheck_unit, parse_memory_peak
+from guard_recovery_record import create_record, recovery_lock, persist_recovery_failure, observe_unit, observe_cgroup_populated, recheck_unit, parse_memory_peak, observe_memory_peak
 from guard_recovery_decision import REQUIRED_OBSERVATIONS
 
 
 class RecordTests(unittest.TestCase):
+    def test_peak_observer_rejects_missing_links_and_oversized_data(self):
+        with tempfile.TemporaryDirectory(dir=os.environ['ZEO_TEST_TMP']) as base:
+            group = Path(base) / 'slice' / 'job'
+            group.mkdir(parents=True)
+            peak = group / 'memory.peak'
+            with self.assertRaises(FileNotFoundError):
+                observe_memory_peak('/slice/job', base)
+            peak.write_bytes(b'4096\n')
+            self.assertEqual(observe_memory_peak('/slice/job', base), 4096)
+            peak.write_bytes(b'1' * 200 + b'\n')
+            with self.assertRaises(ValueError):
+                observe_memory_peak('/slice/job', base)
+            peak.unlink()
+            peak.symlink_to(Path(base) / 'elsewhere')
+            with self.assertRaises(OSError):
+                observe_memory_peak('/slice/job', base)
+            for path in ('/slice/../job', '/slice//job', 'slice/job', '/'):
+                with self.subTest(path=path), self.assertRaises(ValueError):
+                    observe_memory_peak(path, base)
+
     def test_memory_peak_rejects_missing_ambiguous_and_overflow(self):
         self.assertEqual(parse_memory_peak(b'4096\n'), 4096)
         self.assertEqual(parse_memory_peak(b'18446744073709551615\n'), (1 << 64) - 1)

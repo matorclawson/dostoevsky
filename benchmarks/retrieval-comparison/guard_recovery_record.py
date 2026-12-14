@@ -5,6 +5,7 @@ import fcntl
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 from contextlib import contextmanager
 from guard_recovery_decision import decide_recovery
@@ -22,6 +23,29 @@ def parse_memory_peak(raw):
     if value > (1 << 64) - 1:
         raise ValueError('memory peak reading overflow')
     return value
+
+
+def observe_memory_peak(cgroup, root='/sys/fs/cgroup'):
+    """Read a bounded peak snapshot; it does not prove freshness or identity."""
+    if (not isinstance(cgroup, str) or not cgroup.startswith('/')
+            or any(part in ('', '.', '..') for part in cgroup[1:].split('/'))):
+        raise ValueError('invalid cgroup path')
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in cgroup[1:].split('/'):
+            next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        peak_fd = os.open('memory.peak', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        try:
+            if not stat.S_ISREG(os.fstat(peak_fd).st_mode):
+                raise ValueError('memory peak is not a regular file')
+            with os.fdopen(peak_fd, 'rb', closefd=False) as stream:
+                return parse_memory_peak(stream.read(22))
+        finally:
+            os.close(peak_fd)
+    finally:
+        os.close(fd)
 
 
 def observe_cgroup_populated(cgroup, root='/sys/fs/cgroup'):

@@ -8,6 +8,7 @@ implementation is changed to meet it.
 | [`engine`](engine) | a conformance driver ([protocol and steps](engine/DRIVER.md)) | `engine/cases/*.json` |
 | [`wire`](wire) | a server, with the byte strings of the [wire protocol](../../docs/wire-v1.md) | `wire/vectors.json` |
 | [`server`](server) | the server command: protocol behavior, start, stop and the store it holds | `server/cases/*.json` |
+| [`gateway`](gateway) | the HTTP gateway command, including socket handover | `gateway/cases/*.json` |
 | [`workflows`](workflows) | a workflow engine driver, and a migrator between its stores | `workflows/cases/*.json` |
 
 Each area has a `run.py` that needs only Python 3.10 or later and its standard library (the server cases that use TLS

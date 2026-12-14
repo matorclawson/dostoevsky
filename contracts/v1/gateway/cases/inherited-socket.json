@@ -1,0 +1,23 @@
+{
+ "covers": "a gateway handed a listening socket serves it, answers requests sent while no gateway was running, and leaves the socket to its holder when it stops; the next gateway takes it over",
+ "needs": ["inherit"],
+ "steps": [
+  {"do": "hold", "held": "s", "kind": "tcp"},
+  {"do": "queue", "conn": "first", "held": "s", "request": "publish"},
+  {"do": "start", "inherit": "s"},
+  {"do": "answered", "conn": "first", "status": 200},
+  {"do": "served"},
+  {"do": "stop", "signal": "TERM"},
+  {"do": "queue", "conn": "waiting", "held": "s", "request": "read"},
+  {"do": "switch"},
+  {"do": "start", "inherit": "s", "listen": "as held"},
+  {"do": "answered", "conn": "waiting", "status": 200, "body": "before"},
+  {"do": "served"},
+  {"do": "stop", "signal": "INT"},
+  {"do": "queue", "conn": "after", "held": "s", "request": "read"},
+  {"do": "switch"},
+  {"do": "start", "inherit": "s"},
+  {"do": "answered", "conn": "after", "status": 200, "body": "before"},
+  {"do": "stop", "signal": "TERM"}
+ ]
+}

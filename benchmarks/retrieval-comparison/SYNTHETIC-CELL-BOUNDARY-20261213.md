@@ -20,6 +20,12 @@ scope. A periodic sample alone is not proof of the peak. Missing, stale,
 ambiguous or unreadable peak evidence makes the cell invalid, never zero.
 Do not call this a retrieval-only or index-only peak.
 
+On 14 December 2026 a read-only tests-04 SSH check found the session
+`memory.peak` reported as a regular file, mode 0644, with decimal bytes
+`11075584` followed by LF. This point-in-time observation is consistent with
+the diagnostic parser's expected format; it is neither a fresh cell peak nor
+evidence of invocation binding, resource limits or complete lifetime coverage.
+
 Before any setup or cell, independently establish and test launch identity,
 resource limits, disk-floor enforcement, failure handling, process-tree cleanup,
 receipt validation and sealed evidence binding. A syntactically valid receipt

@@ -26,6 +26,25 @@ class ReceiptCommandTests(unittest.TestCase):
         self.assertNotEqual(bad.returncode, 0)
         self.assertEqual(bad.stdout, b'')
 
+    def test_all_declared_cell_shapes(self):
+        script = Path(__file__).with_name('check_synthetic_receipt.py')
+        token = '1000:' + 'b' * 64
+        for phrases, limit in ((1, 10), (8, 10), (1, 1000), (8, 1000), (8, 0)):
+            depth = max(200, limit)
+            receipt = (f'receipt-v1\nsnapshot\t{token}\nphrases\t{phrases}\nphrase-bytes\tquartz\n'
+                       f'prefix\tprobe/\nrank\tbm25\nlive-only\tfalse\nlimit\t{limit}\n'
+                       f'candidate-depth\t{depth}\nphrase-count-each\t{depth}\nphrase-total-each\t1000\n'
+                       f'fused-count\t{limit}\nfused-total\t{depth}\nordered-result-sha256\t' + 'a' * 64 + '\n').encode()
+            command = [sys.executable, str(script), 'cell', '--snapshot', token,
+                       '--phrases', str(phrases), '--limit', str(limit)]
+            with self.subTest(phrases=phrases, limit=limit):
+                result = subprocess.run(command, input=receipt, capture_output=True, check=True)
+                self.assertEqual(json.loads(result.stdout)['stdout_sha256'], hashlib.sha256(receipt).hexdigest())
+                changed = receipt.replace(f'candidate-depth\t{depth}'.encode(), b'candidate-depth\t1')
+                result = subprocess.run(command, input=changed, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, b'')
+
     def test_cell_success_and_bounded_failures(self):
         script = Path(__file__).with_name('check_synthetic_receipt.py')
         token = '1000:' + 'b' * 64

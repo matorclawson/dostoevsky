@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision gt, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision gu, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision gu: exercise all declared cell receipt shapes
+
+Extended `retrieval-comparison/test_check_synthetic_receipt.py` to check all five declared synthetic cell shapes through the diagnostic command, verify each stdout digest, and reject an altered candidate depth. All three command tests passed locally. These are constructed receipts, not real driver runs, launch binding or resource-control evidence; setup and cells remain unauthorized. Submitted revision gt via tests-03/04 gate at 10 GiB: tests-03 timed out on its lock after 40 seconds; tests-04 refused at 10,139 MiB free. Neither started or produced an archive. Guard remains unapproved; no comparison ran.
+
+Next run updated `retrieval-comparison/run_guard_checks.sh` with committed input via tests-03/04 gate at 10 GiB and verify sealed logs, including object-path observation. Establish trusted launch binding, a verified invocation-bound stop or tested exclusive authority, independent termination and cgroup checks, and crash durability; integrate and independently verify `retrieval-comparison/check_synthetic_receipt.py` and `retrieval-comparison/SYNTHETIC-CELL-BOUNDARY-20261213.md` in a fail-closed harness before setup or cells. Prepare pinned streaming workload for rust-perf; privately check Category C separation. Rights, protocol, runtime, manifest, reviews and exact-head gate remain open.
 
 ## Revision gt: exercise setup receipt command
 

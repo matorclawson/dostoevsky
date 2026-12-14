@@ -165,7 +165,11 @@ def linux_floor(module, architecture="aarch64"):
         data = f.read()
     if len(data) < 64 or data[:6] != b"\x7fELF\x02\x01":
         raise Unsound("%s is not a 64-bit little-endian ELF file" % module)
-    machine, = struct.unpack_from("<H", data, 0x12)
+    if architecture not in ("aarch64", "x86_64"):
+        raise Unsound("unsupported Linux ELF architecture: %s" % architecture)
+    elf_type, machine = struct.unpack_from("<HH", data, 0x10)
+    if elf_type != 3:  # ET_DYN
+        raise Unsound("%s is not a shared ELF object" % module)
     expected = {"aarch64": 183, "x86_64": 62}[architecture]  # EM_AARCH64, EM_X86_64
     if machine != expected:
         raise Unsound("%s is not built for Linux %s (ELF machine %d)" % (module, architecture, machine))
@@ -184,6 +188,8 @@ def linux_floor(module, architecture="aarch64"):
         if kind == 6:  # SHT_DYNAMIC: pairs of tag and value; tag 1 is DT_NEEDED
             for at in range(offset, offset + size, 16):
                 tag, value = struct.unpack_from("<qQ", data, at)
+                if tag == 0:  # DT_NULL terminates the dynamic table
+                    break
                 if tag == 1:
                     needed.add(name(link, value))
         elif kind == 0x6FFFFFFE:  # SHT_GNU_verneed: for each library, the symbol versions asked of it
@@ -228,10 +234,12 @@ def macos_target(module):
 
 
 def platform_tag(module):
-    """The tag of a wheel that is to be given to others: read from the file, for the two platforms built here."""
+    """Determine a distributable wheel tag from the native module and host."""
     machine = platform.machine()
     if sys.platform.startswith("linux"):
-        if machine not in ("aarch64", "x86_64"):
+        if machine == "x86_64":
+            raise Unsound("Linux x86_64 wheel distribution is not verified")
+        if machine != "aarch64":
             raise Unsound("unsupported Linux wheel architecture: %s" % machine)
         (major, minor), needed = linux_floor(module, machine)
         print("glibc floor %d.%d; needs %s" % (major, minor, ", ".join(needed)), flush=True)

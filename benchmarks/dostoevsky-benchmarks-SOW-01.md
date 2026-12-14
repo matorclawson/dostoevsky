@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision gh, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision gi, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision gi: cgroup observer rejects blocking non-files
+
+Hardened diagnostic `retrieval-comparison/guard_recovery_record.py`: open `cgroup.events` nonblocking and reject non-regular files before reading, avoiding a FIFO hang. Its 11 local unit tests passed, including a FIFO rejection; the revision gh combined suite also passed all 28 unit tests locally. These are diagnostic checks, not proof of trusted cgroup identity, termination or safe recovery. The revision gh diagnostic input was submitted to tests-03/04 via gate at the 10 GiB floor; tests-03 timed out on its lock after 40 seconds and tests-04 refused at 10,147 MiB free. Neither started or produced an archive. Guard remains unapproved; no comparison ran.
+
+Next run updated `retrieval-comparison/run_guard_checks.sh` and committed input via tests-03/04 gate at 10 GiB and verify sealed logs. Establish trusted launch binding, safe invocation-bound stop or exclusive authority, independent termination and cgroup checks, and crash durability; implement and independently verify `retrieval-comparison/SYNTHETIC-CELL-BOUNDARY-20261213.md` and fixture receipt integration before setup or cells. Prepare pinned streaming workload for rust-perf; privately check Category C separation. Rights, protocol, runtime, manifest, reviews and exact-head gate remain open.
 
 ## Revision gh: include stop-failure regression in gate suite
 

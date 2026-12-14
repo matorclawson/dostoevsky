@@ -63,9 +63,14 @@ def observe_cgroup_populated(cgroup, root='/sys/fs/cgroup'):
             next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
             os.close(fd)
             fd = next_fd
-        events = os.open('cgroup.events', os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
-        with os.fdopen(events, 'r', encoding='ascii') as stream:
-            lines = stream.read(4097)
+        events = os.open('cgroup.events', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        try:
+            if not stat.S_ISREG(os.fstat(events).st_mode):
+                raise ValueError('cgroup events is not a regular file')
+            with os.fdopen(events, 'r', encoding='ascii', closefd=False) as stream:
+                lines = stream.read(4097)
+        finally:
+            os.close(events)
         if len(lines) > 4096:
             raise ValueError('oversized cgroup events')
         values = {}

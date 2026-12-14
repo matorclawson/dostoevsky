@@ -74,6 +74,10 @@ class RecordTests(unittest.TestCase):
                 observe_cgroup_populated('/slice/missing', base)
             with self.assertRaises(ValueError):
                 observe_cgroup_populated('/slice/../job', base)
+            events.unlink()
+            os.mkfifo(events)
+            with self.assertRaisesRegex(ValueError, 'not a regular file'):
+                observe_cgroup_populated('/slice/job', base)
             (Path(base) / 'link').symlink_to(group, target_is_directory=True)
             with self.assertRaises(OSError):
                 observe_cgroup_populated('/link', base)

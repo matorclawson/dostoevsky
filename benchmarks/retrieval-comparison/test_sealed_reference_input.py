@@ -1,5 +1,7 @@
 import hashlib
 import os
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -28,6 +30,28 @@ class SealedInputTest(unittest.TestCase):
                     os.pwrite(fd, b'x', 0)
                 with self.assertRaises(PermissionError):
                     os.ftruncate(fd, 0)
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+
+    def test_child_receives_sealed_descriptor_after_source_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'wheel'
+            path.write_bytes(b'original')
+            digest = hashlib.sha256(b'original').hexdigest()
+            with sealed_input(path, digest, 16) as fd:
+                path.write_bytes(b'replaced')
+                child = subprocess.run(
+                    [sys.executable, '-c', 'import os,sys; sys.stdout.buffer.write(os.pread(int(sys.argv[1]), 16, 0))', str(fd)],
+                    pass_fds=(fd,), check=True, stdout=subprocess.PIPE)
+                self.assertEqual(child.stdout, b'original')
+
+    def test_exception_closes_descriptor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'wheel'
+            path.write_bytes(b'original')
+            with self.assertRaisesRegex(RuntimeError, 'injected'):
+                with sealed_input(path, hashlib.sha256(b'original').hexdigest(), 16) as fd:
+                    raise RuntimeError('injected')
             with self.assertRaises(OSError):
                 os.fstat(fd)
 

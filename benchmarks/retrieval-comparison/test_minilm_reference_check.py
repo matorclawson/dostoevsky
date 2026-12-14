@@ -140,6 +140,48 @@ class ReferenceVectorsTest(unittest.TestCase):
             self.assertEqual(json.loads(output.read_text())['fixture_sha256'],
                              {name: hashlib.sha256(data).hexdigest() for name, data in contents.items()})
 
+    def test_main_loads_model_and_tokenizer_from_snapshot(self):
+        import hashlib
+        import json
+        module = self.module
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'model'
+            source.mkdir()
+            (source / 'tokenizer.json').write_bytes(b'verified')
+            (source / 'extra').write_bytes(b'untrusted')
+            (root / 'batch-2').mkdir()
+            (root / 'corpus.jsonl').write_text('{"id":"d","title":"t","text":"x"}\n')
+            (root / 'queries.tsv').write_text('q\tquery\n')
+            vector = [1] + [0] * 383
+            for kind, key in [('document', 'd'), ('query', 'q')]:
+                (root / 'batch-2' / (kind + '-vectors.jsonl')).write_text(
+                    json.dumps({'id': key, 'vector': vector}) + '\n')
+            model = mock.Mock(max_seq_length=256)
+            model.encode.return_value = module.np.asarray([vector, vector])
+            snapshot = module.snapshot_model_artifacts
+            expected = {'tokenizer.json': hashlib.sha256(b'verified').hexdigest()}
+            seen = []
+            def load_model(path, **kwargs):
+                seen.append(Path(path))
+                self.assertNotEqual(Path(path), source)
+                self.assertFalse((Path(path) / 'extra').exists())
+                (source / 'tokenizer.json').write_bytes(b'replaced')
+                return model
+            def load_tokenizer(path):
+                self.assertEqual(Path(path).parent, seen[0])
+                self.assertEqual(Path(path).read_bytes(), b'verified')
+                return mock.Mock()
+            with mock.patch.object(sys, 'argv', ['check', '--model', str(source), '--fixture', str(root), '--scratch-root', str(root), '--out', str(root / 'result')]), \
+                 mock.patch.object(module, 'snapshot_model_artifacts', side_effect=lambda a, b: snapshot(a, b, expected)), \
+                 mock.patch.object(module, 'SentenceTransformer', side_effect=load_model), \
+                 mock.patch.object(module, 'Tokenizer') as tokenizer, \
+                 mock.patch.object(module, 'compare_tokenizer_inputs'):
+                tokenizer.from_file.side_effect = load_tokenizer
+                module.main()
+            self.assertEqual(len(seen), 1)
+            self.assertFalse(seen[0].exists())
+
     def test_rejection_does_not_publish(self):
         module = self.module
         with tempfile.TemporaryDirectory() as directory:

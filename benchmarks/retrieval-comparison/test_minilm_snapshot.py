@@ -32,16 +32,24 @@ class SnapshotTest(unittest.TestCase):
                 corpus.write_bytes(original)
                 documents.write_text('d\n')
                 queries.write_text('q\tquery\n')
+                (root / 'onnx').mkdir()
+                model, tokenizer = root / 'onnx/model.onnx', root / 'tokenizer.json'
+                model.write_bytes(b'model-original')
+                tokenizer.write_bytes(b'tokenizer-original')
                 old_read = Path.read_bytes
                 def changing_read(path):
                     data = old_read(path)
+                    if path in (model, tokenizer):
+                        path.write_bytes(b'replaced')
                     if path == corpus:
                         path.write_bytes(b'{"id":"d","title":"","text":"changed"}\n')
                     return data
                 args = ['minilm_vectors', '--corpus', str(corpus), '--documents', str(documents), '--queries', str(queries), '--model-dir', str(root), '--out', str(root / 'out')]
-                with mock.patch.object(module, 'read_inputs', wraps=module.read_inputs) as parse, mock.patch.object(Path, 'read_bytes', changing_read), mock.patch.object(module, 'sha', return_value=module.MODEL_SHA), mock.patch.object(module, 'TOKENIZER_SHA', module.MODEL_SHA), mock.patch.object(sys, 'argv', args), mock.patch('builtins.range', return_value=[]):
+                with mock.patch.object(module, 'read_inputs', wraps=module.read_inputs) as parse, mock.patch.object(Path, 'read_bytes', changing_read), mock.patch.object(module, 'MODEL_SHA', hashlib.sha256(b'model-original').hexdigest()), mock.patch.object(module, 'TOKENIZER_SHA', hashlib.sha256(b'tokenizer-original').hexdigest()), mock.patch.object(sys, 'argv', args), mock.patch('builtins.range', return_value=[]):
                     module.main()
                 self.assertEqual(parse.call_args.args[0], original)
+                tokenizers.Tokenizer.from_str.assert_called_once_with('tokenizer-original')
+                ort.InferenceSession.assert_called_once_with(b'model-original', providers=['CPUExecutionProvider'])
                 receipt = json.loads((root / 'out' / 'receipt.json').read_text())
                 self.assertEqual(receipt['source_sha256']['corpus'], hashlib.sha256(original).hexdigest())
                 self.assertNotEqual(receipt['source_sha256']['corpus'], hashlib.sha256(corpus.read_bytes()).hexdigest())

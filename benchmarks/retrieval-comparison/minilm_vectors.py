@@ -52,16 +52,17 @@ def main():
         if a.batch_size < 1:
             raise ValueError('batch size must be positive')
         model, tokenizer_path = a.model_dir / 'onnx/model.onnx', a.model_dir / 'tokenizer.json'
-        if sha(model) != MODEL_SHA or sha(tokenizer_path) != TOKENIZER_SHA:
+        model_bytes, tokenizer_bytes = model.read_bytes(), tokenizer_path.read_bytes()
+        if hashlib.sha256(model_bytes).hexdigest() != MODEL_SHA or hashlib.sha256(tokenizer_bytes).hexdigest() != TOKENIZER_SHA:
             raise ValueError('model or tokenizer hash mismatch')
         sources = {name: path.read_bytes() for name, path in [('corpus', a.corpus), ('documents', a.documents), ('queries', a.queries)]}
         docs, queries = read_inputs(sources['corpus'], sources['documents'], sources['queries'])
         a.out.mkdir()
         started = time.monotonic_ns()
-        tok = Tokenizer.from_file(str(tokenizer_path))
+        tok = Tokenizer.from_str(tokenizer_bytes.decode('utf-8'))
         tok.enable_truncation(max_length=256)
         tok.enable_padding(pad_id=0, pad_token='[PAD]')
-        session = ort.InferenceSession(str(model), providers=['CPUExecutionProvider'])
+        session = ort.InferenceSession(model_bytes, providers=['CPUExecutionProvider'])
         if [i.name for i in session.get_inputs()] != ['input_ids', 'attention_mask', 'token_type_ids']:
             raise ValueError('unexpected ONNX inputs')
         result = {'model_sha256': MODEL_SHA, 'tokenizer_sha256': TOKENIZER_SHA,

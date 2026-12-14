@@ -134,6 +134,17 @@ class LinuxWheelPlatform(unittest.TestCase):
             with self.assertRaisesRegex(wheel.Unsound, "cyclic ELF hash"):
                 wheel.linux_floor(module)
 
+            # safe_symbol has SysV hash 0x06d745ec, so belongs in bucket 0 of 2.
+            two_buckets = bytearray(original[:hash_at])
+            two_buckets.extend(struct.pack("<6I", 2, 2, 1, 0, 0, 0))
+            struct.pack_into("<QQ", two_buckets, load_at + 32, len(two_buckets), len(two_buckets))
+            module.write_bytes(two_buckets)
+            self.assertEqual(wheel.linux_floor(module)[0], (2, 17))
+            struct.pack_into("<II", two_buckets, hash_at + 8, 0, 1)
+            module.write_bytes(two_buckets)
+            with self.assertRaisesRegex(wheel.Unsound, "ELF hash lookup"):
+                wheel.linux_floor(module)
+
     def test_rejects_dynamic_section_mismatched_with_program_header(self):
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / "module.so"

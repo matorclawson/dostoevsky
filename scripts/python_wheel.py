@@ -344,14 +344,26 @@ def linux_floor(module, architecture="aarch64"):
         # A loader follows chains until STN_UNDEF (zero). Reject cycles even
         # when every individual index is in range.
         finished = {0}
-        for bucket in entries[:buckets]:
+        for bucket_number, bucket in enumerate(entries[:buckets]):
             path = set()
             index = bucket
             while index not in finished:
                 if index in path:
                     raise Unsound("%s has a cyclic ELF hash chain" % module)
                 path.add(index)
+                symbol_name, = struct.unpack_from("<I", data, symbols[1] + index * 24)
+                hashed = 0
+                for byte in name(string_index, symbol_name).encode("ascii"):
+                    hashed = (hashed << 4) + byte
+                    high = hashed & 0xf0000000
+                    if high:
+                        hashed ^= high >> 24
+                    hashed &= ~high
+                if hashed % buckets != bucket_number:
+                    raise Unsound("%s has inconsistent ELF hash lookup metadata" % module)
                 index = entries[buckets + index]
+            if index != 0:
+                raise Unsound("%s has overlapping ELF hash chains" % module)
             finished.update(path)
     if 0x6ffffef5 in tags:  # DT_GNU_HASH: buckets and terminated chains bound hashed symbols.
         address = tags[0x6ffffef5]

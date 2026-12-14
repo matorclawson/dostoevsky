@@ -27,7 +27,10 @@ def inventory(root):
     if not stat.S_ISDIR(root_stat.st_mode):
         raise ValueError('root must be a directory, not a link')
     records, identities = [], set()
-    for parent, dirs, files in os.walk(root, followlinks=False):
+    def traversal_error(error):
+        raise error
+
+    for parent, dirs, files in os.walk(root, followlinks=False, onerror=traversal_error):
         for name in sorted(dirs + files):
             path = Path(parent) / name
             info = path.lstat()

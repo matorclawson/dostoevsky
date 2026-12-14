@@ -241,7 +241,7 @@ def linux_floor(module, architecture="aarch64"):
                     break
                 if tag in (15, 17, 18, 19, 29, 35, 36, 37):  # RPATH, RUNPATH, RELRSZ, RELR, RELRENT
                     raise Unsound("%s has unsupported dynamic tag %d" % (module, tag))
-                if tag in (2, 4, 5, 6, 7, 8, 9, 10, 11, 20, 23, 0x6ffffef5, 0x6ffffff0, 0x6ffffffc, 0x6ffffffd, 0x6ffffffe, 0x6fffffff):
+                if tag in (2, 4, 5, 6, 7, 8, 9, 10, 11, 20, 23, 0x6ffffef5, 0x6ffffff0, 0x6ffffff9, 0x6ffffffc, 0x6ffffffd, 0x6ffffffe, 0x6fffffff):
                     if tag in tags:
                         raise Unsound("%s has duplicate dynamic table tags" % module)
                     tags[tag] = value
@@ -357,6 +357,9 @@ def linux_floor(module, architecture="aarch64"):
     rela = (7, 8, 9)
     plt = (23, 2, 20)
     ranges = []
+    relative_count = tags.get(0x6ffffff9, 0)  # DT_RELACOUNT applies to the start of DT_RELA.
+    if relative_count and (not all(tag in tags for tag in rela) or relative_count > tags[8] // 24):
+        raise Unsound("%s has an invalid relative relocation count" % module)
     for group in (rela, plt):
         present = [tag in tags for tag in group]
         if any(present) and not all(present):
@@ -378,6 +381,9 @@ def linux_floor(module, architecture="aarch64"):
         ranges.append((addr, addr + length))
         for at in range(offset, offset + length, 24):
             target, info, _ = struct.unpack_from("<QQq", data, at)
+            if group == rela and (at - offset) // 24 < relative_count:
+                if info != {"aarch64": 1027, "x86_64": 8}[architecture]:
+                    raise Unsound("%s has an invalid relative relocation prefix" % module)
             if info >> 32 >= symbols[2] // 24:
                 raise Unsound("%s has an invalid relocation symbol index" % module)
             if info & 0xffffffff == {"aarch64": 1024, "x86_64": 5}[architecture]:

@@ -104,6 +104,26 @@ class LinuxWheelPlatform(unittest.TestCase):
                 with self.assertRaises(wheel.Unsound):
                     wheel.linux_floor(module)
 
+    def test_relative_relocation_count_and_prefix(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory) / "module.so"
+            baseline = bytearray(elf(183, "libc.so.6", extra_tag=0x6ffffff9, relocation=1027))
+            dynamic_at = struct.unpack_from("<Q", baseline, 64 + 2 * 64 + 24)[0]
+            count_at = dynamic_at + 12 * 16 + 8
+            struct.pack_into("<Q", baseline, count_at, 1)
+            module.write_bytes(baseline)
+            self.assertEqual(wheel.linux_floor(module)[0], (2, 17))
+            too_many = bytearray(baseline)
+            struct.pack_into("<Q", too_many, count_at, 2)
+            module.write_bytes(too_many)
+            with self.assertRaisesRegex(wheel.Unsound, "relative relocation count"):
+                wheel.linux_floor(module)
+            wrong_type = bytearray(baseline)
+            struct.pack_into("<Q", wrong_type, len(wrong_type) - 16, (1 << 32) | 1025)
+            module.write_bytes(wrong_type)
+            with self.assertRaisesRegex(wheel.Unsound, "relative relocation prefix"):
+                wheel.linux_floor(module)
+
     def test_relocation_target_width_and_zero_fill_boundaries(self):
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / "module.so"

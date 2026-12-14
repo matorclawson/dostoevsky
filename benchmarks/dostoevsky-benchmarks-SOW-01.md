@@ -1,6 +1,14 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision ha, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision hb, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision hb: identify candidate full source tree
+
+Recorded the fixture candidate commit's root Git tree and a local full-commit tar SHA-256 in `retrieval-comparison/SYNTHETIC-CELL-BOUNDARY-20261213.md`; the tracked tree contains no gitlinks, `.gitmodules` or `.gitattributes`. These identify candidate inputs only, not trusted provenance, extracted build contents, dependencies, toolchain or the launched binary. No build or cell ran.
+
+Retried committed `74c2b845` diagnostics via tests-03/04 at 10,240 MiB: tests-03 timed out on the lock after 40 seconds, tests-04 refused at 9,321 MiB; neither started or produced an archive. Guard remains unapproved and no comparison ran.
+
+Next retry `retrieval-comparison/run_guard_checks.sh` through tests-03/04 and verify any archive with `retrieval-comparison/verify_gate_archive.py`. Establish trusted launch, safe stop, termination, cgroup and crash-durability controls per `retrieval-comparison/GUARD-EXTERNAL-STATUS-20261213.md`; verify the complete build environment and binding to the launched binary, receipt integration and whole-cell peak boundary before setup or cells. Prepare pinned streaming workload and privately check Category C separation. After the slice, refresh upstream, inspect the final diff, open a ready fork PR, gate its exact head and request Architect reviews.
 
 ## Revision ha: exercise combined diagnostic suite
 

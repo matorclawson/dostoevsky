@@ -38,3 +38,15 @@ candidate inputs, not their provenance or a complete build: other source files,
 toolchain and dependencies also affect the executable. The trusted harness must
 bind a verified complete source tree and build environment to the executable
 actually launched and to its captured receipts. No build or cell was run here.
+
+The candidate commit's root Git tree object is
+`4ee454af57d5d7736d61f8130d72de3dcf240ab9`. A local `git archive --format=tar`
+of that commit produced SHA-256
+`36835d75e99f623157f64d98850d6d132d248f540cdf8e80e16a819577f51398`;
+`git ls-tree -r` reported no gitlinks, `.gitmodules` or `.gitattributes` in
+the tree. The tree identifies tracked repository content, and the digest
+identifies that particular archive output. Neither proves trusted source
+provenance, the contents or cleanliness of a later extracted build directory,
+external dependencies, toolchain identity, or the binary actually launched.
+The future build harness must independently verify and bind all of those, and
+must not treat these candidate identifiers as admission evidence.

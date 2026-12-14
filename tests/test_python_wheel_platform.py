@@ -103,6 +103,20 @@ class LinuxWheelPlatform(unittest.TestCase):
                     with self.assertRaises(wheel.Unsound):
                         wheel.linux_floor(module)
 
+    def test_rejects_overlapping_version_records(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory) / "module.so"
+            broken = bytearray(elf(183, "libc.so.6"))
+            at = struct.unpack_from("<Q", broken, 64 + 3 * 64 + 24)[0]
+            # Two needs: the second header aliases the first need's auxiliary.
+            struct.pack_into("<I", broken, 64 + 3 * 64 + 44, 2)
+            dynamic_at = struct.unpack_from("<Q", broken, 64 + 2 * 64 + 24)[0]
+            struct.pack_into("<Q", broken, dynamic_at + 6 * 16 + 8, 2)
+            struct.pack_into("<I", broken, at + 12, 16)
+            module.write_bytes(broken)
+            with self.assertRaisesRegex(wheel.Unsound, "overlapping version records"):
+                wheel.linux_floor(module)
+
     def test_rejects_overlapping_load_segment(self):
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / "module.so"

@@ -260,9 +260,17 @@ def linux_floor(module, architecture="aarch64"):
             if info > size // 16:
                 raise Unsound("%s has invalid version need count" % module)
             at = offset
+            occupied = []
+
+            def claim_version_record(position):
+                if any(position < end and start < position + 16 for start, end in occupied):
+                    raise Unsound("%s has overlapping version records" % module)
+                occupied.append((position, position + 16))
+
             for version_index in range(info):
                 if at < offset or at + 16 > offset + size:
                     raise Unsound("%s has invalid version needs" % module)
+                claim_version_record(at)
                 version, aux_count, provider_name, aux, following = struct.unpack_from("<HHIII", data, at)
                 if (version != 1 or not aux_count or aux < 16 or aux_count > size // 16 or
                         (version_index + 1 < info and following < 16) or
@@ -273,6 +281,7 @@ def linux_floor(module, architecture="aarch64"):
                 for aux_index in range(aux_count):
                     if aux_at < offset or aux_at + 16 > offset + size:
                         raise Unsound("%s has invalid version auxiliaries" % module)
+                    claim_version_record(aux_at)
                     _, _, _, version_name, aux_following = struct.unpack_from("<IHHII", data, aux_at)
                     versions.add((provider, name(link, version_name)))
                     if ((aux_index + 1 < aux_count and aux_following < 16) or

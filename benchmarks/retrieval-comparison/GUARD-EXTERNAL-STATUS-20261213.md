@@ -89,6 +89,16 @@ and runner files cannot be treated as a protected controller namespace on that
 assumption. Establish and test a real credential and access boundary before
 using that namespace for trusted lock, record or launch authority.
 
+Read-only inspection of tests-04's installed runner on 14 December found its
+launch line executes the submitted command using `setsid`, closes lock fd 9
+for the child and exports stage paths; the line contains no credential-change
+operation. The inspected runner file SHA-256 was
+`e00d09e0d9892881e09afe8de632e4cca20ef32ec99c33f26364d9e8d22ebaaa`.
+This supports the concern about same-UID execution, but source inspection and a
+path hash do not establish the running runner's or child's credentials, prevent
+replacement, or prove an access-control boundary. Independently observe the
+actual launch identity and test separation before treating it as trusted.
+
 ### Recheck-to-stop race
 
 An observer can read invocation A, then another actor can stop A and start B

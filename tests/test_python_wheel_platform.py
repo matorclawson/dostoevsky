@@ -256,7 +256,6 @@ class LinuxWheelPlatform(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / "module.so"
             original = bytearray(elf(183, "libc.so.6"))
-            dynamic_at = struct.unpack_from("<Q", original, 64 + 2 * 64 + 24)[0]
             hash_at = len(original) - 20
             load_at = 64 + 5 * 64 + 56
             struct.pack_into("<QQ", original, load_at + 32, len(original), len(original))

@@ -26,12 +26,15 @@ def convert(corpus, queries, qrels, out):
     sources = {name: path.read_bytes() for name, path in [('corpus', corpus), ('queries', queries), ('qrels', qrels)]}
     # mkdir is exclusive: never replace an existing dataset or an earlier failed attempt.
     out.mkdir()
-    with (out / 'corpus.jsonl').open('x', encoding='utf-8') as dest, (out / 'documents.txt').open('x', encoding='utf-8') as ids:
+    corpus_digest = hashlib.sha256()
+    with (out / 'corpus.jsonl').open('xb') as dest, (out / 'documents.txt').open('x', encoding='utf-8') as ids:
         for row in jsonl(sources['corpus'], corpus):
             did, title, text = row.get('_id'), row.get('title', ''), row.get('text')
             if not isinstance(did, str) or not identifier(did) or not isinstance(title, str) or not isinstance(text, str):
                 raise ValueError('invalid corpus ID, title or text')
-            dest.write(json.dumps({'id': did, 'title': title, 'text': text}, ensure_ascii=False) + '\n')
+            encoded = (json.dumps({'id': did, 'title': title, 'text': text}, ensure_ascii=False) + '\n').encode('utf-8')
+            dest.write(encoded)
+            corpus_digest.update(encoded)
             ids.write(did + '\n')
     with io.StringIO(sources['qrels'].decode('utf-8'), newline='') as source:
         reader = csv.reader(source, delimiter='\t')
@@ -53,7 +56,7 @@ def convert(corpus, queries, qrels, out):
             dest.write('\t'.join(row) + '\n')
     receipt = validate(out / 'documents.txt', out / 'queries.tsv', out / 'qrels.tsv')
     receipt['source_sha256'] = {name: hashlib.sha256(raw).hexdigest() for name, raw in sources.items()}
-    receipt['corpus_sha256'] = hashlib.sha256((out / 'corpus.jsonl').read_bytes()).hexdigest()
+    receipt['corpus_sha256'] = corpus_digest.hexdigest()
     (out / 'manifest.json').write_text(json.dumps(receipt, indent=2, sort_keys=True) + '\n', encoding='utf-8')
 
 

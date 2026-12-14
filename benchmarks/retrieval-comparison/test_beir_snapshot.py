@@ -27,11 +27,28 @@ class SourceSnapshotTest(unittest.TestCase):
                 return raw
 
             out = root / 'out'
-            with patch.object(Path, 'read_bytes', changed_after_read):
+            old_open = Path.open
+            class ReplacingWriter:
+                def __init__(self, path, stream):
+                    self.path, self.stream = path, stream
+                def __enter__(self):
+                    return self.stream.__enter__()
+                def __exit__(self, *exc):
+                    result = self.stream.__exit__(*exc)
+                    self.path.write_bytes(b'replaced')
+                    return result
+            def replacing_open(path, *args, **kwargs):
+                stream = old_open(path, *args, **kwargs)
+                if path == out / 'corpus.jsonl' and args and args[0] == 'xb':
+                    return ReplacingWriter(path, stream)
+                return stream
+            with patch.object(Path, 'open', replacing_open), patch.object(Path, 'read_bytes', changed_after_read):
                 convert(corpus, queries, qrels, out)
             manifest = json.loads((out / 'manifest.json').read_text())
             self.assertEqual(manifest['source_sha256']['corpus'], hashlib.sha256(original).hexdigest())
-            self.assertEqual(json.loads((out / 'corpus.jsonl').read_text())['text'], 'original')
+            generated = (json.dumps({'id': 'd1', 'title': '', 'text': 'original'}, ensure_ascii=False) + '\n').encode('utf-8')
+            self.assertEqual(manifest['corpus_sha256'], hashlib.sha256(generated).hexdigest())
+            self.assertEqual((out / 'corpus.jsonl').read_bytes(), b'replaced')
 
 
 if __name__ == '__main__':

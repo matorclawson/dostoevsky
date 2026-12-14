@@ -78,21 +78,41 @@ class SnapshotTest(unittest.TestCase):
                         return ReplacingWriter(path, stream)
                     return stream
                 with mock.patch.object(Path, 'open', replacing_open), mock.patch.object(module, 'read_inputs', wraps=module.read_inputs) as parse, mock.patch.object(Path, 'read_bytes', changing_read), mock.patch.object(module, 'MODEL_SHA', hashlib.sha256(b'model-original').hexdigest()), mock.patch.object(module, 'TOKENIZER_SHA', hashlib.sha256(b'tokenizer-original').hexdigest()), mock.patch.object(sys, 'argv', args), mock.patch('builtins.range', return_value=[]):
-                    module.main()
+                    with self.assertRaises(SystemExit):
+                        module.main()
                 self.assertEqual(parse.call_args.args[0], original)
                 tokenizers.Tokenizer.from_str.assert_called_once_with('tokenizer-original')
                 ort.InferenceSession.assert_called_once_with(b'model-original', providers=['CPUExecutionProvider'])
-                receipt = json.loads((root / 'out' / 'receipt.json').read_text())
+                self.assertFalse((root / 'out' / 'receipt.json').exists())
                 for label in ('document', 'query'):
-                    self.assertEqual(receipt['counts'][label]['sha256'], hashlib.sha256(b'').hexdigest())
                     self.assertEqual((root / 'out' / (label + '-vectors.jsonl')).read_bytes(), b'substituted')
                 output = io.BytesIO()
                 digest = hashlib.sha256()
                 module.write_vector(output, digest, 'd', [1.0, 2.0])
                 self.assertEqual(digest.hexdigest(), hashlib.sha256(output.getvalue()).hexdigest())
                 self.assertEqual(json.loads(output.getvalue()), {'id': 'd', 'vector': [1.0, 2.0]})
-                self.assertEqual(receipt['source_sha256']['corpus'], hashlib.sha256(original).hexdigest())
-                self.assertNotEqual(receipt['source_sha256']['corpus'], hashlib.sha256(corpus.read_bytes()).hexdigest())
+                self.assertNotEqual(hashlib.sha256(original).hexdigest(), hashlib.sha256(corpus.read_bytes()).hexdigest())
+
+    def test_output_recheck_rejects_changed_content_and_symlink(self):
+        numpy = types.ModuleType('numpy')
+        ort = types.ModuleType('onnxruntime')
+        tokenizers = types.ModuleType('tokenizers')
+        tokenizers.Tokenizer = mock.Mock()
+        with mock.patch.dict(sys.modules, {'numpy': numpy, 'onnxruntime': ort, 'tokenizers': tokenizers}):
+            sys.modules.pop('minilm_vectors', None)
+            module = importlib.import_module('minilm_vectors')
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / 'vectors'
+                path.write_bytes(b'abc')
+                digest = hashlib.sha256(b'abc').hexdigest()
+                module.recheck_output(path, 3, digest)
+                path.write_bytes(b'xyz')
+                with self.assertRaises(ValueError):
+                    module.recheck_output(path, 3, digest)
+                path.unlink()
+                path.symlink_to('missing')
+                with self.assertRaises(OSError):
+                    module.recheck_output(path, 3, digest)
 
 
 if __name__ == '__main__':

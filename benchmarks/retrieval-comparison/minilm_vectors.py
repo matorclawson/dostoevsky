@@ -3,7 +3,9 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
+import stat
 import sys
 import time
 
@@ -21,6 +23,25 @@ def write_vector(out, digest, key, vector):
     row = (json.dumps({'id': key, 'vector': vector}, allow_nan=False) + '\n').encode('utf-8')
     out.write(row)
     digest.update(row)
+
+
+def recheck_output(path, expected_size, expected_digest):
+    """Detect persistent changes to a bounded output before writing a receipt."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    digest = hashlib.sha256()
+    with os.fdopen(fd, 'rb') as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size != expected_size:
+            raise ValueError(f'vector output size or type changed: {path}')
+        remaining = expected_size + 1
+        while remaining:
+            chunk = source.read(min(1024 * 1024, remaining))
+            if not chunk:
+                break
+            digest.update(chunk)
+            remaining -= len(chunk)
+        if remaining != 1 or digest.hexdigest() != expected_digest:
+            raise ValueError(f'vector output changed: {path}')
 
 
 def read_inputs(corpus, documents, queries):
@@ -101,6 +122,7 @@ def main():
                   'python': sys.version, 'onnxruntime': ort.__version__, 'tokenizers': tokenizers.__version__, 'numpy': np.__version__,
                   'batch_size': a.batch_size, 'provider': session.get_providers(), 'max_tokens': 256,
                   'document_text': 'title + newline + text', 'pooling': 'attention-masked mean then L2 normalize', 'counts': {}}
+        outputs = []
         for label, data in [('document', docs), ('query', queries)]:
             path = a.out / (label + '-vectors.jsonl')
             truncated = 0
@@ -117,7 +139,11 @@ def main():
                     vectors = pool_hidden(hidden, inputs['attention_mask'], len(batch))
                     for (key, _), vec in zip(batch, vectors):
                         write_vector(out, digest, key, vec.tolist())
+                output_size = out.tell()
             result['counts'][label] = {'rows': len(data), 'truncated': truncated, 'sha256': digest.hexdigest()}
+            outputs.append((path, output_size, digest.hexdigest()))
+        for output in outputs:
+            recheck_output(*output)
         result['elapsed_ns'] = time.monotonic_ns() - started
         with (a.out / 'receipt.json').open('x', encoding='utf-8') as out:
             json.dump(result, out, indent=2, allow_nan=False)

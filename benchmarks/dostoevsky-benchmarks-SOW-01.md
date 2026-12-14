@@ -1,6 +1,14 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision gz, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision ha, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision ha: exercise combined diagnostic suite
+
+Ran all ten unit-test modules from `retrieval-comparison/run_guard_checks.sh` together locally at `80af47ee`, including the new directory-replacement test and all receipt-command tests: 35 tests passed. This exercises local diagnostic behavior only; it does not run the Linux live probes, authenticate observations, establish crash durability or approve the guard.
+
+Retried committed `74c2b845` diagnostic input via tests-03/04 at the 10,240 MiB floor: tests-03 timed out on its lock after 40 seconds and tests-04 refused at 9,426 MiB. Neither started or produced an archive; no fixture setup, cell or comparison ran.
+
+Next run `retrieval-comparison/run_guard_checks.sh` through tests-03/04 and verify any sealed archive with `retrieval-comparison/verify_gate_archive.py`. Advance trusted launch, safe stop, termination, cgroup and durability controls per `retrieval-comparison/GUARD-EXTERNAL-STATUS-20261213.md`, and source/build binding and independent receipt and peak-boundary verification before setup or cells. Prepare pinned streaming workload and privately check Category C separation. Once the slice is complete, refresh upstream, inspect the final diff, open the ready fork PR, gate its exact head and request Architect reviews.
 
 ## Revision gz: bind diagnostic recovery writes to the locked directory
 

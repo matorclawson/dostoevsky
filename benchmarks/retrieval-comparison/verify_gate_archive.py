@@ -29,7 +29,11 @@ if hashlib.sha256(manifest).hexdigest() != args.manifest_sha256:
     raise ValueError('manifest digest mismatch')
 tree = []
 files = []
-for base, dirs, names in os.walk(root, followlinks=False):
+def traversal_error(error):
+    raise error
+
+
+for base, dirs, names in os.walk(root, followlinks=False, onerror=traversal_error):
     for name in dirs + names:
         p = Path(base) / name
         rel = p.relative_to(root).as_posix()

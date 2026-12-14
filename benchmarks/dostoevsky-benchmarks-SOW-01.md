@@ -1,6 +1,14 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision gc, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision gd, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision gd: archive traversal verification
+
+Hardened `retrieval-comparison/verify_gate_archive.py` to reject directory traversal errors instead of potentially accepting a partial listing. `test_verify_gate_archive.py` passed a local injected-read-failure check against a partial manifest; the prior conflict archive again passed copy-integrity verification against manifest SHA-256 `3d4127ba98b78b8abb4cc983cad2a43f662f34de20754b2f30eac20ee7424906`. The check still does not authenticate host, job or inputs or protect every concurrent mutation. Added the new test to `run_guard_checks.sh` and checked its shell syntax.
+
+Submitted revision gc through tests-03/04 gates at the 10 GiB floor; tests-03 timed out on its lock after 40 seconds and tests-04 refused at 10,153 MiB free. Neither started or produced a new archive. Guard remains unapproved.
+
+Next run `retrieval-comparison/run_guard_checks.sh` via tests-03/04 gate at the 10 GiB floor with its input tree and verify sealed logs. Establish trusted launch binding and invocation-bound stop or tested exclusive authority, independently verify termination and cgroup state, and test host-crash durability. Implement and verify the whole-cell peak boundary in `retrieval-comparison/SYNTHETIC-CELL-BOUNDARY-20261213.md` and integrate receipt validation into an independently verified fail-closed harness before synthetic setup or cells; bind fixture source, build and receipts. Deliver runnable pinned streaming workload and invocation to rust-perf; check council's private Category C proposal and report only separation outcome to Architect. Rights, assessors, frozen protocol, Linux runtime/model smoke, manifest binding, reviews and exact-head gate remain open.
 
 ## Revision gc: combined local unit suite
 

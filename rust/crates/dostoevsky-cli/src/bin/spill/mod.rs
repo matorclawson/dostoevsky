@@ -539,7 +539,10 @@ mod tests {
         let secret = b"---\ntoken: ghp_1234567890abcdefghij1234567890abcd\n---\nbody";
         assert!(secret.len() < DEFAULT_SPILL_THRESHOLD);
         assert_eq!(check_document_draft(secret), Err("document contains a detected secret"));
-        assert_eq!(check_document_draft(b"no frontmatter"), Err("invalid document envelope"));
+        assert_eq!(
+            check_document_draft(b"no frontmatter"),
+            Err("invalid document envelope")
+        );
     }
 
     #[test]

@@ -10,6 +10,20 @@ from contextlib import contextmanager
 from guard_recovery_decision import decide_recovery
 
 
+def parse_memory_peak(raw):
+    """Parse one positive cgroup-v2 memory.peak reading in bytes.
+
+    Parsing alone does not bind the reading to a fresh cgroup, invocation,
+    complete cell lifetime, host, or resource limits and cannot admit a run.
+    """
+    if not isinstance(raw, bytes) or not re.fullmatch(rb'[1-9][0-9]{0,19}\n', raw):
+        raise ValueError('invalid memory peak reading')
+    value = int(raw[:-1])
+    if value > (1 << 64) - 1:
+        raise ValueError('memory peak reading overflow')
+    return value
+
+
 def observe_cgroup_populated(cgroup, root='/sys/fs/cgroup'):
     """Observe cgroup v2 population; missing or ambiguous evidence raises.
 

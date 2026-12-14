@@ -9,11 +9,19 @@ import tempfile
 import unittest
 from unittest import mock
 
-from guard_recovery_record import create_record, recovery_lock, persist_recovery_failure, observe_unit, observe_cgroup_populated, recheck_unit
+from guard_recovery_record import create_record, recovery_lock, persist_recovery_failure, observe_unit, observe_cgroup_populated, recheck_unit, parse_memory_peak
 from guard_recovery_decision import REQUIRED_OBSERVATIONS
 
 
 class RecordTests(unittest.TestCase):
+    def test_memory_peak_rejects_missing_ambiguous_and_overflow(self):
+        self.assertEqual(parse_memory_peak(b'4096\n'), 4096)
+        self.assertEqual(parse_memory_peak(b'18446744073709551615\n'), (1 << 64) - 1)
+        for raw in (b'', b'0\n', b'01\n', b'-1\n', b'1', b'1\n2\n',
+                    b'1 \n', b'18446744073709551616\n', '4096\n'):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                parse_memory_peak(raw)
+
     def test_recheck_rejects_changed_or_unobservable_unit(self):
         expected = {'boot_id': 'boot', 'unit': 'job.service',
                     'invocation_id': 'first', 'cgroup': '/job'}

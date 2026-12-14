@@ -135,6 +135,20 @@ class LinuxWheelPlatform(unittest.TestCase):
                     with self.assertRaisesRegex(wheel.Unsound, "invalid PT_LOAD"):
                         wheel.linux_floor(module)
 
+    def test_rejects_invalid_load_alignment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory) / "module.so"
+            original = elf(183, "libc.so.6")
+            load_at = 64 + 5 * 64 + 56
+            for alignment, offset in ((3, 0), (4096, 1)):
+                with self.subTest(alignment=alignment, offset=offset):
+                    broken = bytearray(original)
+                    struct.pack_into("<Q", broken, load_at + 8, offset)
+                    struct.pack_into("<Q", broken, load_at + 48, alignment)
+                    module.write_bytes(broken)
+                    with self.assertRaisesRegex(wheel.Unsound, "invalid PT_LOAD"):
+                        wheel.linux_floor(module)
+
     def test_rejects_overlapping_load_segment(self):
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / "module.so"

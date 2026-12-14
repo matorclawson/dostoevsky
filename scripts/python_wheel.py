@@ -202,6 +202,7 @@ def linux_floor(module, architecture="aarch64"):
 
     loads = [p for p in programs if p[0] == 1]
     if any(p[5] > p[6] or p[2] + p[5] > len(data) or p[3] + p[6] > (1 << 64)
+           or (p[7] > 1 and (p[7] & (p[7] - 1) or (p[3] - p[2]) % p[7]))
            for p in loads):
         raise Unsound("%s has an invalid PT_LOAD segment" % module)
 

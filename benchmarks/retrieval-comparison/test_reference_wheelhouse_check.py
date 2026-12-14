@@ -42,6 +42,12 @@ class WheelhouseCheckTest(unittest.TestCase):
                     with check.snapshot_inputs(wheels, bootstrap, root) as (wheel_copy, boot_copy):
                         (wheel_copy / 'pkg0-1-py3-none-any.whl').write_bytes(b'mutated')
                 self.assertFalse(wheel_copy.exists())
+                with self.assertRaisesRegex(ValueError, 'snapshot directory inventory differs'):
+                    with check.snapshot_inputs(wheels, bootstrap, root) as (wheel_copy, boot_copy):
+                        (wheel_copy / 'unexpected.txt').write_bytes(b'extra')
+                with self.assertRaisesRegex(ValueError, 'snapshot directory inventory differs'):
+                    with check.snapshot_inputs(wheels, bootstrap, root) as (wheel_copy, boot_copy):
+                        (boot_copy / 'unexpected').mkdir()
                 with self.assertRaisesRegex(ValueError, 'bootstrap hash differs'):
                     with check.snapshot_inputs(wheels, bootstrap, root) as (wheel_copy, boot_copy):
                         (boot_copy / 'pip-26.1.2-py3-none-any.whl').write_bytes(b'mutated')

@@ -19,7 +19,7 @@ def digest(path):
         return hashlib.file_digest(src, 'sha256').hexdigest()
 
 
-def verify(wheels, bootstrap):
+def verify(wheels, bootstrap, *, strict=False):
     manifest = wheels / 'SHA256SUMS'
     requirements = bootstrap / 'exact-requirements.txt'
     pip = bootstrap / 'pip-26.1.2-py3-none-any.whl'
@@ -49,6 +49,9 @@ def verify(wheels, bootstrap):
             raise ValueError(f'wheel hash differs: {name}')
     if len(names) != 33 or {p.name for p in wheels.glob('*.whl')} != names:
         raise ValueError('wheel inventory differs')
+    if strict and ({p.name for p in wheels.iterdir()} != names | {'SHA256SUMS'} or
+                   {p.name for p in bootstrap.iterdir()} != {'exact-requirements.txt', 'pip-26.1.2-py3-none-any.whl'}):
+        raise ValueError('snapshot directory inventory differs')
     if requirements_bytes.decode('utf-8') != ''.join(expected_requirements):
         raise ValueError('requirements do not match manifest')
     return len(names)
@@ -77,9 +80,9 @@ def snapshot_inputs(wheels, bootstrap, scratch_root):
             shutil.copyfile(wheels / name, wheel_copy / name)
         for name in ('exact-requirements.txt', 'pip-26.1.2-py3-none-any.whl'):
             shutil.copyfile(bootstrap / name, boot_copy / name)
-        verify(wheel_copy, boot_copy)
+        verify(wheel_copy, boot_copy, strict=True)
         yield wheel_copy, boot_copy
-        verify(wheel_copy, boot_copy)
+        verify(wheel_copy, boot_copy, strict=True)
 
 
 def main():

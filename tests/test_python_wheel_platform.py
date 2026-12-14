@@ -104,6 +104,18 @@ class LinuxWheelPlatform(unittest.TestCase):
                 with self.assertRaises(wheel.Unsound):
                     wheel.linux_floor(module)
 
+    def test_abs64_addend_and_symbol_bounds(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory) / "module.so"
+            data = bytearray(elf(183, "libc.so.6", relocation=(1 << 32) | 257))
+            struct.pack_into("<q", data, len(data) - 8, 4)
+            module.write_bytes(data)
+            self.assertEqual(wheel.linux_floor(module)[0], (2, 17))
+            struct.pack_into("<Q", data, len(data) - 16, (2 << 32) | 257)
+            module.write_bytes(data)
+            with self.assertRaisesRegex(wheel.Unsound, "relocation symbol"):
+                wheel.linux_floor(module)
+
     def test_relative_relocation_count_and_prefix(self):
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / "module.so"
@@ -127,7 +139,7 @@ class LinuxWheelPlatform(unittest.TestCase):
     def test_relocation_target_width_and_zero_fill_boundaries(self):
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / "module.so"
-            for kind, width in ((1025, 8), (1031, 16)):
+            for kind, width in ((257, 8), (1025, 8), (1031, 16)):
                 baseline = bytearray(elf(183, "libc.so.6", relocation=(1 << 32) | kind))
                 for target, accepted in ((len(baseline) - width, True),
                                          (len(baseline) - width + 1, False)):

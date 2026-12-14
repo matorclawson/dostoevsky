@@ -390,7 +390,7 @@ def linux_floor(module, architecture="aarch64"):
                 raise Unsound("%s has unsupported COPY relocation" % module)
             kind = info & 0xffffffff
             # Admit only the dynamic relocations whose write sizes are known here.
-            widths = {"aarch64": {0: 0, 1025: 8, 1026: 8, 1027: 8, 1031: 16},
+            widths = {"aarch64": {0: 0, 257: 8, 1025: 8, 1026: 8, 1027: 8, 1031: 16},
                       "x86_64": {0: 0, 6: 8, 7: 8, 8: 8, 36: 16}}[architecture]
             if kind not in widths:
                 raise Unsound("%s has unsupported relocation type %d" % (module, kind))

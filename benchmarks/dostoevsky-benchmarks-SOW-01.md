@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision gl, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision gm, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision gm: combined updated diagnostic unit suite
+
+Ran all nine unit-test modules in `retrieval-comparison/run_guard_checks.sh` together at revision gl (`ea67c8b1`): all 30 tests passed locally with scratch under ZEO_ROOT. This covers recent receipt, observer and recovery-record changes together; it does not run the Linux probes, establish host-crash durability or authenticate observations. Submitted the same committed input to tests-03/04 through the gate at the 10 GiB floor: tests-03 timed out on its lock after 40 seconds; tests-04 refused at 10,147 MiB free. Neither ran or produced an archive. Guard remains unapproved; no comparison ran.
+
+Next run `retrieval-comparison/run_guard_checks.sh` with committed input via tests-03/04 gate at 10 GiB and verify sealed logs. Establish trusted launch binding, safe invocation-bound stop or exclusive authority, independent termination and cgroup checks, and crash durability; implement and independently verify `retrieval-comparison/SYNTHETIC-CELL-BOUNDARY-20261213.md` and receipt integration before setup or cells. Prepare pinned streaming workload for rust-perf; privately check Category C separation. Rights, protocol, runtime, manifest, reviews and exact-head gate remain open.
 
 ## Revision gl: bounded recovery evidence reads
 

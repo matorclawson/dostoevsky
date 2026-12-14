@@ -1,6 +1,14 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision hb, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision hc, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision hc: inspect candidate build configuration
+
+Recorded hashes and contents of the fixture candidate's Rust toolchain and Cargo configuration in `retrieval-comparison/SYNTHETIC-CELL-BOUNDARY-20261213.md`. The source requests Rust 1.97.0 and sets a relative target directory outside `rust/`; a future gate build must explicitly place and verify output under its permitted job area and bind actual compiler, linker, dependencies and environment. These source settings are not evidence of a build or toolchain artifact.
+
+Retried committed `74c2b845` diagnostic input on tests-03/04 at 10,240 MiB. Tests-03 timed out on its lock after 40 seconds; tests-04 refused at 9,321 MiB. Neither started or produced an archive. Guard remains unapproved; no setup, cell or comparison ran.
+
+Next retry `retrieval-comparison/run_guard_checks.sh` via tests-03/04 and verify any archive with `retrieval-comparison/verify_gate_archive.py`. Establish trusted launch, safe stop, termination, cgroup and crash durability controls per `retrieval-comparison/GUARD-EXTERNAL-STATUS-20261213.md`; bind the verified source, build environment and launched binary, receipt integration and peak boundary before setup or cells. Prepare pinned streaming workload and privately check Category C separation. After the slice, refresh upstream, inspect the final diff, open a ready fork PR, gate its exact head and request Architect reviews.
 
 ## Revision hb: identify candidate full source tree
 

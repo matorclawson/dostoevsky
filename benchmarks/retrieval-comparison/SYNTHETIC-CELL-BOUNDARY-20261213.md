@@ -50,3 +50,14 @@ provenance, the contents or cleanliness of a later extracted build directory,
 external dependencies, toolchain identity, or the binary actually launched.
 The future build harness must independently verify and bind all of those, and
 must not treat these candidate identifiers as admission evidence.
+
+At the same commit, `rust/rust-toolchain.toml` selects Rust `1.97.0`, with
+`rustfmt` and `clippy`, and has SHA-256
+`58f610c3f641850637b5c9d912ada2f6cdeabaeeaa716af31e549a0d675372b6`.
+`rust/.cargo/config.toml` sets `target-dir = "../.dev/rust-target"` and has
+SHA-256 `94c89bce0320f67d93f59809ef031733b53f9724d7c60b599b9403f64d98777b`.
+A future gate build must set and verify a target directory inside its permitted
+job area, rather than assuming the source default satisfies host layout, and
+capture actual compiler, Cargo, target, linker, environment, dependency and
+build-input identities. The requested release is not a verified toolchain
+artifact; these file hashes do not prove what a build used. No build was run.

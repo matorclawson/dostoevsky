@@ -14,6 +14,26 @@ from guard_recovery_decision import REQUIRED_OBSERVATIONS
 
 
 class RecordTests(unittest.TestCase):
+    def test_directory_replacement_does_not_redirect_locked_write(self):
+        with tempfile.TemporaryDirectory(dir=os.environ['ZEO_TEST_TMP']) as base:
+            root = Path(base)
+            job = create_record(root, 'job', 'host', 'a' * 64)
+            other = root / 'other'
+            other.mkdir()
+            replacement = create_record(other, 'job', 'host', 'b' * 64)
+            parked = root / 'parked'
+            real_flock = __import__('fcntl').flock
+
+            def replace_after_lock(fd, operation):
+                real_flock(fd, operation)
+                job.rename(parked)
+                replacement.rename(job)
+
+            with mock.patch('guard_recovery_record.fcntl.flock', side_effect=replace_after_lock):
+                persist_recovery_failure(job, dict.fromkeys(REQUIRED_OBSERVATIONS, True))
+            self.assertEqual(json.loads((parked / 'record.json').read_text())['decision'], 'failed')
+            self.assertEqual(json.loads((job / 'record.json').read_text())['decision'], 'unknown')
+
     def test_recovery_rejects_fifo_and_oversized_record(self):
         with tempfile.TemporaryDirectory(dir=os.environ['ZEO_TEST_TMP']) as base:
             job = create_record(base, 'job', 'host', 'a' * 64)

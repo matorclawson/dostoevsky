@@ -195,7 +195,7 @@ def create_record(root, job_id, host_id, input_sha256):
 
 @contextmanager
 def recovery_lock(job_dir):
-    """Acquire the existing job lock without waiting; trusted directory only."""
+    """Lock without waiting and yield its directory descriptor; trusted directory only."""
     job_fd = os.open(job_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fd = os.open('recovery.lock', os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=job_fd)
@@ -203,7 +203,7 @@ def recovery_lock(job_dir):
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 raise ValueError('recovery lock is not a regular file')
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            yield
+            yield job_fd
         finally:
             os.close(fd)
     finally:
@@ -219,42 +219,38 @@ def persist_recovery_failure(job_dir, observations):
     """
     if decide_recovery(observations) != 'failed':
         raise ValueError('recovery observations do not establish failure')
-    with recovery_lock(job_dir):
-        directory = os.open(job_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            fd = os.open('record.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-            with os.fdopen(fd, 'rb') as f:
-                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-                    raise ValueError('recovery record is not a regular file')
-                data = f.read(8193)
-            if len(data) > 8192:
-                raise ValueError('recovery record too large')
-            record = json.loads(data.decode('utf-8'), object_pairs_hook=_unique_object)
-            if not isinstance(record, dict) or set(record) != {
-                    'version', 'job_id', 'host_id', 'input_sha256', 'service', 'scope', 'decision'}:
-                raise ValueError('malformed recovery record')
-            job = record['job_id']
-            host = record['host_id']
-            digest = record['input_sha256']
-            if (type(record['version']) is not int or record['version'] != 1
-                    or not isinstance(job, str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,79}', job)
-                    or job != Path(job_dir).name
-                    or not isinstance(host, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}', host)
-                    or not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest)
-                    or record['service'] != job + '-supervisor.service'
-                    or record['scope'] != job + '.scope' or record['decision'] != 'unknown'):
-                raise ValueError('record is not an unknown version 1 record')
-            record['decision'] = 'failed'
-            data = (json.dumps(record, sort_keys=True, separators=(',', ':')) + '\n').encode()
-            # A stale temporary file is never reused after a crash.
-            name = 'record.' + os.urandom(16).hex() + '.pending'
-            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                         0o600, dir_fd=directory)
-            with os.fdopen(fd, 'wb') as f:
-                f.write(data)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(name, 'record.json', src_dir_fd=directory, dst_dir_fd=directory)
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+    with recovery_lock(job_dir) as directory:
+        fd = os.open('record.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(fd, 'rb') as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                raise ValueError('recovery record is not a regular file')
+            data = f.read(8193)
+        if len(data) > 8192:
+            raise ValueError('recovery record too large')
+        record = json.loads(data.decode('utf-8'), object_pairs_hook=_unique_object)
+        if not isinstance(record, dict) or set(record) != {
+                'version', 'job_id', 'host_id', 'input_sha256', 'service', 'scope', 'decision'}:
+            raise ValueError('malformed recovery record')
+        job = record['job_id']
+        host = record['host_id']
+        digest = record['input_sha256']
+        if (type(record['version']) is not int or record['version'] != 1
+                or not isinstance(job, str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,79}', job)
+                or job != Path(job_dir).name
+                or not isinstance(host, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}', host)
+                or not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest)
+                or record['service'] != job + '-supervisor.service'
+                or record['scope'] != job + '.scope' or record['decision'] != 'unknown'):
+            raise ValueError('record is not an unknown version 1 record')
+        record['decision'] = 'failed'
+        data = (json.dumps(record, sort_keys=True, separators=(',', ':')) + '\n').encode()
+        # A stale temporary file is never reused after a crash.
+        name = 'record.' + os.urandom(16).hex() + '.pending'
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o600, dir_fd=directory)
+        with os.fdopen(fd, 'wb') as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(name, 'record.json', src_dir_fd=directory, dst_dir_fd=directory)
+        os.fsync(directory)

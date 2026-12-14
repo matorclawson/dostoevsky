@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision gg, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision gh, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision gh: include stop-failure regression in gate suite
+
+Added the existing `retrieval-comparison/test_bound_guard_cleanup.py` to `run_guard_checks.sh`, so the gate diagnostic suite exercises its stop-failure propagation regression. The test passed locally with scratch in ZEO_ROOT; shell syntax and `git diff --check` passed. This test uses mocks and does not prove termination, invocation identity or cgroup emptiness. The revision gg input was submitted through tests-03/04 at the 10 GiB floor: tests-03 timed out on its lock after 40 seconds, tests-04 refused at 10,147 MiB free. Neither job started or produced an archive. Guard remains unapproved; no comparison ran.
+
+Next run the updated `retrieval-comparison/run_guard_checks.sh` with its committed input tree via tests-03/04 gate at the 10 GiB floor and verify sealed logs. Establish trusted launch binding, safe invocation-bound stop or exclusive authority, independent termination and cgroup checks, and crash durability; implement and independently verify `retrieval-comparison/SYNTHETIC-CELL-BOUNDARY-20261213.md` and fixture receipt integration before setup or cells. Prepare pinned streaming workload for rust-perf; privately check Category C separation. Rights, protocol, runtime, manifest, reviews and exact-head gate remain open.
 
 ## Revision gg: gate retry and regular-file substitution check
 

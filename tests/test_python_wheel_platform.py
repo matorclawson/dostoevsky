@@ -486,6 +486,21 @@ class LinuxWheelPlatform(unittest.TestCase):
                     with self.assertRaisesRegex(wheel.Unsound, "unsupported symbol versions"):
                         wheel.linux_floor(module, "aarch64")
 
+    def test_flags_1_only_allows_now(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory) / "module.so"
+            for flags in (0, 1, 0x800, 0x801, 0x80000000):
+                with self.subTest(flags=flags):
+                    data = bytearray(elf(183, "libc.so.6", extra_tag=0x6ffffffb))
+                    dynamic_at = struct.unpack_from("<Q", data, 64 + 2 * 64 + 24)[0]
+                    struct.pack_into("<Q", data, dynamic_at + 9 * 16 + 8, flags)
+                    module.write_bytes(data)
+                    if flags in (0, 1):
+                        self.assertEqual(wheel.linux_floor(module, "aarch64")[0], (2, 17))
+                    else:
+                        with self.assertRaisesRegex(wheel.Unsound, "unsupported dynamic flags"):
+                            wheel.linux_floor(module, "aarch64")
+
     def test_rejects_unverified_versions_and_dynamic_tags(self):
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / "module.so"

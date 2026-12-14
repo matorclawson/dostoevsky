@@ -1,5 +1,17 @@
 """Shared sequential warm-up and measured-pass accounting for vector clients."""
+import hashlib
 import time
+
+
+def write_hashed_lines(path, lines):
+    """Create an output and return the digest of the exact bytes written."""
+    digest = hashlib.sha256()
+    with path.open('xb') as out:
+        for line in lines:
+            data = line.encode('utf-8')
+            out.write(data)
+            digest.update(data)
+    return digest.hexdigest()
 
 
 def run_passes(queries, documents, k, warmup_passes, measured_passes, fetch, extract):

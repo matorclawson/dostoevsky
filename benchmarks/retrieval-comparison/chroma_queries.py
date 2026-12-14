@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 import chromadb
 from exact_vectors import read_vectors
-from query_passes import run_passes
+from query_passes import run_passes, write_hashed_lines
 
 p = argparse.ArgumentParser(description=__doc__)
 for name in ('documents', 'queries', 'query-vectors', 'out', 'receipt'):
@@ -63,16 +63,13 @@ with a.receipt.open('x', encoding='utf-8') as receipt:
             queries, docs, a.k, a.warmup_passes, a.measured_passes, fetch, extract)
         all_results_hash = None
         if a.all_results is not None:
-            with a.all_results.open('x', encoding='utf-8') as out:
-                for item in all_results:
-                    out.write(json.dumps(item, separators=(',', ':')) + '\n')
-            all_results_hash = hashlib.sha256(a.all_results.read_bytes()).hexdigest()
-        with a.out.open('x', encoding='utf-8') as out:
-            out.writelines(rows)
+            all_results_hash = write_hashed_lines(
+                a.all_results, (json.dumps(item, separators=(',', ':')) + '\n' for item in all_results))
+        run_hash = write_hashed_lines(a.out, rows)
         result.update(status='verified', query_count=len(queries), warmup_passes=a.warmup_passes, measured_passes=a.measured_passes,
                       total_measured_queries=len(timings), all_results_sha256=all_results_hash, timings=timings,
                       query_window_monotonic_ns={'start': window_start_ns, 'end': window_end_ns},
-                      run_sha256=hashlib.sha256(a.out.read_bytes()).hexdigest(),
+                      run_sha256=run_hash,
                       boundary='sequential persistent HTTP; normalized precomputed vectors; request and client response decoding timed; ID extraction, validation and accumulation outside per-query timing',
                       response_payload='IDs and distances requested; Chroma client response envelope')
     except Exception as error:

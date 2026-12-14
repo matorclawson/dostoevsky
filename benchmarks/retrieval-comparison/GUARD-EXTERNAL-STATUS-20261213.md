@@ -84,3 +84,15 @@ post-stop observation must separately establish the relevant termination and
 cgroup state; timeout, missing identity or ambiguous removal remains unknown.
 Neither alternative has been implemented or validated here. Until one is,
 `recheck_unit` is diagnostic only and must not be connected to a stop path.
+
+### Tests-04 manager API observation
+
+Read-only user-bus introspection on tests-04 on 14 December 2026 reported
+systemd `259 (259.9-0ubuntu0.1)`. The manager exposed `StopUnit` with input
+signature `ss` (unit name and mode), and `KillUnit` with `ssi`; neither has an
+invocation-ID argument. This is consistent with the recheck-to-stop race above:
+a separate identity read cannot make a later name-based stop atomic. This
+observation covers that user-manager interface on this host at that time, not
+all possible interfaces or an access-control proof. It does not authorize a
+stop or establish exclusive authority. A viable controller still needs a
+verified invocation-bound operation or independently tested exclusive authority.

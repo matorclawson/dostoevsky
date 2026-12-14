@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision gm, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision gn, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision gn: observe stop API on tests-04
+
+Read-only tests-04 user-manager introspection found systemd 259 (259.9-0ubuntu0.1), `StopUnit` input signature `ss`, and `KillUnit` input signature `ssi`; neither takes an invocation ID. This supports the documented recheck-to-stop race for those manager methods, but is not proof about every possible interface or exclusive authority. Recorded the observation in `retrieval-comparison/GUARD-EXTERNAL-STATUS-20261213.md`; no stop was issued. Submitted revision gm input through tests-03/04 gates at 10 GiB: both timed out on their locks after 40 seconds; neither job started or produced an archive. Guard remains unapproved; no comparison ran.
+
+Next run `retrieval-comparison/run_guard_checks.sh` with committed input via tests-03/04 gate at 10 GiB and verify sealed logs. Establish trusted launch binding, a verified invocation-bound stop or tested exclusive authority, independent termination and cgroup checks, and crash durability; implement and independently verify `retrieval-comparison/SYNTHETIC-CELL-BOUNDARY-20261213.md` and receipt integration before setup or cells. Prepare pinned streaming workload for rust-perf; privately check Category C separation. Rights, protocol, runtime, manifest, reviews and exact-head gate remain open.
 
 ## Revision gm: combined updated diagnostic unit suite
 

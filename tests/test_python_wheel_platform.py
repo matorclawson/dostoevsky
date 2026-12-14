@@ -16,29 +16,37 @@ def elf(machine, loader, version="GLIBC_2.17", extra_tag=None, symbol="safe_symb
     symbol_offset = len(strings)
     strings += symbol.encode() + b"\0"
     dynsym = bytes(24) + struct.pack("<IBBHQQ", symbol_offset, 0x12, 0, 0, 0, 0)
-    # A bogus DT_NEEDED after DT_NULL must not be interpreted.
-    dynamic = struct.pack("<qQ", 1, 1)
-    if extra_tag is not None:
-        dynamic += struct.pack("<qQ", extra_tag, 0)
-    dynamic += struct.pack("<qQqQ", 0, 0, 1, 0)
     verneed = struct.pack("<HHIII", 1, 1, 1, 16, 0)
     vernaux = struct.pack("<IHHII", 0, 0, 0, len(loader) + 2, 0)
+    start = 64 + 5 * 64 + 2 * 56
+    dynamic_size = 16 * (9 + (extra_tag is not None))
+    dynamic_at = start + len(strings)
+    verneed_at = dynamic_at + dynamic_size
+    symbols_at = verneed_at + len(verneed + vernaux)
+    tags = [(1, 1), (5, start), (10, len(strings)), (6, symbols_at), (11, 24),
+            (0x6ffffffe, verneed_at), (0x6fffffff, 1)]
+    if extra_tag is not None:
+        tags.append((extra_tag, 0))
+    # A bogus DT_NEEDED after DT_NULL must not be interpreted.
+    tags += [(0, 0), (1, 0)]
+    dynamic = b"".join(struct.pack("<qQ", tag, value) for tag, value in tags)
     header = bytearray(64)
     header[:6] = b"\x7fELF\x02\x01"
     struct.pack_into("<HH", header, 0x10, 3, machine)
     struct.pack_into("<Q", header, 0x28, 64)
     struct.pack_into("<Q", header, 0x20, 64 + 5 * 64)
-    struct.pack_into("<HH", header, 0x36, 56, 1)
+    struct.pack_into("<HH", header, 0x36, 56, 2)
     struct.pack_into("<HH", header, 0x3a, 64, 5)
-    start = 64 + 5 * 64 + 56
     def section(kind, offset, size, link=0, info=0):
-        return struct.pack("<IIQQQQIIQQ", 0, kind, 0, 0, offset, size, link, info, 0, 0)
+        return struct.pack("<IIQQQQIIQQ", 0, kind, 0, offset, offset, size, link, info, 0, 0)
     table = section(0, 0, 0) + section(3, start, len(strings))
-    table += section(6, start + len(strings), len(dynamic), 1)
-    table += section(0x6ffffffe, start + len(strings) + len(dynamic), len(verneed + vernaux), 1, 1)
-    table += section(11, start + len(strings) + len(dynamic) + len(verneed + vernaux), len(dynsym), 1)
-    program = struct.pack("<IIQQQQQQ", 2, 6, start + len(strings), 0, 0, len(dynamic), len(dynamic), 8)
-    return bytes(header) + table + program + strings + dynamic + verneed + vernaux + dynsym
+    table += section(6, dynamic_at, len(dynamic), 1)
+    table += section(0x6ffffffe, verneed_at, len(verneed + vernaux), 1, 1)
+    table += section(11, symbols_at, len(dynsym), 1)
+    total = symbols_at + len(dynsym)
+    dynamic_program = struct.pack("<IIQQQQQQ", 2, 6, dynamic_at, dynamic_at, 0, len(dynamic), len(dynamic), 8)
+    load = struct.pack("<IIQQQQQQ", 1, 4, 0, 0, 0, total, total, 4096)
+    return bytes(header) + table + dynamic_program + load + strings + dynamic + verneed + vernaux + dynsym
 
 
 class LinuxWheelPlatform(unittest.TestCase):
@@ -47,19 +55,38 @@ class LinuxWheelPlatform(unittest.TestCase):
             module = Path(directory) / "module.so"
             broken = bytearray(elf(183, "libc.so.6"))
             struct.pack_into("<Q", broken, 64 + 2 * 64 + 24, len(broken))
-            broken.extend(b"\0" * 48)
+            broken.extend(b"\0" * 256)
             module.write_bytes(broken)
-            with self.assertRaisesRegex(wheel.Unsound, "does not match PT_DYNAMIC"):
+            with self.assertRaisesRegex(wheel.Unsound, "PT_DYNAMIC|PT_LOAD"):
                 wheel.linux_floor(module)
             broken = bytearray(elf(183, "libc.so.6"))
             struct.pack_into("<Q", broken, 64 + 2 * 64 + 16, 0x1000)  # section virtual address
             module.write_bytes(broken)
-            with self.assertRaisesRegex(wheel.Unsound, "does not match PT_DYNAMIC"):
+            with self.assertRaisesRegex(wheel.Unsound, "PT_DYNAMIC|PT_LOAD"):
                 wheel.linux_floor(module)
             broken = bytearray(elf(183, "libc.so.6"))
             struct.pack_into("<Q", broken, 64 + 5 * 64 + 40, 0)  # segment memory size
             module.write_bytes(broken)
-            with self.assertRaisesRegex(wheel.Unsound, "does not match PT_DYNAMIC"):
+            with self.assertRaisesRegex(wheel.Unsound, "PT_DYNAMIC|PT_LOAD"):
+                wheel.linux_floor(module)
+
+    def test_rejects_loader_table_mismatches(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory) / "module.so"
+            original = elf(183, "libc.so.6")
+            dynamic_at = struct.unpack_from("<Q", original, 64 + 2 * 64 + 24)[0]
+            for index in (1, 2, 3, 4, 5, 6):
+                with self.subTest(tag=index):
+                    broken = bytearray(original)
+                    value_at = dynamic_at + index * 16 + 8
+                    struct.pack_into("<Q", broken, value_at, struct.unpack_from("<Q", broken, value_at)[0] + 1)
+                    module.write_bytes(broken)
+                    with self.assertRaises(wheel.Unsound):
+                        wheel.linux_floor(module)
+            broken = bytearray(original)
+            struct.pack_into("<I", broken, 64 + 5 * 64 + 56, 0)  # remove PT_LOAD
+            module.write_bytes(broken)
+            with self.assertRaisesRegex(wheel.Unsound, "PT_LOAD"):
                 wheel.linux_floor(module)
 
     def test_rejects_missing_or_unterminated_dynamic_section(self):

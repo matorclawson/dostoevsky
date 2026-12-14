@@ -200,7 +200,18 @@ def linux_floor(module, architecture="aarch64"):
         except UnicodeDecodeError:
             raise Unsound("%s has a non-ASCII ELF name" % module)
 
+    loads = [p for p in programs if p[0] == 1 and p[5] <= p[6] and p[2] + p[5] <= len(data)]
+
+    def loaded(section):
+        address, offset, size = section[3:6]
+        matches = [p for p in loads if address >= p[3] and address + size <= p[3] + p[5]
+                   and offset == p[2] + address - p[3]]
+        if len(matches) != 1:
+            raise Unsound("%s section is not uniquely mapped by PT_LOAD" % module)
+
     needed, versions, undefined = set(), set(), set()
+    tags = {}
+    selected = {}
     dynamic_symbols = 0
     dynamic_sections = 0
     for _, kind, _, address, offset, size, link, info, _, _ in sections:
@@ -208,6 +219,8 @@ def linux_floor(module, architecture="aarch64"):
             raise Unsound("%s has an out-of-bounds section" % module)
         if kind == 6:  # SHT_DYNAMIC: pairs of tag and value; tag 1 is DT_NEEDED
             dynamic_sections += 1
+            selected.setdefault(kind, []).append((address, offset, size, link, info))
+            loaded((0, kind, 0, address, offset, size))
             if (len(dynamic_programs) != 1 or
                     (dynamic_programs[0][2], dynamic_programs[0][3], dynamic_programs[0][5]) !=
                     (offset, address, size) or dynamic_programs[0][6] < size):
@@ -222,12 +235,18 @@ def linux_floor(module, architecture="aarch64"):
                     break
                 if tag in (15, 29, 35, 36, 37):  # RPATH, RUNPATH, RELRSZ, RELR, RELRENT
                     raise Unsound("%s has unsupported dynamic tag %d" % (module, tag))
+                if tag in (5, 6, 10, 11, 0x6ffffffe, 0x6fffffff):
+                    if tag in tags:
+                        raise Unsound("%s has duplicate dynamic table tags" % module)
+                    tags[tag] = value
                 if tag == 1:
                     needed.add(name(link, value))
             if not terminated:
                 raise Unsound("%s has an unterminated dynamic section" % module)
         elif kind == 11:  # SHT_DYNSYM: conservatively check every undefined symbol name
             dynamic_symbols += 1
+            selected.setdefault(kind, []).append((address, offset, size, link, info))
+            loaded((0, kind, 0, address, offset, size))
             if offset + size > len(data) or size % 24 or link >= len(sections) or sections[link][1] != 3:
                 raise Unsound("%s has an invalid dynamic symbol table" % module)
             for at in range(offset, offset + size, 24):
@@ -235,6 +254,8 @@ def linux_floor(module, architecture="aarch64"):
                 if shndx == 0 and symbol_name:
                     undefined.add(name(link, symbol_name))
         elif kind == 0x6FFFFFFE:  # SHT_GNU_verneed: for each library, the symbol versions asked of it
+            selected.setdefault(kind, []).append((address, offset, size, link, info))
+            loaded((0, kind, 0, address, offset, size))
             if info > size // 16:
                 raise Unsound("%s has invalid version need count" % module)
             at = offset
@@ -255,6 +276,19 @@ def linux_floor(module, architecture="aarch64"):
                         raise Unsound("%s has invalid version auxiliaries" % module)
                     aux_at += aux_following
                 at += following
+    if len(selected.get(6, [])) != 1 or len(selected.get(11, [])) != 1 or len(selected.get(0x6ffffffe, [])) != 1:
+        raise Unsound("%s must have one loader-visible dynamic, symbol and version section" % module)
+    dynamic, symbols, verneed = (selected[k][0] for k in (6, 11, 0x6ffffffe))
+    string_index = dynamic[3]
+    if string_index >= len(sections) or sections[string_index][1] != 3:
+        raise Unsound("%s has an invalid dynamic string table" % module)
+    strings = sections[string_index]
+    loaded(strings)
+    if (symbols[3] != string_index or verneed[3] != string_index or
+            tags.get(5) != strings[3] or tags.get(10) != strings[5] or
+            tags.get(6) != symbols[0] or tags.get(11) != 24 or
+            tags.get(0x6ffffffe) != verneed[0] or tags.get(0x6fffffff) != verneed[4]):
+        raise Unsound("%s loader tables do not match sections" % module)
     # A conservative subset of PyPA auditwheel manylinux_2_17 aarch64 policy.
     gcc_allowed = {"GCC_3.0", "GCC_3.3", "GCC_4.2.0"}
     unexpected = sorted("%s:%s" % (lib, v) for lib, v in versions

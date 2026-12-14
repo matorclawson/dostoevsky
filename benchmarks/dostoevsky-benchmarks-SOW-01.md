@@ -1,6 +1,14 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision gx, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision gy, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision gy: inspect landing scope and retry guard diagnostics
+
+The Architect requested a ready fork PR with a SOW first line, exact-head gate and review request after the current slice is complete. The local `upstream/main` reference at `963d72fd` is 92 commits ahead of the merge base and the branch is 207 commits ahead; the branch-side diff contains 103 files, all under `benchmarks/`. The GitHub PR query found no existing PR for this fork branch. These are a local-reference and point-in-time inventory, not a mergeability or current-head check; refresh upstream and reassess the final diff before opening the PR. Completion time is not yet reliable because guard verification and gate capacity remain unresolved.
+
+Retried committed `b60d901c` guard input at the 10,240 MiB floor: tests-03 timed out on its lock after 40 seconds (exit 75); tests-04 refused at 9,423 MiB free (exit 73). Neither job started or produced an archive. No live object-path observation, fixture setup, cell or comparison ran; guard remains unapproved.
+
+Next retry `retrieval-comparison/run_guard_checks.sh` on tests-03/04 and verify any sealed archive with `retrieval-comparison/verify_gate_archive.py`. Advance the independent launch, safe stop, termination, cgroup and durability controls in `retrieval-comparison/GUARD-EXTERNAL-STATUS-20261213.md`, and source/build binding and receipt and peak-boundary verification before setup or cells. Prepare pinned streaming workload and privately check Category C separation. Once the slice is complete, refresh upstream, inspect the final fork diff, open the ready PR, gate its exact head and request Architect reviews. Rights, protocol, runtime and manifest remain open.
 
 ## Revision gx: retry guard diagnostics after nudge
 

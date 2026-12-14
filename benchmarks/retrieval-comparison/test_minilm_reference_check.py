@@ -60,7 +60,7 @@ class ReferenceVectorsTest(unittest.TestCase):
 
     def test_vector_validation(self):
         compare = self.module.compare_vectors
-        compare([[1, 0], [0, 1]], [[1, 0], [0, 1]], 2)
+        compare([[1, 0], [0, 1]], [[1, 0], [0, 1]], 2, dimension=2)
         for reference, observed, count in [
                 ([[1, 0], [0, 1]], [[1, 0]], 2),
                 ([[1, 0]], [[1], [0]], 1),
@@ -71,7 +71,9 @@ class ReferenceVectorsTest(unittest.TestCase):
                 ([[1, 0]], [[0, 1]], 1)]:
             with self.subTest(reference=reference, observed=observed):
                 with self.assertRaises(ValueError):
-                    compare(reference, observed, count)
+                    compare(reference, observed, count, dimension=2)
+        with self.assertRaisesRegex(ValueError, 'shapes'):
+            compare([[1, 0]], [[1, 0]], 1)
 
     def test_rejection_does_not_publish(self):
         module = self.module
@@ -80,10 +82,12 @@ class ReferenceVectorsTest(unittest.TestCase):
             (root / 'batch-2').mkdir()
             (root / 'corpus.jsonl').write_text('{"id":"d","title":"t","text":"x"}\n')
             (root / 'queries.tsv').write_text('q\tquery\n')
-            (root / 'batch-2' / 'document-vectors.jsonl').write_text('{"id":"d","vector":[0,1]}\n')
-            (root / 'batch-2' / 'query-vectors.jsonl').write_text('{"id":"q","vector":[0,1]}\n')
+            import json
+            observed = [0, 1] + [0] * 382
+            (root / 'batch-2' / 'document-vectors.jsonl').write_text(json.dumps({'id': 'd', 'vector': observed}) + '\n')
+            (root / 'batch-2' / 'query-vectors.jsonl').write_text(json.dumps({'id': 'q', 'vector': observed}) + '\n')
             model = mock.Mock(max_seq_length=256)
-            model.encode.return_value = [[1, 0], [1, 0]]
+            model.encode.return_value = [[1, 0] + [0] * 382] * 2
             output = root / 'result.json'
             with mock.patch.object(sys, 'argv', ['check', '--model', str(root), '--fixture', str(root), '--out', str(output)]), \
                  mock.patch.object(module, 'SentenceTransformer', return_value=model), \

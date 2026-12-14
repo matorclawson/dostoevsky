@@ -21,11 +21,11 @@ def compare_tokenizer_inputs(encoded, reference):
             raise ValueError(f"{name} differs")
 
 
-def compare_vectors(reference, observed, row_count):
+def compare_vectors(reference, observed, row_count, dimension=384):
     reference = np.asarray(reference, dtype=np.float64)
     observed = np.asarray(observed, dtype=np.float64)
     if (reference.ndim != 2 or reference.shape[0] != row_count or
-            row_count == 0 or reference.shape[1] == 0 or observed.shape != reference.shape):
+            row_count == 0 or reference.shape[1] != dimension or observed.shape != reference.shape):
         raise ValueError('embedding shapes differ or are empty')
     if not np.isfinite(reference).all() or not np.isfinite(observed).all():
         raise ValueError('embeddings must be finite')

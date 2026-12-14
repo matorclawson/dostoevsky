@@ -198,8 +198,10 @@ def recovery_lock(job_dir):
     """Acquire the existing job lock without waiting; trusted directory only."""
     job_fd = os.open(job_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        fd = os.open('recovery.lock', os.O_RDWR | os.O_NOFOLLOW, dir_fd=job_fd)
+        fd = os.open('recovery.lock', os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=job_fd)
         try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError('recovery lock is not a regular file')
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             yield
         finally:
@@ -220,9 +222,14 @@ def persist_recovery_failure(job_dir, observations):
     with recovery_lock(job_dir):
         directory = os.open(job_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            fd = os.open('record.json', os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
-            with os.fdopen(fd, 'r', encoding='utf-8') as f:
-                record = json.load(f, object_pairs_hook=_unique_object)
+            fd = os.open('record.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            with os.fdopen(fd, 'rb') as f:
+                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                    raise ValueError('recovery record is not a regular file')
+                data = f.read(8193)
+            if len(data) > 8192:
+                raise ValueError('recovery record too large')
+            record = json.loads(data.decode('utf-8'), object_pairs_hook=_unique_object)
             if not isinstance(record, dict) or set(record) != {
                     'version', 'job_id', 'host_id', 'input_sha256', 'service', 'scope', 'decision'}:
                 raise ValueError('malformed recovery record')

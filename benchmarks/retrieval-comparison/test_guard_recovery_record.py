@@ -14,6 +14,25 @@ from guard_recovery_decision import REQUIRED_OBSERVATIONS
 
 
 class RecordTests(unittest.TestCase):
+    def test_recovery_rejects_fifo_and_oversized_record(self):
+        with tempfile.TemporaryDirectory(dir=os.environ['ZEO_TEST_TMP']) as base:
+            job = create_record(base, 'job', 'host', 'a' * 64)
+            observations = {name: True for name in REQUIRED_OBSERVATIONS}
+            record = job / 'record.json'
+            record.write_bytes(b' ' * 8193)
+            with self.assertRaisesRegex(ValueError, 'too large'):
+                persist_recovery_failure(job, observations)
+            record.unlink()
+            os.mkfifo(record)
+            with self.assertRaisesRegex(ValueError, 'not a regular file'):
+                persist_recovery_failure(job, observations)
+            lock = job / 'recovery.lock'
+            lock.unlink()
+            os.mkfifo(lock)
+            with self.assertRaisesRegex(ValueError, 'not a regular file'):
+                with recovery_lock(job):
+                    pass
+
     def test_peak_observer_rejects_missing_links_and_oversized_data(self):
         with tempfile.TemporaryDirectory(dir=os.environ['ZEO_TEST_TMP']) as base:
             group = Path(base) / 'slice' / 'job'

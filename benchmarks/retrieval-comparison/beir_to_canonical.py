@@ -3,14 +3,15 @@
 import argparse
 import csv
 import hashlib
+import io
 import json
 from pathlib import Path
 
 from validate_inputs import identifier, validate
 
 
-def jsonl(path):
-    with path.open(encoding='utf-8') as source:
+def jsonl(raw, path):
+    with io.StringIO(raw.decode('utf-8')) as source:
         for number, line in enumerate(source, 1):
             try:
                 row = json.loads(line)
@@ -22,16 +23,17 @@ def jsonl(path):
 
 
 def convert(corpus, queries, qrels, out):
+    sources = {name: path.read_bytes() for name, path in [('corpus', corpus), ('queries', queries), ('qrels', qrels)]}
     # mkdir is exclusive: never replace an existing dataset or an earlier failed attempt.
     out.mkdir()
     with (out / 'corpus.jsonl').open('x', encoding='utf-8') as dest, (out / 'documents.txt').open('x', encoding='utf-8') as ids:
-        for row in jsonl(corpus):
+        for row in jsonl(sources['corpus'], corpus):
             did, title, text = row.get('_id'), row.get('title', ''), row.get('text')
             if not isinstance(did, str) or not identifier(did) or not isinstance(title, str) or not isinstance(text, str):
                 raise ValueError('invalid corpus ID, title or text')
             dest.write(json.dumps({'id': did, 'title': title, 'text': text}, ensure_ascii=False) + '\n')
             ids.write(did + '\n')
-    with qrels.open(encoding='utf-8', newline='') as source:
+    with io.StringIO(sources['qrels'].decode('utf-8'), newline='') as source:
         reader = csv.reader(source, delimiter='\t')
         if next(reader, None) != ['query-id', 'corpus-id', 'score']:
             raise ValueError('unexpected BEIR qrels header')
@@ -40,7 +42,7 @@ def convert(corpus, queries, qrels, out):
         raise ValueError('invalid BEIR qrels row')
     selected = {row[0] for row in qrel_rows}
     with (out / 'queries.tsv').open('x', encoding='utf-8') as dest:
-        for row in jsonl(queries):
+        for row in jsonl(sources['queries'], queries):
             qid, text = row.get('_id'), row.get('text')
             if not isinstance(qid, str) or not identifier(qid) or not isinstance(text, str) or not text.strip() or '\n' in text or '\r' in text or '\t' in text:
                 raise ValueError('invalid query ID or text')
@@ -50,7 +52,7 @@ def convert(corpus, queries, qrels, out):
         for row in qrel_rows:
             dest.write('\t'.join(row) + '\n')
     receipt = validate(out / 'documents.txt', out / 'queries.tsv', out / 'qrels.tsv')
-    receipt['source_sha256'] = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in [('corpus', corpus), ('queries', queries), ('qrels', qrels)]}
+    receipt['source_sha256'] = {name: hashlib.sha256(raw).hexdigest() for name, raw in sources.items()}
     receipt['corpus_sha256'] = hashlib.sha256((out / 'corpus.jsonl').read_bytes()).hexdigest()
     (out / 'manifest.json').write_text(json.dumps(receipt, indent=2, sort_keys=True) + '\n', encoding='utf-8')
 

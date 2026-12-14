@@ -118,6 +118,17 @@ class RecordTests(unittest.TestCase):
             os.mkfifo(events)
             with self.assertRaisesRegex(ValueError, 'not a regular file'):
                 observe_cgroup_populated('/slice/job', base)
+            events.unlink()
+            events.write_bytes(b'populated 0\n' + b'x' * 4096)
+            with self.assertRaisesRegex(ValueError, 'oversized'):
+                observe_cgroup_populated('/slice/job', base)
+            events.write_bytes(b'populated 0\n\xff')
+            with self.assertRaises(UnicodeDecodeError):
+                observe_cgroup_populated('/slice/job', base)
+            events.unlink()
+            events.symlink_to(Path(base) / 'elsewhere')
+            with self.assertRaises(OSError):
+                observe_cgroup_populated('/slice/job', base)
             (Path(base) / 'link').symlink_to(group, target_is_directory=True)
             with self.assertRaises(OSError):
                 observe_cgroup_populated('/link', base)

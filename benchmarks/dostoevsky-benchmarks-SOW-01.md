@@ -1,6 +1,14 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision hh, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision hi, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision hi: test cgroup observation failure paths
+
+Extended `retrieval-comparison/test_guard_recovery_record.py` to verify the diagnostic cgroup observer rejects oversized data, invalid ASCII and a substituted event-file symlink. All 16 recovery and decision tests passed locally. These checks do not authenticate the observed cgroup or prove process termination.
+
+Retried `b2669154` diagnostics through tests-03/04 at 10,240 MiB: tests-03 timed out on its lock after 40 seconds and tests-04 refused at 9,310 MiB. Neither started or produced an archive; the new test has not run on Linux. Guard remains unapproved; no setup, cell or comparison ran.
+
+Next submit the updated committed `retrieval-comparison/run_guard_checks.sh` input on tests-03/04 and verify any archive with `retrieval-comparison/verify_gate_archive.py`. Establish protected recovery authority, trusted launch, safe stop, termination, cgroup and crash durability per `retrieval-comparison/GUARD-EXTERNAL-STATUS-20261213.md`; verify source/build/binary binding, receipt integration and peak boundary before setup or cells. Prepare pinned streaming workload and privately check Category C separation. After the slice refresh upstream, inspect the diff, open a ready fork PR, gate its exact head and request Architect reviews.
 
 ## Revision hh: submit updated guard diagnostics
 

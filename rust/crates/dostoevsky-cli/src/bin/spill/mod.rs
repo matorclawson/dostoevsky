@@ -532,6 +532,7 @@ mod tests {
 
     #[test]
     fn document_draft_is_scanned_without_spill_threshold_or_redaction() {
+        crate::testing::limit();
         let clean = b"---\r\nunknown: kept\r\n---\r\nbody";
         let checked = check_document_draft(clean).unwrap();
         assert_eq!(checked, clean);

@@ -1,5 +1,6 @@
 import hashlib
 import importlib
+import io
 import json
 import sys
 import tempfile
@@ -45,12 +46,35 @@ class SnapshotTest(unittest.TestCase):
                         path.write_bytes(b'{"id":"d","title":"","text":"changed"}\n')
                     return data
                 args = ['minilm_vectors', '--corpus', str(corpus), '--documents', str(documents), '--queries', str(queries), '--model-dir', str(root), '--out', str(root / 'out')]
-                with mock.patch.object(module, 'read_inputs', wraps=module.read_inputs) as parse, mock.patch.object(Path, 'read_bytes', changing_read), mock.patch.object(module, 'MODEL_SHA', hashlib.sha256(b'model-original').hexdigest()), mock.patch.object(module, 'TOKENIZER_SHA', hashlib.sha256(b'tokenizer-original').hexdigest()), mock.patch.object(sys, 'argv', args), mock.patch('builtins.range', return_value=[]):
+                old_open = Path.open
+                class ReplacingWriter:
+                    def __init__(self, path, stream):
+                        self.path, self.stream = path, stream
+                    def __enter__(self):
+                        return self.stream.__enter__()
+                    def __exit__(self, *exc):
+                        result = self.stream.__exit__(*exc)
+                        self.path.write_bytes(b'substituted')
+                        return result
+                def replacing_open(path, *args, **kwargs):
+                    stream = old_open(path, *args, **kwargs)
+                    if path.name.endswith('-vectors.jsonl') and args and args[0] == 'xb':
+                        return ReplacingWriter(path, stream)
+                    return stream
+                with mock.patch.object(Path, 'open', replacing_open), mock.patch.object(module, 'read_inputs', wraps=module.read_inputs) as parse, mock.patch.object(Path, 'read_bytes', changing_read), mock.patch.object(module, 'MODEL_SHA', hashlib.sha256(b'model-original').hexdigest()), mock.patch.object(module, 'TOKENIZER_SHA', hashlib.sha256(b'tokenizer-original').hexdigest()), mock.patch.object(sys, 'argv', args), mock.patch('builtins.range', return_value=[]):
                     module.main()
                 self.assertEqual(parse.call_args.args[0], original)
                 tokenizers.Tokenizer.from_str.assert_called_once_with('tokenizer-original')
                 ort.InferenceSession.assert_called_once_with(b'model-original', providers=['CPUExecutionProvider'])
                 receipt = json.loads((root / 'out' / 'receipt.json').read_text())
+                for label in ('document', 'query'):
+                    self.assertEqual(receipt['counts'][label]['sha256'], hashlib.sha256(b'').hexdigest())
+                    self.assertEqual((root / 'out' / (label + '-vectors.jsonl')).read_bytes(), b'substituted')
+                output = io.BytesIO()
+                digest = hashlib.sha256()
+                module.write_vector(output, digest, 'd', [1.0, 2.0])
+                self.assertEqual(digest.hexdigest(), hashlib.sha256(output.getvalue()).hexdigest())
+                self.assertEqual(json.loads(output.getvalue()), {'id': 'd', 'vector': [1.0, 2.0]})
                 self.assertEqual(receipt['source_sha256']['corpus'], hashlib.sha256(original).hexdigest())
                 self.assertNotEqual(receipt['source_sha256']['corpus'], hashlib.sha256(corpus.read_bytes()).hexdigest())
 

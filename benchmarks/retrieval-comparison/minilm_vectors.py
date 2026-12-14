@@ -17,8 +17,10 @@ MODEL_SHA = '6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452'
 TOKENIZER_SHA = 'be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037'
 
 
-def sha(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def write_vector(out, digest, key, vector):
+    row = (json.dumps({'id': key, 'vector': vector}, allow_nan=False) + '\n').encode('utf-8')
+    out.write(row)
+    digest.update(row)
 
 
 def read_inputs(corpus, documents, queries):
@@ -73,7 +75,8 @@ def main():
         for label, data in [('document', docs), ('query', queries)]:
             path = a.out / (label + '-vectors.jsonl')
             truncated = 0
-            with path.open('x', encoding='utf-8') as out:
+            digest = hashlib.sha256()
+            with path.open('xb') as out:
                 for start in range(0, len(data), a.batch_size):
                     batch = data[start:start + a.batch_size]
                     encoded = tok.encode_batch([text for _, text in batch])
@@ -89,8 +92,8 @@ def main():
                     if vectors.shape != (len(batch), 384) or not np.isfinite(vectors).all() or np.any(norms == 0):
                         raise ValueError('invalid vectors')
                     for (key, _), vec in zip(batch, vectors):
-                        out.write(json.dumps({'id': key, 'vector': vec.tolist()}, allow_nan=False) + '\n')
-            result['counts'][label] = {'rows': len(data), 'truncated': truncated, 'sha256': sha(path)}
+                        write_vector(out, digest, key, vec.tolist())
+            result['counts'][label] = {'rows': len(data), 'truncated': truncated, 'sha256': digest.hexdigest()}
         result['elapsed_ns'] = time.monotonic_ns() - started
         with (a.out / 'receipt.json').open('x', encoding='utf-8') as out:
             json.dump(result, out, indent=2, allow_nan=False)

@@ -44,6 +44,15 @@ def read_inputs(corpus, documents, queries):
     return docs, qs
 
 
+def validate_hidden_shape(hidden, attention_mask, batch_size):
+    """Reject broadcastable but incorrect ONNX output before pooling."""
+    mask_shape = attention_mask.shape
+    if len(mask_shape) != 2 or mask_shape[0] != batch_size or mask_shape[1] < 1:
+        raise ValueError('invalid attention mask shape')
+    if hidden.shape != (batch_size, mask_shape[1], 384):
+        raise ValueError('unexpected ONNX hidden-state shape')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ('corpus', 'documents', 'queries', 'model-dir', 'out'):
@@ -85,6 +94,7 @@ def main():
                               'attention_mask': np.asarray([e.attention_mask for e in encoded], dtype=np.int64),
                               'token_type_ids': np.asarray([e.type_ids for e in encoded], dtype=np.int64)}
                     hidden = session.run(None, inputs)[0]
+                    validate_hidden_shape(hidden, inputs['attention_mask'], len(batch))
                     mask = inputs['attention_mask'][..., None].astype(np.float32)
                     pooled = (hidden * mask).sum(axis=1) / mask.sum(axis=1)
                     norms = np.linalg.norm(pooled, axis=1, keepdims=True)

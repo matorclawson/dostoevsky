@@ -11,6 +11,22 @@ from unittest import mock
 
 
 class SnapshotTest(unittest.TestCase):
+    def test_hidden_shape_rejects_broadcasting(self):
+        numpy = types.ModuleType('numpy')
+        ort = types.ModuleType('onnxruntime')
+        tokenizers = types.ModuleType('tokenizers')
+        tokenizers.Tokenizer = mock.Mock()
+        with mock.patch.dict(sys.modules, {'numpy': numpy, 'onnxruntime': ort, 'tokenizers': tokenizers}):
+            sys.modules.pop('minilm_vectors', None)
+            module = importlib.import_module('minilm_vectors')
+            shape = lambda value: types.SimpleNamespace(shape=value)
+            module.validate_hidden_shape(shape((2, 3, 384)), shape((2, 3)), 2)
+            for hidden, mask in [((1, 3, 384), (2, 3)), ((2, 1, 384), (2, 3)),
+                                 ((2, 3, 1), (2, 3)), ((2, 0, 384), (2, 0)),
+                                 ((2, 3, 384), (3,))]:
+                with self.subTest(hidden=hidden, mask=mask), self.assertRaises(ValueError):
+                    module.validate_hidden_shape(shape(hidden), shape(mask), 2)
+
     def test_receipt_binds_input_bytes_used_for_parsing(self):
         numpy = types.ModuleType('numpy')
         numpy.__version__ = 'stub'

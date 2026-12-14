@@ -20,13 +20,18 @@ def verify(wheels, bootstrap):
     manifest = wheels / 'SHA256SUMS'
     requirements = bootstrap / 'exact-requirements.txt'
     pip = bootstrap / 'pip-26.1.2-py3-none-any.whl'
-    if digest(manifest) != MANIFEST_SHA256 or digest(requirements) != REQUIREMENTS_SHA256:
+    if manifest.is_symlink() or requirements.is_symlink():
+        raise ValueError('manifest or requirements is a symlink')
+    manifest_bytes = manifest.read_bytes()
+    requirements_bytes = requirements.read_bytes()
+    if (hashlib.sha256(manifest_bytes).hexdigest() != MANIFEST_SHA256 or
+            hashlib.sha256(requirements_bytes).hexdigest() != REQUIREMENTS_SHA256):
         raise ValueError('manifest or requirements hash differs')
     if digest(pip) != PIP_SHA256:
         raise ValueError('pip bootstrap hash differs')
     names = set()
     expected_requirements = []
-    for line in manifest.read_text(encoding='utf-8').splitlines():
+    for line in manifest_bytes.decode('utf-8').splitlines():
         sha, name = line.split('  ', 1)
         if len(sha) != 64 or any(c not in '0123456789abcdef' for c in sha):
             raise ValueError('invalid manifest hash')
@@ -41,7 +46,7 @@ def verify(wheels, bootstrap):
             raise ValueError(f'wheel hash differs: {name}')
     if len(names) != 33 or {p.name for p in wheels.glob('*.whl')} != names:
         raise ValueError('wheel inventory differs')
-    if requirements.read_text(encoding='utf-8') != ''.join(expected_requirements):
+    if requirements_bytes.decode('utf-8') != ''.join(expected_requirements):
         raise ValueError('requirements do not match manifest')
     return len(names)
 

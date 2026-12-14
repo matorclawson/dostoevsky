@@ -13,6 +13,7 @@ class LinuxArchitecture(unittest.TestCase):
     def test_rejects_x86_64_even_when_host_is_aarch64(self):
         header = bytearray(64)
         header[:6] = b"\x7fELF\x02\x01"
+        struct.pack_into("<H", header, 0x10, 3)  # ET_DYN
         struct.pack_into("<H", header, 0x12, 62)  # EM_X86_64
         with tempfile.TemporaryDirectory() as directory:
             module = os.path.join(directory, "module.so")
@@ -27,6 +28,7 @@ class LinuxArchitecture(unittest.TestCase):
     def test_aarch64_reaches_section_validation(self):
         header = bytearray(64)
         header[:6] = b"\x7fELF\x02\x01"
+        struct.pack_into("<H", header, 0x10, 3)  # ET_DYN
         struct.pack_into("<H", header, 0x12, 183)  # EM_AARCH64
         with tempfile.TemporaryDirectory() as directory:
             module = os.path.join(directory, "module.so")

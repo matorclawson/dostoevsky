@@ -53,6 +53,18 @@ ack = c.publish("jobs", b"paid", id="order-1")
 print(c.read("jobs", ack.partition, ack.offset).value)
 ```
 
+## Dostoevsky memory for coding agents
+
+Dostoevsky Memory stores and searches records for coding agents, with a CLI and read-only MCP server. From the repository root, try a local store:
+
+```sh
+cargo build --manifest-path rust/Cargo.toml --release --locked -p dostoevsky-cli --bin dostoevsky
+printf 'build failed in parser\n' | rust/target/release/dostoevsky mem spill --store .dev/memory-demo --tool build --session demo --threshold 1
+rust/target/release/dostoevsky mem search parser --store .dev/memory-demo
+```
+
+See the [memory agent quickstart](docs/memory-agent-quickstart.md) and [memory CLI reference](rust/crates/dostoevsky-memory/README.md).
+
 ## Rust log limits
 
 - Each partition has one durable copy; there is no replication or automatic failover. Disk loss requires a backup.

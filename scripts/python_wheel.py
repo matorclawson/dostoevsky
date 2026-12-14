@@ -200,7 +200,10 @@ def linux_floor(module, architecture="aarch64"):
         except UnicodeDecodeError:
             raise Unsound("%s has a non-ASCII ELF name" % module)
 
-    loads = [p for p in programs if p[0] == 1 and p[5] <= p[6] and p[2] + p[5] <= len(data)]
+    loads = [p for p in programs if p[0] == 1]
+    if any(p[5] > p[6] or p[2] + p[5] > len(data) or p[3] + p[6] > (1 << 64)
+           for p in loads):
+        raise Unsound("%s has an invalid PT_LOAD segment" % module)
 
     def loaded(section):
         address, offset, size = section[3:6]

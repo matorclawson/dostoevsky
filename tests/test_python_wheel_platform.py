@@ -117,6 +117,24 @@ class LinuxWheelPlatform(unittest.TestCase):
             with self.assertRaisesRegex(wheel.Unsound, "overlapping version records"):
                 wheel.linux_floor(module)
 
+    def test_rejects_invalid_load_even_when_another_maps_sections(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory) / "module.so"
+            original = elf(183, "libc.so.6")
+            for file_size, memory_size, address in ((2, 1, 0), (len(original) + 1024, len(original) + 1024, 0),
+                                                     (1, 2, (1 << 64) - 1)):
+                with self.subTest(file_size=file_size, memory_size=memory_size, address=address):
+                    broken = bytearray(original)
+                    phoff = len(broken)
+                    old_phoff = struct.unpack_from("<Q", broken, 0x20)[0]
+                    broken.extend(broken[old_phoff:old_phoff + 112])
+                    broken.extend(struct.pack("<IIQQQQQQ", 1, 4, 0, address, 0, file_size, memory_size, 1))
+                    struct.pack_into("<Q", broken, 0x20, phoff)
+                    struct.pack_into("<H", broken, 0x38, 3)
+                    module.write_bytes(broken)
+                    with self.assertRaisesRegex(wheel.Unsound, "invalid PT_LOAD"):
+                        wheel.linux_floor(module)
+
     def test_rejects_overlapping_load_segment(self):
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / "module.so"

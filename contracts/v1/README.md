@@ -17,7 +17,7 @@ when nothing ran. `make contracts` runs the engine, wire and server areas agains
 The historical `workflows` reference can be run separately and is not part of `make verify`: it downloads the reference engine's
 Go module and needs a C compiler and the system SQLite library besides Go and Python (3.9 or later).
 
-Contracts compare error codes and stored results, never message text. A case that is wrong is changed here with the
+Contracts compare error codes and stored results. The inherited-socket command cases also require diagnostic fragments to identify the refusal branch; other cases do not compare message text. A case that is wrong is changed here with the
 reason in the commit; it is not skipped.
 
 ## What is outside these cases

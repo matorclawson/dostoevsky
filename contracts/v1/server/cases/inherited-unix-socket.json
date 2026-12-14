@@ -1,0 +1,21 @@
+{
+ "covers": "an inherited unix socket is served, and its path is left in place when the server stops",
+ "formats": ["legacy"],
+ "needs": ["inherit"],
+ "steps": [
+  {"do": "make_dir", "path": "s", "mode": "700"},
+  {"do": "hold", "held": "u", "kind": "unix", "path": "s/sock"},
+  {"do": "queue", "conn": "first", "held": "u"},
+  {"do": "start", "inherit": "u"},
+  {"do": "welcomed", "conn": "first"},
+  {"do": "call", "conn": "first", "frame": {"type": "ping", "id": 1}, "reply": {"type": "ping_ok"}},
+  {"do": "stop", "signal": "TERM"},
+  {"do": "is", "path": "s/sock", "kind": "socket"},
+  {"do": "queue", "conn": "waiting", "held": "u"},
+  {"do": "start", "inherit": "u", "unix": "s/sock"},
+  {"do": "welcomed", "conn": "waiting"},
+  {"do": "call", "conn": "waiting", "frame": {"type": "ping", "id": 2}, "reply": {"type": "ping_ok"}},
+  {"do": "stop", "signal": "TERM"},
+  {"do": "is", "path": "s/sock", "kind": "socket"}
+ ]
+}

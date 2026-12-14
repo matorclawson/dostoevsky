@@ -103,6 +103,11 @@ class LinuxWheelPlatform(unittest.TestCase):
                     module.write_bytes(broken)
                     with self.assertRaises(wheel.Unsound):
                         wheel.linux_floor(module)
+            broken = bytearray(original)
+            struct.pack_into("<I", broken, hash_at + 16, 1)  # symbol 1 points to itself
+            module.write_bytes(broken)
+            with self.assertRaisesRegex(wheel.Unsound, "cyclic ELF hash"):
+                wheel.linux_floor(module)
 
     def test_rejects_dynamic_section_mismatched_with_program_header(self):
         with tempfile.TemporaryDirectory() as directory:

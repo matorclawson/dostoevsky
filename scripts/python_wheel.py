@@ -323,6 +323,18 @@ def linux_floor(module, architecture="aarch64"):
         entries = struct.unpack_from("<%dI" % (buckets + chains), data, offset + 8)
         if any(entry >= chains for entry in entries):
             raise Unsound("%s has an invalid ELF hash index" % module)
+        # A loader follows chains until STN_UNDEF (zero). Reject cycles even
+        # when every individual index is in range.
+        finished = {0}
+        for bucket in entries[:buckets]:
+            path = set()
+            index = bucket
+            while index not in finished:
+                if index in path:
+                    raise Unsound("%s has a cyclic ELF hash chain" % module)
+                path.add(index)
+                index = entries[buckets + index]
+            finished.update(path)
     if 0x6ffffef5 in tags:  # DT_GNU_HASH: buckets and terminated chains bound hashed symbols.
         address = tags[0x6ffffef5]
         candidates = [p for p in loads if address >= p[3] and address + 16 <= p[3] + p[5]]

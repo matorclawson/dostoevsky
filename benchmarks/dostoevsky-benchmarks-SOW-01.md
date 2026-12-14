@@ -1,6 +1,14 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision hc, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision hd, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision hd: test recovery lock replacement
+
+A local fault probe held the diagnostic recovery lock, replaced its lock file, and acquired a second lock on the new inode while the first remained held. Documented the consequence in `retrieval-comparison/GUARD-EXTERNAL-STATUS-20261213.md`: the controller requires a protected recovery namespace and lock lifecycle; the revision gz directory-descriptor fix does not establish that protection. This is local diagnostic evidence, not authorization to recover or run cells.
+
+Retried committed `74c2b845` diagnostic input on tests-03/04 at 10,240 MiB: tests-03 timed out on its lock after 40 seconds and tests-04 refused at 9,313 MiB. Neither started or produced an archive; guard remains unapproved and no setup, cell or comparison ran.
+
+Next retry `retrieval-comparison/run_guard_checks.sh` through tests-03/04 and verify any archive with `retrieval-comparison/verify_gate_archive.py`. Establish protected recovery authority, trusted launch, safe stop, termination, cgroup and crash durability per `retrieval-comparison/GUARD-EXTERNAL-STATUS-20261213.md`; verify build and binary binding, receipt integration and peak boundary before setup or cells. Prepare pinned streaming workload and privately check Category C separation. After the slice, refresh upstream, inspect the final diff, open a ready fork PR, gate its exact head and request Architect reviews.
 
 ## Revision hc: inspect candidate build configuration
 

@@ -66,6 +66,19 @@ stop request alone does not prove an empty cgroup. Host reboot and missing
 manager history need an explicit conservative reconciliation path. The current
 record writer implements none of these checks and must not authorize reuse.
 
+### Recovery lock replacement observation
+
+A local diagnostic on 14 December 2026 acquired `recovery.lock`, unlinked and
+recreated that file, and acquired a second lock on the replacement while the
+first remained held. Advisory locks attach to the opened file, so the two
+holders no longer serialize. The directory-descriptor change in revision gz
+prevents a reopened job path from redirecting a record write, but it does not
+protect the lock entry from replacement or detect a renamed job directory.
+The future controller must establish and test a protected recovery namespace
+and lock lifecycle outside workload control; checking an inode once is not an
+atomic guarantee against a later replacement. This local experiment is not a
+Linux gate result and does not authorize cleanup or reuse.
+
 ### Recheck-to-stop race
 
 An observer can read invocation A, then another actor can stop A and start B

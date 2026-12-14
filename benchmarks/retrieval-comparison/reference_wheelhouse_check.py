@@ -79,6 +79,7 @@ def snapshot_inputs(wheels, bootstrap, scratch_root):
             shutil.copyfile(bootstrap / name, boot_copy / name)
         verify(wheel_copy, boot_copy)
         yield wheel_copy, boot_copy
+        verify(wheel_copy, boot_copy)
 
 
 def main():

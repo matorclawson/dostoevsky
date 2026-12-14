@@ -38,6 +38,13 @@ class WheelhouseCheckTest(unittest.TestCase):
                     self.assertEqual(check.verify(wheel_copy, boot_copy), 33)
                     (wheels / 'pkg0-1-py3-none-any.whl').write_bytes(b'pkg0-1-py3-none-any.whl')
                 self.assertFalse(wheel_copy.exists())
+                with self.assertRaisesRegex(ValueError, 'wheel hash differs'):
+                    with check.snapshot_inputs(wheels, bootstrap, root) as (wheel_copy, boot_copy):
+                        (wheel_copy / 'pkg0-1-py3-none-any.whl').write_bytes(b'mutated')
+                self.assertFalse(wheel_copy.exists())
+                with self.assertRaisesRegex(ValueError, 'bootstrap hash differs'):
+                    with check.snapshot_inputs(wheels, bootstrap, root) as (wheel_copy, boot_copy):
+                        (boot_copy / 'pip-26.1.2-py3-none-any.whl').write_bytes(b'mutated')
                 original_read = Path.read_bytes
                 def replace_after_read(path):
                     data = original_read(path)

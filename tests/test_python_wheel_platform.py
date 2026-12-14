@@ -19,12 +19,12 @@ def elf(machine, loader, version="GLIBC_2.17", extra_tag=None, symbol="safe_symb
     verneed = struct.pack("<HHIII", 1, 1, 1, 16, 0)
     vernaux = struct.pack("<IHHII", 0, 0, 0, len(loader) + 2, 0)
     start = 64 + 5 * 64 + 2 * 56
-    dynamic_size = 16 * (9 + (extra_tag is not None))
+    dynamic_size = 16 * (10 + (extra_tag is not None))
     dynamic_at = start + len(strings)
     verneed_at = dynamic_at + dynamic_size
     symbols_at = verneed_at + len(verneed + vernaux)
     tags = [(1, 1), (5, start), (10, len(strings)), (6, symbols_at), (11, 24),
-            (0x6ffffffe, verneed_at), (0x6fffffff, 1)]
+            (0x6ffffffe, verneed_at), (0x6fffffff, 1), (4, symbols_at + len(dynsym))]
     if extra_tag is not None:
         tags.append((extra_tag, 0))
     # A bogus DT_NEEDED after DT_NULL must not be interpreted.
@@ -43,21 +43,44 @@ def elf(machine, loader, version="GLIBC_2.17", extra_tag=None, symbol="safe_symb
     table += section(6, dynamic_at, len(dynamic), 1)
     table += section(0x6ffffffe, verneed_at, len(verneed + vernaux), 1, 1)
     table += section(11, symbols_at, len(dynsym), 1)
-    total = symbols_at + len(dynsym)
+    hash_data = struct.pack("<5I", 1, 2, 1, 0, 0)
+    total = symbols_at + len(dynsym) + len(hash_data)
     dynamic_program = struct.pack("<IIQQQQQQ", 2, 6, dynamic_at, dynamic_at, 0, len(dynamic), len(dynamic), 8)
     load = struct.pack("<IIQQQQQQ", 1, 4, 0, 0, 0, total, total, 4096)
-    return bytes(header) + table + dynamic_program + load + strings + dynamic + verneed + vernaux + dynsym
+    return bytes(header) + table + dynamic_program + load + strings + dynamic + verneed + vernaux + dynsym + hash_data
 
 
 class LinuxWheelPlatform(unittest.TestCase):
+    def test_gnu_hash_bounds_and_required_hash(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory) / "module.so"
+            original = bytearray(elf(183, "libc.so.6"))
+            dynamic_at = struct.unpack_from("<Q", original, 64 + 2 * 64 + 24)[0]
+            hash_at = len(original)
+            struct.pack_into("<qQ", original, dynamic_at + 7 * 16, 0x6ffffef5, hash_at)
+            original.extend(struct.pack("<4IQII", 1, 1, 1, 5, 0, 1, 1))
+            load_at = 64 + 5 * 64 + 56
+            struct.pack_into("<QQ", original, load_at + 32, len(original), len(original))
+            module.write_bytes(original)
+            self.assertEqual(wheel.linux_floor(module)[0], (2, 17))
+            for relative, value in ((0, 0), (4, 3), (8, 0), (12, 32), (24, 2), (28, 0)):
+                with self.subTest(relative=relative):
+                    broken = bytearray(original)
+                    struct.pack_into("<I", broken, hash_at + relative, value)
+                    module.write_bytes(broken)
+                    with self.assertRaises(wheel.Unsound):
+                        wheel.linux_floor(module)
+            struct.pack_into("<qQ", original, dynamic_at + 7 * 16, 21, 0)
+            module.write_bytes(original)
+            with self.assertRaisesRegex(wheel.Unsound, "no loader hash"):
+                wheel.linux_floor(module)
+
     def test_sysv_hash_bounds_symbol_section(self):
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / "module.so"
-            original = bytearray(elf(183, "libc.so.6", extra_tag=4))
+            original = bytearray(elf(183, "libc.so.6"))
             dynamic_at = struct.unpack_from("<Q", original, 64 + 2 * 64 + 24)[0]
-            hash_at = len(original)
-            struct.pack_into("<Q", original, dynamic_at + 7 * 16 + 8, hash_at)
-            original.extend(struct.pack("<5I", 1, 2, 1, 0, 0))
+            hash_at = len(original) - 20
             load_at = 64 + 5 * 64 + 56
             struct.pack_into("<QQ", original, load_at + 32, len(original), len(original))
             module.write_bytes(original)

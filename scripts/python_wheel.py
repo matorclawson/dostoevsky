@@ -306,6 +306,8 @@ def linux_floor(module, architecture="aarch64"):
             tags.get(6) != symbols[0] or tags.get(11) != 24 or
             tags.get(0x6ffffffe) != verneed[0] or tags.get(0x6fffffff) != verneed[4]):
         raise Unsound("%s loader tables do not match sections" % module)
+    if 4 not in tags and 0x6ffffef5 not in tags:
+        raise Unsound("%s has no loader hash table" % module)
     if 4 in tags:  # DT_HASH: nchain is the loader's dynamic symbol count.
         address = tags[4]
         candidates = [p for p in loads if address >= p[3] and address + 8 <= p[3] + p[5]]
@@ -321,6 +323,45 @@ def linux_floor(module, architecture="aarch64"):
         entries = struct.unpack_from("<%dI" % (buckets + chains), data, offset + 8)
         if any(entry >= chains for entry in entries):
             raise Unsound("%s has an invalid ELF hash index" % module)
+    if 0x6ffffef5 in tags:  # DT_GNU_HASH: buckets and terminated chains bound hashed symbols.
+        address = tags[0x6ffffef5]
+        candidates = [p for p in loads if address >= p[3] and address + 16 <= p[3] + p[5]]
+        if len(candidates) != 1:
+            raise Unsound("%s has an unmapped GNU hash table" % module)
+        p = candidates[0]
+        offset = p[2] + address - p[3]
+        buckets, first, bloom_size, bloom_shift = struct.unpack_from("<4I", data, offset)
+        count = symbols[2] // 24
+        if not buckets or not bloom_size or bloom_size & (bloom_size - 1) or bloom_shift >= 32 or first > count:
+            raise Unsound("%s has an invalid GNU hash header" % module)
+        size = 16 + 8 * bloom_size + 4 * buckets + 4 * (count - first)
+        loaded((0, 0, 0, address, offset, size))
+        bucket_at = offset + 16 + 8 * bloom_size
+        chain_at = bucket_at + 4 * buckets
+        ends = []
+        chain_ends = {}
+        for i in range(buckets):
+            index, = struct.unpack_from("<I", data, bucket_at + 4 * i)
+            if index == 0:
+                continue
+            if index < first or index >= count:
+                raise Unsound("%s has an invalid GNU hash bucket" % module)
+            visited = []
+            while index < count and index not in chain_ends:
+                visited.append(index)
+                value, = struct.unpack_from("<I", data, chain_at + 4 * (index - first))
+                index += 1
+                if value & 1:
+                    break
+            else:
+                if index == count:
+                    raise Unsound("%s has an unterminated GNU hash chain" % module)
+                index = chain_ends[index]
+            for entry in visited:
+                chain_ends[entry] = index
+            ends.append(index)
+        if max(ends, default=first) != count:
+            raise Unsound("%s GNU hash symbol count does not match section" % module)
     # A conservative subset of PyPA auditwheel manylinux_2_17 aarch64 policy.
     gcc_allowed = {"GCC_3.0", "GCC_3.3", "GCC_4.2.0"}
     unexpected = sorted("%s:%s" % (lib, v) for lib, v in versions

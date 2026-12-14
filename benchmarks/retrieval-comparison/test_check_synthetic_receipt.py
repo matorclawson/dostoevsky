@@ -1,3 +1,4 @@
+import hashlib
 import json
 import subprocess
 import sys
@@ -6,6 +7,25 @@ import unittest
 
 
 class ReceiptCommandTests(unittest.TestCase):
+    def test_setup_command_validates_complete_manifest(self):
+        script = Path(__file__).with_name('check_synthetic_receipt.py')
+        digest = hashlib.sha256(b'quartz cobalt marker\n').hexdigest()
+        lines = ['fixture-v1\tkey\tlength\tbody-sha256\trevision-id']
+        for index in range(1000):
+            key = f'probe/record/{index:04}'
+            lines.append(f'record\t{key}\t21\t{digest}\t{key}/a/{digest}')
+        token = '1000:' + 'b' * 64
+        lines.append('snapshot\t' + token)
+        raw = ('\n'.join(lines) + '\n').encode()
+        command = [sys.executable, str(script), 'setup']
+        result = subprocess.run(command, input=raw, capture_output=True, check=True)
+        parsed = json.loads(result.stdout)
+        self.assertEqual(parsed['snapshot'], token)
+        self.assertEqual(parsed['stdout_sha256'], hashlib.sha256(raw).hexdigest())
+        bad = subprocess.run(command, input=raw.replace(b'probe/record/0000', b'probe/record/9999', 1), capture_output=True)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertEqual(bad.stdout, b'')
+
     def test_cell_success_and_bounded_failures(self):
         script = Path(__file__).with_name('check_synthetic_receipt.py')
         token = '1000:' + 'b' * 64

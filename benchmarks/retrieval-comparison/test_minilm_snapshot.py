@@ -92,10 +92,13 @@ class SnapshotTest(unittest.TestCase):
                 model.write_bytes(b'model-original')
                 tokenizer.write_bytes(b'tokenizer-original')
                 old_read = Path.read_bytes
+                old_artifact_read = module.read_bounded_artifact
+                def changing_artifact_read(path, limit):
+                    data = old_artifact_read(path, limit)
+                    path.write_bytes(b'replaced')
+                    return data
                 def changing_read(path):
                     data = old_read(path)
-                    if path in (model, tokenizer):
-                        path.write_bytes(b'replaced')
                     if path == corpus:
                         path.write_bytes(b'{"id":"d","title":"","text":"changed"}\n')
                     return data
@@ -115,7 +118,7 @@ class SnapshotTest(unittest.TestCase):
                     if path.name.endswith('-vectors.jsonl') and args and args[0] == 'xb':
                         return ReplacingWriter(path, stream)
                     return stream
-                with mock.patch.object(Path, 'open', replacing_open), mock.patch.object(module, 'read_inputs', wraps=module.read_inputs) as parse, mock.patch.object(Path, 'read_bytes', changing_read), mock.patch.object(module, 'MODEL_SHA', hashlib.sha256(b'model-original').hexdigest()), mock.patch.object(module, 'TOKENIZER_SHA', hashlib.sha256(b'tokenizer-original').hexdigest()), mock.patch.object(sys, 'argv', args), mock.patch('builtins.range', return_value=[]):
+                with mock.patch.object(Path, 'open', replacing_open), mock.patch.object(module, 'read_inputs', wraps=module.read_inputs) as parse, mock.patch.object(module, 'read_bounded_artifact', changing_artifact_read), mock.patch.object(Path, 'read_bytes', changing_read), mock.patch.object(module, 'MODEL_SHA', hashlib.sha256(b'model-original').hexdigest()), mock.patch.object(module, 'TOKENIZER_SHA', hashlib.sha256(b'tokenizer-original').hexdigest()), mock.patch.object(sys, 'argv', args), mock.patch('builtins.range', return_value=[]):
                     with self.assertRaises(SystemExit):
                         module.main()
                 self.assertEqual(parse.call_args.args[0], original)
@@ -151,6 +154,39 @@ class SnapshotTest(unittest.TestCase):
                 path.symlink_to('missing')
                 with self.assertRaises(OSError):
                     module.recheck_output(path, 3, digest)
+
+    def test_bounded_artifact_rejects_large_file_fifo_and_symlink(self):
+        import os
+        numpy = types.ModuleType('numpy')
+        ort = types.ModuleType('onnxruntime')
+        tokenizers = types.ModuleType('tokenizers')
+        tokenizers.Tokenizer = mock.Mock()
+        with mock.patch.dict(sys.modules, {'numpy': numpy, 'onnxruntime': ort, 'tokenizers': tokenizers}):
+            sys.modules.pop('minilm_vectors', None)
+            module = importlib.import_module('minilm_vectors')
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / 'artifact'
+                path.write_bytes(b'abc')
+                self.assertEqual(module.read_bounded_artifact(path, 3), b'abc')
+                with self.assertRaises(ValueError):
+                    module.read_bounded_artifact(path, 2)
+                original_fstat = os.fstat
+                def grow_after_stat(fd):
+                    info = original_fstat(fd)
+                    with path.open('ab') as output:
+                        output.write(b'd')
+                    return info
+                with mock.patch.object(module.os, 'fstat', side_effect=grow_after_stat):
+                    with self.assertRaises(ValueError):
+                        module.read_bounded_artifact(path, 3)
+                path.unlink()
+                os.mkfifo(path)
+                with self.assertRaises(ValueError):
+                    module.read_bounded_artifact(path, 3)
+                path.unlink()
+                path.symlink_to('missing')
+                with self.assertRaises(OSError):
+                    module.read_bounded_artifact(path, 3)
 
 
 if __name__ == '__main__':

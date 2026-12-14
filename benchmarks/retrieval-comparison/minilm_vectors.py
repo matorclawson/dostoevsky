@@ -17,6 +17,21 @@ from validate_inputs import identifier
 
 MODEL_SHA = '6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452'
 TOKENIZER_SHA = 'be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037'
+MAX_MODEL_BYTES = 256 * 1024 * 1024
+MAX_TOKENIZER_BYTES = 16 * 1024 * 1024
+
+
+def read_bounded_artifact(path, limit):
+    """Read a bounded regular file, rejecting a final-component symlink."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, 'rb') as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            raise ValueError(f'artifact is not a bounded regular file: {path}')
+        data = source.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError(f'artifact exceeds size limit: {path}')
+        return data
 
 
 def write_vector(out, digest, key, vector):
@@ -104,7 +119,8 @@ def main():
         if a.batch_size < 1:
             raise ValueError('batch size must be positive')
         model, tokenizer_path = a.model_dir / 'onnx/model.onnx', a.model_dir / 'tokenizer.json'
-        model_bytes, tokenizer_bytes = model.read_bytes(), tokenizer_path.read_bytes()
+        model_bytes = read_bounded_artifact(model, MAX_MODEL_BYTES)
+        tokenizer_bytes = read_bounded_artifact(tokenizer_path, MAX_TOKENIZER_BYTES)
         if hashlib.sha256(model_bytes).hexdigest() != MODEL_SHA or hashlib.sha256(tokenizer_bytes).hexdigest() != TOKENIZER_SHA:
             raise ValueError('model or tokenizer hash mismatch')
         sources = {name: path.read_bytes() for name, path in [('corpus', a.corpus), ('documents', a.documents), ('queries', a.queries)]}

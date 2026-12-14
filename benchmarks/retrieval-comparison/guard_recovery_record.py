@@ -67,14 +67,16 @@ def observe_cgroup_populated(cgroup, root='/sys/fs/cgroup'):
         try:
             if not stat.S_ISREG(os.fstat(events).st_mode):
                 raise ValueError('cgroup events is not a regular file')
-            with os.fdopen(events, 'r', encoding='ascii', closefd=False) as stream:
+            with os.fdopen(events, 'r', encoding='ascii', newline='', closefd=False) as stream:
                 lines = stream.read(4097)
         finally:
             os.close(events)
         if len(lines) > 4096:
             raise ValueError('oversized cgroup events')
+        if not lines.endswith('\n') or any(c in lines for c in '\r\v\f\x1c\x1d\x1e\x85'):
+            raise ValueError('noncanonical cgroup events')
         values = {}
-        for line in lines.splitlines():
+        for line in lines[:-1].split('\n'):
             parts = line.split()
             if len(parts) != 2 or parts[0] in values:
                 raise ValueError('malformed cgroup events')

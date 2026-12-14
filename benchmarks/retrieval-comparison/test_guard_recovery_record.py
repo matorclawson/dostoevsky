@@ -105,7 +105,8 @@ class RecordTests(unittest.TestCase):
             for value, expected in [('0', False), ('1', True)]:
                 events.write_text('populated ' + value + '\nfrozen 0\n')
                 self.assertEqual(observe_cgroup_populated('/slice/job', base), expected)
-            for value in ('', 'populated 2\n', 'populated 0\npopulated 1\n', 'populated\n'):
+            for value in ('', 'populated 2\n', 'populated 0\npopulated 1\n', 'populated\n',
+                          'populated 0', 'populated 0\r\n', 'populated 0\vfrozen 0\n'):
                 events.write_text(value)
                 with self.assertRaises(ValueError):
                     observe_cgroup_populated('/slice/job', base)

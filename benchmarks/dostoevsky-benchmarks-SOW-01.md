@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision gf, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision gg, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision gg: gate retry and regular-file substitution check
+
+Submitted revision gf (`3f1fbcd8`) diagnostic input to tests-03/04 under the gate at the 10 GiB floor. Tests-03 returned 75 after 40 seconds on the lock; tests-04 returned 73 at 10,150 MiB free. Neither started or produced a sealed archive. Added a local test that replaces an archive file with a different inode containing identical bytes between stat and open; the verifier rejected it. All three `retrieval-comparison/test_verify_gate_archive.py` tests passed locally. This does not resolve directory races or authenticate archives. Guard remains unapproved; no comparison ran.
+
+Next retry `retrieval-comparison/run_guard_checks.sh` via tests-03/04 with its input tree and verify sealed logs. Establish trusted launch binding, safe invocation-bound stop or exclusive authority, independent termination and cgroup checks, and crash durability; implement and independently verify `retrieval-comparison/SYNTHETIC-CELL-BOUNDARY-20261213.md` and fixture receipt integration before setup or cells. Prepare pinned streaming workload for rust-perf; privately check Category C separation. Rights, protocol, runtime, manifest, reviews and exact-head gate remain open.
 
 ## Revision gf: archive file substitution checks
 

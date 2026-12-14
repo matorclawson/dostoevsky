@@ -35,6 +35,33 @@ class GateArchiveTests(unittest.TestCase):
                 with self.assertRaises(OSError):
                     runpy.run_path(str(script), run_name='__main__')
 
+    def test_replaced_regular_file_is_rejected_even_with_same_bytes(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get('ZEO_TEST_TMP')) as directory:
+            root = Path(directory) / 'archive'
+            root.mkdir()
+            payload = root / 'payload'
+            payload.write_bytes(b'data')
+            replacement = Path(directory) / 'replacement'
+            replacement.write_bytes(b'data')
+            (root / '.zeo-ready').write_bytes(b'')
+            tree = b'f ./payload\n'
+            (root / '.zeo-archive.tree').write_bytes(tree)
+            manifest = (hashlib.sha256(tree).hexdigest() + '  ./.zeo-archive.tree\n' +
+                        hashlib.sha256(b'data').hexdigest() + '  ./payload\n').encode()
+            (root / '.zeo-archive.sha256').write_bytes(manifest)
+            script = Path(__file__).with_name('verify_gate_archive.py')
+            argv = [str(script), str(root), hashlib.sha256(manifest).hexdigest()]
+            original = os.open
+
+            def replace_on_open(path, flags, *args, **kwargs):
+                if Path(path) == payload:
+                    os.replace(replacement, payload)
+                return original(path, flags, *args, **kwargs)
+
+            with mock.patch.object(sys, 'argv', argv), mock.patch('os.open', side_effect=replace_on_open):
+                with self.assertRaisesRegex(ValueError, 'changed before open'):
+                    runpy.run_path(str(script), run_name='__main__')
+
     def test_unreadable_subtree_cannot_pass_partial_manifest(self):
         with tempfile.TemporaryDirectory(dir=os.environ.get('ZEO_TEST_TMP')) as directory:
             root = Path(directory) / 'archive'

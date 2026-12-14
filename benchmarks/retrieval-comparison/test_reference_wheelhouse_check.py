@@ -33,6 +33,18 @@ class WheelhouseCheckTest(unittest.TestCase):
             with mock.patch.multiple(check, MANIFEST_SHA256=sha(manifest_data),
                                      REQUIREMENTS_SHA256=sha(requirements_data), PIP_SHA256=sha(b'pip')):
                 self.assertEqual(check.verify(wheels, bootstrap), 33)
+                original_read = Path.read_bytes
+                def replace_after_read(path):
+                    data = original_read(path)
+                    if path == wheels / 'SHA256SUMS':
+                        path.write_bytes(b'replaced after read')
+                    if path == bootstrap / 'exact-requirements.txt':
+                        path.write_bytes(b'replaced after read')
+                    return data
+                with mock.patch.object(Path, 'read_bytes', replace_after_read):
+                    self.assertEqual(check.verify(wheels, bootstrap), 33)
+                (wheels / 'SHA256SUMS').write_bytes(manifest_data)
+                (bootstrap / 'exact-requirements.txt').write_bytes(requirements_data)
                 victim = wheels / 'pkg0-1-py3-none-any.whl'
                 victim.write_bytes(b'changed')
                 with self.assertRaisesRegex(ValueError, 'wheel hash differs'):

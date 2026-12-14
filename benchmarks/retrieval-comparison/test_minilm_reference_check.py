@@ -76,6 +76,30 @@ class ReferenceVectorsTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'artifact hash differs'):
                 with self.module.snapshot_model_artifacts(source, root, expected):
                     pass
+
+    def test_snapshot_rejects_oversized_and_nonregular_sources(self):
+        import hashlib
+        import os
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'source'
+            source.mkdir()
+            artifact = source / 'artifact'
+            artifact.write_bytes(b'12345')
+            expected = {'artifact': hashlib.sha256(b'12345').hexdigest()}
+            with self.assertRaisesRegex(ValueError, 'bounded regular file'):
+                with self.module.snapshot_model_artifacts(source, root, expected, 4):
+                    pass
+            artifact.unlink()
+            os.mkfifo(artifact)
+            with self.assertRaisesRegex(ValueError, 'bounded regular file'):
+                with self.module.snapshot_model_artifacts(source, root, expected, 5):
+                    pass
+            artifact.unlink()
+            artifact.symlink_to(root / 'missing')
+            with self.assertRaises(OSError):
+                with self.module.snapshot_model_artifacts(source, root, expected, 5):
+                    pass
             (source / 'artifact').unlink()
             with self.assertRaises(FileNotFoundError):
                 with self.module.snapshot_model_artifacts(source, root, expected):
@@ -83,6 +107,7 @@ class ReferenceVectorsTest(unittest.TestCase):
 
     def test_snapshot_rejects_persistent_changes(self):
         import hashlib
+        import os
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source = root / 'source'
@@ -95,6 +120,10 @@ class ReferenceVectorsTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'inventory changed'):
                 with self.module.snapshot_model_artifacts(source, root, expected) as snapshot:
                     (snapshot / 'extra').write_bytes(b'extra')
+            with self.assertRaisesRegex(ValueError, 'inventory changed'):
+                with self.module.snapshot_model_artifacts(source, root, expected) as snapshot:
+                    (snapshot / 'artifact').unlink()
+                    os.mkfifo(snapshot / 'artifact')
 
     def test_vector_validation(self):
         compare = self.module.compare_vectors

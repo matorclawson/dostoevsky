@@ -4,6 +4,8 @@ import argparse
 from contextlib import contextmanager
 import hashlib
 import json
+import os
+import stat
 import tempfile
 from pathlib import Path
 
@@ -31,16 +33,26 @@ EXPECTED_MODEL_SHA256 = {
 
 
 @contextmanager
-def snapshot_model_artifacts(root, scratch_root, expected=EXPECTED_MODEL_SHA256):
+def snapshot_model_artifacts(root, scratch_root, expected=EXPECTED_MODEL_SHA256, max_artifact_bytes=256 * 1024 * 1024):
     """Copy only expected artifacts and verify the exact copied bytes before loading."""
+    if not isinstance(max_artifact_bytes, int) or isinstance(max_artifact_bytes, bool) or max_artifact_bytes < 1:
+        raise ValueError('invalid artifact size limit')
     with tempfile.TemporaryDirectory(prefix='minilm-reference-', dir=scratch_root) as directory:
         snapshot = Path(directory)
         for name, digest in expected.items():
             destination = snapshot / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             actual = hashlib.sha256()
-            with (root / name).open('rb') as source, destination.open('xb') as target:
-                for chunk in iter(lambda: source.read(1024 * 1024), b''):
+            fd = os.open(root / name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            with os.fdopen(fd, 'rb') as source, destination.open('xb') as target:
+                info = os.fstat(source.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_size > max_artifact_bytes:
+                    raise ValueError(f'model artifact is not a bounded regular file: {name}')
+                size = 0
+                while chunk := source.read(min(1024 * 1024, max_artifact_bytes - size + 1)):
+                    size += len(chunk)
+                    if size > max_artifact_bytes:
+                        raise ValueError(f'model artifact exceeds size limit: {name}')
                     actual.update(chunk)
                     target.write(chunk)
             if actual.hexdigest() != digest:
@@ -56,8 +68,16 @@ def snapshot_model_artifacts(root, scratch_root, expected=EXPECTED_MODEL_SHA256)
             if path.is_symlink():
                 raise ValueError(f'snapshot artifact replaced: {name}')
             actual = hashlib.sha256()
-            with path.open('rb') as source:
-                for chunk in iter(lambda: source.read(1024 * 1024), b''):
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            with os.fdopen(fd, 'rb') as source:
+                info = os.fstat(source.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_size > max_artifact_bytes:
+                    raise ValueError(f'snapshot artifact is not a bounded regular file: {name}')
+                size = 0
+                while chunk := source.read(min(1024 * 1024, max_artifact_bytes - size + 1)):
+                    size += len(chunk)
+                    if size > max_artifact_bytes:
+                        raise ValueError(f'snapshot artifact exceeds size limit: {name}')
                     actual.update(chunk)
             if actual.hexdigest() != digest:
                 raise ValueError(f'snapshot artifact changed: {name}')

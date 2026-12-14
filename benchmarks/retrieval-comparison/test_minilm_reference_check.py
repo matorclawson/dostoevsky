@@ -60,6 +60,20 @@ class ReferenceVectorsTest(unittest.TestCase):
             sys.modules.pop('minilm_reference_check', None)
             cls.module = importlib.import_module('minilm_reference_check')
 
+    def test_model_artifact_hash_and_missing_file(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'artifact').write_bytes(b'expected')
+            expected = {'artifact': hashlib.sha256(b'expected').hexdigest()}
+            self.module.verify_model_artifacts(root, expected)
+            (root / 'artifact').write_bytes(b'altered')
+            with self.assertRaisesRegex(ValueError, 'artifact hash differs'):
+                self.module.verify_model_artifacts(root, expected)
+            (root / 'artifact').unlink()
+            with self.assertRaises(FileNotFoundError):
+                self.module.verify_model_artifacts(root, expected)
+
     def test_vector_validation(self):
         compare = self.module.compare_vectors
         compare([[1, 0], [0, 1]], [[1, 0], [0, 1]], 2, dimension=2)
@@ -111,6 +125,7 @@ class ReferenceVectorsTest(unittest.TestCase):
             model.encode.side_effect = encode
             output = root / 'result.json'
             with mock.patch.object(sys, 'argv', ['check', '--model', str(root), '--fixture', str(root), '--out', str(output)]), \
+                 mock.patch.object(module, 'verify_model_artifacts'), \
                  mock.patch.object(module, 'SentenceTransformer', return_value=model), \
                  mock.patch.object(module, 'Tokenizer'), \
                  mock.patch.object(module, 'compare_tokenizer_inputs'):
@@ -133,6 +148,7 @@ class ReferenceVectorsTest(unittest.TestCase):
             model.encode.return_value = [[1, 0] + [0] * 382] * 2
             output = root / 'result.json'
             with mock.patch.object(sys, 'argv', ['check', '--model', str(root), '--fixture', str(root), '--out', str(output)]), \
+                 mock.patch.object(module, 'verify_model_artifacts'), \
                  mock.patch.object(module, 'SentenceTransformer', return_value=model), \
                  mock.patch.object(module, 'Tokenizer'), \
                  mock.patch.object(module, 'compare_tokenizer_inputs'):

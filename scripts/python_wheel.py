@@ -215,6 +215,7 @@ def linux_floor(module, architecture="aarch64"):
             raise Unsound("%s section is not uniquely mapped by PT_LOAD" % module)
 
     needed, versions, undefined = set(), set(), set()
+    need_indices = set()
     tags = {}
     selected = {}
     dynamic_symbols = 0
@@ -240,7 +241,7 @@ def linux_floor(module, architecture="aarch64"):
                     break
                 if tag in (15, 29, 35, 36, 37):  # RPATH, RUNPATH, RELRSZ, RELR, RELRENT
                     raise Unsound("%s has unsupported dynamic tag %d" % (module, tag))
-                if tag in (4, 5, 6, 10, 11, 0x6ffffef5, 0x6ffffffe, 0x6fffffff):
+                if tag in (4, 5, 6, 10, 11, 0x6ffffef5, 0x6ffffff0, 0x6ffffffe, 0x6fffffff):
                     if tag in tags:
                         raise Unsound("%s has duplicate dynamic table tags" % module)
                     tags[tag] = value
@@ -286,7 +287,11 @@ def linux_floor(module, architecture="aarch64"):
                     if aux_at < offset or aux_at + 16 > offset + size:
                         raise Unsound("%s has invalid version auxiliaries" % module)
                     claim_version_record(aux_at)
-                    _, _, _, version_name, aux_following = struct.unpack_from("<IHHII", data, aux_at)
+                    _, _, other, version_name, aux_following = struct.unpack_from("<IHHII", data, aux_at)
+                    index = other & 0x7fff
+                    if index < 2 or index in need_indices:
+                        raise Unsound("%s has invalid version need indices" % module)
+                    need_indices.add(index)
                     versions.add((provider, name(link, version_name)))
                     if ((aux_index + 1 < aux_count and aux_following < 16) or
                             (aux_index + 1 == aux_count and aux_following != 0)):
@@ -306,6 +311,19 @@ def linux_floor(module, architecture="aarch64"):
             tags.get(6) != symbols[0] or tags.get(11) != 24 or
             tags.get(0x6ffffffe) != verneed[0] or tags.get(0x6fffffff) != verneed[4]):
         raise Unsound("%s loader tables do not match sections" % module)
+    address = tags.get(0x6ffffff0)  # DT_VERSYM has one halfword per dynamic symbol.
+    size = symbols[2] // 24 * 2
+    candidates = [p for p in loads if address is not None and address >= p[3] and address + size <= p[3] + p[5]]
+    if len(candidates) != 1:
+        raise Unsound("%s has an unmapped symbol version table" % module)
+    p = candidates[0]
+    offset = p[2] + address - p[3]
+    loaded((0, 0, 0, address, offset, size))
+    for i in range(symbols[2] // 24):
+        index, = struct.unpack_from("<H", data, offset + 2 * i)
+        shndx, = struct.unpack_from("<H", data, symbols[1] + 24 * i + 6)
+        if shndx == 0 and (index & 0x7fff) > 1 and (index & 0x7fff) not in need_indices:
+            raise Unsound("%s has an unknown symbol version index" % module)
     if 4 not in tags and 0x6ffffef5 not in tags:
         raise Unsound("%s has no loader hash table" % module)
     if 4 in tags:  # DT_HASH: nchain is the loader's dynamic symbol count.

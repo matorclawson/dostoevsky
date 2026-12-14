@@ -17,14 +17,15 @@ def elf(machine, loader, version="GLIBC_2.17", extra_tag=None, symbol="safe_symb
     strings += symbol.encode() + b"\0"
     dynsym = bytes(24) + struct.pack("<IBBHQQ", symbol_offset, 0x12, 0, 0, 0, 0)
     verneed = struct.pack("<HHIII", 1, 1, 1, 16, 0)
-    vernaux = struct.pack("<IHHII", 0, 0, 0, len(loader) + 2, 0)
+    vernaux = struct.pack("<IHHII", 0, 0, 2, len(loader) + 2, 0)
     start = 64 + 5 * 64 + 2 * 56
-    dynamic_size = 16 * (10 + (extra_tag is not None))
+    dynamic_size = 16 * (11 + (extra_tag is not None))
     dynamic_at = start + len(strings)
     verneed_at = dynamic_at + dynamic_size
     symbols_at = verneed_at + len(verneed + vernaux)
     tags = [(1, 1), (5, start), (10, len(strings)), (6, symbols_at), (11, 24),
-            (0x6ffffffe, verneed_at), (0x6fffffff, 1), (4, symbols_at + len(dynsym))]
+            (0x6ffffffe, verneed_at), (0x6fffffff, 1), (4, symbols_at + len(dynsym) + 4),
+            (0x6ffffff0, symbols_at + len(dynsym))]
     if extra_tag is not None:
         tags.append((extra_tag, 0))
     # A bogus DT_NEEDED after DT_NULL must not be interpreted.
@@ -44,13 +45,27 @@ def elf(machine, loader, version="GLIBC_2.17", extra_tag=None, symbol="safe_symb
     table += section(0x6ffffffe, verneed_at, len(verneed + vernaux), 1, 1)
     table += section(11, symbols_at, len(dynsym), 1)
     hash_data = struct.pack("<5I", 1, 2, 1, 0, 0)
-    total = symbols_at + len(dynsym) + len(hash_data)
+    total = symbols_at + len(dynsym) + 4 + len(hash_data)
     dynamic_program = struct.pack("<IIQQQQQQ", 2, 6, dynamic_at, dynamic_at, 0, len(dynamic), len(dynamic), 8)
     load = struct.pack("<IIQQQQQQ", 1, 4, 0, 0, 0, total, total, 4096)
-    return bytes(header) + table + dynamic_program + load + strings + dynamic + verneed + vernaux + dynsym + hash_data
+    return bytes(header) + table + dynamic_program + load + strings + dynamic + verneed + vernaux + dynsym + struct.pack("<HH", 0, 2) + hash_data
 
 
 class LinuxWheelPlatform(unittest.TestCase):
+    def test_symbol_version_indices(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory) / "module.so"
+            original = bytearray(elf(183, "libc.so.6"))
+            versym = len(original) - 24
+            for index in (1, 2, 0x8002):
+                struct.pack_into("<H", original, versym + 2, index)
+                module.write_bytes(original)
+                self.assertEqual(wheel.linux_floor(module)[0], (2, 17))
+            struct.pack_into("<H", original, versym + 2, 3)
+            module.write_bytes(original)
+            with self.assertRaisesRegex(wheel.Unsound, "unknown symbol version"):
+                wheel.linux_floor(module)
+
     def test_gnu_hash_bounds_and_required_hash(self):
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / "module.so"

@@ -11,8 +11,11 @@ wheel = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wheel)
 
 
-def elf(machine, loader, version="GLIBC_2.17", extra_tag=None):
+def elf(machine, loader, version="GLIBC_2.17", extra_tag=None, symbol="safe_symbol"):
     strings = b"\0" + loader.encode() + b"\0" + version.encode() + b"\0"
+    symbol_offset = len(strings)
+    strings += symbol.encode() + b"\0"
+    dynsym = bytes(24) + struct.pack("<IBBHQQ", symbol_offset, 0x12, 0, 0, 0, 0)
     # A bogus DT_NEEDED after DT_NULL must not be interpreted.
     dynamic = struct.pack("<qQ", 1, 1)
     if extra_tag is not None:
@@ -24,17 +27,30 @@ def elf(machine, loader, version="GLIBC_2.17", extra_tag=None):
     header[:6] = b"\x7fELF\x02\x01"
     struct.pack_into("<HH", header, 0x10, 3, machine)
     struct.pack_into("<Q", header, 0x28, 64)
-    struct.pack_into("<HH", header, 0x3a, 64, 4)
-    start = 64 + 4 * 64
+    struct.pack_into("<HH", header, 0x3a, 64, 5)
+    start = 64 + 5 * 64
     def section(kind, offset, size, link=0, info=0):
         return struct.pack("<IIQQQQIIQQ", 0, kind, 0, 0, offset, size, link, info, 0, 0)
     table = section(0, 0, 0) + section(3, start, len(strings))
     table += section(6, start + len(strings), len(dynamic), 1)
     table += section(0x6ffffffe, start + len(strings) + len(dynamic), len(verneed + vernaux), 1, 1)
-    return bytes(header) + table + strings + dynamic + verneed + vernaux
+    table += section(11, start + len(strings) + len(dynamic) + len(verneed + vernaux), len(dynsym), 1)
+    return bytes(header) + table + strings + dynamic + verneed + vernaux + dynsym
 
 
 class LinuxWheelPlatform(unittest.TestCase):
+    def test_old_policy_blacklist(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory) / "module.so"
+            for symbol in ("__cxa_thread_atexit_impl", "__issignaling", "__issignalingf", "__issignalingl",
+                           "pthread_getattr_default_np", "pthread_setattr_default_np"):
+                with self.subTest(symbol=symbol):
+                    module.write_bytes(elf(183, "libc.so.6", symbol=symbol))
+                    with self.assertRaisesRegex(wheel.Unsound, "symbols blacklisted"):
+                        wheel.linux_floor(module)
+                    module.write_bytes(elf(183, "libc.so.6", version="GLIBC_2.34", symbol=symbol))
+                    self.assertEqual(wheel.linux_floor(module)[0], (2, 34))
+
     def test_matching_architecture_and_loader_and_wrong_architecture(self):
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / "module.so"

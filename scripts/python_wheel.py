@@ -183,7 +183,8 @@ def linux_floor(module, architecture="aarch64"):
         start = sections[table][4] + at
         return data[start:data.index(b"\0", start)].decode()
 
-    needed, versions = set(), set()
+    needed, versions, undefined = set(), set(), set()
+    dynamic_symbols = 0
     for _, kind, _, _, offset, size, link, info, _, _ in sections:
         if kind == 6:  # SHT_DYNAMIC: pairs of tag and value; tag 1 is DT_NEEDED
             for at in range(offset, offset + size, 16):
@@ -194,6 +195,14 @@ def linux_floor(module, architecture="aarch64"):
                     raise Unsound("%s has unsupported dynamic tag %d" % (module, tag))
                 if tag == 1:
                     needed.add(name(link, value))
+        elif kind == 11:  # SHT_DYNSYM: conservatively check every undefined symbol name
+            dynamic_symbols += 1
+            if offset + size > len(data) or size % 24 or link >= len(sections) or sections[link][1] != 3:
+                raise Unsound("%s has an invalid dynamic symbol table" % module)
+            for at in range(offset, offset + size, 24):
+                symbol_name, _, _, shndx, _, _ = struct.unpack_from("<IBBHQQ", data, at)
+                if shndx == 0 and symbol_name:
+                    undefined.add(name(link, symbol_name))
         elif kind == 0x6FFFFFFE:  # SHT_GNU_verneed: for each library, the symbol versions asked of it
             at = offset
             for _ in range(info):
@@ -215,6 +224,15 @@ def linux_floor(module, architecture="aarch64"):
     glibc = [(int(m.group(1)), int(m.group(2))) for m in (re.fullmatch(r"GLIBC_(\d+)\.(\d+)(\.\d+)?", v) for _, v in versions) if m]
     if not glibc:
         raise Unsound("%s asks for no GLIBC symbol version: not linked against glibc" % module)
+    if dynamic_symbols != 1:
+        raise Unsound("%s must have one dynamic symbol table" % module)
+    # auditwheel policy 957233d: libc/libm/libpthread blacklist through 2.17.
+    # Check names without assigning a provider, so ambiguous imports fail closed.
+    old_glibc_blacklist = {"__cxa_thread_atexit_impl", "__issignaling", "__issignalingf", "__issignalingl",
+                           "pthread_getattr_default_np", "pthread_setattr_default_np"}
+    banned = sorted(undefined & old_glibc_blacklist)
+    if max(glibc) < (2, 24) and banned:
+        raise Unsound("%s has symbols blacklisted for its manylinux floor: %s" % (module, ", ".join(banned)))
     loader = {"aarch64": "ld-linux-aarch64.so.1", "x86_64": "ld-linux-x86-64.so.2"}[architecture]
     other = sorted(needed - LINUX_ALLOWED - {loader})
     if other:

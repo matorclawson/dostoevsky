@@ -489,6 +489,13 @@ class LinuxWheelPlatform(unittest.TestCase):
     def test_rejects_unverified_versions_and_dynamic_tags(self):
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / "module.so"
+            for provider in ("libc.so.6", "libm.so.6", "libpthread.so.0", "ld-linux-aarch64.so.1"):
+                with self.subTest(provider=provider):
+                    module.write_bytes(elf(183, provider, version="GLIBC_2.17"))
+                    self.assertEqual(wheel.linux_floor(module, "aarch64")[0], (2, 17))
+            module.write_bytes(elf(183, "libgcc_s.so.1", version="GLIBC_2.17"))
+            with self.assertRaisesRegex(wheel.Unsound, "unsupported symbol versions"):
+                wheel.linux_floor(module, "aarch64")
             for version in ("GLIBC_PRIVATE", "GLIBC_ABI_DT_RELR", "GCC_99.0"):
                 with self.subTest(version=version):
                     module.write_bytes(elf(183, "libc.so.6", version=version))

@@ -510,9 +510,12 @@ def linux_floor(module, architecture="aarch64"):
         "GLIBC_2.%d" % n for n in range(22, 36)
     }
     gcc_allowed = {"GCC_3.0", "GCC_3.3", "GCC_4.2.0"}
+    glibc_providers = (LINUX_ALLOWED - {"libgcc_s.so.1"}) | {
+        "ld-linux-aarch64.so.1", "ld-linux-x86-64.so.2"
+    }
     unexpected = sorted("%s:%s" % (lib, v) for lib, v in versions
-                        if not (architecture == "aarch64" and v in glibc_allowed)
-                        and not (architecture == "x86_64" and re.fullmatch(r"GLIBC_\d+\.\d+(?:\.\d+)?", v))
+                        if not (lib in glibc_providers and architecture == "aarch64" and v in glibc_allowed)
+                        and not (lib in glibc_providers and architecture == "x86_64" and re.fullmatch(r"GLIBC_\d+\.\d+(?:\.\d+)?", v))
                         and not (architecture == "aarch64" and lib == "libgcc_s.so.1" and v in gcc_allowed))
     if unexpected:
         raise Unsound("%s needs unsupported symbol versions: %s" % (module, ", ".join(unexpected)))

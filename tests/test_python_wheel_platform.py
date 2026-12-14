@@ -18,7 +18,7 @@ def elf(machine, loader, version="GLIBC_2.17", extra_tag=None):
     if extra_tag is not None:
         dynamic += struct.pack("<qQ", extra_tag, 0)
     dynamic += struct.pack("<qQqQ", 0, 0, 1, 0)
-    verneed = struct.pack("<HHIII", 1, 1, 0, 16, 0)
+    verneed = struct.pack("<HHIII", 1, 1, 1, 16, 0)
     vernaux = struct.pack("<IHHII", 0, 0, 0, len(loader) + 2, 0)
     header = bytearray(64)
     header[:6] = b"\x7fELF\x02\x01"
@@ -60,6 +60,15 @@ class LinuxWheelPlatform(unittest.TestCase):
                     module.write_bytes(elf(183, "libc.so.6", version=version))
                     with self.assertRaisesRegex(wheel.Unsound, "unsupported symbol versions"):
                         wheel.linux_floor(module, "aarch64")
+            module.write_bytes(elf(183, "libgcc_s.so.1", version="GCC_3.0"))
+            with self.assertRaisesRegex(wheel.Unsound, "no GLIBC"):
+                wheel.linux_floor(module, "aarch64")
+            module.write_bytes(elf(183, "libc.so.6", version="GCC_3.0"))
+            with self.assertRaisesRegex(wheel.Unsound, "unsupported symbol versions"):
+                wheel.linux_floor(module, "aarch64")
+            module.write_bytes(elf(183, "libgcc_s.so.1", version="GCC_7.0.0"))
+            with self.assertRaisesRegex(wheel.Unsound, "unsupported symbol versions"):
+                wheel.linux_floor(module, "aarch64")
             for tag in (15, 29, 35, 36, 37):
                 with self.subTest(tag=tag):
                     module.write_bytes(elf(183, "libc.so.6", extra_tag=tag))

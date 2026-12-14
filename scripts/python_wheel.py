@@ -197,17 +197,22 @@ def linux_floor(module, architecture="aarch64"):
         elif kind == 0x6FFFFFFE:  # SHT_GNU_verneed: for each library, the symbol versions asked of it
             at = offset
             for _ in range(info):
-                _, aux_count, _, aux, following = struct.unpack_from("<HHIII", data, at)
+                _, aux_count, provider_name, aux, following = struct.unpack_from("<HHIII", data, at)
+                provider = name(link, provider_name)
                 aux_at = at + aux
                 for _ in range(aux_count):
                     _, _, _, version_name, aux_following = struct.unpack_from("<IHHII", data, aux_at)
-                    versions.add(name(link, version_name))
+                    versions.add((provider, name(link, version_name)))
                     aux_at += aux_following
                 at += following
-    unexpected = sorted(v for v in versions if not re.fullmatch(r"GLIBC_\d+\.\d+(?:\.\d+)?", v))
+    # A conservative subset of PyPA auditwheel manylinux_2_17 aarch64 policy.
+    gcc_allowed = {"GCC_3.0", "GCC_3.3", "GCC_4.2.0"}
+    unexpected = sorted("%s:%s" % (lib, v) for lib, v in versions
+                        if not re.fullmatch(r"GLIBC_\d+\.\d+(?:\.\d+)?", v)
+                        and not (architecture == "aarch64" and lib == "libgcc_s.so.1" and v in gcc_allowed))
     if unexpected:
         raise Unsound("%s needs unsupported symbol versions: %s" % (module, ", ".join(unexpected)))
-    glibc = [(int(m.group(1)), int(m.group(2))) for m in (re.fullmatch(r"GLIBC_(\d+)\.(\d+)(\.\d+)?", v) for v in versions) if m]
+    glibc = [(int(m.group(1)), int(m.group(2))) for m in (re.fullmatch(r"GLIBC_(\d+)\.(\d+)(\.\d+)?", v) for _, v in versions) if m]
     if not glibc:
         raise Unsound("%s asks for no GLIBC symbol version: not linked against glibc" % module)
     loader = {"aarch64": "ld-linux-aarch64.so.1", "x86_64": "ld-linux-x86-64.so.2"}[architecture]

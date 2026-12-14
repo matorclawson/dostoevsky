@@ -39,6 +39,19 @@ def elf(machine, loader, version="GLIBC_2.17", extra_tag=None, symbol="safe_symb
 
 
 class LinuxWheelPlatform(unittest.TestCase):
+    def test_rejects_missing_or_unterminated_dynamic_section(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory) / "module.so"
+            original = elf(183, "libc.so.6")
+            missing = bytearray(original)
+            struct.pack_into("<I", missing, 64 + 2 * 64 + 4, 0)
+            unterminated = bytearray(original)
+            struct.pack_into("<Q", unterminated, 64 + 2 * 64 + 32, 16)
+            for broken in (missing, unterminated):
+                module.write_bytes(broken)
+                with self.assertRaises(wheel.Unsound):
+                    wheel.linux_floor(module)
+
     def test_rejects_malformed_sections_and_strings(self):
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / "module.so"

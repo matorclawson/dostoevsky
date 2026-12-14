@@ -196,20 +196,26 @@ def linux_floor(module, architecture="aarch64"):
 
     needed, versions, undefined = set(), set(), set()
     dynamic_symbols = 0
+    dynamic_sections = 0
     for _, kind, _, _, offset, size, link, info, _, _ in sections:
         if kind in (6, 11, 0x6FFFFFFE) and offset + size > len(data):
             raise Unsound("%s has an out-of-bounds section" % module)
         if kind == 6:  # SHT_DYNAMIC: pairs of tag and value; tag 1 is DT_NEEDED
+            dynamic_sections += 1
             if size % 16:
                 raise Unsound("%s has an invalid dynamic section" % module)
+            terminated = False
             for at in range(offset, offset + size, 16):
                 tag, value = struct.unpack_from("<qQ", data, at)
                 if tag == 0:  # DT_NULL terminates the dynamic table
+                    terminated = True
                     break
                 if tag in (15, 29, 35, 36, 37):  # RPATH, RUNPATH, RELRSZ, RELR, RELRENT
                     raise Unsound("%s has unsupported dynamic tag %d" % (module, tag))
                 if tag == 1:
                     needed.add(name(link, value))
+            if not terminated:
+                raise Unsound("%s has an unterminated dynamic section" % module)
         elif kind == 11:  # SHT_DYNSYM: conservatively check every undefined symbol name
             dynamic_symbols += 1
             if offset + size > len(data) or size % 24 or link >= len(sections) or sections[link][1] != 3:
@@ -249,8 +255,8 @@ def linux_floor(module, architecture="aarch64"):
     glibc = [(int(m.group(1)), int(m.group(2))) for m in (re.fullmatch(r"GLIBC_(\d+)\.(\d+)(\.\d+)?", v) for _, v in versions) if m]
     if not glibc:
         raise Unsound("%s asks for no GLIBC symbol version: not linked against glibc" % module)
-    if dynamic_symbols != 1:
-        raise Unsound("%s must have one dynamic symbol table" % module)
+    if dynamic_symbols != 1 or dynamic_sections != 1:
+        raise Unsound("%s must have one dynamic section and one dynamic symbol table" % module)
     # auditwheel policy 957233d: libc/libm/libpthread blacklist through 2.17.
     # Check names without assigning a provider, so ambiguous imports fail closed.
     old_glibc_blacklist = {"__cxa_thread_atexit_impl", "__issignaling", "__issignalingf", "__issignalingl",

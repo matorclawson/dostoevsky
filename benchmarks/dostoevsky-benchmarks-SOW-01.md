@@ -1,6 +1,14 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision hg, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision hh, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision hh: submit updated guard diagnostics
+
+Submitted the `b2669154` retrieval-comparison tree including the updated cgroup parser through tests-03/04 at the 10,240 MiB floor; input tar SHA-256 `b8d484a4c6b5ff1c561fbfe50131021b76a1025a538f39265016f0d2729c742b`. Tests-03 timed out on its lock after 40 seconds and tests-04 refused at 9,310 MiB. Neither started or produced an archive, so the updated code and live probes remain unverified on Linux.
+
+A separate read-only tests-04 SSH session's actual cgroup `cgroup.events` contained LF-terminated `populated 1` and `frozen 0`, consistent with the parser's canonical format. This is a snapshot of the SSH session, not a test of the parser, workload identity, termination or isolation. Guard remains unapproved; no setup, cell or comparison ran.
+
+Next retry committed `retrieval-comparison/run_guard_checks.sh` on tests-03/04 and verify any archive with `retrieval-comparison/verify_gate_archive.py`. Establish protected recovery authority, trusted launch, safe stop, termination, cgroup and crash durability per `retrieval-comparison/GUARD-EXTERNAL-STATUS-20261213.md`; verify source/build/binary binding, receipt integration and peak boundary before setup or cells. Prepare pinned streaming workload and privately check Category C separation. After the slice refresh upstream, inspect the diff, open a ready fork PR, gate its exact head and request Architect reviews.
 
 ## Revision hg: reject truncated cgroup observations
 

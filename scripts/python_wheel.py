@@ -504,10 +504,15 @@ def linux_floor(module, architecture="aarch64"):
                 mask = (1 << (hashed % 64)) | (1 << ((hashed >> bloom_shift) % 64))
                 if (hashed % buckets != bucket or (value & ~1) != (hashed & ~1) or bloom & mask != mask):
                     raise Unsound("%s has inconsistent GNU hash lookup metadata" % module)
-    # A conservative subset of PyPA auditwheel manylinux_2_17 aarch64 policy.
+    # Conservative subset of pinned auditwheel aarch64 policy through manylinux_2_35.
+    # Newer glibc symbol sets require a fresh policy and loader review.
+    glibc_allowed = {"GLIBC_2.0", "GLIBC_2.17", "GLIBC_2.18"} | {
+        "GLIBC_2.%d" % n for n in range(22, 36)
+    }
     gcc_allowed = {"GCC_3.0", "GCC_3.3", "GCC_4.2.0"}
     unexpected = sorted("%s:%s" % (lib, v) for lib, v in versions
-                        if not re.fullmatch(r"GLIBC_\d+\.\d+(?:\.\d+)?", v)
+                        if not (architecture == "aarch64" and v in glibc_allowed)
+                        and not (architecture == "x86_64" and re.fullmatch(r"GLIBC_\d+\.\d+(?:\.\d+)?", v))
                         and not (architecture == "aarch64" and lib == "libgcc_s.so.1" and v in gcc_allowed))
     if unexpected:
         raise Unsound("%s needs unsupported symbol versions: %s" % (module, ", ".join(unexpected)))
@@ -527,7 +532,7 @@ def linux_floor(module, architecture="aarch64"):
     other = sorted(needed - LINUX_ALLOWED - {loader})
     if other:
         raise Unsound("%s needs libraries a manylinux wheel may not need: %s" % (module, ", ".join(other)))
-    return max(glibc), sorted(needed)
+    return max(max(glibc), (2, 17)) if architecture == "aarch64" else max(glibc), sorted(needed)
 
 
 def macos_target(module):

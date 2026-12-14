@@ -472,6 +472,20 @@ class LinuxWheelPlatform(unittest.TestCase):
                         else:
                             self.assertEqual(wheel.platform_tag(module), "manylinux_2_17_" + arch)
 
+    def test_aarch64_glibc_versions_are_policy_scoped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory) / "module.so"
+            for version, floor in (("GLIBC_2.0", (2, 17)), ("GLIBC_2.18", (2, 18)),
+                                   ("GLIBC_2.34", (2, 34)), ("GLIBC_2.35", (2, 35))):
+                with self.subTest(version=version):
+                    module.write_bytes(elf(183, "libc.so.6", version=version))
+                    self.assertEqual(wheel.linux_floor(module, "aarch64")[0], floor)
+            for version in ("GLIBC_2.19", "GLIBC_2.34.1", "GLIBC_2.36", "GLIBC_2.999"):
+                with self.subTest(version=version):
+                    module.write_bytes(elf(183, "libc.so.6", version=version))
+                    with self.assertRaisesRegex(wheel.Unsound, "unsupported symbol versions"):
+                        wheel.linux_floor(module, "aarch64")
+
     def test_rejects_unverified_versions_and_dynamic_tags(self):
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / "module.so"

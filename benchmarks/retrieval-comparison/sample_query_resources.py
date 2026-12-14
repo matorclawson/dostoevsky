@@ -66,8 +66,9 @@ with a.receipt.open('x') as receipt:
                 count += 1
                 time.sleep(a.interval)
             exit_code = child.wait()
-            if ps(a.service_pid)['started'] != original['started']:
-                raise ValueError('service PID was reused')
+            service = ps(a.service_pid)
+            if service['started'] != original['started'] or service['state'].startswith('Z') or service['rss_kib'] <= 0:
+                raise ValueError('service identity changed or process is not live')
             result.update(client_exit_code=exit_code, samples=count, elapsed_seconds=time.monotonic()-start)
             if exit_code != 0 or count == 0:
                 raise ValueError('client failed or no resource samples captured')

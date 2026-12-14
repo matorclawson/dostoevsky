@@ -14,11 +14,18 @@ import time
 from pathlib import Path
 
 
-def digest(path):
+def digest(path, expected):
     h = hashlib.sha256()
-    with path.open('rb') as f:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as f:
+        before = os.fstat(f.fileno())
+        identity = lambda s: (s.st_dev, s.st_ino, s.st_mode, s.st_nlink, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+        if not stat.S_ISREG(before.st_mode) or identity(before) != identity(expected):
+            raise ValueError(f'file changed before reading: {path}')
         for block in iter(lambda: f.read(1024 * 1024), b''):
             h.update(block)
+        if identity(os.fstat(f.fileno())) != identity(before):
+            raise ValueError(f'file changed while reading: {path}')
     return h.hexdigest()
 
 
@@ -43,7 +50,7 @@ def inventory(root):
                 if info.st_nlink != 1:
                     raise ValueError(f'hard-linked file: {rel}')
                 identities.add((info.st_dev, info.st_ino))
-                records.append({'path': rel, 'type': 'file', 'size': info.st_size, 'sha256': digest(path)})
+                records.append({'path': rel, 'type': 'file', 'size': info.st_size, 'sha256': digest(path, info)})
             else:
                 raise ValueError(f'link or special file: {rel}')
     return sorted(records, key=lambda x: x['path']), identities

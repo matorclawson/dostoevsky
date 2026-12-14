@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision gv, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision gw, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision gw: retry committed guard diagnostics
+
+Submitted the retrieval-comparison tree from commit `b60d901c78564b87266d7a7b0e5c3fdcc70134ad` through the tests-03/04 gate with the 10,240 MiB floor. The input tar SHA-256 was `2987618d9785c8a2d01a92dd6228a51707611d64da2c9af7df6928c55e0eb082`. Tests-03 timed out on its lock after 40 seconds (exit 75); tests-04 refused at 9,782 MiB free (exit 73). Neither job started or produced an archive, so the live object-path observation remains unrun. Guard remains unapproved; no comparison ran.
+
+Next retry the committed guard diagnostics through the gate and verify any sealed archives. Establish trusted launch binding, safe invocation-bound stop or tested exclusive authority, independent termination and cgroup checks, and crash durability; bind the complete verified source and build environment to the binary and independently verify receipt integration and the whole-cell peak boundary before setup or cells. Prepare a pinned streaming workload for rust-perf and privately check Category C separation. Rights, protocol, runtime, manifest, reviews and exact-head gate remain open.
 
 ## Revision gv: identify candidate fixture build inputs
 

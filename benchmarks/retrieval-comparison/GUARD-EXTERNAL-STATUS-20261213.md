@@ -106,3 +106,14 @@ object reference has any invocation-specific guarantee across unit reuse has
 not been established by this observation; its name-derived path is not proof of
 such a guarantee. Do not connect it to cleanup without verifying that property
 or an alternative exclusive-authority mechanism.
+
+### Tests-04 user-bus credential observation
+
+Read-only checks on 14 December 2026 found the authenticated tests-04 SSH
+account has UID 999; its `XDG_RUNTIME_DIR` was `/run/user/999`, owned by UID
+999 with mode 0700, and its bus socket was owned by UID 999 with mode 0666.
+These observations do not test D-Bus authorization or prove that a particular
+workload can perform a manager operation. They do mean that a workload running
+with the same UID must not be assumed isolated from that account's user-bus
+path by Unix directory permissions. Trusted controller credentials and an
+actual workload/controller separation mechanism remain to be designed and tested.

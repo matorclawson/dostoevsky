@@ -215,13 +215,13 @@ def linux_floor(module, architecture="aarch64"):
             raise Unsound("%s section is not uniquely mapped by PT_LOAD" % module)
 
     needed, versions, undefined = set(), set(), set()
-    need_indices = set()
+    need_indices, definition_indices = set(), set()
     tags = {}
     selected = {}
     dynamic_symbols = 0
     dynamic_sections = 0
     for _, kind, _, address, offset, size, link, info, _, _ in sections:
-        if kind in (6, 11, 0x6FFFFFFE) and offset + size > len(data):
+        if kind in (6, 11, 0x6FFFFFFD, 0x6FFFFFFE) and offset + size > len(data):
             raise Unsound("%s has an out-of-bounds section" % module)
         if kind == 6:  # SHT_DYNAMIC: pairs of tag and value; tag 1 is DT_NEEDED
             dynamic_sections += 1
@@ -241,7 +241,7 @@ def linux_floor(module, architecture="aarch64"):
                     break
                 if tag in (15, 29, 35, 36, 37):  # RPATH, RUNPATH, RELRSZ, RELR, RELRENT
                     raise Unsound("%s has unsupported dynamic tag %d" % (module, tag))
-                if tag in (4, 5, 6, 10, 11, 0x6ffffef5, 0x6ffffff0, 0x6ffffffe, 0x6fffffff):
+                if tag in (4, 5, 6, 10, 11, 0x6ffffef5, 0x6ffffff0, 0x6ffffffc, 0x6ffffffd, 0x6ffffffe, 0x6fffffff):
                     if tag in tags:
                         raise Unsound("%s has duplicate dynamic table tags" % module)
                     tags[tag] = value
@@ -259,6 +259,40 @@ def linux_floor(module, architecture="aarch64"):
                 symbol_name, _, _, shndx, _, _ = struct.unpack_from("<IBBHQQ", data, at)
                 if shndx == 0 and symbol_name:
                     undefined.add(name(link, symbol_name))
+        elif kind == 0x6FFFFFFD:  # SHT_GNU_verdef: definitions share the version-index namespace.
+            selected.setdefault(kind, []).append((address, offset, size, link, info))
+            loaded((0, kind, 0, address, offset, size))
+            if not info or info > size // 20:
+                raise Unsound("%s has invalid version definition count" % module)
+            at = offset
+            occupied = []
+
+            def claim_definition(position, length):
+                if (position < offset or position + length > offset + size or
+                        any(position < end and start < position + length for start, end in occupied)):
+                    raise Unsound("%s has invalid version definition records" % module)
+                occupied.append((position, position + length))
+
+            for definition_number in range(info):
+                claim_definition(at, 20)
+                version, _, index, aux_count, _, aux, following = struct.unpack_from("<HHHHIII", data, at)
+                index &= 0x7fff
+                if (version != 1 or not index or index in definition_indices or not aux_count or
+                        aux < 20 or aux_count > size // 8 or
+                        (definition_number + 1 < info and following < 20) or
+                        (definition_number + 1 == info and following != 0)):
+                    raise Unsound("%s has invalid version definitions" % module)
+                definition_indices.add(index)
+                aux_at = at + aux
+                for aux_number in range(aux_count):
+                    claim_definition(aux_at, 8)
+                    definition_name, aux_following = struct.unpack_from("<II", data, aux_at)
+                    name(link, definition_name)
+                    if ((aux_number + 1 < aux_count and aux_following < 8) or
+                            (aux_number + 1 == aux_count and aux_following != 0)):
+                        raise Unsound("%s has invalid version definition auxiliaries" % module)
+                    aux_at += aux_following
+                at += following
         elif kind == 0x6FFFFFFE:  # SHT_GNU_verneed: for each library, the symbol versions asked of it
             selected.setdefault(kind, []).append((address, offset, size, link, info))
             loaded((0, kind, 0, address, offset, size))
@@ -300,10 +334,17 @@ def linux_floor(module, architecture="aarch64"):
                 at += following
     if len(selected.get(6, [])) != 1 or len(selected.get(11, [])) != 1 or len(selected.get(0x6ffffffe, [])) != 1:
         raise Unsound("%s must have one loader-visible dynamic, symbol and version section" % module)
+    definitions = selected.get(0x6ffffffd, [])
+    if (len(definitions) > 1 or bool(definitions) != (0x6ffffffc in tags) or
+            bool(definitions) != (0x6ffffffd in tags) or definition_indices & need_indices):
+        raise Unsound("%s has inconsistent version definitions" % module)
     dynamic, symbols, verneed = (selected[k][0] for k in (6, 11, 0x6ffffffe))
     string_index = dynamic[3]
     if string_index >= len(sections) or sections[string_index][1] != 3:
         raise Unsound("%s has an invalid dynamic string table" % module)
+    if definitions and (definitions[0][3] != string_index or tags[0x6ffffffc] != definitions[0][0]
+                        or tags[0x6ffffffd] != definitions[0][4]):
+        raise Unsound("%s loader version definitions do not match sections" % module)
     strings = sections[string_index]
     loaded(strings)
     if (symbols[3] != string_index or verneed[3] != string_index or

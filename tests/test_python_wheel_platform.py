@@ -11,21 +11,25 @@ wheel = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wheel)
 
 
-def elf(machine, loader, version="GLIBC_2.17", extra_tag=None, symbol="safe_symbol"):
+def elf(machine, loader, version="GLIBC_2.17", extra_tag=None, symbol="safe_symbol", definition=None):
     strings = b"\0" + loader.encode() + b"\0" + version.encode() + b"\0"
     symbol_offset = len(strings)
     strings += symbol.encode() + b"\0"
     dynsym = bytes(24) + struct.pack("<IBBHQQ", symbol_offset, 0x12, 0, 0, 0, 0)
     verneed = struct.pack("<HHIII", 1, 1, 1, 16, 0)
     vernaux = struct.pack("<IHHII", 0, 0, 2, len(loader) + 2, 0)
-    start = 64 + 5 * 64 + 2 * 56
-    dynamic_size = 16 * (11 + (extra_tag is not None))
+    section_count = 5 + (definition is not None)
+    start = 64 + section_count * 64 + 2 * 56
+    dynamic_size = 16 * (11 + (extra_tag is not None) + 2 * (definition is not None))
     dynamic_at = start + len(strings)
     verneed_at = dynamic_at + dynamic_size
     symbols_at = verneed_at + len(verneed + vernaux)
     tags = [(1, 1), (5, start), (10, len(strings)), (6, symbols_at), (11, 24),
             (0x6ffffffe, verneed_at), (0x6fffffff, 1), (4, symbols_at + len(dynsym) + 4),
             (0x6ffffff0, symbols_at + len(dynsym))]
+    definition_at = symbols_at + len(dynsym) + 4 + 20
+    if definition is not None:
+        tags += [(0x6ffffffc, definition_at), (0x6ffffffd, 1)]
     if extra_tag is not None:
         tags.append((extra_tag, 0))
     # A bogus DT_NEEDED after DT_NULL must not be interpreted.
@@ -35,9 +39,9 @@ def elf(machine, loader, version="GLIBC_2.17", extra_tag=None, symbol="safe_symb
     header[:6] = b"\x7fELF\x02\x01"
     struct.pack_into("<HH", header, 0x10, 3, machine)
     struct.pack_into("<Q", header, 0x28, 64)
-    struct.pack_into("<Q", header, 0x20, 64 + 5 * 64)
+    struct.pack_into("<Q", header, 0x20, 64 + section_count * 64)
     struct.pack_into("<HH", header, 0x36, 56, 2)
-    struct.pack_into("<HH", header, 0x3a, 64, 5)
+    struct.pack_into("<HH", header, 0x3a, 64, section_count)
     def section(kind, offset, size, link=0, info=0):
         return struct.pack("<IIQQQQIIQQ", 0, kind, 0, offset, offset, size, link, info, 0, 0)
     table = section(0, 0, 0) + section(3, start, len(strings))
@@ -45,13 +49,34 @@ def elf(machine, loader, version="GLIBC_2.17", extra_tag=None, symbol="safe_symb
     table += section(0x6ffffffe, verneed_at, len(verneed + vernaux), 1, 1)
     table += section(11, symbols_at, len(dynsym), 1)
     hash_data = struct.pack("<5I", 1, 2, 1, 0, 0)
-    total = symbols_at + len(dynsym) + 4 + len(hash_data)
+    definition_data = b""
+    if definition is not None:
+        definition_data = struct.pack("<HHHHIII", 1, 0, definition, 1, 0, 20, 0) + struct.pack("<II", 1, 0)
+        table += section(0x6ffffffd, definition_at, len(definition_data), 1, 1)
+    total = symbols_at + len(dynsym) + 4 + len(hash_data) + len(definition_data)
     dynamic_program = struct.pack("<IIQQQQQQ", 2, 6, dynamic_at, dynamic_at, 0, len(dynamic), len(dynamic), 8)
     load = struct.pack("<IIQQQQQQ", 1, 4, 0, 0, 0, total, total, 4096)
-    return bytes(header) + table + dynamic_program + load + strings + dynamic + verneed + vernaux + dynsym + struct.pack("<HH", 0, 2) + hash_data
+    return bytes(header) + table + dynamic_program + load + strings + dynamic + verneed + vernaux + dynsym + struct.pack("<HH", 0, 2) + hash_data + definition_data
 
 
 class LinuxWheelPlatform(unittest.TestCase):
+    def test_version_definition_namespace_and_mapping(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = Path(directory) / "module.so"
+            valid = bytearray(elf(183, "libc.so.6", definition=3))
+            module.write_bytes(valid)
+            self.assertEqual(wheel.linux_floor(module)[0], (2, 17))
+            collision = bytearray(valid)
+            struct.pack_into("<H", collision, len(collision) - 28 + 4, 2)
+            module.write_bytes(collision)
+            with self.assertRaisesRegex(wheel.Unsound, "inconsistent version definitions"):
+                wheel.linux_floor(module)
+            malformed = bytearray(valid)
+            struct.pack_into("<I", malformed, len(malformed) - 28 + 12, 0)
+            module.write_bytes(malformed)
+            with self.assertRaises(wheel.Unsound):
+                wheel.linux_floor(module)
+
     def test_symbol_version_indices(self):
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / "module.so"

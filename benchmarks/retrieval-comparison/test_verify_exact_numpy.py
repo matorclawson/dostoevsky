@@ -23,6 +23,7 @@ class ExactSnapshotTest(unittest.TestCase):
             original = ''.join(f'q\t{doc}\t{i + 1}\n' for i, doc in enumerate(docs[:100])).encode()
             exact.write_bytes(original)
             real_read = Path.read_bytes
+            real_read_text = Path.read_text
             reads = []
 
             def replace_after_read(path):
@@ -32,10 +33,18 @@ class ExactSnapshotTest(unittest.TestCase):
                     exact.write_bytes(b'replaced after snapshot\n')
                 return data
 
+            def replace_after_text_read(path, *args, **kwargs):
+                data = real_read_text(path, *args, **kwargs)
+                if path == exact:
+                    reads.append(path)
+                    exact.write_bytes(b'replaced after snapshot\n')
+                return data
+
             args = ['verify_exact_numpy.py', '--documents', str(root / 'docs'), '--queries', str(root / 'queries'),
                     '--document-vectors', str(root / 'dv'), '--query-vectors', str(root / 'qv'),
                     '--exact', str(exact), '--out', str(root / 'out')]
-            with mock.patch.object(sys, 'argv', args), mock.patch.object(Path, 'read_bytes', replace_after_read):
+            with mock.patch.object(sys, 'argv', args), mock.patch.object(Path, 'read_bytes', replace_after_read), \
+                 mock.patch.object(Path, 'read_text', replace_after_text_read):
                 runpy.run_path(str(Path(__file__).with_name('verify_exact_numpy.py')), run_name='__main__')
             receipt = json.loads((root / 'out').read_text())
             self.assertEqual(len(reads), 1)

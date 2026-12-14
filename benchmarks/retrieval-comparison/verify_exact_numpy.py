@@ -27,7 +27,8 @@ dv = matrix(a.document_vectors, docs)
 qv = matrix(a.query_vectors, queries)
 if dv.shape[1] != qv.shape[1]:
     raise ValueError('dimension mismatch')
-rows = [line.split('\t') for line in a.exact.read_text().splitlines()]
+exact_bytes = a.exact.read_bytes()
+rows = [line.split('\t') for line in exact_bytes.decode('utf-8').splitlines()]
 if len(rows) != len(queries) * 100:
     raise ValueError('incorrect exact run length')
 ids = np.asarray(docs)
@@ -45,7 +46,7 @@ for index, qid in enumerate(queries):
 result = {'status': 'verified', 'method': 'NumPy float64 normalized matrix-vector product and lexicographic ranking',
           'queries': len(queries), 'documents': len(docs), 'k': 100,
           'minimum_score_gap_at_100': minimum_boundary_gap, 'numpy_version': np.__version__,
-          'exact_sha256': hashlib.sha256(a.exact.read_bytes()).hexdigest()}
+          'exact_sha256': hashlib.sha256(exact_bytes).hexdigest()}
 with a.out.open('x') as out:
     json.dump(result, out, indent=2, allow_nan=False)
     out.write('\n')

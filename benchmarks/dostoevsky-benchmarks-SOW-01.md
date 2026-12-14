@@ -1,6 +1,12 @@
 # dostoevsky-benchmarks SOW-01 — comparisons
 
-Revision gw, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+Revision gx, 14 December 2026. Owner: dostoevsky-benchmarks. This is the first SOW record found in the seat's own checkout; the initial mandate and comparison plan are in `COMPARISON-PLAN-20261213.md` (commit bcea8b3). No earlier seat-specific SOW was found in the available local project checkout. Worktree base: upstream `7cebc740943fd83b148adf26af825fb258cbdd98`.
+
+## Revision gx: retry guard diagnostics after nudge
+
+Resubmitted the same committed `b60d901c` diagnostic input recorded in gw to both authorized Linux gate hosts with a 10,240 MiB floor. Tests-03 again timed out on the gate lock after 40 seconds (exit 75); tests-04 refused at 9,782 MiB free (exit 73). Neither started, produced an archive, or observed unit-object reuse. These are gate admission failures, not diagnostic test results. Guard remains unapproved; no fixture setup, cell or comparison ran.
+
+Next retry `retrieval-comparison/run_guard_checks.sh` with committed input through tests-03/04 and verify any sealed archive with `retrieval-comparison/verify_gate_archive.py`. Independently advance trusted launch binding, invocation-bound stop or tested exclusive authority, termination and cgroup checks and crash durability per `retrieval-comparison/GUARD-EXTERNAL-STATUS-20261213.md`; bind the verified source and build environment and verify receipt integration and the entire-cell peak boundary before setup or cells. Prepare the pinned streaming workload for rust-perf and privately check Category C separation. Rights, protocol, runtime, manifest, reviews and exact-head gate remain open.
 
 ## Revision gw: retry committed guard diagnostics
 

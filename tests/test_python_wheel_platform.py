@@ -159,6 +159,15 @@ class LinuxWheelPlatform(unittest.TestCase):
             with self.assertRaisesRegex(wheel.Unsound, "cyclic ELF hash"):
                 wheel.linux_floor(module)
 
+            # A visible definition omitted from every bucket cannot be looked up.
+            omitted = bytearray(original)
+            symbol_at = struct.unpack_from("<Q", omitted, 64 + 4 * 64 + 24)[0] + 24
+            struct.pack_into("<H", omitted, symbol_at + 6, 1)
+            struct.pack_into("<I", omitted, hash_at + 8, 0)
+            module.write_bytes(omitted)
+            with self.assertRaisesRegex(wheel.Unsound, "unindexed ELF hash definition"):
+                wheel.linux_floor(module)
+
             # safe_symbol has SysV hash 0x06d745ec, so belongs in bucket 0 of 2.
             two_buckets = bytearray(original[:hash_at])
             two_buckets.extend(struct.pack("<6I", 2, 2, 1, 0, 0, 0))

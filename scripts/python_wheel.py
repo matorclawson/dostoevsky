@@ -406,6 +406,13 @@ def linux_floor(module, architecture="aarch64"):
             if index != 0:
                 raise Unsound("%s has overlapping ELF hash chains" % module)
             finished.update(path)
+        # Every externally visible definition must be reachable by SysV lookup.
+        for index in range(1, chains):
+            symbol_name, info, visibility, shndx, _, _ = struct.unpack_from(
+                "<IBBHQQ", data, symbols[1] + index * 24)
+            if (symbol_name and shndx and info >> 4 in (1, 2, 10) and
+                    visibility & 3 in (0, 3) and index not in finished):
+                raise Unsound("%s has an unindexed ELF hash definition" % module)
     if 0x6ffffef5 in tags:  # DT_GNU_HASH: buckets and terminated chains bound hashed symbols.
         address = tags[0x6ffffef5]
         candidates = [p for p in loads if address >= p[3] and address + 16 <= p[3] + p[5]]

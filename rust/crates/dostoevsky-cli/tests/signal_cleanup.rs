@@ -3,7 +3,7 @@
 //! neither the directory nor the hidden one it is staged in. The tool is the built binary, in a process of its own,
 //! which the test stops and continues so that the signal reaches it while it is held in the middle of the work.
 
-#[path = "../../dostoevsky-core/src/testing.rs"]
+#[path = "../test-support/core_testing.rs"]
 mod testing;
 
 use dostoevsky_core::node::{Config, Context, Message, Node};

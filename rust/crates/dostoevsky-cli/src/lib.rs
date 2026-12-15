@@ -10,7 +10,8 @@ pub mod memory;
 pub mod repair_tool;
 pub mod server_tool;
 pub mod storage_tool;
+pub mod version;
 
 #[cfg(test)]
-#[path = "../../dostoevsky-core/src/testing.rs"]
+#[path = "../test-support/core_testing.rs"]
 mod testing;

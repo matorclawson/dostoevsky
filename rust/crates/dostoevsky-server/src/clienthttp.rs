@@ -393,6 +393,23 @@ impl Handler for ClientApi {
         if !same_bytes(r.header("Authorization").unwrap_or_default(), &self.wanted) {
             return w.error("unauthorized", 401);
         }
+        if r.path() == format!("{PREFIX}version") {
+            if r.method() != "GET" {
+                w.set("Allow", "GET");
+                return w.error("Method Not Allowed", 405);
+            }
+            let commit = option_env!("DOST_RELEASE_COMMIT")
+                .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+                .unwrap_or("unknown");
+            w.set("Content-Type", "application/json");
+            w.body = format!(
+                "{{\"version\":\"{}\",\"commit\":\"{}\"}}\n",
+                env!("CARGO_PKG_VERSION"),
+                commit
+            )
+            .into_bytes();
+            return w;
+        }
         let Some(q) = Query::parse(r.raw_query()) else {
             return fail(w, &invalid());
         };

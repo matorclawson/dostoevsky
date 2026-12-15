@@ -54,7 +54,7 @@ fn beside(dir: &Path, prefix: &str) -> Option<Vec<u8>> {
 
 #[test]
 fn inspection_repair_and_upgrade_match_go() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/repair-go.txt");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/repair-go.txt");
     let text = std::fs::read_to_string(path).unwrap();
     seam::fix(1_800_000_000_000_000_000, 1_000, 7);
     let (mut inspected, mut repaired, mut upgraded, mut cut, mut marked) = (0, 0, 0, 0, 0);

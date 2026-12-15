@@ -326,3 +326,23 @@ fn text_that_is_not_utf_8_is_refused_as_go_s_node_refuses_it() {
     );
     assert_eq!(path_escape("a b/c;d,e?f$&+=:@~"), "a%20b%2Fc%3Bd%2Ce%3Ff$&+=:@~");
 }
+
+#[test]
+fn version_requires_auth_and_reports_build_identity() {
+    crate::testing::limit();
+    let o = open("version");
+    assert_eq!(call(&o.api, "GET", "version", Some("wrong"), b"").status, 401);
+    assert_eq!(call(&o.api, "POST", "version", Some(TOKEN), b"").status, 405);
+    let response = check(&o.api, "GET", "version", b"", 200);
+    let commit = option_env!("DOST_RELEASE_COMMIT")
+        .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+        .unwrap_or("unknown");
+    assert_eq!(
+        String::from_utf8(response.body).unwrap(),
+        format!(
+            "{{\"version\":\"{}\",\"commit\":\"{}\"}}\n",
+            env!("CARGO_PKG_VERSION"),
+            commit
+        )
+    );
+}

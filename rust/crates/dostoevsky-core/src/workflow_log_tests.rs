@@ -281,7 +281,7 @@ fn run(dir: &Path, above: i64, steps: &str) -> Vec<String> {
 
 #[test]
 fn the_witness_and_the_log_are_go_s() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/workflowlog-go.txt");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/workflowlog-go.txt");
     let text = std::fs::read_to_string(path).unwrap();
     let _turn = seam::test_turn();
     let top = own_scratch("workflowlog");

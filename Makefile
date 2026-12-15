@@ -5,12 +5,17 @@ DESTDIR ?=
 export DESTDIR
 VERSION := $(shell cat VERSION)
 
-.PHONY: help verify rust-verify terms syncproof-test release-archive-test build test release release-check contracts conformance-rust
+.PHONY: help verify rust-verify public-docs terms syncproof-test release-archive-test build test release release-check contracts conformance-rust
 help: ## List development, release and deployment commands
 	@awk 'BEGIN {FS=":.*## "} /^[a-z][a-z-]*:.*## / {printf "  %-18s %s\n", $$1, $$2}' Makefile
 
-verify: terms syncproof-test release-archive-test rust-install-test rust-verify ## Run Rust and contract checks without Go
+verify: public-docs terms syncproof-test release-archive-test rust-install-test rust-verify ## Run Rust and contract checks without Go
 rust-verify: rust-check contracts gateway-clients ## Check Rust and externally exercised engine, server and gateway
+public-docs: ## Keep the internal design directory out of the public tree
+	@test ! -e docs/design && test ! -L docs/design || { \
+		printf '%s\n' 'The public tree contains docs/design. Keep internal design documents in the organization repository.' >&2; \
+		exit 1; \
+	}
 terms: ## Check retired terminology in documentation
 	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) scripts/retired_terms.py
 syncproof-test: ## Check the syscall trace reader

@@ -93,7 +93,7 @@ mod tests {
         ] {
             assert!(parse_upgrade_post(body).is_none());
         }
-        let mut boundary = b"csrf=&version=v1&confirm=yes".to_vec();
+        let mut boundary = b"version=v1&confirm=yes&csrf=".to_vec();
         boundary.extend(std::iter::repeat(b'x').take(2048 - boundary.len()));
         assert!(parse_upgrade_post(&boundary).is_some());
         boundary.push(b'x');

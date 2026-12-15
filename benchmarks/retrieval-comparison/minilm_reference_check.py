@@ -109,8 +109,8 @@ def compare_tokenizer_inputs(encoded, reference):
 def compare_input_trace(trace, groups, tokenizer):
     """Check the recorded ONNX feed at every group and batch boundary."""
     size = trace.get('batch_size')
-    if not isinstance(size, int) or isinstance(size, bool) or size < 1:
-        raise ValueError('invalid trace batch size')
+    if type(size) is not int or size != 2:
+        raise ValueError('reference trace batch size must be 2')
     batches = trace.get('batches')
     if not isinstance(batches, list):
         raise ValueError('invalid input trace')

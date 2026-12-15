@@ -222,6 +222,9 @@ class ReferenceVectorsTest(unittest.TestCase):
                                 'inputs': {key: value.tolist() for key, value in arrays.items()}})
         trace = {'batch_size': 2, 'batches': batches}
         check(trace, groups, tokenizer)
+        for size in (1, 3, True, 2.0):
+            with self.subTest(batch_size=size), self.assertRaisesRegex(ValueError, 'batch size must be 2'):
+                check({'batch_size': size, 'batches': batches}, groups, tokenizer)
         import copy
         for mutation in ('mask', 'identity', 'missing', 'extra', 'float'):
             bad = copy.deepcopy(trace)

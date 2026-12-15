@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from verify_minilm_receipt import verify
+from verify_minilm_receipt import strict_json, verify
 
 
 def sha(raw):
@@ -12,6 +12,14 @@ def sha(raw):
 
 
 class ReceiptTest(unittest.TestCase):
+    def test_ambiguous_json_rejected(self):
+        self.assertEqual(strict_json(b'{"outer":{"value":1}}'), {'outer': {'value': 1}})
+        for raw in (b'{"a":1,"a":2}', b'{"outer":{"a":1,"a":2}}',
+                    b'{"a":NaN}', b'{"a":Infinity}', b'{"a":-Infinity}'):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                strict_json(raw)
+
+
     def test_ids_must_match_sources_even_if_receipt_matches_output(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -50,6 +58,24 @@ class ReceiptTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     check()
             (root / 'corpus').write_bytes(sources['corpus'])
+            write_receipt(['d1', 'd2'], ['q1'])
+            # A matching hash must not make a duplicate-key corpus or vector unambiguous.
+            bad_corpus = b'{"id":"wrong","id":"d1","title":"","text":"one"}\n{"id":"d2","title":"","text":"two"}\n'
+            (root / 'corpus').write_bytes(bad_corpus)
+            receipt = json.loads((root / 'receipt').read_text())
+            receipt['source_sha256']['corpus'] = sha(bad_corpus)
+            (root / 'receipt').write_text(json.dumps(receipt))
+            with self.assertRaisesRegex(ValueError, 'duplicate JSON key'):
+                check()
+            (root / 'corpus').write_bytes(sources['corpus'])
+            write_receipt(['d1', 'd2'], ['q1'])
+            raw = (b'{"id":"wrong","id":"q1","vector":[' + b'1,' + b'0,' * 382 + b'0]}\n')
+            (output / 'query-vectors.jsonl').write_bytes(raw)
+            receipt = json.loads((root / 'receipt').read_text())
+            receipt['counts']['query']['sha256'] = sha(raw)
+            (root / 'receipt').write_text(json.dumps(receipt))
+            with self.assertRaisesRegex(ValueError, 'duplicate JSON key'):
+                check()
             write_receipt(['d1', 'd2'], ['q1'])
             for bad in ([1.0], [0.0] * 384, [float('nan')] + [0.0] * 383,
                         [True] + [0.0] * 383):

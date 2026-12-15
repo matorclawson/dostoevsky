@@ -14,9 +14,24 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def strict_json(raw):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f'duplicate JSON key: {key}')
+            result[key] = value
+        return result
+
+    def reject_constant(value):
+        raise ValueError(f'non-finite JSON constant: {value}')
+
+    return json.loads(raw, object_pairs_hook=unique, parse_constant=reject_constant)
+
+
 def verify(receipt, corpus, documents, queries, output):
     receipt_bytes = receipt.read_bytes()
-    data = json.loads(receipt_bytes)
+    data = strict_json(receipt_bytes)
     sources = {name: path.read_bytes() for name, path in
                [('corpus', corpus), ('documents', documents), ('queries', queries)]}
     for name, raw in sources.items():
@@ -34,7 +49,7 @@ def verify(receipt, corpus, documents, queries, output):
         if not ids or len(set(ids)) != len(ids) or any(
                 not value or any(c.isspace() for c in value) for value in ids):
             raise ValueError('invalid or duplicate source IDs')
-    corpus_rows = [json.loads(line) for line in sources['corpus'].decode('utf-8').splitlines()]
+    corpus_rows = [strict_json(line) for line in sources['corpus'].decode('utf-8').splitlines()]
     if (any(not isinstance(row, dict) or any(not isinstance(row.get(key), str)
             for key in ('id', 'title', 'text')) for row in corpus_rows) or
             [row['id'] for row in corpus_rows] != document_ids):
@@ -45,7 +60,7 @@ def verify(receipt, corpus, documents, queries, output):
         raw = path.read_bytes()
         if data['counts'][label]['sha256'] != hashlib.sha256(raw).hexdigest():
             raise ValueError(f'{label} vectors hash differs')
-        rows = [json.loads(line) for line in raw.splitlines()]
+        rows = [strict_json(line) for line in raw.splitlines()]
         if len(rows) != data['counts'][label]['rows']:
             raise ValueError(f'{label} row count differs')
         if any(not isinstance(row, dict) for row in rows) or [

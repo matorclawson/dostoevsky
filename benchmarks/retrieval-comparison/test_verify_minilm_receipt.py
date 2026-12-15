@@ -26,7 +26,7 @@ class ReceiptTest(unittest.TestCase):
             def write_receipt(document_ids, query_ids):
                 counts = {}
                 for label, ids in [('document', document_ids), ('query', query_ids)]:
-                    raw = b''.join((json.dumps({'id': i, 'vector': []}) + '\n').encode() for i in ids)
+                    raw = b''.join((json.dumps({'id': i, 'vector': [1.0] + [0.0] * 383}) + '\n').encode() for i in ids)
                     (output / (label + '-vectors.jsonl')).write_bytes(raw)
                     counts[label] = {'rows': len(ids), 'sha256': sha(raw)}
                 (root / 'receipt').write_text(json.dumps({'source_sha256': {k: sha(v) for k, v in sources.items()},
@@ -38,6 +38,16 @@ class ReceiptTest(unittest.TestCase):
             for documents, queries in [(['d1'], ['q1']), (['d2', 'd1'], ['q1']),
                                         (['d1', 'd1'], ['q1']), (['d1', 'd2'], ['q2'])]:
                 write_receipt(documents, queries)
+                with self.assertRaises(ValueError):
+                    check()
+            write_receipt(['d1', 'd2'], ['q1'])
+            for bad in ([1.0], [0.0] * 384, [float('nan')] + [0.0] * 383,
+                        [True] + [0.0] * 383):
+                raw = (json.dumps({'id': 'q1', 'vector': bad}) + '\n').encode()
+                (output / 'query-vectors.jsonl').write_bytes(raw)
+                receipt = json.loads((root / 'receipt').read_text())
+                receipt['counts']['query']['sha256'] = sha(raw)
+                (root / 'receipt').write_text(json.dumps(receipt))
                 with self.assertRaises(ValueError):
                     check()
 

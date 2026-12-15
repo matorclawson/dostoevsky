@@ -6,6 +6,7 @@ This consistency check does not authenticate the receipt or runtime.
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 
 
@@ -45,6 +46,15 @@ def verify(receipt, corpus, documents, queries, output):
         if any(not isinstance(row, dict) for row in rows) or [
                 row.get('id') for row in rows] != expected_ids[label]:
             raise ValueError(f'{label} vector IDs or order differ')
+        for row in rows:
+            vector = row.get('vector')
+            if (not isinstance(vector, list) or len(vector) != 384 or
+                    any(isinstance(x, bool) or not isinstance(x, (int, float)) or
+                        not math.isfinite(x) for x in vector)):
+                raise ValueError(f'{label} invalid vector')
+            if not math.isclose(math.fsum(x * x for x in vector), 1.0,
+                                rel_tol=1e-4, abs_tol=1e-4):
+                raise ValueError(f'{label} vector is not normalized')
     if data['input_trace_sha256'] != digest(output / 'input-trace.json'):
         raise ValueError('input trace hash differs')
     return {'receipt_sha256': hashlib.sha256(receipt_bytes).hexdigest(), 'status': 'consistent',

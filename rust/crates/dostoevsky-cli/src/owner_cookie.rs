@@ -85,4 +85,44 @@ mod tests {
         }
         assert_eq!(owner_session_cookie(&Fake(None)), None);
     }
+
+    #[test]
+    fn real_http_parser_refuses_ambiguous_cookie_syntax() {
+        use dostoevsky_core::gohttp::{Handler, Response};
+        use dostoevsky_server::http::{HttpServer, Times};
+        use dostoevsky_server::sock::Sock;
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixStream;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        struct Check;
+        impl Handler for Check {
+            fn serve(&self, request: &mut dyn Request) -> Response {
+                let mut response = Response::new(200);
+                response.body = if owner_session_cookie(request).is_some() { b"yes".to_vec() } else { b"no".to_vec() };
+                response
+            }
+        }
+        let timeout = Duration::from_secs(5);
+        let times = Times { read_header: timeout, read: timeout, write: timeout, idle: timeout };
+        let server = HttpServer::new(Arc::new(Check), times, Context::background());
+        let cookie = "__Host-dostoevsky-owner=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopA";
+        for (headers, expected) in [
+            (format!("Cookie: {cookie}\r\n"), "yes"),
+            (format!("Cookie: {cookie}\r\nCookie: {cookie}\r\n"), "no"),
+            (format!("Cookie: {cookie}\r\n \t\r\n"), "no"),
+            (format!("Cookie: \t{cookie}\r\n"), "no"),
+            (format!("Cookie: {cookie}; {cookie}\r\n"), "no"),
+        ] {
+            let (mut client, peer) = UnixStream::pair().unwrap();
+            client.set_read_timeout(Some(timeout)).unwrap();
+            server.accept(Sock::Unix(peer));
+            write!(client, "GET / HTTP/1.1\r\nHost: h\r\n{headers}Connection: close\r\n\r\n").unwrap();
+            let mut result = String::new();
+            client.read_to_string(&mut result).unwrap();
+            assert_eq!(result.split("\r\n\r\n").nth(1), Some(expected), "{headers:?}");
+        }
+        assert!(server.shutdown(timeout));
+    }
 }

@@ -390,7 +390,11 @@ fn read_headers(wire: &mut Wire<'_>, budget: &mut usize) -> io::Result<Result<(H
         let Some(colon) = line.iter().position(|b| *b == b':') else {
             return Ok(Err(HeadFault::Malformed));
         };
-        let (name, value) = (&line[..colon], line[colon + 1..].trim_ascii());
+        let raw_value = &line[colon + 1..];
+        // Record controls before generic HTTP whitespace normalization. A
+        // security lookup must not accept a value whose raw syntax was lost.
+        folded |= raw_value.iter().any(|b| *b < b' ' || *b == 0x7f);
+        let (name, value) = (&line[..colon], raw_value.trim_ascii());
         if name.is_empty() || !name.iter().all(|b| token_byte(b) || *b == b' ') {
             return Ok(Err(HeadFault::Malformed));
         }

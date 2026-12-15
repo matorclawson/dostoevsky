@@ -14,7 +14,8 @@ def digest(path):
 
 
 def verify(receipt, corpus, documents, queries, output):
-    data = json.loads(receipt.read_bytes())
+    receipt_bytes = receipt.read_bytes()
+    data = json.loads(receipt_bytes)
     for name, path in [('corpus', corpus), ('documents', documents), ('queries', queries)]:
         if data['source_sha256'][name] != digest(path):
             raise ValueError(f'{name} hash differs')
@@ -28,7 +29,7 @@ def verify(receipt, corpus, documents, queries, output):
             raise ValueError(f'{label} row count differs')
     if data['input_trace_sha256'] != digest(output / 'input-trace.json'):
         raise ValueError('input trace hash differs')
-    return {'receipt_sha256': digest(receipt), 'status': 'consistent',
+    return {'receipt_sha256': hashlib.sha256(receipt_bytes).hexdigest(), 'status': 'consistent',
             'authentication': 'none'}
 
 

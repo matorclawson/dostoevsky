@@ -74,6 +74,7 @@ mod tests {
             Some(UpgradePost { csrf: "abc_1".into(), version: "v0.6.0".into() })
         );
         assert_eq!(parse_upgrade_post(b"csrf=a%2Bb&version=v0.6.0&confirm=yes").unwrap().csrf, "a+b");
+        assert_eq!(parse_upgrade_post(b"csrf=a+b%2bc&version=v0.6.0&confirm=yes").unwrap().csrf, "a b+c");
     }
 
     #[test]
@@ -83,6 +84,8 @@ mod tests {
             b"csrf=a&version=v1&confirm=yes&extra=x",
             b"csrf=a&version=v1&confirm=no",
             b"csrf=a&version=v1",
+            b"version=v1&confirm=yes",
+            b"csrf=a&confirm=yes",
             b"csrf=%zz&version=v1&confirm=yes",
             b"csrf=%ff&version=v1&confirm=yes",
             b"csrf=a&version=v1&confirm=yes&",
@@ -90,6 +93,10 @@ mod tests {
         ] {
             assert!(parse_upgrade_post(body).is_none());
         }
-        assert!(parse_upgrade_post(&vec![b'x'; 2049]).is_none());
+        let mut boundary = b"csrf=&version=v1&confirm=yes".to_vec();
+        boundary.extend(std::iter::repeat(b'x').take(2048 - boundary.len()));
+        assert!(parse_upgrade_post(&boundary).is_some());
+        boundary.push(b'x');
+        assert!(parse_upgrade_post(&boundary).is_none());
     }
 }

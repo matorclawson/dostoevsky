@@ -71,6 +71,8 @@ mod tests {
             ("v0.5.0", "v0.6.0\" onclick=\"x", token),
             ("v0.5.0", "v0.6.0", ""),
             ("v0.5.0", "v0.6.0", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop!"),
+            ("v0.5.0", "v0.6.0", "!BCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopA"),
+            ("v0.5.0", "v0.6.0", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopAA"),
             ("v0.5.0", "v0.6.0", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopB"),
         ] {
             assert!(confirmation_form(current, offered, csrf).is_none());

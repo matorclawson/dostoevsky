@@ -32,6 +32,7 @@ pub fn confirmation_form(current: &str, offered: &str, csrf: &str) -> Option<Str
     if !offered_version.is_newer_than(current_version)
         || csrf.len() != 43
         || !csrf.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        || !matches!(csrf.as_bytes()[42], b'A' | b'E' | b'I' | b'M' | b'Q' | b'U' | b'Y' | b'c' | b'g' | b'k' | b'o' | b's' | b'w' | b'0' | b'4' | b'8')
     {
         return None;
     }
@@ -52,7 +53,7 @@ mod tests {
 
     #[test]
     fn renders_post_confirmation_and_base64url_token() {
-        let token = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq";
+        let token = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopA";
         let html = confirmation_form("v0.5.0", "v0.6.0", token).unwrap();
         assert!(html.contains("method=\"post\" action=\"/settings/upgrade\""));
         assert!(html.contains(&format!("name=\"csrf\" value=\"{token}\"")));
@@ -62,7 +63,7 @@ mod tests {
 
     #[test]
     fn refuses_unsafe_or_unavailable_offers() {
-        let token = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq";
+        let token = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopA";
         for (current, offered, csrf) in [
             ("v0.6.0", "v0.6.0", token),
             ("v0.7.0", "v0.6.0", token),
@@ -70,6 +71,7 @@ mod tests {
             ("v0.5.0", "v0.6.0\" onclick=\"x", token),
             ("v0.5.0", "v0.6.0", ""),
             ("v0.5.0", "v0.6.0", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop!"),
+            ("v0.5.0", "v0.6.0", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopB"),
         ] {
             assert!(confirmation_form(current, offered, csrf).is_none());
         }

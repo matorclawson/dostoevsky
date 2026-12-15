@@ -1002,6 +1002,9 @@ fn version_json(v: &memory::Version, repo_path: Option<&str>) -> Value {
 }
 
 fn main() -> std::process::ExitCode {
+    if dostoevsky_cli::version::print_if_requested("dostoevsky") {
+        return std::process::ExitCode::SUCCESS;
+    }
     match run() {
         Ok(code) => code.into(),
         Err((code, message)) => {
@@ -1186,9 +1189,9 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "../../../../tests/support/temp_dir.rs"]
+#[path = "../../test-support/temp_dir.rs"]
 mod temp_dir;
 
 #[cfg(test)]
-#[path = "../../../dostoevsky-core/src/testing.rs"]
+#[path = "../../test-support/core_testing.rs"]
 mod testing;

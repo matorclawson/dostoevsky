@@ -28,7 +28,7 @@ fn unhex(field: &str) -> Vec<u8> {
 fn the_admission_sketch_and_the_location_index_match_go() {
     let mut saturated = 0;
     let (mut sketches, mut indexes, mut locations) = (0, 0, 0);
-    for line in include_str!("../../../testdata/index-misc-go.txt")
+    for line in include_str!("../testdata/index-misc-go.txt")
         .lines()
         .filter(|l| !l.starts_with('#'))
     {
@@ -127,7 +127,7 @@ mod log_state {
         let mut states: BTreeMap<&str, (LogState, Replayer)> = BTreeMap::new();
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         let (mut walks, mut panics) = (0, 0);
-        for line in rows(include_str!("../../../testdata/logstate-go.txt")) {
+        for line in rows(include_str!("../testdata/logstate-go.txt")) {
             if line == "NEW" {
                 walks += 1;
                 states.clear();
@@ -317,7 +317,7 @@ mod log_state {
 fn journal_entries_read_and_write_as_in_go() {
     use dostoevsky_core::entry::Entry;
     let (mut written, mut refused, mut unwritable, mut zoned) = (0, 0, 0, 0);
-    for line in rows(include_str!("../../../testdata/journal-entries-go.txt")) {
+    for line in rows(include_str!("../testdata/journal-entries-go.txt")) {
         let f: Vec<&str> = line.split(' ').collect();
         let payload = unhex(f[0]);
         let got = match Entry::unmarshal(&payload) {

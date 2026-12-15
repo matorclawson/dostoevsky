@@ -57,7 +57,7 @@ fn appended(dst: &[u8], v: &Result<(), Error>) -> String {
 
 #[test]
 fn large_inputs_and_encoder_refusals_match_the_go_codec() {
-    let rows = include_str!("../../../testdata/wire-more-go.txt");
+    let rows = include_str!("../testdata/wire-more-go.txt");
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     let (mut megabyte_inputs, mut megabyte_frames) = (0, 0);
     for row in rows.lines().filter(|l| !l.starts_with('#')) {

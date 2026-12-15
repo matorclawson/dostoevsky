@@ -53,7 +53,7 @@ fn crc32c_matches_go() {
     println!("crc32c backend: {}", crc32c::backend());
     assert!(["sse4.2", "armv8-crc", "table"].contains(&crc32c::backend()));
     let mut seen = 0;
-    for line in rows(include_str!("../../../testdata/crc32c-go.txt")) {
+    for line in rows(include_str!("../testdata/crc32c-go.txt")) {
         let f: Vec<&str> = line.split(' ').collect();
         let (b, cut) = (unhex(f[0]), f[2].parse::<usize>().unwrap());
         assert_eq!(crc32c::checksum(&b).to_string(), f[1], "{line}");
@@ -70,7 +70,7 @@ fn crc32c_matches_go() {
 #[test]
 fn frames_match_go() {
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for line in rows(include_str!("../../../testdata/frame3-go.txt")) {
+    for line in rows(include_str!("../testdata/frame3-go.txt")) {
         let f: Vec<&str> = line.split(' ').collect();
         let n = |i: usize| f[i].parse::<u64>().unwrap();
         let mut key = f[0].to_string();
@@ -293,7 +293,7 @@ fn dump(cp: &Checkpoint3) -> String {
 #[test]
 fn checkpoints_match_go() {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for line in rows(include_str!("../../../testdata/checkpoint3-go.txt")) {
+    for line in rows(include_str!("../testdata/checkpoint3-go.txt")) {
         let f: Vec<&str> = line.splitn(2, ' ').collect();
         let b = unhex(f[0]);
         let got = read_checkpoint3(&b);
@@ -338,7 +338,7 @@ fn a_refused_checkpoint_leaves_the_buffer_as_it_was() {
 #[test]
 fn times_match_go() {
     let (mut accepted, mut refused) = (0, 0);
-    for line in rows(include_str!("../../../testdata/gotime-go.txt")) {
+    for line in rows(include_str!("../testdata/gotime-go.txt")) {
         let f: Vec<&str> = line.split(' ').collect();
         let text = unhex(f[0]);
         let got = match gotime::parse_rfc3339(&text) {
@@ -367,7 +367,7 @@ fn base64_matches_go() {
     // What a strict decoder would get wrong: text whose last group leaves bits that are not zero, and text with
     // line ends in it. Go takes both, so the rows must hold both and this decoder must take them.
     let (mut loose_bits, mut line_ends) = (0, 0);
-    for line in rows(include_str!("../../../testdata/base64-go.txt")) {
+    for line in rows(include_str!("../testdata/base64-go.txt")) {
         let f: Vec<&str> = line.split(' ').collect();
         let input = String::from_utf8(unhex(f[0])).unwrap();
         let got = match base64::decode(&input) {
@@ -409,7 +409,7 @@ fn base64_matches_go() {
 #[test]
 fn quoting_matches_go() {
     let (mut plain, mut escaped) = (0, 0);
-    for line in rows(include_str!("../../../testdata/goquote-go.txt")) {
+    for line in rows(include_str!("../testdata/goquote-go.txt")) {
         let (input, want) = line.split_once(' ').unwrap();
         let input = String::from_utf8(unhex(input)).unwrap();
         let want = String::from_utf8(unhex(want)).unwrap();
@@ -430,7 +430,7 @@ fn quoting_matches_go() {
 #[test]
 fn the_frame_time_field_matches_go() {
     let (mut held, mut refused, mut back) = (0, 0, 0);
-    for line in rows(include_str!("../../../testdata/frametime-go.txt")) {
+    for line in rows(include_str!("../testdata/frametime-go.txt")) {
         let f: Vec<&str> = line.split(' ').collect();
         let got = match f[0] {
             "T" => {
@@ -474,7 +474,7 @@ fn the_frame_time_field_matches_go() {
 fn the_record_scanner_matches_go() {
     let mut scanner = RecordScanner::default();
     let (mut accepted, mut refused) = (0, 0);
-    for line in rows(include_str!("../../../testdata/recordscan-go.txt")) {
+    for line in rows(include_str!("../testdata/recordscan-go.txt")) {
         let f: Vec<&str> = line.split(' ').collect();
         let b = unhex(f[0]);
         let got = match scanner.scan(&b) {
@@ -517,7 +517,7 @@ fn the_id_table_and_filter_match_go() {
     use dostoevsky_format::segindex::{id_hash, IdTable};
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     let (mut top_offsets, mut odd_bits, mut odd_filters, mut capped) = (0, 0, 0, 0);
-    for line in rows(include_str!("../../../testdata/idtable-go.txt")) {
+    for line in rows(include_str!("../testdata/idtable-go.txt")) {
         let f: Vec<&str> = line.split(' ').collect();
         match f[0] {
             "H" => assert_eq!(id_hash(f[1].parse().unwrap(), &unhex(f[2])).to_string(), f[3], "{line}"),
@@ -635,7 +635,7 @@ fn the_segment_index_matches_go() {
         }
     };
     let (mut built, mut accepted, mut refused) = (0, 0, 0);
-    for line in rows(include_str!("../../../testdata/segindex-go.txt")) {
+    for line in rows(include_str!("../testdata/segindex-go.txt")) {
         let f: Vec<&str> = line.split(' ').collect();
         match f[0] {
             "X" => {

@@ -47,7 +47,7 @@ fn a_scratch_directory_that_is_already_there_is_left_alone() {
 
 #[test]
 fn legacy_retention_writes_the_journal_go_writes() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/retention-go.txt");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/retention-go.txt");
     let text = std::fs::read_to_string(path).unwrap();
     let mut nodes = Slice::default();
     nodes.set(vec!["a".to_string()]);

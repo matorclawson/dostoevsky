@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from verify_minilm_receipt import strict_json, verify
+from verify_minilm_receipt import read_bounded, strict_json, verify
 
 
 def sha(raw):
@@ -12,6 +12,34 @@ def sha(raw):
 
 
 class ReceiptTest(unittest.TestCase):
+    def test_bounded_reads_reject_special_and_growing_files(self):
+        import os
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'file'
+            path.write_bytes(b'1234')
+            self.assertEqual(read_bounded(path, 4), b'1234')
+            with self.assertRaisesRegex(ValueError, 'bounded regular file'):
+                read_bounded(path, 3)
+            original_fstat = os.fstat
+            def grow(fd):
+                info = original_fstat(fd)
+                path.write_bytes(b'12345')
+                return info
+            with mock.patch('verify_minilm_receipt.os.fstat', side_effect=grow):
+                with self.assertRaisesRegex(ValueError, 'exceeds size limit'):
+                    read_bounded(path, 4)
+            path.unlink()
+            os.mkfifo(path)
+            with self.assertRaisesRegex(ValueError, 'bounded regular file'):
+                read_bounded(path, 4)
+            path.unlink()
+            target = Path(directory) / 'target'
+            target.write_bytes(b'1234')
+            path.symlink_to(target)
+            with self.assertRaises(OSError):
+                read_bounded(path, 4)
+
     def test_ambiguous_json_rejected(self):
         self.assertEqual(strict_json(b'{"outer":{"value":1}}'), {'outer': {'value': 1}})
         for raw in (b'{"a":1,"a":2}', b'{"outer":{"a":1,"a":2}}',

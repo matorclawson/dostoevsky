@@ -7,8 +7,23 @@ import argparse
 import hashlib
 import json
 import math
+import os
+import stat
 from pathlib import Path
 
+
+
+def read_bounded(path, max_bytes=16 * 1024 * 1024):
+    """Read bounded regular bytes without following a final-component symlink."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, 'rb') as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
+            raise ValueError(f'input is not a bounded regular file: {path}')
+        raw = source.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            raise ValueError(f'input exceeds size limit: {path}')
+        return raw
 
 
 def strict_json(raw):
@@ -27,9 +42,9 @@ def strict_json(raw):
 
 
 def verify(receipt, corpus, documents, queries, output):
-    receipt_bytes = receipt.read_bytes()
+    receipt_bytes = read_bounded(receipt)
     data = strict_json(receipt_bytes)
-    sources = {name: path.read_bytes() for name, path in
+    sources = {name: read_bounded(path) for name, path in
                [('corpus', corpus), ('documents', documents), ('queries', queries)]}
     for name, raw in sources.items():
         if data['source_sha256'][name] != hashlib.sha256(raw).hexdigest():
@@ -54,7 +69,7 @@ def verify(receipt, corpus, documents, queries, output):
     expected_ids = {'document': document_ids, 'query': query_ids}
     for label in ('document', 'query'):
         path = output / f'{label}-vectors.jsonl'
-        raw = path.read_bytes()
+        raw = read_bounded(path)
         if data['counts'][label]['sha256'] != hashlib.sha256(raw).hexdigest():
             raise ValueError(f'{label} vectors hash differs')
         rows = [strict_json(line) for line in raw.splitlines()]
@@ -72,7 +87,7 @@ def verify(receipt, corpus, documents, queries, output):
             if not math.isclose(math.fsum(x * x for x in vector), 1.0,
                                 rel_tol=1e-4, abs_tol=1e-4):
                 raise ValueError(f'{label} vector is not normalized')
-    trace_bytes = (output / 'input-trace.json').read_bytes()
+    trace_bytes = read_bounded(output / 'input-trace.json')
     if data['input_trace_sha256'] != hashlib.sha256(trace_bytes).hexdigest():
         raise ValueError('input trace hash differs')
     trace = strict_json(trace_bytes)

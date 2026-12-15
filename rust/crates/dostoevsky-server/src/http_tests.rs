@@ -117,7 +117,8 @@ fn unique_header_rejects_repeated_fields_case_insensitively() {
     impl Handler for Check {
         fn serve(&self, r: &mut dyn Request) -> Response {
             let mut w = Response::new(200);
-            w.body = r.unique_header("ORIGIN").unwrap_or(b"refused").to_vec();
+            let name = if r.path() == "/cookie" { "COOKIE" } else { "ORIGIN" };
+            w.body = r.unique_header(name).unwrap_or(b"refused").to_vec();
             w
         }
     }
@@ -127,6 +128,10 @@ fn unique_header_rejects_repeated_fields_case_insensitively() {
     c.write_all(b"GET / HTTP/1.1\r\nHost: h\r\nOrigin: https://owner.example\r\n\r\n").unwrap();
     assert_eq!(text(&response(&mut c)), "https://owner.example");
     c.write_all(b"GET / HTTP/1.1\r\nHost: h\r\nOrigin: https://owner.example\r\noRiGiN: https://evil.example\r\n\r\n").unwrap();
+    assert_eq!(text(&response(&mut c)), "refused");
+    c.write_all(b"GET / HTTP/1.1\r\nHost: h\r\nOrigin: https://owner.example\r\n \t\r\n\r\n").unwrap();
+    assert_eq!(text(&response(&mut c)), "refused");
+    c.write_all(b"GET /cookie HTTP/1.1\r\nHost: h\r\nCookie: owner=value\r\n \t\r\n\r\n").unwrap();
     assert_eq!(text(&response(&mut c)), "refused");
     c.write_all(b"GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n").unwrap();
     assert_eq!(text(&response(&mut c)), "refused");

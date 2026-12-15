@@ -367,8 +367,9 @@ type Headers = BTreeMap<String, Vec<Vec<u8>>>;
 /// that is empty or holds a byte no name may, other than a space, and a value with a control byte other than a
 /// tab: `Malformed`. A name with a space in it that reader lets through, and Go's server refuses it later, after
 /// its other checks of the head: the second value returned says there was one.
-fn read_headers(wire: &mut Wire<'_>, budget: &mut usize) -> io::Result<Result<(Headers, bool), HeadFault>> {
+fn read_headers(wire: &mut Wire<'_>, budget: &mut usize) -> io::Result<Result<(Headers, bool, bool), HeadFault>> {
     let mut spaced = false;
+    let mut folded = false;
     let mut headers: Vec<(String, Vec<u8>)> = Vec::new();
     loop {
         let Some(line) = wire.line(budget)? else {
@@ -378,6 +379,7 @@ fn read_headers(wire: &mut Wire<'_>, budget: &mut usize) -> io::Result<Result<(H
             break;
         }
         if line[0] == b' ' || line[0] == b'\t' {
+            folded = true;
             let Some(last) = headers.last_mut() else {
                 return Ok(Err(HeadFault::Malformed));
             };
@@ -402,7 +404,7 @@ fn read_headers(wire: &mut Wire<'_>, budget: &mut usize) -> io::Result<Result<(H
         }
         by_name.entry(name).or_default().push(value);
     }
-    Ok(Ok((by_name, spaced)))
+    Ok(Ok((by_name, spaced, folded)))
 }
 
 /// Why a request's head is refused, as Go's server tells them apart in what it answers.
@@ -467,6 +469,7 @@ struct Head {
     /// The line HTTP/2 begins with, and no header: Go gives it to the handler and ends the connection after.
     preface: bool,
     headers: Headers,
+    folded: bool,
     framing: Framing,
 }
 
@@ -541,7 +544,7 @@ fn read_head(wire: &mut Wire<'_>) -> io::Result<Result<Head, HeadFault>> {
     let Some(path) = path_unescape(raw_path) else {
         return Ok(Err(HeadFault::Malformed));
     };
-    let (headers, spaced) = match read_headers(wire, &mut budget)? {
+    let (headers, spaced, folded) = match read_headers(wire, &mut budget)? {
         Ok(read) => read,
         Err(fault) => return Ok(Err(fault)),
     };
@@ -588,6 +591,7 @@ fn read_head(wire: &mut Wire<'_>) -> io::Result<Result<Head, HeadFault>> {
         one_one,
         preface,
         headers,
+        folded,
         framing,
     }))
 }
@@ -655,6 +659,11 @@ impl Request for Incoming<'_, '_> {
         self.head.first(&name.to_ascii_lowercase())
     }
     fn unique_header(&self, name: &str) -> Option<&[u8]> {
+        // Refuse all security-sensitive unique lookups when any field was
+        // unfolded; the normalized representation cannot preserve its syntax.
+        if self.head.folded {
+            return None;
+        }
         let values = self.head.headers.get(&name.to_ascii_lowercase())?;
         match values.as_slice() {
             [value] => Some(value.as_slice()),
@@ -1418,7 +1427,7 @@ pub fn exchange(
         let status = status.ok_or_else(|| bad("malformed HTTP response"))?;
         let headers = match read_headers(&mut wire, &mut budget)? {
             // Go's client takes a name with a space in it as it comes.
-            Ok((headers, _)) => headers,
+            Ok((headers, _, _)) => headers,
             Err(_) => return Err(bad("malformed HTTP response header")),
         };
         if status < 200 {

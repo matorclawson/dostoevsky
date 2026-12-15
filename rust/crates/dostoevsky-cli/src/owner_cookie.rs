@@ -18,8 +18,10 @@ pub fn owner_session_cookie(request: &dyn Request) -> Option<&[u8]> {
         return None;
     }
     let mut session = None;
-    for item in header.split(|&b| b == b';') {
-        let item = item.trim_ascii();
+    for (index, item) in header.split(|&b| b == b';').enumerate() {
+        // A single separating SP is allowed after a semicolon, never tabs or
+        // whitespace around the name/value themselves.
+        let item = if index > 0 { item.strip_prefix(b" ").unwrap_or(item) } else { item };
         let equal = item.iter().position(|&b| b == b'=')?;
         let (name, value) = (&item[..equal], &item[equal + 1..]);
         if name.is_empty() || !name.iter().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b)) {
@@ -76,6 +78,8 @@ mod tests {
             "__Host-dostoevsky-owner=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopB",
             "__Host-dostoevsky-owner=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopA; broken",
             "__Host-dostoevsky-owner=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopA; x=\"quoted\"",
+            "other=x;\t__Host-dostoevsky-owner=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopA",
+            "other=x;  __Host-dostoevsky-owner=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopA",
         ] {
             assert_eq!(owner_session_cookie(&Fake(Some(bad.as_bytes()))), None, "{bad}");
         }

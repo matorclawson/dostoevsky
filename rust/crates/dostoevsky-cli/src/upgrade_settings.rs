@@ -23,12 +23,16 @@ fn escape_html(value: &str) -> String {
 }
 
 /// Render an explicit upgrade confirmation for a stable, strictly newer tag.
-/// The token must be generated and checked by the host's session authority.
+/// The token must be generated and checked by the host's session authority,
+/// encoded as 43 unpadded base64url characters (32 random bytes).
 /// Returns `None` for invalid inputs, unavailable CSRF state or no upgrade.
 pub fn confirmation_form(current: &str, offered: &str, csrf: &str) -> Option<String> {
     let current_version = StableVersion::from_tag(current)?;
     let offered_version = StableVersion::from_tag(offered)?;
-    if !offered_version.is_newer_than(current_version) || csrf.is_empty() || csrf.len() > 512 {
+    if !offered_version.is_newer_than(current_version)
+        || csrf.len() != 43
+        || !csrf.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
         return None;
     }
     Some(format!(
@@ -47,22 +51,25 @@ mod tests {
     use super::confirmation_form;
 
     #[test]
-    fn renders_post_confirmation_and_escapes_session_value() {
-        let html = confirmation_form("v0.5.0", "v0.6.0", "a\"<&'b").unwrap();
+    fn renders_post_confirmation_and_base64url_token() {
+        let token = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq";
+        let html = confirmation_form("v0.5.0", "v0.6.0", token).unwrap();
         assert!(html.contains("method=\"post\" action=\"/settings/upgrade\""));
-        assert!(html.contains("value=\"a&quot;&lt;&amp;&#39;b\""));
+        assert!(html.contains(&format!("name=\"csrf\" value=\"{token}\"")));
         assert!(html.contains("name=\"confirm\" value=\"yes\" required"));
         assert!(html.contains("Upgrade to v0.6.0"));
     }
 
     #[test]
     fn refuses_unsafe_or_unavailable_offers() {
+        let token = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq";
         for (current, offered, csrf) in [
-            ("v0.6.0", "v0.6.0", "token"),
-            ("v0.7.0", "v0.6.0", "token"),
-            ("bad", "v0.6.0", "token"),
-            ("v0.5.0", "v0.6.0\" onclick=\"x", "token"),
+            ("v0.6.0", "v0.6.0", token),
+            ("v0.7.0", "v0.6.0", token),
+            ("bad", "v0.6.0", token),
+            ("v0.5.0", "v0.6.0\" onclick=\"x", token),
             ("v0.5.0", "v0.6.0", ""),
+            ("v0.5.0", "v0.6.0", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop!"),
         ] {
             assert!(confirmation_form(current, offered, csrf).is_none());
         }

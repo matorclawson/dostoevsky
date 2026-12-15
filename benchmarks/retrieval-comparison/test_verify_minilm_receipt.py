@@ -17,7 +17,7 @@ class ReceiptTest(unittest.TestCase):
             root = Path(directory)
             output = root / 'output'
             output.mkdir()
-            sources = {'corpus': b'corpus', 'documents': b'd1\nd2\n',
+            sources = {'corpus': b'{"id":"d1","title":"","text":"one"}\n{"id":"d2","title":"","text":"two"}\n', 'documents': b'd1\nd2\n',
                        'queries': b'q1\tquery\n'}
             for name, raw in sources.items():
                 (root / name).write_bytes(raw)
@@ -40,6 +40,16 @@ class ReceiptTest(unittest.TestCase):
                 write_receipt(documents, queries)
                 with self.assertRaises(ValueError):
                     check()
+            for bad_corpus in (b'{"id":"d2","title":"","text":"two"}\n',
+                               b'{"id":"d1","title":""}\n'):
+                write_receipt(['d1', 'd2'], ['q1'])
+                (root / 'corpus').write_bytes(bad_corpus)
+                receipt = json.loads((root / 'receipt').read_text())
+                receipt['source_sha256']['corpus'] = sha(bad_corpus)
+                (root / 'receipt').write_text(json.dumps(receipt))
+                with self.assertRaises(ValueError):
+                    check()
+            (root / 'corpus').write_bytes(sources['corpus'])
             write_receipt(['d1', 'd2'], ['q1'])
             for bad in ([1.0], [0.0] * 384, [float('nan')] + [0.0] * 383,
                         [True] + [0.0] * 383):

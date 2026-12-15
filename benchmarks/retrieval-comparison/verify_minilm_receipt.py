@@ -34,6 +34,11 @@ def verify(receipt, corpus, documents, queries, output):
         if not ids or len(set(ids)) != len(ids) or any(
                 not value or any(c.isspace() for c in value) for value in ids):
             raise ValueError('invalid or duplicate source IDs')
+    corpus_rows = [json.loads(line) for line in sources['corpus'].decode('utf-8').splitlines()]
+    if (any(not isinstance(row, dict) or any(not isinstance(row.get(key), str)
+            for key in ('id', 'title', 'text')) for row in corpus_rows) or
+            [row['id'] for row in corpus_rows] != document_ids):
+        raise ValueError('corpus rows or document IDs differ')
     expected_ids = {'document': document_ids, 'query': query_ids}
     for label in ('document', 'query'):
         path = output / f'{label}-vectors.jsonl'

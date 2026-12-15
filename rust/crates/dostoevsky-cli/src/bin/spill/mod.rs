@@ -532,6 +532,7 @@ mod tests {
 
     #[test]
     fn document_draft_is_scanned_without_spill_threshold_or_redaction() {
+        crate::testing::limit();
         let clean = b"---\r\nunknown: kept\r\n---\r\nbody";
         let checked = check_document_draft(clean).unwrap();
         assert_eq!(checked, clean);
@@ -539,7 +540,10 @@ mod tests {
         let secret = b"---\ntoken: ghp_1234567890abcdefghij1234567890abcd\n---\nbody";
         assert!(secret.len() < DEFAULT_SPILL_THRESHOLD);
         assert_eq!(check_document_draft(secret), Err("document contains a detected secret"));
-        assert_eq!(check_document_draft(b"no frontmatter"), Err("invalid document envelope"));
+        assert_eq!(
+            check_document_draft(b"no frontmatter"),
+            Err("invalid document envelope")
+        );
     }
 
     #[test]

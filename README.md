@@ -1,8 +1,12 @@
-# Dostoevsky: a durable streaming log in Rust
+# Dostoevsky: streaming, memory and workflows in Rust
 
 [![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Latest release](https://img.shields.io/github/v/release/rodriveracom/dostoevsky?include_prereleases)](https://github.com/rodriveracom/dostoevsky/releases)
 
-Dostoevsky is a single-node durable streaming log and event store server in Rust for applications that need acknowledged writes synced to disk, idempotent retries, and consumer state committed together with its offset.
+Dostoevsky has three parts:
+
+- **Streaming log:** a single-node durable log for applications that need synced writes and idempotent retries. [Try the log](#rust-quick-start).
+- **Dostoevsky-mem:** versioned records and lexical search for coding agents. [Try memory](#dostoevsky-mem-for-coding-agents).
+- **Dostoevsky-workflows:** an experimental embedded store for Rust applications coordinating sequential activities and signal waits. [Try workflows](#dostoevsky-workflows-for-rust-applications).
 
 ## 30-second Rust streaming demo
 
@@ -53,7 +57,7 @@ ack = c.publish("jobs", b"paid", id="order-1")
 print(c.read("jobs", ack.partition, ack.offset).value)
 ```
 
-## Dostoevsky memory for coding agents
+## Dostoevsky-mem for coding agents
 
 Dostoevsky Memory stores and searches records for coding agents, with a CLI and read-only MCP server. From the repository root, try a local store:
 
@@ -63,7 +67,19 @@ printf 'build failed in parser\n' | rust/target/release/dostoevsky mem spill --s
 rust/target/release/dostoevsky mem search parser --store .dev/memory-demo
 ```
 
-See the [memory agent quickstart](docs/memory-agent-quickstart.md) and [memory CLI reference](rust/crates/dostoevsky-memory/README.md).
+The CLI also supports exact record reads and revision chains; the read-only MCP server exposes memory to agents. See the [memory agent quickstart](docs/memory-agent-quickstart.md), [CLI reference](rust/crates/dostoevsky-memory/README.md), and the qualified [BrowseComp-Plus retrieval comparison with Lucene](docs/benchmarks.md#retrieval-dostoevsky-mem-and-lucene-on-browsecomp-plus).
+
+## Dostoevsky-workflows for Rust applications
+
+The experimental embedded workflow store records sequential activities and signal waits in a dedicated directory. From a repository checkout, run a single activity and reopen its history:
+
+```sh
+mkdir -p .dev
+cargo build --manifest-path rust/Cargo.toml --locked -p dostoevsky-workflow --example quickstart
+cargo run --manifest-path rust/Cargo.toml --locked -p dostoevsky-workflow --example quickstart -- .dev/workflow-demo
+```
+
+The example requires a new directory. Workers must make external effects idempotent; an effect may be repeated. See the [Rust workflow quickstart](docs/workflows-rust-quickstart.md) for scope and source.
 
 ## Rust log limits
 

@@ -90,6 +90,15 @@ pub struct SearchResult {
     pub warnings: Vec<&'static str>,
 }
 
+/// Opt-in RRF diagnostics. Phrase lists are ranked in input order and use the same
+/// snapshot and candidate depth as `fused`; they do not contain document payloads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RrfDiagnostics {
+    pub fused: SearchResult,
+    pub phrase_results: Vec<SearchResult>,
+    pub candidate_depth: usize,
+}
+
 /// Summary printed by `mem reindex`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReindexStats {
@@ -2727,6 +2736,43 @@ impl IndexReader {
         limit: usize,
         opts: SearchOptions,
     ) -> Result<SearchResult> {
+        Ok(self
+            .search_multi_query_rrf_inner(node, queries, pin, key_prefix, limit, opts, false)?
+            .fused)
+    }
+
+    /// Return the fused result and the snapshot-pinned candidate list for each phrase.
+    /// This opt-in in-process diagnostic inherits the caller's store access; it does
+    /// not perform authorization, persist inputs, or read relevance judgments.
+    /// A hit may be absent because it did not match, was filtered out, or ranked
+    /// outside the returned candidate depth; absence alone does not distinguish these.
+    pub fn search_multi_query_rrf_diagnostics(
+        &mut self,
+        node: &Node,
+        queries: &[&str],
+        pin: Option<&SnapshotPin<'_>>,
+        key_prefix: &str,
+        limit: usize,
+        opts: SearchOptions,
+    ) -> Result<RrfDiagnostics> {
+        if limit > 10_000 {
+            return Err(invalid("diagnostic limit exceeds 10000"));
+        }
+        self.search_multi_query_rrf_inner(node, queries, pin, key_prefix, limit, opts, true)
+    }
+
+    // Mirrors the public search arguments and adds the opt-in retention flag.
+    #[allow(clippy::too_many_arguments)]
+    fn search_multi_query_rrf_inner(
+        &mut self,
+        node: &Node,
+        queries: &[&str],
+        pin: Option<&SnapshotPin<'_>>,
+        key_prefix: &str,
+        limit: usize,
+        opts: SearchOptions,
+        retain_phrases: bool,
+    ) -> Result<RrfDiagnostics> {
         if queries.is_empty() || queries.len() > MAX_MULTI_QUERIES {
             return Err(invalid("queries count must be in 1..=8"));
         }
@@ -2751,6 +2797,7 @@ impl IndexReader {
         let mut fused = BTreeMap::<(String, String), RrfAccum>::new();
         let mut warnings = Vec::<&'static str>::new();
         let mut snapshot = String::new();
+        let mut phrase_results = Vec::new();
 
         for (idx, &q) in queries.iter().enumerate() {
             let res = if idx == 0 {
@@ -2763,7 +2810,10 @@ impl IndexReader {
             };
 
             if idx == 0 {
-                snapshot = res.snapshot;
+                snapshot = res.snapshot.clone();
+            }
+            if retain_phrases {
+                phrase_results.push(res.clone());
             }
             for w in res.warnings {
                 if !warnings.contains(&w) {
@@ -2809,12 +2859,16 @@ impl IndexReader {
             })
             .collect();
 
-        Ok(SearchResult {
-            snapshot,
-            terms: all_terms.into_iter().collect(),
-            total,
-            results,
-            warnings,
+        Ok(RrfDiagnostics {
+            fused: SearchResult {
+                snapshot,
+                terms: all_terms.into_iter().collect(),
+                total,
+                results,
+                warnings,
+            },
+            phrase_results,
+            candidate_depth: per_query_limit,
         })
     }
 
@@ -3297,13 +3351,14 @@ mod tests {
         assert!(parse_query_terms(&["---"]).is_err());
     }
 
-    fn put_doc(node: &std::sync::Arc<Node>, key: &str, body: &[u8]) {
+    fn put_doc(node: &std::sync::Arc<Node>, key: &str, body: &[u8]) -> String {
         let digest = sha256::hex(&sha256::digest(body));
         let id = format!("{key}/a/{digest}");
         crate::PreparedPut::from_bytes(&id, &digest, body, 1, "doc.md")
             .unwrap()
             .publish(node)
             .unwrap();
+        id
     }
 
     fn temp_store_dir(tag: &str) -> PathBuf {
@@ -4216,7 +4271,277 @@ mod tests {
         assert!(res.results[0].score.unwrap() > (1.0 / 61.0));
         // All phrasings reused the single verified snapshot.
         assert_eq!(reader.verification_count(), 1);
+        let phrases = [
+            "database wait deadline",
+            "postgresql connection pool timeout",
+            "acquire timeout sockets",
+        ];
+        let diag = reader
+            .search_multi_query_rrf_diagnostics(&node, &phrases, None, "", 10, opts)
+            .unwrap();
+        assert_eq!(diag.fused, res);
+        assert_eq!(diag.candidate_depth, RRF_CANDIDATE_DEPTH);
+        assert_eq!(diag.phrase_results.len(), phrases.len());
+        for phrase in &diag.phrase_results {
+            assert_eq!(phrase.snapshot, diag.fused.snapshot);
+            assert!(phrase.results.iter().all(|h| h.key != "ops/db/pool_v1"));
+        }
+        // A phrase may return no candidates while another phrase retrieves the target.
+        assert!(diag.phrase_results[0].results.is_empty());
+        let target = "ops/db/pool_v2";
+        let expected_score: f64 = diag
+            .phrase_results
+            .iter()
+            .filter_map(|phrase| {
+                phrase
+                    .results
+                    .iter()
+                    .position(|hit| hit.key == target)
+                    .map(|rank| 1.0 / (60.0 + (rank + 1) as f64))
+            })
+            .sum();
+        assert!(expected_score > 0.0);
+        let rounded_score = (expected_score * 1_000_000.0).round() / 1_000_000.0;
+        assert_eq!(diag.fused.results[0].score.unwrap(), rounded_score);
+        assert!(reader
+            .search_multi_query_rrf_diagnostics(&node, &phrases, None, "", 10_001, opts)
+            .is_err());
 
+        node.close().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multi_query_rrf_synthetic_attribution_controls() {
+        let dir = temp_store_dir("multi_query_rrf_attribution_controls");
+        let node = crate::open(&dir).unwrap();
+        let old_id = put_doc(
+            &node,
+            "fixture/state/old",
+            b"---\nstate_key: fixture/state\n---\nquartz predecessor\n",
+        );
+        let new_id = put_doc(
+            &node,
+            "fixture/state/new",
+            b"---\nstate_key: fixture/state\nsupersedes_offset: 0\n---\ncobalt successor\n",
+        );
+        let miss_id = put_doc(&node, "fixture/state/miss", b"unrelated zircon\n");
+        let shared_id = put_doc(&node, "fixture/shared/both", b"quartz cobalt shared\n");
+        for i in 0..205 {
+            put_doc(&node, &format!("fixture/depth/{i:03}"), b"quartz common\n");
+        }
+        let snapshot = crate::snapshot(&node).unwrap();
+        let pin = SnapshotPin::parse(&snapshot).unwrap();
+        let mut reader = IndexReader::new(&dir);
+        let all = SearchOptions {
+            rank: RankMode::Bm25,
+            live_only: false,
+        };
+        let live = SearchOptions {
+            rank: RankMode::Bm25,
+            live_only: true,
+        };
+        let phrases = ["quartz", "cobalt"];
+        let wide = reader
+            .search_multi_query_rrf_diagnostics(&node, &phrases, Some(&pin), "fixture/", 250, all)
+            .unwrap();
+        let narrow = reader
+            .search_multi_query_rrf_diagnostics(&node, &phrases, Some(&pin), "fixture/", 3, all)
+            .unwrap();
+        let display_long = reader
+            .search_multi_query_rrf_diagnostics(&node, &phrases, Some(&pin), "fixture/", 200, all)
+            .unwrap();
+        let filtered = reader
+            .search_multi_query_rrf_diagnostics(&node, &phrases, Some(&pin), "fixture/", 250, live)
+            .unwrap();
+        assert_eq!(wide.fused.snapshot, snapshot);
+        assert_eq!(narrow.fused.snapshot, snapshot);
+        assert_eq!(filtered.fused.snapshot, snapshot);
+        // A revision returned by both phrases must retain the same identity and
+        // metadata in each list and in the fused result at this snapshot.
+        let shared_hits: Vec<_> = wide
+            .phrase_results
+            .iter()
+            .map(|phrase| {
+                phrase
+                    .results
+                    .iter()
+                    .find(|hit| hit.key == "fixture/shared/both" && hit.revision_id == shared_id)
+                    .expect("shared revision must appear in each phrase")
+            })
+            .collect();
+        let shared_fused = wide
+            .fused
+            .results
+            .iter()
+            .find(|hit| hit.key == "fixture/shared/both" && hit.revision_id == shared_id)
+            .expect("shared revision must appear in fused output");
+        for hit in shared_hits {
+            assert_eq!(
+                (&hit.key, &hit.revision_id, hit.order, &hit.path, &hit.sha256),
+                (
+                    &shared_fused.key,
+                    &shared_fused.revision_id,
+                    shared_fused.order,
+                    &shared_fused.path,
+                    &shared_fused.sha256
+                )
+            );
+        }
+        // The unmatched document has no query tokens; the second phrase is a positive control.
+        assert!(wide.phrase_results.iter().all(|p| p
+            .results
+            .iter()
+            .all(|h| h.key != "fixture/state/miss" || h.revision_id != miss_id)));
+        let bridge_rank = wide.phrase_results[1]
+            .results
+            .iter()
+            .position(|h| h.key == "fixture/state/new")
+            .expect("bridge target must match");
+        let bridge = &wide.phrase_results[1].results[bridge_rank];
+        assert!(wide.phrase_results[0]
+            .results
+            .iter()
+            .all(|h| h.key != bridge.key || h.revision_id != bridge.revision_id));
+        let fused_bridge = wide
+            .fused
+            .results
+            .iter()
+            .find(|h| h.key == bridge.key && h.revision_id == bridge.revision_id)
+            .expect("bridge target must enter union");
+        let contribution = 1.0 / (60.0 + (bridge_rank + 1) as f64);
+        assert_eq!(
+            fused_bridge.score,
+            Some((contribution * 1_000_000.0).round() / 1_000_000.0)
+        );
+        for result in &wide.phrase_results {
+            assert_eq!(result.snapshot, snapshot);
+        }
+        assert!(wide.phrase_results[0]
+            .results
+            .iter()
+            .any(|h| h.key == "fixture/state/old" && h.revision_id == old_id));
+        assert!(filtered.phrase_results[0]
+            .results
+            .iter()
+            .all(|h| h.key != "fixture/state/old" || h.revision_id != old_id));
+        assert!(filtered.phrase_results[1]
+            .results
+            .iter()
+            .any(|h| h.key == "fixture/state/new" && h.revision_id == new_id));
+        // Predeclared equal-text target: verify its exact revision lies between the
+        // display cutoffs while both requests use the same candidate depth.
+        let cutoff_key = "fixture/depth/010";
+        assert_eq!(narrow.candidate_depth, 200);
+        assert_eq!(display_long.candidate_depth, narrow.candidate_depth);
+        assert_eq!(display_long.fused.snapshot, snapshot);
+        assert_eq!(display_long.fused.total, narrow.fused.total);
+        let cutoff_target = display_long
+            .fused
+            .results
+            .iter()
+            .find(|h| h.key == cutoff_key)
+            .expect("predeclared cutoff target must be in longer display");
+        assert!(narrow.phrase_results.iter().any(|p| p
+            .results
+            .iter()
+            .any(|h| h.key == cutoff_target.key && h.revision_id == cutoff_target.revision_id)));
+        assert!(narrow.fused.total > narrow.fused.results.len());
+        assert!(narrow
+            .fused
+            .results
+            .iter()
+            .all(|h| h.key != cutoff_target.key || h.revision_id != cutoff_target.revision_id));
+        // The target is fixed by the fixture, before observing either ranking.
+        // Equal-text depth records tie on score and sort by key, putting 204 after 200 peers.
+        let depth_key = "fixture/depth/204";
+        assert_eq!(narrow.candidate_depth, 200);
+        let depth_rank = wide.phrase_results[0]
+            .results
+            .iter()
+            .position(|h| h.key == depth_key)
+            .expect("predeclared target must match");
+        assert!(depth_rank >= 200, "fixture setup did not put target beyond depth");
+        let depth_target = &wide.phrase_results[0].results[depth_rank];
+        assert!(narrow.phrase_results[0].total > narrow.phrase_results[0].results.len());
+        assert!(narrow.phrase_results[0]
+            .results
+            .iter()
+            .all(|h| h.key != depth_target.key || h.revision_id != depth_target.revision_id));
+        node.close().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multi_query_rrf_duplicate_phrase_weights_existing_candidates() {
+        let dir = temp_store_dir("multi_query_rrf_duplicate_phrase");
+        let node = crate::open(&dir).unwrap();
+        let target_id = put_doc(&node, "fixture/duplicate/target", b"quartz target\n");
+        let control_id = put_doc(&node, "fixture/duplicate/control", b"cobalt control\n");
+        let snapshot = crate::snapshot(&node).unwrap();
+        let pin = SnapshotPin::parse(&snapshot).unwrap();
+        let opts = SearchOptions {
+            rank: RankMode::Bm25,
+            live_only: false,
+        };
+        let mut reader = IndexReader::new(&dir);
+        let once = reader
+            .search_multi_query_rrf_diagnostics(&node, &["quartz", "cobalt"], Some(&pin), "fixture/", 10, opts)
+            .unwrap();
+        let twice = reader
+            .search_multi_query_rrf_diagnostics(
+                &node,
+                &["quartz", "cobalt", "quartz"],
+                Some(&pin),
+                "fixture/",
+                10,
+                opts,
+            )
+            .unwrap();
+        assert_eq!(once.phrase_results[0], twice.phrase_results[0]);
+        assert_eq!(once.phrase_results[0], twice.phrase_results[2]);
+        assert_eq!(once.phrase_results[1], twice.phrase_results[1]);
+        assert!(once.phrase_results[1]
+            .results
+            .iter()
+            .any(|h| h.key == "fixture/duplicate/control" && h.revision_id == control_id));
+        let rank = once.phrase_results[0]
+            .results
+            .iter()
+            .position(|h| h.key == "fixture/duplicate/target" && h.revision_id == target_id)
+            .expect("target must match A")
+            + 1;
+        for (receipt, expected_count) in [(&once, 1), (&twice, 2)] {
+            assert_eq!(receipt.fused.snapshot, snapshot);
+            assert!(receipt.phrase_results.iter().all(|p| p.snapshot == snapshot));
+            let union: std::collections::BTreeSet<_> = receipt
+                .phrase_results
+                .iter()
+                .flat_map(|p| p.results.iter().map(|h| (&h.key, &h.revision_id)))
+                .collect();
+            assert_eq!(receipt.fused.total, union.len());
+            let contributions: Vec<f64> = receipt
+                .phrase_results
+                .iter()
+                .filter_map(|p| {
+                    p.results
+                        .iter()
+                        .position(|h| h.key == "fixture/duplicate/target" && h.revision_id == target_id)
+                        .map(|i| 1.0 / (60.0 + (i + 1) as f64))
+                })
+                .collect();
+            assert_eq!(contributions.len(), expected_count);
+            let sum: f64 = contributions.iter().sum();
+            assert_eq!(sum, expected_count as f64 / (60.0 + rank as f64));
+            let target = receipt
+                .fused
+                .results
+                .iter()
+                .find(|h| h.key == "fixture/duplicate/target" && h.revision_id == target_id)
+                .expect("target must be displayed");
+            assert_eq!(target.score, Some((sum * 1_000_000.0).round() / 1_000_000.0));
+        }
+        assert_eq!(once.fused.total, twice.fused.total);
         node.close().unwrap();
         let _ = fs::remove_dir_all(&dir);
     }

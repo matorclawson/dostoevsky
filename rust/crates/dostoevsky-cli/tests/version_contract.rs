@@ -1,7 +1,11 @@
+#[path = "../test-support/core_testing.rs"]
+mod testing;
+
 use std::process::Command;
 
 #[test]
 fn binaries_report_build_identity_without_starting_services() {
+    testing::limit();
     let bins = [
         ("dostoevsky", env!("CARGO_BIN_EXE_dostoevsky")),
         ("dostoevsky-server", env!("CARGO_BIN_EXE_dostoevsky-server")),

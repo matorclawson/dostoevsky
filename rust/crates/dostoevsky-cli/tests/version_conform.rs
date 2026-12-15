@@ -1,7 +1,11 @@
+#[path = "../test-support/core_testing.rs"]
+mod testing;
+
 use std::process::{Command, Stdio};
 
 #[test]
 fn conform_version_and_malformed_invocations_exit_without_protocol() {
+    testing::limit();
     let path = env!("CARGO_BIN_EXE_dost-conform");
     let commit = option_env!("DOST_RELEASE_COMMIT").unwrap_or("unknown");
     let os = match std::env::consts::OS {

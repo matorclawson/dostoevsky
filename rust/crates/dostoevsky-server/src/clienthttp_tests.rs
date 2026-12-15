@@ -329,6 +329,7 @@ fn text_that_is_not_utf_8_is_refused_as_go_s_node_refuses_it() {
 
 #[test]
 fn version_requires_auth_and_reports_build_identity() {
+    crate::testing::limit();
     let o = open("version");
     assert_eq!(call(&o.api, "GET", "version", Some("wrong"), b"").status, 401);
     assert_eq!(call(&o.api, "POST", "version", Some(TOKEN), b"").status, 405);

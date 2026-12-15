@@ -193,6 +193,37 @@ class ReferenceVectorsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'shapes'):
             compare([[1, 0]], [[1, 0]], 1)
 
+    def test_input_trace_checks_each_boundary_and_array(self):
+        check = self.module.compare_input_trace
+        np = self.module.np
+        groups = [('document', [('d1', 'long'), ('d2', 'short'), ('d3', 'last')]),
+                  ('query', [('q1', 'query')])]
+        def tokenizer(texts, **kwargs):
+            length = max(len(text) for text in texts)
+            ids = [[len(text)] * len(text) + [0] * (length - len(text)) for text in texts]
+            mask = [[1] * len(text) + [0] * (length - len(text)) for text in texts]
+            return {'input_ids': np.asarray(ids), 'attention_mask': np.asarray(mask),
+                    'token_type_ids': np.zeros((len(texts), length), dtype=int)}
+        batches = []
+        for label, rows in groups:
+            for start in range(0, len(rows), 2):
+                batch = rows[start:start + 2]
+                arrays = tokenizer([text for _, text in batch])
+                batches.append({'group': label, 'ids': [key for key, _ in batch],
+                                'inputs': {key: value.tolist() for key, value in arrays.items()}})
+        trace = {'batch_size': 2, 'batches': batches}
+        check(trace, groups, tokenizer)
+        import copy
+        for mutation in ('mask', 'identity', 'missing', 'extra', 'float'):
+            bad = copy.deepcopy(trace)
+            if mutation == 'mask': bad['batches'][0]['inputs']['attention_mask'][0][0] = 0
+            if mutation == 'identity': bad['batches'][1]['group'] = 'query'
+            if mutation == 'missing': bad['batches'].pop()
+            if mutation == 'extra': bad['batches'].append(bad['batches'][0])
+            if mutation == 'float': bad['batches'][0]['inputs']['input_ids'][0][0] = 4.0
+            with self.subTest(mutation=mutation), self.assertRaises(ValueError):
+                check(bad, groups, tokenizer)
+
     def test_fixture_ids_are_unique_and_checked_per_group(self):
         check = self.module.check_fixture_ids
         check(['shared'], [{'id': 'shared'}], 'document')
@@ -214,6 +245,7 @@ class ReferenceVectorsTest(unittest.TestCase):
             contents = {
                 'corpus.jsonl': b'{"id":"d","title":"t","text":"x"}\n',
                 'queries.tsv': b'q\tquery\n',
+                'batch-2/input-trace.json': b'{}',
                 'batch-2/document-vectors.jsonl': (json.dumps({'id': 'd', 'vector': [1] + [0] * 383}) + '\n').encode(),
                 'batch-2/query-vectors.jsonl': (json.dumps({'id': 'q', 'vector': [1] + [0] * 383}) + '\n').encode(),
             }
@@ -230,7 +262,8 @@ class ReferenceVectorsTest(unittest.TestCase):
                  mock.patch.object(module, 'snapshot_model_artifacts', return_value=__import__('contextlib').nullcontext(root)), \
                  mock.patch.object(module, 'SentenceTransformer', return_value=model), \
                  mock.patch.object(module, 'Tokenizer'), \
-                 mock.patch.object(module, 'compare_tokenizer_inputs'):
+                 mock.patch.object(module, 'compare_tokenizer_inputs'), \
+                 mock.patch.object(module, 'compare_input_trace'):
                 module.main()
             self.assertEqual(json.loads(output.read_text())['fixture_sha256'],
                              {name: hashlib.sha256(data).hexdigest() for name, data in contents.items()})
@@ -246,6 +279,7 @@ class ReferenceVectorsTest(unittest.TestCase):
             (source / 'tokenizer.json').write_bytes(b'verified')
             (source / 'extra').write_bytes(b'untrusted')
             (root / 'batch-2').mkdir()
+            (root / 'batch-2' / 'input-trace.json').write_text('{}')
             (root / 'corpus.jsonl').write_text('{"id":"d","title":"t","text":"x"}\n')
             (root / 'queries.tsv').write_text('q\tquery\n')
             vector = [1] + [0] * 383
@@ -271,7 +305,8 @@ class ReferenceVectorsTest(unittest.TestCase):
                  mock.patch.object(module, 'snapshot_model_artifacts', side_effect=lambda a, b: snapshot(a, b, expected)), \
                  mock.patch.object(module, 'SentenceTransformer', side_effect=load_model), \
                  mock.patch.object(module, 'Tokenizer') as tokenizer, \
-                 mock.patch.object(module, 'compare_tokenizer_inputs'):
+                 mock.patch.object(module, 'compare_tokenizer_inputs'), \
+                 mock.patch.object(module, 'compare_input_trace'):
                 tokenizer.from_file.side_effect = load_tokenizer
                 module.main()
             self.assertEqual(len(seen), 1)
@@ -287,6 +322,7 @@ class ReferenceVectorsTest(unittest.TestCase):
             source.mkdir()
             (source / 'tokenizer.json').write_bytes(b'verified')
             (root / 'batch-2').mkdir()
+            (root / 'batch-2' / 'input-trace.json').write_text('{}')
             (root / 'corpus.jsonl').write_text('{"id":"d","title":"t","text":"x"}\n')
             (root / 'queries.tsv').write_text('q\tquery\n')
             vector = [1] + [0] * 383
@@ -305,7 +341,8 @@ class ReferenceVectorsTest(unittest.TestCase):
                  mock.patch.object(module, 'snapshot_model_artifacts', side_effect=lambda a, b: snapshot(a, b, expected)), \
                  mock.patch.object(module, 'SentenceTransformer', side_effect=load_model), \
                  mock.patch.object(module, 'Tokenizer'), \
-                 mock.patch.object(module, 'compare_tokenizer_inputs'):
+                 mock.patch.object(module, 'compare_tokenizer_inputs'), \
+                 mock.patch.object(module, 'compare_input_trace'):
                 with self.assertRaisesRegex(ValueError, 'snapshot artifact changed'):
                     module.main()
             self.assertFalse(output.exists())
@@ -315,6 +352,7 @@ class ReferenceVectorsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'batch-2').mkdir()
+            (root / 'batch-2' / 'input-trace.json').write_text('{}')
             (root / 'corpus.jsonl').write_text('{"id":"d","title":"t","text":"x"}\n')
             (root / 'queries.tsv').write_text('q\tquery\n')
             import json
@@ -328,7 +366,8 @@ class ReferenceVectorsTest(unittest.TestCase):
                  mock.patch.object(module, 'snapshot_model_artifacts', return_value=__import__('contextlib').nullcontext(root)), \
                  mock.patch.object(module, 'SentenceTransformer', return_value=model), \
                  mock.patch.object(module, 'Tokenizer'), \
-                 mock.patch.object(module, 'compare_tokenizer_inputs'):
+                 mock.patch.object(module, 'compare_tokenizer_inputs'), \
+                 mock.patch.object(module, 'compare_input_trace'):
                 with self.assertRaisesRegex(ValueError, 'beyond tolerance'):
                     module.main()
             self.assertFalse(output.exists())

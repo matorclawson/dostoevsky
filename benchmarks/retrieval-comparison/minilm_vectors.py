@@ -114,6 +114,7 @@ def main():
     for name in ('corpus', 'documents', 'queries', 'model-dir', 'out'):
         p.add_argument('--' + name, type=Path, required=True)
     p.add_argument('--batch-size', type=int, default=32)
+    p.add_argument('--trace-inputs', action='store_true', help='record ONNX inputs for a small reference fixture')
     a = p.parse_args()
     try:
         if a.batch_size < 1:
@@ -125,6 +126,8 @@ def main():
             raise ValueError('model or tokenizer hash mismatch')
         sources = {name: path.read_bytes() for name, path in [('corpus', a.corpus), ('documents', a.documents), ('queries', a.queries)]}
         docs, queries = read_inputs(sources['corpus'], sources['documents'], sources['queries'])
+        if a.trace_inputs and len(docs) + len(queries) > 100:
+            raise ValueError('input tracing is limited to 100 fixture rows')
         a.out.mkdir()
         started = time.monotonic_ns()
         tok = Tokenizer.from_str(tokenizer_bytes.decode('utf-8'))
@@ -139,6 +142,7 @@ def main():
                   'batch_size': a.batch_size, 'provider': session.get_providers(), 'max_tokens': 256,
                   'document_text': 'title + newline + text', 'pooling': 'attention-masked mean then L2 normalize', 'counts': {}}
         outputs = []
+        input_trace = []
         for label, data in [('document', docs), ('query', queries)]:
             path = a.out / (label + '-vectors.jsonl')
             truncated = 0
@@ -151,6 +155,9 @@ def main():
                     inputs = {'input_ids': np.asarray([e.ids for e in encoded], dtype=np.int64),
                               'attention_mask': np.asarray([e.attention_mask for e in encoded], dtype=np.int64),
                               'token_type_ids': np.asarray([e.type_ids for e in encoded], dtype=np.int64)}
+                    if a.trace_inputs:
+                        input_trace.append({'group': label, 'ids': [key for key, _ in batch],
+                                            'inputs': {name: value.tolist() for name, value in inputs.items()}})
                     hidden = session.run(None, inputs)[0]
                     vectors = pool_hidden(hidden, inputs['attention_mask'], len(batch))
                     for (key, _), vec in zip(batch, vectors):
@@ -160,6 +167,14 @@ def main():
             outputs.append((path, output_size, digest.hexdigest()))
         for output in outputs:
             recheck_output(*output)
+        if a.trace_inputs:
+            trace_bytes = (json.dumps({'batch_size': a.batch_size, 'batches': input_trace},
+                                      separators=(',', ':'), allow_nan=False) + '\n').encode('utf-8')
+            trace_path = a.out / 'input-trace.json'
+            with trace_path.open('xb') as trace_out:
+                trace_out.write(trace_bytes)
+            result['input_trace_sha256'] = hashlib.sha256(trace_bytes).hexdigest()
+            recheck_output(trace_path, len(trace_bytes), result['input_trace_sha256'])
         result['elapsed_ns'] = time.monotonic_ns() - started
         with (a.out / 'receipt.json').open('x', encoding='utf-8') as out:
             json.dump(result, out, indent=2, allow_nan=False)

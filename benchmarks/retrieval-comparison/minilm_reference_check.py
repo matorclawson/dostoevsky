@@ -91,6 +91,32 @@ def compare_tokenizer_inputs(encoded, reference):
             raise ValueError(f"{name} differs")
 
 
+def compare_input_trace(trace, groups, tokenizer):
+    """Check the recorded ONNX feed at every group and batch boundary."""
+    size = trace.get('batch_size')
+    if not isinstance(size, int) or isinstance(size, bool) or size < 1:
+        raise ValueError('invalid trace batch size')
+    batches = trace.get('batches')
+    if not isinstance(batches, list):
+        raise ValueError('invalid input trace')
+    expected = [(label, group[start:start + size])
+                for label, group in groups for start in range(0, len(group), size)]
+    if len(batches) != len(expected):
+        raise ValueError('input trace batch count differs')
+    for recorded, (label, batch) in zip(batches, expected):
+        if recorded.get('group') != label or recorded.get('ids') != [key for key, _ in batch]:
+            raise ValueError('input trace batch identity differs')
+        inputs = recorded.get('inputs')
+        if not isinstance(inputs, dict) or set(inputs) != {'input_ids', 'attention_mask', 'token_type_ids'}:
+            raise ValueError('input trace names differ')
+        reference = tokenizer([text for _, text in batch], padding=True, truncation=True,
+                              max_length=256, return_tensors='np')
+        for name in inputs:
+            observed = np.asarray(inputs[name])
+            if observed.dtype.kind not in 'iu' or name not in reference or not np.array_equal(observed, reference[name]):
+                raise ValueError(f'input trace {name} differs')
+
+
 def check_fixture_ids(expected, observed, kind):
     if any(not isinstance(key, str) or not key for key in expected) or len(set(expected)) != len(expected):
         raise ValueError(f'{kind} fixture IDs must be nonempty and unique')
@@ -127,7 +153,7 @@ def main():
     p.add_argument('--out', type=Path, required=True)
     a = p.parse_args()
     names = ('corpus.jsonl', 'queries.tsv', 'batch-2/document-vectors.jsonl',
-             'batch-2/query-vectors.jsonl')
+             'batch-2/query-vectors.jsonl', 'batch-2/input-trace.json')
     snapshots = {name: (a.fixture / name).read_bytes() for name in names}
     docs = [json.loads(x) for x in snapshots['corpus.jsonl'].decode('utf-8').splitlines()]
     queries = [line.split('\t', 1) for line in snapshots['queries.tsv'].decode('utf-8').splitlines()]
@@ -147,12 +173,14 @@ def main():
         tokenizer.enable_padding(pad_id=0, pad_token='[PAD]')
         encoded = tokenizer.encode_batch([text for _, text in rows])
         compare_tokenizer_inputs(encoded, reference_ids)
+        trace = json.loads(snapshots['batch-2/input-trace.json'])
+        compare_input_trace(trace, [('document', rows[:len(docs)]), ('query', rows[len(docs):])], model.tokenizer)
         vectors = model.encode([text for _, text in rows], batch_size=2, normalize_embeddings=True, convert_to_numpy=True, show_progress_bar=False)
         observed = np.asarray([row['vector'] for row in onnx])
         differences, cosine = compare_vectors(vectors, observed, len(rows))
         result = {'sentence_transformers': sentence_transformers.__version__, 'transformers': transformers.__version__,
-                  'torch': torch.__version__, 'max_sequence_length': model.max_seq_length, 'token_ids_equal': True,
-                  'attention_mask_equal': True, 'token_type_ids_equal': True,
+                  'torch': torch.__version__, 'max_sequence_length': model.max_seq_length, 'combined_batch_token_ids_equal': True, 'onnx_input_trace_matches_reference': True,
+                  'combined_batch_attention_mask_equal': True, 'combined_batch_token_type_ids_equal': True,
                   'fixture_sha256': {name: hashlib.sha256(data).hexdigest() for name, data in snapshots.items()},
                   'max_absolute_difference': differences.tolist(), 'cosine_similarity': cosine.tolist(),
                   'reference_vectors': vectors.tolist(), 'ids': [key for key, _ in rows]}

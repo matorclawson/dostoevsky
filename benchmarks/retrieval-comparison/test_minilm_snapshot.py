@@ -15,7 +15,10 @@ class SnapshotTest(unittest.TestCase):
         numpy = types.ModuleType('numpy')
         numpy.__version__ = 'stub'
         numpy.int64 = object()
-        numpy.asarray = lambda value, dtype=None: value
+        class Array(list):
+            def tolist(self):
+                return list(self)
+        numpy.asarray = lambda value, dtype=None: Array(value)
         ort = types.ModuleType('onnxruntime')
         ort.__version__ = 'stub'
         session = mock.Mock()
@@ -38,11 +41,17 @@ class SnapshotTest(unittest.TestCase):
                 (root / 'corpus').write_text('{"id":"d","title":"","text":"text"}\n')
                 (root / 'documents').write_text('d\n')
                 (root / 'queries').write_text('q\tquery\n')
-                args = ['minilm_vectors', '--corpus', str(root / 'corpus'), '--documents', str(root / 'documents'), '--queries', str(root / 'queries'), '--model-dir', str(root), '--out', str(root / 'out')]
+                args = ['minilm_vectors', '--corpus', str(root / 'corpus'), '--documents', str(root / 'documents'), '--queries', str(root / 'queries'), '--model-dir', str(root), '--out', str(root / 'out'), '--trace-inputs']
                 vector = types.SimpleNamespace(tolist=lambda: [1.0, 2.0])
                 with mock.patch.object(module, 'MODEL_SHA', hashlib.sha256(b'model').hexdigest()), mock.patch.object(module, 'TOKENIZER_SHA', hashlib.sha256(b'tokenizer').hexdigest()), mock.patch.object(module, 'pool_hidden', return_value=[vector]), mock.patch.object(sys, 'argv', args):
                     module.main()
                 receipt = json.loads((root / 'out/receipt.json').read_text())
+                trace = (root / 'out/input-trace.json').read_bytes()
+                self.assertEqual(receipt['input_trace_sha256'], hashlib.sha256(trace).hexdigest())
+                batches = json.loads(trace)['batches']
+                self.assertEqual([b['group'] for b in batches], ['document', 'query'])
+                for batch, call in zip(batches, session.run.call_args_list):
+                    self.assertEqual(batch['inputs'], {k: v.tolist() for k, v in call.args[1].items()})
                 for label, key in [('document', 'd'), ('query', 'q')]:
                     raw = (root / 'out' / (label + '-vectors.jsonl')).read_bytes()
                     self.assertEqual(json.loads(raw), {'id': key, 'vector': [1.0, 2.0]})

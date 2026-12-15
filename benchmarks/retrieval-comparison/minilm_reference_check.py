@@ -47,6 +47,19 @@ def strict_json(raw):
     return json.loads(raw, object_pairs_hook=unique, parse_constant=reject_constant)
 
 
+def read_fixture_file(path, max_bytes=16 * 1024 * 1024):
+    """Read a bounded regular fixture file without following its final symlink."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, 'rb') as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
+            raise ValueError(f'fixture is not a bounded regular file: {path}')
+        data = source.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise ValueError(f'fixture exceeds size limit: {path}')
+        return data
+
+
 @contextmanager
 def snapshot_model_artifacts(root, scratch_root, expected=EXPECTED_MODEL_SHA256, max_artifact_bytes=256 * 1024 * 1024):
     """Copy only expected artifacts and verify the exact copied bytes before loading."""
@@ -169,7 +182,7 @@ def main():
     a = p.parse_args()
     names = ('corpus.jsonl', 'queries.tsv', 'batch-2/document-vectors.jsonl',
              'batch-2/query-vectors.jsonl', 'batch-2/input-trace.json')
-    snapshots = {name: (a.fixture / name).read_bytes() for name in names}
+    snapshots = {name: read_fixture_file(a.fixture / name) for name in names}
     docs = [strict_json(x) for x in snapshots['corpus.jsonl'].decode('utf-8').splitlines()]
     queries = [line.split('\t', 1) for line in snapshots['queries.tsv'].decode('utf-8').splitlines()]
     rows = [(x['id'], x['title'] + '\n' + x['text']) for x in docs] + [(x[0], x[1]) for x in queries]

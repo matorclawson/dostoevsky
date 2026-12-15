@@ -60,6 +60,33 @@ class ReferenceVectorsTest(unittest.TestCase):
             sys.modules.pop('minilm_reference_check', None)
             cls.module = importlib.import_module('minilm_reference_check')
 
+    def test_fixture_file_bounds_and_type(self):
+        import os
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'fixture'
+            path.write_bytes(b'1234')
+            self.assertEqual(self.module.read_fixture_file(path, 4), b'1234')
+            with self.assertRaisesRegex(ValueError, 'bounded regular file'):
+                self.module.read_fixture_file(path, 3)
+            original_fstat = os.fstat
+            def grow_after_stat(fd):
+                info = original_fstat(fd)
+                path.write_bytes(b'12345')
+                return info
+            with mock.patch.object(self.module.os, 'fstat', side_effect=grow_after_stat):
+                with self.assertRaisesRegex(ValueError, 'exceeds size limit'):
+                    self.module.read_fixture_file(path, 4)
+            path.unlink()
+            os.mkfifo(path)
+            with self.assertRaisesRegex(ValueError, 'bounded regular file'):
+                self.module.read_fixture_file(path, 4)
+            path.unlink()
+            target = Path(directory) / 'target'
+            target.write_bytes(b'1234')
+            path.symlink_to(target)
+            with self.assertRaises(OSError):
+                self.module.read_fixture_file(path, 4)
+
     def test_snapshot_verifies_bytes_and_excludes_extra_files(self):
         import hashlib
         with tempfile.TemporaryDirectory() as directory:

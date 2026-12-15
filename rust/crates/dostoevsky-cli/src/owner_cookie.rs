@@ -1,0 +1,84 @@
+//! Strict extraction of a future owner session cookie.
+//!
+//! Extraction does not authenticate a session. The caller must use an
+//! independently provisioned owner authority, validate session lifecycle,
+//! origin and CSRF, and bind any operation to that authority.
+
+use dostoevsky_core::gohttp::Request;
+
+const SESSION_NAME: &[u8] = b"__Host-dostoevsky-owner";
+
+/// Extract one canonical 32-byte base64url session identifier from one
+/// Cookie field. Multiple Cookie fields are refused by `unique_header`.
+/// Unknown well-formed cookies are ignored; malformed or repeated owner
+/// cookies are refused. This function never establishes owner identity.
+pub fn owner_session_cookie(request: &dyn Request) -> Option<&[u8]> {
+    let header = request.unique_header("cookie")?;
+    if header.len() > 4096 || header.is_empty() {
+        return None;
+    }
+    let mut session = None;
+    for item in header.split(|&b| b == b';') {
+        let item = item.trim_ascii();
+        let equal = item.iter().position(|&b| b == b'=')?;
+        let (name, value) = (&item[..equal], &item[equal + 1..]);
+        if name.is_empty() || !name.iter().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b)) {
+            return None;
+        }
+        // Reject quoted, control, whitespace and non-ASCII values: no alternate
+        // encoding of the security cookie can be interpreted by another parser.
+        if !value.iter().all(|b| matches!(*b, 0x21 | 0x23..=0x2b | 0x2d..=0x3a | 0x3c..=0x5b | 0x5d..=0x7e)) {
+            return None;
+        }
+        if name == SESSION_NAME {
+            if session.is_some()
+                || value.len() != 43
+                || !value.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+                || !matches!(value[42], b'A' | b'E' | b'I' | b'M' | b'Q' | b'U' | b'Y' | b'c' | b'g' | b'k' | b'o' | b's' | b'w' | b'0' | b'4' | b'8')
+            {
+                return None;
+            }
+            session = Some(value);
+        }
+    }
+    session
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dostoevsky_core::gohttp::BodyError;
+    use dostoevsky_core::node::Context;
+
+    struct Fake<'a>(Option<&'a [u8]>);
+    impl Request for Fake<'_> {
+        fn method(&self) -> &str { "POST" }
+        fn path(&self) -> &str { "/" }
+        fn raw_query(&self) -> &str { "" }
+        fn header(&self, _: &str) -> Option<&[u8]> { self.0 }
+        fn unique_header(&self, name: &str) -> Option<&[u8]> {
+            if name == "cookie" { self.0 } else { None }
+        }
+        fn context(&self) -> Context { Context::background() }
+        fn body(&mut self, _: usize) -> Result<Vec<u8>, BodyError> { Ok(Vec::new()) }
+    }
+
+    #[test]
+    fn extracts_only_one_canonical_owner_cookie() {
+        let token = "_BCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopA";
+        let good = format!("theme=dark; __Host-dostoevsky-owner={token}; other=x");
+        assert_eq!(owner_session_cookie(&Fake(Some(good.as_bytes()))), Some(token.as_bytes()));
+        let duplicate = format!("__Host-dostoevsky-owner={token}; __Host-dostoevsky-owner={token}");
+        assert_eq!(owner_session_cookie(&Fake(Some(duplicate.as_bytes()))), None);
+        for bad in [
+            "theme=dark",
+            "__Host-dostoevsky-owner=short",
+            "__Host-dostoevsky-owner=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopB",
+            "__Host-dostoevsky-owner=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopA; broken",
+            "__Host-dostoevsky-owner=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopA; x=\"quoted\"",
+        ] {
+            assert_eq!(owner_session_cookie(&Fake(Some(bad.as_bytes()))), None, "{bad}");
+        }
+        assert_eq!(owner_session_cookie(&Fake(None)), None);
+    }
+}

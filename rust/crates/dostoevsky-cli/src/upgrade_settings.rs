@@ -57,8 +57,12 @@ mod tests {
         let html = confirmation_form("v0.5.0", "v0.6.0", token).unwrap();
         assert!(html.contains("method=\"post\" action=\"/settings/upgrade\""));
         assert!(html.contains(&format!("name=\"csrf\" value=\"{token}\"")));
+        assert!(html.contains("name=\"version\" value=\"v0.6.0\""));
+        assert!(html.contains("Current version: v0.5.0"));
         assert!(html.contains("name=\"confirm\" value=\"yes\" required"));
         assert!(html.contains("Upgrade to v0.6.0"));
+        let hyphen_token = "-BCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopA";
+        assert!(confirmation_form("v0.5.0", "v0.6.0", hyphen_token).is_some());
     }
 
     #[test]

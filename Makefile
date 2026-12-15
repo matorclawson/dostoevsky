@@ -90,6 +90,7 @@ conformance-rust: rust-driver ## Run engine conformance on the Rust engine
 contracts: conformance-rust rust-build ## Run wire and server contracts against Rust
 	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) contracts/v1/wire/run.py --server rust=.dev/bin/dostoevsky-server-rust
 	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) contracts/v1/server/run.py --server rust=.dev/bin/dostoevsky-server-rust --lacks rust=inherit
+	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) contracts/v1/gateway/run.py --gateway rust=.dev/bin/dostoevsky-gateway-rust --lacks rust=inherit
 
 .PHONY: python-binding-test
 python-binding-test: ## Build and test the plain and seam Python bindings

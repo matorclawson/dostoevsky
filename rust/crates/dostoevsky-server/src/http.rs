@@ -654,6 +654,13 @@ impl Request for Incoming<'_, '_> {
     fn header(&self, name: &str) -> Option<&[u8]> {
         self.head.first(&name.to_ascii_lowercase())
     }
+    fn unique_header(&self, name: &str) -> Option<&[u8]> {
+        let values = self.head.headers.get(&name.to_ascii_lowercase())?;
+        match values.as_slice() {
+            [value] => Some(value.as_slice()),
+            _ => None,
+        }
+    }
     fn at_least_1_1(&self) -> bool {
         self.head.one_one
     }

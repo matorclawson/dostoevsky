@@ -50,7 +50,7 @@ impl StableVersion {
 
 #[cfg(test)]
 mod tests {
-    use super::StableVersion;
+    use super::{StableVersion, GOLDEN_REPOSITORY};
 
     #[test]
     fn accepts_only_unambiguous_stable_tags() {
@@ -58,12 +58,20 @@ mod tests {
             assert!(StableVersion::from_tag(tag).is_some(), "{tag}");
         }
         for tag in [
-            "", "latest", "0.6.0", "v01.2.3", "v1.02.3", "v1.2.03", "v1.2", "v1.2.3.4",
+            "", "latest", "0.6.0", "v+1.2.3", "v01.2.3", "v1.02.3", "v1.2.03", "v1.2", "v1.2.3.4",
             "v1.2.3-rc1", "v1.2.3+build", "v1.2.3\n", "v1.2.٣", "v18446744073709551616.0.0",
             "v1.2.3/../../other",
         ] {
             assert!(StableVersion::from_tag(tag).is_none(), "{tag}");
         }
+    }
+
+    #[test]
+    fn refuses_long_tags_and_pins_repository_constant() {
+        let tag = format!("v{}.1.1", "1".repeat(60));
+        assert_eq!(tag.len(), 65);
+        assert!(StableVersion::from_tag(&tag).is_none());
+        assert_eq!(GOLDEN_REPOSITORY, "rodriveracom/dostoevsky");
     }
 
     #[test]

@@ -10,9 +10,6 @@ import math
 from pathlib import Path
 
 
-def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
 
 def strict_json(raw):
     def unique(pairs):
@@ -75,8 +72,15 @@ def verify(receipt, corpus, documents, queries, output):
             if not math.isclose(math.fsum(x * x for x in vector), 1.0,
                                 rel_tol=1e-4, abs_tol=1e-4):
                 raise ValueError(f'{label} vector is not normalized')
-    if data['input_trace_sha256'] != digest(output / 'input-trace.json'):
+    trace_bytes = (output / 'input-trace.json').read_bytes()
+    if data['input_trace_sha256'] != hashlib.sha256(trace_bytes).hexdigest():
         raise ValueError('input trace hash differs')
+    trace = strict_json(trace_bytes)
+    batch_size = data['batch_size']
+    if (not isinstance(batch_size, int) or isinstance(batch_size, bool) or batch_size < 1 or
+            not isinstance(trace, dict) or type(trace.get('batch_size')) is not int or
+            trace['batch_size'] != batch_size):
+        raise ValueError('trace and receipt batch size differ or are invalid')
     return {'receipt_sha256': hashlib.sha256(receipt_bytes).hexdigest(), 'status': 'consistent',
             'authentication': 'none'}
 

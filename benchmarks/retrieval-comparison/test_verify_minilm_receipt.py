@@ -29,7 +29,7 @@ class ReceiptTest(unittest.TestCase):
                        'queries': b'q1\tquery\n'}
             for name, raw in sources.items():
                 (root / name).write_bytes(raw)
-            trace = b'{}'
+            trace = b'{"batch_size":2,"batches":[]}'
             (output / 'input-trace.json').write_bytes(trace)
             def write_receipt(document_ids, query_ids):
                 counts = {}
@@ -38,7 +38,7 @@ class ReceiptTest(unittest.TestCase):
                     (output / (label + '-vectors.jsonl')).write_bytes(raw)
                     counts[label] = {'rows': len(ids), 'sha256': sha(raw)}
                 (root / 'receipt').write_text(json.dumps({'source_sha256': {k: sha(v) for k, v in sources.items()},
-                    'counts': counts, 'input_trace_sha256': sha(trace)}))
+                    'counts': counts, 'batch_size': 2, 'input_trace_sha256': sha(trace)}))
             def check():
                 return verify(root / 'receipt', root / 'corpus', root / 'documents', root / 'queries', output)
             write_receipt(['d1', 'd2'], ['q1'])
@@ -76,6 +76,17 @@ class ReceiptTest(unittest.TestCase):
             (root / 'receipt').write_text(json.dumps(receipt))
             with self.assertRaisesRegex(ValueError, 'duplicate JSON key'):
                 check()
+            write_receipt(['d1', 'd2'], ['q1'])
+            for bad_trace in (b'{"batch_size":1,"batches":[]}',
+                              b'{"batch_size":true,"batches":[]}',
+                              b'{"batch_size":2,"batch_size":2,"batches":[]}'):
+                (output / 'input-trace.json').write_bytes(bad_trace)
+                receipt = json.loads((root / 'receipt').read_text())
+                receipt['input_trace_sha256'] = sha(bad_trace)
+                (root / 'receipt').write_text(json.dumps(receipt))
+                with self.subTest(trace=bad_trace), self.assertRaises(ValueError):
+                    check()
+            (output / 'input-trace.json').write_bytes(trace)
             write_receipt(['d1', 'd2'], ['q1'])
             for bad in ([1.0], [0.0] * 384, [float('nan')] + [0.0] * 383,
                         [True] + [0.0] * 383):

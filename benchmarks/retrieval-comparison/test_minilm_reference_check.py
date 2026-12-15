@@ -193,6 +193,15 @@ class ReferenceVectorsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'shapes'):
             compare([[1, 0]], [[1, 0]], 1)
 
+    def test_strict_fixture_json(self):
+        parse = self.module.strict_json
+        self.assertEqual(parse(b'{"batches":[]}'), {'batches': []})
+        for raw in (b'{"batch_size":1,"batch_size":2}',
+                    b'{"batches":[{"ids":[],"ids":["q"]}]}',
+                    b'{"x":NaN}', b'{"x":Infinity}', b'{"x":-Infinity}'):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                parse(raw)
+
     def test_input_trace_checks_each_boundary_and_array(self):
         check = self.module.compare_input_trace
         np = self.module.np

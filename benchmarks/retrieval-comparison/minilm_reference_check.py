@@ -32,6 +32,21 @@ EXPECTED_MODEL_SHA256 = {
 }
 
 
+def strict_json(raw):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f'duplicate JSON key: {key}')
+            result[key] = value
+        return result
+
+    def reject_constant(value):
+        raise ValueError(f'non-finite JSON constant: {value}')
+
+    return json.loads(raw, object_pairs_hook=unique, parse_constant=reject_constant)
+
+
 @contextmanager
 def snapshot_model_artifacts(root, scratch_root, expected=EXPECTED_MODEL_SHA256, max_artifact_bytes=256 * 1024 * 1024):
     """Copy only expected artifacts and verify the exact copied bytes before loading."""
@@ -155,10 +170,10 @@ def main():
     names = ('corpus.jsonl', 'queries.tsv', 'batch-2/document-vectors.jsonl',
              'batch-2/query-vectors.jsonl', 'batch-2/input-trace.json')
     snapshots = {name: (a.fixture / name).read_bytes() for name in names}
-    docs = [json.loads(x) for x in snapshots['corpus.jsonl'].decode('utf-8').splitlines()]
+    docs = [strict_json(x) for x in snapshots['corpus.jsonl'].decode('utf-8').splitlines()]
     queries = [line.split('\t', 1) for line in snapshots['queries.tsv'].decode('utf-8').splitlines()]
     rows = [(x['id'], x['title'] + '\n' + x['text']) for x in docs] + [(x[0], x[1]) for x in queries]
-    vector_groups = {kind: [json.loads(line) for line in snapshots['batch-2/' + kind + '-vectors.jsonl'].decode('utf-8').splitlines()]
+    vector_groups = {kind: [strict_json(line) for line in snapshots['batch-2/' + kind + '-vectors.jsonl'].decode('utf-8').splitlines()]
                      for kind in ('document', 'query')}
     check_fixture_ids([doc['id'] for doc in docs], vector_groups['document'], 'document')
     check_fixture_ids([query[0] for query in queries], vector_groups['query'], 'query')
@@ -173,7 +188,7 @@ def main():
         tokenizer.enable_padding(pad_id=0, pad_token='[PAD]')
         encoded = tokenizer.encode_batch([text for _, text in rows])
         compare_tokenizer_inputs(encoded, reference_ids)
-        trace = json.loads(snapshots['batch-2/input-trace.json'])
+        trace = strict_json(snapshots['batch-2/input-trace.json'])
         compare_input_trace(trace, [('document', rows[:len(docs)]), ('query', rows[len(docs):])], model.tokenizer)
         vectors = model.encode([text for _, text in rows], batch_size=2, normalize_embeddings=True, convert_to_numpy=True, show_progress_bar=False)
         observed = np.asarray([row['vector'] for row in onnx])

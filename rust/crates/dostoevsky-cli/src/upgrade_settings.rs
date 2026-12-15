@@ -63,6 +63,8 @@ mod tests {
         assert!(html.contains("Upgrade to v0.6.0"));
         let hyphen_token = "-BCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopA";
         assert!(confirmation_form("v0.5.0", "v0.6.0", hyphen_token).is_some());
+        let underscore_token = "_BCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopA";
+        assert!(confirmation_form("v0.5.0", "v0.6.0", underscore_token).is_some());
     }
 
     #[test]

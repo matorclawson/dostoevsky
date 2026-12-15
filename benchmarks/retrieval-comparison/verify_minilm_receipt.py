@@ -16,9 +16,24 @@ def digest(path):
 def verify(receipt, corpus, documents, queries, output):
     receipt_bytes = receipt.read_bytes()
     data = json.loads(receipt_bytes)
-    for name, path in [('corpus', corpus), ('documents', documents), ('queries', queries)]:
-        if data['source_sha256'][name] != digest(path):
+    sources = {name: path.read_bytes() for name, path in
+               [('corpus', corpus), ('documents', documents), ('queries', queries)]}
+    for name, raw in sources.items():
+        if data['source_sha256'][name] != hashlib.sha256(raw).hexdigest():
             raise ValueError(f'{name} hash differs')
+    document_ids = sources['documents'].decode('utf-8').splitlines()
+    query_lines = sources['queries'].decode('utf-8').splitlines()
+    query_ids = []
+    for line in query_lines:
+        qid, sep, query = line.partition('\t')
+        if not sep or not query.strip():
+            raise ValueError('invalid query')
+        query_ids.append(qid)
+    for ids in (document_ids, query_ids):
+        if not ids or len(set(ids)) != len(ids) or any(
+                not value or any(c.isspace() for c in value) for value in ids):
+            raise ValueError('invalid or duplicate source IDs')
+    expected_ids = {'document': document_ids, 'query': query_ids}
     for label in ('document', 'query'):
         path = output / f'{label}-vectors.jsonl'
         raw = path.read_bytes()
@@ -27,6 +42,9 @@ def verify(receipt, corpus, documents, queries, output):
         rows = [json.loads(line) for line in raw.splitlines()]
         if len(rows) != data['counts'][label]['rows']:
             raise ValueError(f'{label} row count differs')
+        if any(not isinstance(row, dict) for row in rows) or [
+                row.get('id') for row in rows] != expected_ids[label]:
+            raise ValueError(f'{label} vector IDs or order differ')
     if data['input_trace_sha256'] != digest(output / 'input-trace.json'):
         raise ValueError('input trace hash differs')
     return {'receipt_sha256': hashlib.sha256(receipt_bytes).hexdigest(), 'status': 'consistent',

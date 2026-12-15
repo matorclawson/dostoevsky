@@ -1,0 +1,46 @@
+import hashlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from verify_minilm_receipt import verify
+
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+class ReceiptTest(unittest.TestCase):
+    def test_ids_must_match_sources_even_if_receipt_matches_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / 'output'
+            output.mkdir()
+            sources = {'corpus': b'corpus', 'documents': b'd1\nd2\n',
+                       'queries': b'q1\tquery\n'}
+            for name, raw in sources.items():
+                (root / name).write_bytes(raw)
+            trace = b'{}'
+            (output / 'input-trace.json').write_bytes(trace)
+            def write_receipt(document_ids, query_ids):
+                counts = {}
+                for label, ids in [('document', document_ids), ('query', query_ids)]:
+                    raw = b''.join((json.dumps({'id': i, 'vector': []}) + '\n').encode() for i in ids)
+                    (output / (label + '-vectors.jsonl')).write_bytes(raw)
+                    counts[label] = {'rows': len(ids), 'sha256': sha(raw)}
+                (root / 'receipt').write_text(json.dumps({'source_sha256': {k: sha(v) for k, v in sources.items()},
+                    'counts': counts, 'input_trace_sha256': sha(trace)}))
+            def check():
+                return verify(root / 'receipt', root / 'corpus', root / 'documents', root / 'queries', output)
+            write_receipt(['d1', 'd2'], ['q1'])
+            self.assertEqual(check()['status'], 'consistent')
+            for documents, queries in [(['d1'], ['q1']), (['d2', 'd1'], ['q1']),
+                                        (['d1', 'd1'], ['q1']), (['d1', 'd2'], ['q2'])]:
+                write_receipt(documents, queries)
+                with self.assertRaises(ValueError):
+                    check()
+
+
+if __name__ == '__main__':
+    unittest.main()

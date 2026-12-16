@@ -57,7 +57,7 @@ class ReceiptTest(unittest.TestCase):
                        'queries': b'q1\tquery\n'}
             for name, raw in sources.items():
                 (root / name).write_bytes(raw)
-            trace = b'{"batch_size":2,"batches":[]}'
+            trace = b'{"batch_size":2,"batches":[{"group":"document","ids":["d1","d2"]},{"group":"query","ids":["q1"]}]}'
             (output / 'input-trace.json').write_bytes(trace)
             def write_receipt(document_ids, query_ids):
                 counts = {}
@@ -145,6 +145,18 @@ class ReceiptTest(unittest.TestCase):
                 receipt['input_trace_sha256'] = sha(bad_trace)
                 (root / 'receipt').write_text(json.dumps(receipt))
                 with self.subTest(trace=bad_trace), self.assertRaises(ValueError):
+                    check()
+            for batches in ([], [{'group': 'document', 'ids': ['d2', 'd1']},
+                                  {'group': 'query', 'ids': ['q1']}],
+                            [{'group': 'query', 'ids': ['d1', 'd2']},
+                             {'group': 'query', 'ids': ['q1']}],
+                            [{'group': 'document', 'ids': ['d1', 'd2']}, None]):
+                bad_trace = json.dumps({'batch_size': 2, 'batches': batches}).encode()
+                (output / 'input-trace.json').write_bytes(bad_trace)
+                receipt = json.loads((root / 'receipt').read_text())
+                receipt['input_trace_sha256'] = sha(bad_trace)
+                (root / 'receipt').write_text(json.dumps(receipt))
+                with self.subTest(batches=batches), self.assertRaisesRegex(ValueError, 'input trace batch'):
                     check()
             (output / 'input-trace.json').write_bytes(trace)
             write_receipt(['d1', 'd2'], ['q1'])

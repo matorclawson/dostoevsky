@@ -106,6 +106,16 @@ def verify(receipt, corpus, documents, queries, output):
             not isinstance(trace, dict) or type(trace.get('batch_size')) is not int or
             trace['batch_size'] != batch_size):
         raise ValueError('trace and receipt batch size differ or are invalid')
+    expected_batches = [(label, ids[start:start + batch_size])
+                        for label, ids in expected_ids.items()
+                        for start in range(0, len(ids), batch_size)]
+    batches = trace.get('batches')
+    if not isinstance(batches, list) or len(batches) != len(expected_batches):
+        raise ValueError('input trace batch count differs')
+    for recorded, (label, ids) in zip(batches, expected_batches):
+        if (not isinstance(recorded, dict) or recorded.get('group') != label or
+                recorded.get('ids') != ids):
+            raise ValueError('input trace batch identity differs')
     return {'receipt_sha256': hashlib.sha256(receipt_bytes).hexdigest(), 'status': 'consistent',
             'authentication': 'none'}
 

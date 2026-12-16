@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Crash probe for an implementation-specific worker; see CRASH-PROBE.md."""
+import argparse
+import json
+from pathlib import Path
+import selectors
+import subprocess
+import sys
+import time
+
+
+def run_json(command):
+    result = subprocess.run(command, check=True, text=True, capture_output=True, timeout=30)
+    return json.loads(result.stdout)
+
+
+def await_barrier(child, expected, seconds):
+    selector = selectors.DefaultSelector()
+    try:
+        selector.register(child.stdout, selectors.EVENT_READ)
+        deadline = time.monotonic() + seconds
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not selector.select(remaining):
+                raise TimeoutError("worker did not reach requested barrier")
+            line = child.stdout.readline()
+            if not line:
+                raise RuntimeError("worker exited before barrier")
+            event = json.loads(line)
+            if event == {"barrier": expected}:
+                return
+            raise ValueError("unexpected worker output before barrier")
+    finally:
+        selector.close()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--worker", required=True)
+    parser.add_argument("--store", required=True)
+    parser.add_argument("--provider", required=True)
+    parser.add_argument("--operation", required=True)
+    parser.add_argument("--payload-file", required=True)
+    parser.add_argument("--barrier", required=True, choices=["before-intent", "after-intent", "after-dispatch", "after-completion"])
+    parser.add_argument("--expected-calls", type=int, required=True, choices=[0, 1])
+    parser.add_argument("--expected-state", required=True, choices=["absent", "pending", "complete"])
+    args = parser.parse_args()
+    store, provider = Path(args.store), Path(args.provider)
+    if not store.is_dir() or not provider.is_dir() or store.resolve() == provider.resolve():
+        raise ValueError("store and provider must be distinct existing directories")
+    common = ["--store", str(store), "--provider", str(provider), "--operation", args.operation, "--payload-file", args.payload_file]
+    worker = [args.worker]
+    child = subprocess.Popen(worker + ["run"] + common + ["--pause-at", args.barrier], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+    try:
+        await_barrier(child, args.barrier, 30)
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.communicate(timeout=10)
+    before = run_json(worker + ["inspect"] + common)
+    provider_tool = Path(__file__).with_name("fake_provider.py")
+    lookup = [sys.executable, str(provider_tool), "--ledger-dir", str(provider), "lookup", "--operation", args.operation]
+    before_calls = run_json(lookup)["count"]
+    if before != {"state": args.expected_state} or before_calls != args.expected_calls:
+        raise AssertionError(f"unexpected reopened state or count: {before}, {before_calls}")
+    # Resume is required to terminate while leaving ambiguous intents held.
+    run_json(worker + ["resume"] + common)
+    after = run_json(worker + ["inspect"] + common)
+    after_calls = run_json(lookup)["count"]
+    if after != before or after_calls != before_calls:
+        raise AssertionError(f"resume changed state or dispatched again: {after}, {after_calls}")
+    print(json.dumps({"barrier": args.barrier, "state": before["state"], "provider_calls": after_calls}, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

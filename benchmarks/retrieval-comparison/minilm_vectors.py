@@ -142,6 +142,17 @@ def validate_feed(model_inputs, feeds):
                 symbols[declared] = actual
 
 
+def validate_output_contract(outputs):
+    """Require the pinned graph's single float hidden-state output."""
+    if len(outputs) != 1:
+        raise ValueError('unexpected ONNX output count')
+    output = outputs[0]
+    if (output.name != 'last_hidden_state' or output.type != 'tensor(float)' or
+            not isinstance(output.shape, (list, tuple)) or len(output.shape) != 3 or
+            type(output.shape[2]) is not int or output.shape[2] != 384):
+        raise ValueError('unexpected ONNX output contract')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ('corpus', 'documents', 'queries', 'model-dir', 'out'):
@@ -168,6 +179,7 @@ def main():
         tok.enable_padding(pad_id=0, pad_token='[PAD]')
         session = ort.InferenceSession(model_bytes, providers=['CPUExecutionProvider'])
         model_inputs = session.get_inputs()
+        validate_output_contract(session.get_outputs())
         if ([i.name for i in model_inputs] != ['input_ids', 'attention_mask', 'token_type_ids'] or
                 any(i.type != 'tensor(int64)' or len(i.shape) != 2 for i in model_inputs)):
             raise ValueError('unexpected ONNX inputs')
@@ -196,7 +208,7 @@ def main():
                                             'inputs': {name: value.tolist() for name, value in inputs.items()},
                                             'input_metadata': {name: {'dtype': str(value.dtype), 'shape': list(value.shape)}
                                                                for name, value in inputs.items()}})
-                    hidden = session.run(None, inputs)[0]
+                    hidden = session.run(['last_hidden_state'], inputs)[0]
                     vectors = pool_hidden(hidden, inputs['attention_mask'], len(batch))
                     for (key, _), vec in zip(batch, vectors):
                         write_vector(out, digest, key, vec.tolist())

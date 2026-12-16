@@ -27,6 +27,7 @@ class SnapshotTest(unittest.TestCase):
         ort = types.ModuleType('onnxruntime')
         ort.__version__ = 'stub'
         session = mock.Mock()
+        session.get_outputs.return_value = [types.SimpleNamespace(name='last_hidden_state', type='tensor(float)', shape=['batch', 'sequence', 384])]
         session.run.return_value = [object()]
         session.get_inputs.return_value = [types.SimpleNamespace(name=n, type='tensor(int64)', shape=['batch', 'sequence']) for n in ('input_ids', 'attention_mask', 'token_type_ids')]
         session.get_providers.return_value = ['stub']
@@ -56,6 +57,7 @@ class SnapshotTest(unittest.TestCase):
                 batches = json.loads(trace)['batches']
                 self.assertEqual([b['group'] for b in batches], ['document', 'query'])
                 for batch, call in zip(batches, session.run.call_args_list):
+                    self.assertEqual(call.args[0], ['last_hidden_state'])
                     self.assertEqual(batch['inputs'], {k: v.tolist() for k, v in call.args[1].items()})
                     self.assertEqual(batch['input_metadata'], {k: {'dtype': str(v.dtype), 'shape': list(v.shape)} for k, v in call.args[1].items()})
                 for label, key in [('document', 'd'), ('query', 'q')]:
@@ -80,12 +82,25 @@ class SnapshotTest(unittest.TestCase):
                 with self.subTest(hidden=hidden, mask=mask), self.assertRaises(ValueError):
                     module.validate_hidden_shape(shape(hidden), shape(mask), 2)
 
+    def test_output_contract(self):
+        numpy, ort, tokenizers = (types.ModuleType(x) for x in ('numpy', 'onnxruntime', 'tokenizers'))
+        tokenizers.Tokenizer = mock.Mock()
+        with mock.patch.dict(sys.modules, {'numpy': numpy, 'onnxruntime': ort, 'tokenizers': tokenizers}):
+            sys.modules.pop('minilm_vectors', None)
+            module = importlib.import_module('minilm_vectors')
+            make = lambda name='last_hidden_state', kind='tensor(float)', shape=['batch', 'sequence', 384]: types.SimpleNamespace(name=name, type=kind, shape=shape)
+            module.validate_output_contract([make()])
+            for outputs in ([], [make(), make()], [make(name='other')], [make(kind='tensor(double)')], [make(shape=[384])], [make(shape=['batch', 'sequence', True])], [make(shape=['batch', 'sequence', 383])]):
+                with self.subTest(outputs=outputs), self.assertRaises(ValueError):
+                    module.validate_output_contract(outputs)
+
     def test_receipt_binds_input_bytes_used_for_parsing(self):
         numpy = types.ModuleType('numpy')
         numpy.__version__ = 'stub'
         ort = types.ModuleType('onnxruntime')
         ort.__version__ = 'stub'
         session = mock.Mock()
+        session.get_outputs.return_value = [types.SimpleNamespace(name='last_hidden_state', type='tensor(float)', shape=['batch', 'sequence', 384])]
         session.get_inputs.return_value = [types.SimpleNamespace(name=n, type='tensor(int64)', shape=['batch', 'sequence']) for n in ('input_ids', 'attention_mask', 'token_type_ids')]
         session.get_providers.return_value = ['stub']
         ort.InferenceSession = mock.Mock(return_value=session)

@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 import selectors
+import signal
 import subprocess
 import sys
 import time
@@ -57,10 +58,16 @@ def main():
     child = subprocess.Popen(worker + ["run"] + common + ["--pause-at", args.barrier], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
     try:
         await_barrier(child, args.barrier, 30)
+        if child.poll() is not None:
+            raise RuntimeError("worker exited after barrier before crash injection")
+        child.kill()
+        child.communicate(timeout=10)
+        if child.returncode != -signal.SIGKILL:
+            raise RuntimeError(f"worker did not die from injected SIGKILL: {child.returncode}")
     finally:
         if child.poll() is None:
             child.kill()
-        child.communicate(timeout=10)
+            child.communicate(timeout=10)
     before = run_json(worker + ["inspect"] + common)
     provider_tool = Path(__file__).with_name("fake_provider.py")
     lookup = [sys.executable, str(provider_tool), "--ledger-dir", str(provider), "lookup", "--operation", args.operation]
@@ -110,7 +117,7 @@ def main():
             raise AssertionError("fresh attempt did not produce exactly one provider call")
     final = run_json(worker + ["inspect"] + common)
     final_calls = call_count()
-    print(json.dumps({"barrier": args.barrier,
+    print(json.dumps({"barrier": args.barrier, "termination": "SIGKILL",
                       "after_crash": {"state": before["state"], "provider_calls": before_calls},
                       "after_resume": {"state": after["state"], "provider_calls": after_calls},
                       "final": {"state": final["state"], "provider_calls": final_calls},

@@ -319,3 +319,31 @@ fn pinned_ties_and_current_winner_survive_reopen_and_lower_order() {
     assert_eq!(old_again.streams["p/s/key"].iter().map(|row| row.1.clone()).collect::<Vec<_>>(), vec![project("a", b"A"), project("b", b"B")]);
     reopened.close().unwrap();
 }
+
+#[test]
+fn acceptance_snapshot_buffer_releases_records_only_for_verified_pin() {
+    use dostoevsky_core::node::Node;
+    fn verified_rows(node: &Node, token: &str) -> Result<Vec<Vec<u8>>, String> {
+        let pin = SnapshotPin::parse(token).map_err(|e| e.to_string())?;
+        let mut provisional = Vec::new();
+        visit_snapshot(node, Some(&pin), |_, _, _, bytes| provisional.push(bytes.to_vec()))
+            .map_err(|e| e.to_string())?;
+        Ok(provisional)
+    }
+    let dir = TempDir::new("acceptance-buffer");
+    let node = open(&dir.0.join("store")).unwrap();
+    let file = dir.0.join("source");
+    std::fs::write(&file, b"A").unwrap();
+    let hash = sha256::hex(&sha256::digest(b"A"));
+    put(&node, &format!("p/s/key/r/{hash}"), &hash, &file, 1, "a").unwrap();
+    let valid = snapshot(&node).unwrap();
+    let wrong_hash = format!("1:{}", "0".repeat(64));
+    let future = format!("2:{}", "0".repeat(64));
+    let mut observed_callbacks = 0;
+    assert!(visit_snapshot(&node, Some(&SnapshotPin::parse(&wrong_hash).unwrap()), |_, _, _, _| observed_callbacks += 1).is_err());
+    assert_eq!(observed_callbacks, 1, "the low-level callback is provisional");
+    assert!(verified_rows(&node, &wrong_hash).is_err());
+    assert!(verified_rows(&node, &future).is_err());
+    assert_eq!(verified_rows(&node, &valid).unwrap(), vec![b"A".to_vec()]);
+    node.close().unwrap();
+}

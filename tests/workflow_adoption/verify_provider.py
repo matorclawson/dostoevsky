@@ -11,7 +11,7 @@ result = subprocess.run([sys.executable, fixture, "--ledger-dir", ledger, "looku
                         check=True, capture_output=True, text=True, timeout=30)
 record = json.loads(result.stdout)
 digest = hashlib.sha256(Path(payload).read_bytes()).hexdigest()
-if record["count"] != 1 or len(record["records"]) != 1:
+if record["count"] != 1 or record["total_count"] != 1 or len(record["records"]) != 1:
     raise SystemExit("provider evidence is inconclusive")
 evidence = record["records"][0]
 if evidence["operation"] != operation or evidence["payload_sha256"] != digest:

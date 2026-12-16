@@ -64,20 +64,25 @@ def main():
     before = run_json(worker + ["inspect"] + common)
     provider_tool = Path(__file__).with_name("fake_provider.py")
     lookup = [sys.executable, str(provider_tool), "--ledger-dir", str(provider), "lookup", "--operation", args.operation]
-    before_calls = run_json(lookup)["count"]
+    def call_count():
+        observed = run_json(lookup)
+        if observed["total_count"] != observed["count"]:
+            raise AssertionError("unexpected operation in isolated provider ledger")
+        return observed["count"]
+    before_calls = call_count()
     if before != {"state": args.expected_state} or before_calls != args.expected_calls:
         raise AssertionError(f"unexpected reopened state or count: {before}, {before_calls}")
     # Resume is required to terminate while leaving ambiguous intents held.
     run_json(worker + ["resume"] + common)
     after = run_json(worker + ["inspect"] + common)
-    after_calls = run_json(lookup)["count"]
+    after_calls = call_count()
     if after != before or after_calls != before_calls:
         raise AssertionError(f"resume changed state or dispatched again: {after}, {after_calls}")
     if args.reconcile:
         if before != {"state": "pending"} or before_calls != 1:
             raise ValueError("reconciliation case requires one pending provider call")
         run_json(worker + ["reconcile"] + common)
-        if run_json(worker + ["inspect"] + common) != {"state": "complete"} or run_json(lookup)["count"] != 1:
+        if run_json(worker + ["inspect"] + common) != {"state": "complete"} or call_count() != 1:
             raise AssertionError("reconciliation failed or dispatched again")
         if run_json(worker + ["verify-completion"] + common) != {"evidence_verified": True}:
             raise AssertionError("reopened completion does not match provider evidence")
@@ -87,24 +92,24 @@ def main():
         result = subprocess.run(worker + ["reconcile"] + common, text=True, capture_output=True, timeout=30)
         if result.returncode == 0 or "provider evidence unavailable or inconclusive" not in result.stderr:
             raise AssertionError("reconciliation did not report inconclusive provider evidence")
-        if run_json(worker + ["inspect"] + common) != before or run_json(lookup)["count"] != 0:
+        if run_json(worker + ["inspect"] + common) != before or call_count() != 0:
             raise AssertionError("inconclusive reconciliation changed the effect or dispatched")
     if args.retry_completion:
         if args.barrier != "after-completion" or before != {"state": "complete"} or before_calls != 1:
             raise ValueError("completion retry requires a completed effect and one provider call")
         if run_json(worker + ["retry-completion"] + common) != {"retry_checked": True}:
             raise AssertionError("completion retry was not checked")
-        if run_json(worker + ["inspect"] + common) != before or run_json(lookup)["count"] != 1:
+        if run_json(worker + ["inspect"] + common) != before or call_count() != 1:
             raise AssertionError("completion retry changed state or dispatched")
     if args.fresh_after_absent:
         if args.barrier != "before-intent" or before != {"state": "absent"} or before_calls != 0:
             raise ValueError("fresh case requires the absent pre-intent state")
         if run_json(worker + ["fresh"] + common) != {"fresh_completed": True}:
             raise AssertionError("fresh attempt did not complete")
-        if run_json(worker + ["inspect"] + common) != {"state": "complete"} or run_json(lookup)["count"] != 1:
+        if run_json(worker + ["inspect"] + common) != {"state": "complete"} or call_count() != 1:
             raise AssertionError("fresh attempt did not produce exactly one provider call")
     final = run_json(worker + ["inspect"] + common)
-    final_calls = run_json(lookup)["count"]
+    final_calls = call_count()
     print(json.dumps({"barrier": args.barrier,
                       "after_crash": {"state": before["state"], "provider_calls": before_calls},
                       "after_resume": {"state": after["state"], "provider_calls": after_calls},

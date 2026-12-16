@@ -28,6 +28,14 @@ assert lookup()["count"] == 0
 assert subprocess.run(verify, capture_output=True).returncode != 0, "missing provider evidence must fail"
 first = invoke()
 assert json.loads(subprocess.check_output(verify))["sequence"] == first["sequence"]
+other_ledger = root / "other-provider"
+other_ledger.mkdir()
+other_base = [sys.executable, str(fixture), "--ledger-dir", str(other_ledger)]
+subprocess.check_output(other_base + ["invoke", "--operation", "order-1", "--payload-file", str(payload)])
+subprocess.check_output(other_base + ["invoke", "--operation", "unexpected", "--payload-file", str(payload)])
+other_lookup = json.loads(subprocess.check_output(other_base + ["lookup", "--operation", "order-1"]))
+assert (other_lookup["count"], other_lookup["total_count"]) == (1, 2)
+assert subprocess.run([sys.executable, str(verifier), str(fixture), str(other_ledger), "order-1", str(payload)], capture_output=True).returncode != 0, "unrelated invocation must fail closed"
 wrong = root / "wrong-payload"
 wrong.write_bytes(b"different")
 assert subprocess.run(verify[:-1] + [str(wrong)], capture_output=True).returncode != 0, "wrong payload must fail"

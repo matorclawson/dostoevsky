@@ -71,7 +71,7 @@ def run():
                 print(json.dumps(row, sort_keys=True))
             else:
                 matches = [row for row in rows if row["operation"] == args.operation]
-                print(json.dumps({"operation": args.operation, "count": len(matches), "records": matches}, sort_keys=True))
+                print(json.dumps({"operation": args.operation, "count": len(matches), "total_count": len(rows), "records": matches}, sort_keys=True))
     finally:
         os.close(lock_fd)
 

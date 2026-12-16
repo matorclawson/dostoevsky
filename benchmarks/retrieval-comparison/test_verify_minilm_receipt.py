@@ -57,7 +57,13 @@ class ReceiptTest(unittest.TestCase):
                        'queries': b'q1\tquery\n'}
             for name, raw in sources.items():
                 (root / name).write_bytes(raw)
-            trace = b'{"batch_size":2,"batches":[{"group":"document","ids":["d1","d2"]},{"group":"query","ids":["q1"]}]}'
+            def batch(group, ids):
+                names = ('input_ids', 'attention_mask', 'token_type_ids')
+                return {'group': group, 'ids': ids,
+                        'inputs': {name: [[1, 2] for _ in ids] for name in names},
+                        'input_metadata': {name: {'dtype': 'int64', 'shape': [len(ids), 2]} for name in names}}
+            good_batches = [batch('document', ['d1', 'd2']), batch('query', ['q1'])]
+            trace = json.dumps({'batch_size': 2, 'batches': good_batches}).encode()
             (output / 'input-trace.json').write_bytes(trace)
             def write_receipt(document_ids, query_ids):
                 counts = {}
@@ -150,13 +156,31 @@ class ReceiptTest(unittest.TestCase):
                                   {'group': 'query', 'ids': ['q1']}],
                             [{'group': 'query', 'ids': ['d1', 'd2']},
                              {'group': 'query', 'ids': ['q1']}],
-                            [{'group': 'document', 'ids': ['d1', 'd2']}, None]):
+                            [good_batches[0], None]):
                 bad_trace = json.dumps({'batch_size': 2, 'batches': batches}).encode()
                 (output / 'input-trace.json').write_bytes(bad_trace)
                 receipt = json.loads((root / 'receipt').read_text())
                 receipt['input_trace_sha256'] = sha(bad_trace)
                 (root / 'receipt').write_text(json.dumps(receipt))
                 with self.subTest(batches=batches), self.assertRaisesRegex(ValueError, 'input trace batch'):
+                    check()
+            import copy
+            for mutation in ('missing', 'ragged', 'bool', 'dtype', 'shape', 'wide', 'range'):
+                batches = copy.deepcopy(good_batches)
+                first = batches[0]
+                if mutation == 'missing': del first['inputs']['input_ids']
+                if mutation == 'ragged': first['inputs']['input_ids'][0].append(3)
+                if mutation == 'bool': first['inputs']['input_ids'][0][0] = True
+                if mutation == 'dtype': first['input_metadata']['input_ids']['dtype'] = 'int32'
+                if mutation == 'shape': first['input_metadata']['input_ids']['shape'] = [2, True]
+                if mutation == 'wide': first['inputs']['input_ids'] = [[1] * 257, [1] * 257]
+                if mutation == 'range': first['inputs']['input_ids'][0][0] = 2**63
+                bad_trace = json.dumps({'batch_size': 2, 'batches': batches}).encode()
+                (output / 'input-trace.json').write_bytes(bad_trace)
+                receipt = json.loads((root / 'receipt').read_text())
+                receipt['input_trace_sha256'] = sha(bad_trace)
+                (root / 'receipt').write_text(json.dumps(receipt))
+                with self.subTest(mutation=mutation), self.assertRaisesRegex(ValueError, 'input trace feed'):
                     check()
             (output / 'input-trace.json').write_bytes(trace)
             write_receipt(['d1', 'd2'], ['q1'])

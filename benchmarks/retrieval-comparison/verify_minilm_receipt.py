@@ -116,6 +116,28 @@ def verify(receipt, corpus, documents, queries, output):
         if (not isinstance(recorded, dict) or recorded.get('group') != label or
                 recorded.get('ids') != ids):
             raise ValueError('input trace batch identity differs')
+        names = {'input_ids', 'attention_mask', 'token_type_ids'}
+        inputs, metadata = recorded.get('inputs'), recorded.get('input_metadata')
+        if (not isinstance(inputs, dict) or set(inputs) != names or
+                not isinstance(metadata, dict) or set(metadata) != names):
+            raise ValueError('input trace feed names differ')
+        shape = None
+        for name in names:
+            rows, detail = inputs[name], metadata[name]
+            if (type(rows) is not list or len(rows) != len(ids) or
+                    any(type(row) is not list or not 1 <= len(row) <= 256 for row in rows)):
+                raise ValueError('input trace feed shape differs')
+            width = len(rows[0])
+            if any(len(row) != width or any(type(v) is not int or not -(2**63) <= v < 2**63
+                                             for v in row) for row in rows):
+                raise ValueError('input trace feed values or shape differ')
+            current_shape = [len(ids), width]
+            if (shape is not None and shape != current_shape or
+                    not isinstance(detail, dict) or set(detail) != {'dtype', 'shape'} or
+                    detail['dtype'] != 'int64' or type(detail['shape']) is not list or
+                    any(type(n) is not int for n in detail['shape']) or detail['shape'] != current_shape):
+                raise ValueError('input trace feed metadata differs')
+            shape = current_shape
     return {'receipt_sha256': hashlib.sha256(receipt_bytes).hexdigest(), 'status': 'consistent',
             'authentication': 'none'}
 

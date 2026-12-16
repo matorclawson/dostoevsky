@@ -121,7 +121,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // This is a real replacement lease; pending intents are deliberately held.
             std::thread::sleep(Duration::from_millis(2200));
             let task = store.poll("queue", 2000)?.ok_or("no replacement lease")?;
-            let _pending = store.pending_effects(&task)?;
+            let pending = store.pending_effects(&task)?;
+            for (name, effect) in pending {
+                match store.prepare_effect(&task, &name, &effect.payload)? {
+                    PreparedEffect::Existing(readback) if readback == effect => {}
+                    _ => return Err("repeated pending intent granted dispatch or changed readback".into()),
+                }
+            }
             store.close()?;
             println!("{{\"resumed\":true}}");
         }

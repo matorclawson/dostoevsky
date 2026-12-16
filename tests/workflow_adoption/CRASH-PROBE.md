@@ -13,3 +13,5 @@ The optional `--fresh-after-absent` case is limited to `before-intent` with abse
 The optional `--reject-inconclusive` case applies to `after-intent` with pending state and zero provider calls. It asks a replacement worker to reconcile against the empty fake-provider ledger and requires nonzero exit, unchanged reopened pending state and zero calls. This draft has not run.
 
 The optional `--retry-completion` case applies after the completion barrier. A replacement worker retries the identical fixture receipt, requires a divergent receipt to return a conflict, and the driver reopens the effect and checks the provider count remains one. This draft has not run.
+
+The fixture `resume` worker enumerates pending intents under its replacement lease and repeats each identical prepare, requiring unchanged readback and no dispatch entitlement before it exits. The independent provider count is then checked by the driver. This assertion is unexecuted.

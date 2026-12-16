@@ -34,10 +34,14 @@ def load(path):
     return raw, records
 
 
-def check(sent_path, received_path):
+def check(sent_path, received_path, expected_count):
+    if type(expected_count) is not int or expected_count < 1:
+        raise ValueError('expected count must be positive')
     sent_bytes, sent = load(sent_path)
     received_bytes, received = load(received_path)
-    if not sent or [sequence for sequence, _ in sent] != list(range(len(sent))):
+    if len(sent) != expected_count:
+        raise ValueError('sent count differs from expected count')
+    if [sequence for sequence, _ in sent] != list(range(expected_count)):
         raise ValueError('sent sequence must be nonempty and contiguous from zero')
     if received != sent:
         raise ValueError('received sequence or payload differs from sent records')
@@ -50,8 +54,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sent', type=Path, required=True)
     parser.add_argument('--received', type=Path, required=True)
+    parser.add_argument('--expected-count', type=int, required=True)
     args = parser.parse_args()
-    print(json.dumps(check(args.sent, args.received), sort_keys=True))
+    print(json.dumps(check(args.sent, args.received, args.expected_count), sort_keys=True))
 
 
 if __name__ == '__main__':

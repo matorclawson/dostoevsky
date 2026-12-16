@@ -1053,7 +1053,7 @@ fn producer_retry_receipt_and_conflict_survive_reopen() {
         let stored = reopened.read_by_id(&Context::background(), &Partition::new(TOPIC, 0), "producer-1").unwrap().unwrap();
         assert_eq!(stored.offset, first.offset);
         assert_eq!(stored.value.get().unwrap(), b"original");
-        assert!(reopened.read(&Context::background(), &Partition::new(TOPIC, 0), first.offset + 1, false).is_err());
+        assert!(matches!(reopened.read(&Context::background(), &Partition::new(TOPIC, 0), first.offset + 1, false), Err(e) if e.is(Kind::Empty)));
         reopened.close().unwrap();
         println!("producer_retry segmented={segmented} offset={} retry=original conflict=changed reopen=original", first.offset);
         std::fs::remove_dir_all(&dir).unwrap();

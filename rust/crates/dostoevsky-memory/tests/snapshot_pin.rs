@@ -284,3 +284,38 @@ fn resume_walks_empty_parent_plans_as_roots() {
     }
     node.close().unwrap();
 }
+
+#[test]
+fn pinned_ties_and_current_winner_survive_reopen_and_lower_order() {
+    use dostoevsky_memory::catalog_view;
+    let dir = TempDir::new("catalog-reopen");
+    let store = dir.0.join("store");
+    let file = dir.0.join("source");
+    let node = open(&store).unwrap();
+    let add = |node: &std::sync::Arc<dostoevsky_core::node::Node>, rev: &str, order, bytes: &[u8]| {
+        std::fs::write(&file, bytes).unwrap();
+        let hash = sha256::hex(&sha256::digest(bytes));
+        put(node, &format!("p/s/key/{rev}/{hash}"), &hash, &file, order, rev).unwrap();
+    };
+    add(&node, "a", 4, b"A");
+    add(&node, "b", 4, b"B");
+    let pinned = snapshot(&node).unwrap();
+    add(&node, "new", 5, b"new");
+    let head = snapshot(&node).unwrap();
+    node.close().unwrap();
+    let reopened = open(&store).unwrap();
+    let project = |path: &str, bytes: &[u8]| (path.to_owned(), bytes.to_owned());
+    let old = catalog_view(&reopened, Some(&SnapshotPin::parse(&pinned).unwrap()), project).unwrap();
+    assert_eq!(old.snapshot, pinned);
+    assert_eq!(old.streams["p/s/key"].iter().map(|row| row.1.clone()).collect::<Vec<_>>(), vec![project("a", b"A"), project("b", b"B")]);
+    let current = catalog_view(&reopened, None, project).unwrap();
+    assert_eq!(current.snapshot, head);
+    assert_eq!(current.streams["p/s/key"].iter().map(|row| row.1.clone()).collect::<Vec<_>>(), vec![project("new", b"new")]);
+    add(&reopened, "late", 2, b"late");
+    let after = catalog_view(&reopened, None, project).unwrap();
+    assert_eq!(after.streams["p/s/key"].iter().map(|row| row.1.clone()).collect::<Vec<_>>(), vec![project("new", b"new")]);
+    let old_again = catalog_view(&reopened, Some(&SnapshotPin::parse(&pinned).unwrap()), project).unwrap();
+    assert_eq!(old_again.snapshot, pinned);
+    assert_eq!(old_again.streams["p/s/key"].iter().map(|row| row.1.clone()).collect::<Vec<_>>(), vec![project("a", b"A"), project("b", b"B")]);
+    reopened.close().unwrap();
+}

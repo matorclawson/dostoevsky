@@ -103,7 +103,12 @@ def main():
             raise AssertionError("fresh attempt did not complete")
         if run_json(worker + ["inspect"] + common) != {"state": "complete"} or run_json(lookup)["count"] != 1:
             raise AssertionError("fresh attempt did not produce exactly one provider call")
-    print(json.dumps({"barrier": args.barrier, "state": before["state"], "provider_calls": after_calls,
+    final = run_json(worker + ["inspect"] + common)
+    final_calls = run_json(lookup)["count"]
+    print(json.dumps({"barrier": args.barrier,
+                      "after_crash": {"state": before["state"], "provider_calls": before_calls},
+                      "after_resume": {"state": after["state"], "provider_calls": after_calls},
+                      "final": {"state": final["state"], "provider_calls": final_calls},
                       "reconciled": args.reconcile, "fresh_after_absent": args.fresh_after_absent,
                       "inconclusive_rejected": args.reject_inconclusive, "completion_retry_checked": args.retry_completion}, sort_keys=True))
 

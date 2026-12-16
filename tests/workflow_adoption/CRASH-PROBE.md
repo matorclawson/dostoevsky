@@ -15,3 +15,5 @@ The optional `--reject-inconclusive` case applies to `after-intent` with pending
 The optional `--retry-completion` case applies after the completion barrier. A replacement worker retries the identical fixture receipt, requires a divergent receipt to return a conflict, and the driver reopens the effect and checks the provider count remains one. This draft has not run.
 
 The fixture `resume` worker enumerates pending intents under its replacement lease and repeats each identical prepare, requiring unchanged readback and no dispatch entitlement before it exits. The independent provider count is then checked by the driver. This assertion is unexecuted.
+
+The summary records state and provider count separately after the crash, after resume, and at the end after any optional reconciliation or fresh attempt. The retained independent provider ledger remains the evidence for calls.

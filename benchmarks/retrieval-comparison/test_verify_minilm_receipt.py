@@ -71,6 +71,13 @@ class ReceiptTest(unittest.TestCase):
                 return verify(root / 'receipt', root / 'corpus', root / 'documents', root / 'queries', output)
             write_receipt(['d1', 'd2'], ['q1'])
             self.assertEqual(check()['status'], 'consistent')
+            for invalid_count in (True, 1.0, '1'):
+                receipt = json.loads((root / 'receipt').read_text())
+                receipt['counts']['query']['rows'] = invalid_count
+                (root / 'receipt').write_text(json.dumps(receipt))
+                with self.subTest(rows=invalid_count), self.assertRaisesRegex(ValueError, 'row count'):
+                    check()
+                write_receipt(['d1', 'd2'], ['q1'])
             for field in ('model_sha256', 'tokenizer_sha256'):
                 for value in (None, '0' * 64):
                     receipt = json.loads((root / 'receipt').read_text())

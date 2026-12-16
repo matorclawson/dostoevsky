@@ -78,8 +78,9 @@ def verify(receipt, corpus, documents, queries, output):
         if data['counts'][label]['sha256'] != hashlib.sha256(raw).hexdigest():
             raise ValueError(f'{label} vectors hash differs')
         rows = [strict_json(line) for line in raw.splitlines()]
-        if len(rows) != data['counts'][label]['rows']:
-            raise ValueError(f'{label} row count differs')
+        declared_rows = data['counts'][label]['rows']
+        if type(declared_rows) is not int or len(rows) != declared_rows:
+            raise ValueError(f'{label} row count differs or is not an integer')
         if any(not isinstance(row, dict) for row in rows) or [
                 row.get('id') for row in rows] != expected_ids[label]:
             raise ValueError(f'{label} vector IDs or order differ')

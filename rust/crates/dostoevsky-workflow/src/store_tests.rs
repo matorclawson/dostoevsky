@@ -732,11 +732,18 @@ fn effect_intent_and_completion_survive_reopen_without_new_entitlement() {
     let task = s.poll("queue", 600_000).unwrap().unwrap();
     assert_eq!(s.prepare_effect(&task, "operation", b"payload").unwrap(), PreparedEffect::Dispatch);
     assert!(matches!(s.prepare_effect(&task, "operation", b"other"), Err(e) if e.is(Kind::Conflict)));
+    let mut stale_task = task.clone();
+    stale_task.token = "displaced".into();
+    assert!(matches!(s.prepare_effect(&stale_task, "operation", b"payload"), Err(e) if e.is(Kind::Stale)));
+    assert!(matches!(s.complete_effect(&stale_task, "operation", b"receipt"), Err(e) if e.is(Kind::Stale)));
+    assert!(matches!(s.pending_effects(&stale_task), Err(e) if e.is(Kind::Stale)));
     s.close().unwrap();
     let s = Store::open(&dir).unwrap();
+    assert_eq!(s.pending_effects(&task).unwrap(), vec![("operation".into(), Effect { payload: b"payload".to_vec(), completion: None })]);
     assert_eq!(s.prepare_effect(&task, "operation", b"payload").unwrap(),
         PreparedEffect::Existing(Effect { payload: b"payload".to_vec(), completion: None }));
     s.complete_effect(&task, "operation", b"receipt").unwrap();
+    assert!(s.pending_effects(&task).unwrap().is_empty());
     s.complete_effect(&task, "operation", b"receipt").unwrap();
     assert!(matches!(s.complete_effect(&task, "operation", b"other"), Err(e) if e.is(Kind::Conflict)));
     s.close().unwrap();

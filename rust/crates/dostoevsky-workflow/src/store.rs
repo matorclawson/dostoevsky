@@ -1045,6 +1045,24 @@ impl Store {
         Ok(self.call(move |s| Ok(s.effects.get(&key).cloned()))?.flatten())
     }
 
+    /// Enumerates pending operations for the current lease in deterministic operation order.
+    pub fn pending_effects(&self, task: &Task) -> Result<Vec<(String, Effect)>> {
+        let task = task.clone();
+        let result = self.call(move |s| {
+            let Some(r) = s.runs.get(&task.run) else { return Err(missing()); };
+            let now = now_millis();
+            if task.token.is_empty() || r.token != task.token || r.due <= now
+                || r.step as i64 != task.step || r.attempt != task.attempt { return Err(stale()); }
+            let mut pending: Vec<_> = s.effects.iter()
+                .filter(|((run, step, _), effect)| run == &task.run && *step == task.step && effect.completion.is_none())
+                .map(|((_, _, operation), effect)| (operation.clone(), effect.clone()))
+                .collect();
+            pending.sort_by(|a, b| a.0.cmp(&b.0));
+            Ok(pending)
+        })?;
+        result.ok_or_else(closed)
+    }
+
     /// Ends a leased activity with its value, or with a failure when `failure` is not empty. A token that is not
     /// the run's, or whose lease ran out, is stale. Go's `Finish`.
     pub fn finish(&self, id: &str, token: &str, value: Option<&[u8]>, failure: &[u8]) -> Result<()> {

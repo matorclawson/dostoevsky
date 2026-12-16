@@ -22,16 +22,25 @@ def invoke():
 def lookup():
     return json.loads(subprocess.check_output(base + ["lookup", "--operation", "order-1"]))
 
+verifier = Path(__file__).with_name("verify_provider.py")
+verify = [sys.executable, str(verifier), str(fixture), str(ledger), "order-1", str(payload)]
 assert lookup()["count"] == 0
+assert subprocess.run(verify, capture_output=True).returncode != 0, "missing provider evidence must fail"
+first = invoke()
+assert json.loads(subprocess.check_output(verify))["sequence"] == first["sequence"]
+wrong = root / "wrong-payload"
+wrong.write_bytes(b"different")
+assert subprocess.run(verify[:-1] + [str(wrong)], capture_output=True).returncode != 0, "wrong payload must fail"
 with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
     results = list(executor.map(lambda _: invoke(), range(8)))
-assert sorted(row["sequence"] for row in results) == list(range(1, 9))
+assert sorted(row["sequence"] for row in results) == list(range(2, 10))
 observed = lookup()
-assert observed["count"] == 8
+assert observed["count"] == 9
 assert len({row["payload_sha256"] for row in observed["records"]}) == 1
 # Reopening a fresh provider process sees the existing independent ledger.
-assert invoke()["sequence"] == 9
-assert lookup()["count"] == 9
+assert subprocess.run(verify, capture_output=True).returncode != 0, "multiple calls must fail closed"
+assert invoke()["sequence"] == 10
+assert lookup()["count"] == 10
 with (ledger / "invocations.jsonl").open("ab") as handle:
     handle.write(b"{incomplete")
     handle.flush()

@@ -60,6 +60,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Only this isolated fake-provider verifier is an authority in this fixture.
             std::thread::sleep(Duration::from_millis(2200));
             let task = store.poll("queue", 2000)?.ok_or("no reconciliation lease")?;
+            let payload = std::fs::read(&payload_path)?;
+            let pending = store.pending_effects(&task)?;
+            if !pending.iter().any(|(name, effect)| name == &operation && effect.payload == payload) {
+                return Err("pending intent does not match operation and payload".into());
+            }
             let fixture = std::env::var("FAKE_PROVIDER")?;
             let verifier = std::env::var("FAKE_PROVIDER_VERIFIER")?;
             let output = Command::new("python3").arg(verifier).arg(fixture).arg(&provider)

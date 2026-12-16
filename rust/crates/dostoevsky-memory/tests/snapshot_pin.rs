@@ -338,7 +338,7 @@ fn acceptance_snapshot_buffer_releases_records_only_for_verified_pin() {
     put(&node, &format!("p/s/key/r/{hash}"), &hash, &file, 1, "a").unwrap();
     let valid = snapshot(&node).unwrap();
     let wrong_hash = format!("1:{}", "0".repeat(64));
-    let future = format!("2:{}", "0".repeat(64));
+    let future = format!("3:{}", "0".repeat(64));
     let mut observed_callbacks = 0;
     assert!(visit_snapshot(&node, Some(&SnapshotPin::parse(&wrong_hash).unwrap()), |_, _, _, _| observed_callbacks += 1).is_err());
     assert_eq!(observed_callbacks, 1, "the low-level callback is provisional");

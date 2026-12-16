@@ -44,6 +44,7 @@ def main():
     parser.add_argument("--barrier", required=True, choices=["before-intent", "after-intent", "after-dispatch", "after-completion"])
     parser.add_argument("--expected-calls", type=int, required=True, choices=[0, 1])
     parser.add_argument("--expected-state", required=True, choices=["absent", "pending", "complete"])
+    parser.add_argument("--reconcile", action="store_true")
     args = parser.parse_args()
     store, provider = Path(args.store), Path(args.provider)
     if not store.is_dir() or not provider.is_dir() or store.resolve() == provider.resolve():
@@ -69,7 +70,14 @@ def main():
     after_calls = run_json(lookup)["count"]
     if after != before or after_calls != before_calls:
         raise AssertionError(f"resume changed state or dispatched again: {after}, {after_calls}")
-    print(json.dumps({"barrier": args.barrier, "state": before["state"], "provider_calls": after_calls}, sort_keys=True))
+    if args.reconcile:
+        if before != {"state": "pending"} or before_calls != 1:
+            raise ValueError("reconciliation case requires one pending provider call")
+        run_json(worker + ["reconcile"] + common)
+        if run_json(worker + ["inspect"] + common) != {"state": "complete"} or run_json(lookup)["count"] != 1:
+            raise AssertionError("reconciliation failed or dispatched again")
+    print(json.dumps({"barrier": args.barrier, "state": before["state"], "provider_calls": after_calls,
+                      "reconciled": args.reconcile}, sort_keys=True))
 
 
 if __name__ == "__main__":

@@ -844,3 +844,25 @@ fn unrelated_append_does_not_displace_effect_lease() {
     s.close().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+
+#[test]
+fn pending_effect_remains_claimable_after_attempt_limit() {
+    let _turn = turn();
+    seam::fix(1_700_000_000_000_000_000, 0, 42);
+    let dir = own_scratch("pending-beyond-limit");
+    let s = setup(&dir); // setup uses one permitted attempt
+    s.start_once("run", "work", 1, "queue", b"{}", &[]).unwrap();
+    let old = s.poll("queue", 1000).unwrap().unwrap();
+    assert_eq!(s.prepare_effect(&old, "op", b"payload").unwrap(), PreparedEffect::Dispatch);
+    seam::advance(1_000_000_000);
+    let replacement = s.poll("queue", 1000).unwrap().expect("pending effect must remain claimable");
+    assert!(replacement.attempt > old.attempt);
+    assert_eq!(s.pending_effects(&replacement).unwrap().len(), 1);
+    assert!(matches!(s.prepare_effect(&replacement, "op", b"payload").unwrap(), PreparedEffect::Existing(_)));
+    s.complete_effect(&replacement, "op", b"receipt").unwrap();
+    s.finish("run", &replacement.token, Some(b"{}"), b"").unwrap();
+    s.close().unwrap();
+    seam::restore();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

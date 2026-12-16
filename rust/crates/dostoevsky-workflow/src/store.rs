@@ -549,6 +549,9 @@ impl State {
                 }) {
                     return Err(conflict());
                 }
+                let has_pending = self.effects.iter().any(|((id, step, _), effect)| {
+                    id == run && self.runs.get(run).is_some_and(|r| *step == r.step as i64) && effect.completion.is_none()
+                });
                 let Some(r) = self.runs.get_mut(run) else {
                     return Err(invalid());
                 };
@@ -574,7 +577,7 @@ impl State {
                 let r = self.runs.get_mut(run).expect("a run that exists");
                 r.token.clear();
                 let attempts = self.defs[&r.start.definition][step].attempts.max(1);
-                if r.attempt >= attempts {
+                if r.attempt >= attempts && !has_pending {
                     self.event(run, t, "WorkflowFailed", reason, step as i64);
                     self.remove(run);
                 } else {

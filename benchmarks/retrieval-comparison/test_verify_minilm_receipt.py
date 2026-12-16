@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from verify_minilm_receipt import read_bounded, strict_json, verify
+from verify_minilm_receipt import MODEL_SHA, TOKENIZER_SHA, read_bounded, strict_json, verify
 
 
 def sha(raw):
@@ -65,12 +65,23 @@ class ReceiptTest(unittest.TestCase):
                     raw = b''.join((json.dumps({'id': i, 'vector': [1.0] + [0.0] * 383}) + '\n').encode() for i in ids)
                     (output / (label + '-vectors.jsonl')).write_bytes(raw)
                     counts[label] = {'rows': len(ids), 'sha256': sha(raw)}
-                (root / 'receipt').write_text(json.dumps({'source_sha256': {k: sha(v) for k, v in sources.items()},
+                (root / 'receipt').write_text(json.dumps({'model_sha256': MODEL_SHA, 'tokenizer_sha256': TOKENIZER_SHA, 'source_sha256': {k: sha(v) for k, v in sources.items()},
                     'counts': counts, 'batch_size': 2, 'input_trace_sha256': sha(trace)}))
             def check():
                 return verify(root / 'receipt', root / 'corpus', root / 'documents', root / 'queries', output)
             write_receipt(['d1', 'd2'], ['q1'])
             self.assertEqual(check()['status'], 'consistent')
+            for field in ('model_sha256', 'tokenizer_sha256'):
+                for value in (None, '0' * 64):
+                    receipt = json.loads((root / 'receipt').read_text())
+                    if value is None:
+                        del receipt[field]
+                    else:
+                        receipt[field] = value
+                    (root / 'receipt').write_text(json.dumps(receipt))
+                    with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, 'identity differs'):
+                        check()
+                    write_receipt(['d1', 'd2'], ['q1'])
             for documents, queries in [(['d1'], ['q1']), (['d2', 'd1'], ['q1']),
                                         (['d1', 'd1'], ['q1']), (['d1', 'd2'], ['q2'])]:
                 write_receipt(documents, queries)

@@ -11,6 +11,8 @@ import os
 import stat
 from pathlib import Path
 
+MODEL_SHA = '6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452'
+TOKENIZER_SHA = 'be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037'
 
 
 def read_bounded(path, max_bytes=16 * 1024 * 1024):
@@ -44,6 +46,9 @@ def strict_json(raw):
 def verify(receipt, corpus, documents, queries, output):
     receipt_bytes = read_bounded(receipt)
     data = strict_json(receipt_bytes)
+    if (data.get('model_sha256') != MODEL_SHA or
+            data.get('tokenizer_sha256') != TOKENIZER_SHA):
+        raise ValueError('receipt model or tokenizer identity differs')
     sources = {name: read_bounded(path) for name, path in
                [('corpus', corpus), ('documents', documents), ('queries', queries)]}
     for name, raw in sources.items():

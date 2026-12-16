@@ -752,3 +752,51 @@ fn effect_intent_and_completion_survive_reopen_without_new_entitlement() {
     s.close().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn concurrent_effect_prepares_grant_one_dispatch() {
+    let _turn = turn();
+    let dir = own_scratch("effect-race");
+    let s = Arc::new(setup(&dir));
+    s.start_once("run", "work", 1, "queue", b"{}", &[]).unwrap();
+    let task = s.poll("queue", 600_000).unwrap().unwrap();
+    let barrier = Arc::new(std::sync::Barrier::new(3));
+    let mut threads = Vec::new();
+    for _ in 0..2 {
+        let (s, task, barrier) = (s.clone(), task.clone(), barrier.clone());
+        threads.push(std::thread::spawn(move || {
+            barrier.wait();
+            s.prepare_effect(&task, "op", b"payload").unwrap()
+        }));
+    }
+    barrier.wait();
+    let results: Vec<_> = threads.into_iter().map(|thread| thread.join().unwrap()).collect();
+    assert_eq!(results.iter().filter(|r| **r == PreparedEffect::Dispatch).count(), 1);
+    assert_eq!(results.iter().filter(|r| matches!(r, PreparedEffect::Existing(_))).count(), 1);
+    s.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn expired_effect_lease_cannot_mutate_and_replacement_reads_pending() {
+    let _turn = turn();
+    seam::fix(1_700_000_000_000_000_000, 0, 42);
+    let dir = own_scratch("effect-expiry");
+    let s = Store::open(&dir).unwrap();
+    s.register("work", 1, &[activity("send", 2)]).unwrap();
+    s.start_once("run", "work", 1, "queue", b"{}", &[]).unwrap();
+    let old = s.poll("queue", 1000).unwrap().unwrap();
+    assert_eq!(s.prepare_effect(&old, "op", b"payload").unwrap(), PreparedEffect::Dispatch);
+    seam::advance(1_000_000_000);
+    assert!(matches!(s.complete_effect(&old, "op", b"receipt"), Err(e) if e.is(Kind::Stale)));
+    assert!(matches!(s.prepare_effect(&old, "other", b"payload"), Err(e) if e.is(Kind::Stale)));
+    let new = s.poll("queue", 1000).unwrap().unwrap();
+    assert_ne!(old.token, new.token);
+    assert!(new.attempt > old.attempt);
+    assert_eq!(s.pending_effects(&new).unwrap().len(), 1);
+    assert!(matches!(s.prepare_effect(&new, "op", b"payload").unwrap(), PreparedEffect::Existing(_)));
+    s.complete_effect(&new, "op", b"receipt").unwrap();
+    s.close().unwrap();
+    seam::restore();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

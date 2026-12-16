@@ -255,13 +255,14 @@ class ReferenceVectorsTest(unittest.TestCase):
             with self.subTest(batch_size=size), self.assertRaisesRegex(ValueError, 'batch size must be 2'):
                 check({'batch_size': size, 'batches': batches}, groups, tokenizer)
         import copy
-        for mutation in ('mask', 'identity', 'missing', 'extra', 'float', 'dtype', 'shape', 'metadata'):
+        for mutation in ('mask', 'identity', 'missing', 'extra', 'float', 'boolean', 'dtype', 'shape', 'metadata'):
             bad = copy.deepcopy(trace)
             if mutation == 'mask': bad['batches'][0]['inputs']['attention_mask'][0][0] = 0
             if mutation == 'identity': bad['batches'][1]['group'] = 'query'
             if mutation == 'missing': bad['batches'].pop()
             if mutation == 'extra': bad['batches'].append(bad['batches'][0])
             if mutation == 'float': bad['batches'][0]['inputs']['input_ids'][0][0] = 4.0
+            if mutation == 'boolean': bad['batches'][0]['inputs']['attention_mask'][0][0] = True
             if mutation == 'dtype': bad['batches'][0]['input_metadata']['input_ids']['dtype'] = 'int32'
             if mutation == 'shape': bad['batches'][0]['input_metadata']['input_ids']['shape'] = [1, 4]
             if mutation == 'metadata': del bad['batches'][0]['input_metadata']

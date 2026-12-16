@@ -143,6 +143,10 @@ def compare_input_trace(trace, groups, tokenizer):
         if not isinstance(metadata, dict) or set(metadata) != set(inputs):
             raise ValueError('input trace metadata differs')
         for name in inputs:
+            if (type(inputs[name]) is not list or any(
+                    type(row) is not list or any(type(value) is not int for value in row)
+                    for row in inputs[name])):
+                raise ValueError(f'input trace {name} differs')
             observed = np.asarray(inputs[name])
             detail = metadata[name]
             if (not isinstance(detail, dict) or set(detail) != {'dtype', 'shape'} or

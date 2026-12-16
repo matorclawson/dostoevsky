@@ -722,3 +722,26 @@ fn a_panic_in_the_owner_ends_the_process() {
         }
     }
 }
+
+#[test]
+fn effect_intent_and_completion_survive_reopen_without_new_entitlement() {
+    let _turn = turn();
+    let dir = own_scratch("effect-reopen");
+    let s = setup(&dir);
+    assert!(s.start_once("run", "work", 1, "queue", b"{}", &[]).unwrap());
+    let task = s.poll("queue", 600_000).unwrap().unwrap();
+    assert_eq!(s.prepare_effect(&task, "operation", b"payload").unwrap(), PreparedEffect::Dispatch);
+    assert!(matches!(s.prepare_effect(&task, "operation", b"other"), Err(e) if e.is(Kind::Conflict)));
+    s.close().unwrap();
+    let s = Store::open(&dir).unwrap();
+    assert_eq!(s.prepare_effect(&task, "operation", b"payload").unwrap(),
+        PreparedEffect::Existing(Effect { payload: b"payload".to_vec(), completion: None }));
+    s.complete_effect(&task, "operation", b"receipt").unwrap();
+    s.complete_effect(&task, "operation", b"receipt").unwrap();
+    assert!(matches!(s.complete_effect(&task, "operation", b"other"), Err(e) if e.is(Kind::Conflict)));
+    s.close().unwrap();
+    let s = Store::open(&dir).unwrap();
+    assert_eq!(s.effect(&task, "operation").unwrap().unwrap().completion, Some(b"receipt".to_vec()));
+    s.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

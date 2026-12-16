@@ -70,6 +70,20 @@ pub struct Task {
     pub input: Vec<u8>,
 }
 
+/// A durable effect intent and its optional provider evidence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Effect {
+    pub payload: Vec<u8>,
+    pub completion: Option<Vec<u8>>,
+}
+
+/// Only a newly committed intent returns the single automatic dispatch entitlement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreparedEffect {
+    Dispatch,
+    Existing(Effect),
+}
+
 /// One entry of a run's history. Go's `Event`. The data is the bytes of Go's string: a failure need not be UTF-8.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Event {
@@ -128,7 +142,9 @@ fn attrs_value(attrs: &[(String, String)]) -> Value {
 impl Transition {
     /// Go's `formatVersion`: 2 for anything that has to do with a signal, which an older reader must refuse.
     fn format_version(&self) -> i64 {
-        if self.kind == "signal" || self.steps.get().unwrap_or_default().iter().any(|s| s.kind == "signal") {
+        if self.kind == "effect-intent" || self.kind == "effect-complete" {
+            3
+        } else if self.kind == "signal" || self.steps.get().unwrap_or_default().iter().any(|s| s.kind == "signal") {
             2
         } else {
             1
@@ -317,6 +333,7 @@ fn now_millis() -> i64 {
 struct State {
     defs: HashMap<Definition, Vec<Step>>,
     runs: HashMap<String, Run>,
+    effects: HashMap<(String, i64, String), Effect>,
     /// Each queue's runs in the order they come due, and by name among those due together. Go keeps a heap with
     /// that order; only its least element is ever looked at.
     queues: HashMap<String, BTreeSet<(i64, String)>>,
@@ -507,6 +524,22 @@ impl State {
                 let (attempt, step) = (r.attempt, r.step);
                 self.schedule(run, t.due);
                 self.event(run, t, "ActivityStarted", attempt.to_string().into_bytes(), step as i64);
+            }
+            "effect-intent" | "effect-complete" => {
+                let Some(r) = self.runs.get(run) else { return Err(invalid()); };
+                if t.signal_step != r.step as i64 || t.due != r.attempt || t.token.is_empty()
+                    || r.token != t.token || r.due <= t.at || !label(&t.queue) {
+                    return Err(invalid());
+                }
+                let key = (t.run.clone(), t.signal_step, t.queue.clone());
+                if t.kind == "effect-intent" {
+                    if self.effects.contains_key(&key) { return Err(invalid()); }
+                    self.effects.insert(key, Effect { payload: bytes_of(&t.data), completion: None });
+                } else {
+                    let Some(effect) = self.effects.get_mut(&key) else { return Err(invalid()); };
+                    if effect.completion.is_some() { return Err(invalid()); }
+                    effect.completion = Some(bytes_of(&t.data));
+                }
             }
             "finish" | "failure" | "timeout" => {
                 let Some(r) = self.runs.get_mut(run) else {
@@ -954,6 +987,62 @@ impl Store {
             Ok(None)
         })?;
         Ok(task.flatten())
+    }
+
+    /// Atomically commits an intent under the current task lease. A repeated intent never grants dispatch.
+    pub fn prepare_effect(&self, task: &Task, operation: &str, payload: &[u8]) -> Result<PreparedEffect> {
+        if !label(operation) || payload.len() > TRANSITION_LIMIT { return Err(invalid()); }
+        let task = task.clone();
+        let operation = operation.to_string();
+        let payload = payload.to_vec();
+        let result = self.call(move |s| {
+            let Some(r) = s.runs.get(&task.run) else { return Err(missing()); };
+            let now = now_millis();
+            if task.token.is_empty() || r.token != task.token || r.due <= now
+                || r.step as i64 != task.step || r.attempt != task.attempt { return Err(stale()); }
+            let key = (task.run.clone(), task.step, operation.clone());
+            if let Some(effect) = s.effects.get(&key) {
+                if effect.payload != payload { return Err(conflict()); }
+                return Ok(PreparedEffect::Existing(effect.clone()));
+            }
+            let mut data = Slice::default(); data.set(payload);
+            s.emit(Transition { kind: "effect-intent".into(), at: now, run: task.run,
+                signal_step: task.step, due: task.attempt, queue: operation, token: task.token, data,
+                ..Transition::default() })?;
+            Ok(PreparedEffect::Dispatch)
+        })?;
+        result.ok_or_else(closed)
+    }
+
+    /// Atomically records provider evidence under a valid lease; equal retries are readback.
+    pub fn complete_effect(&self, task: &Task, operation: &str, evidence: &[u8]) -> Result<()> {
+        if !label(operation) || evidence.len() > TRANSITION_LIMIT { return Err(invalid()); }
+        let task = task.clone();
+        let operation = operation.to_string();
+        let evidence = evidence.to_vec();
+        self.call(move |s| {
+            let Some(r) = s.runs.get(&task.run) else { return Err(missing()); };
+            let now = now_millis();
+            if task.token.is_empty() || r.token != task.token || r.due <= now
+                || r.step as i64 != task.step || r.attempt != task.attempt { return Err(stale()); }
+            let key = (task.run.clone(), task.step, operation.clone());
+            let Some(effect) = s.effects.get(&key) else { return Err(missing()); };
+            if let Some(prior) = &effect.completion {
+                return if *prior == evidence { Ok(()) } else { Err(conflict()) };
+            }
+            let mut data = Slice::default(); data.set(evidence);
+            s.emit(Transition { kind: "effect-complete".into(), at: now, run: task.run,
+                signal_step: task.step, due: task.attempt, queue: operation, token: task.token, data,
+                ..Transition::default() })
+        })?;
+        Ok(())
+    }
+
+    /// Reads an intent for the current task and operation, including after reopening the store.
+    pub fn effect(&self, task: &Task, operation: &str) -> Result<Option<Effect>> {
+        if !label(operation) { return Err(invalid()); }
+        let key = (task.run.clone(), task.step, operation.to_string());
+        Ok(self.call(move |s| Ok(s.effects.get(&key).cloned()))?.flatten())
     }
 
     /// Ends a leased activity with its value, or with a failure when `failure` is not empty. A token that is not

@@ -1115,3 +1115,33 @@ fn uncertain_effect_completion_stops_store_and_reopens_idempotently() {
     reopened.close().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn semantically_invalid_effect_replay_preserves_older_journal() {
+    let _turn = turn();
+    let dir = own_scratch("invalid-effect-replay");
+    let cfg = workflow_config();
+    let node = Node::open_segmented(&dir, &cfg).unwrap();
+    let transition = Transition {
+        format: 3,
+        kind: "effect-complete".into(),
+        run: "missing-run".into(),
+        queue: "op".into(),
+        token: "fence".into(),
+        ..Transition::default()
+    };
+    let bytes = transition.marshal();
+    assert_eq!(Transition::unmarshal(&bytes).unwrap(), transition);
+    node.publish(&Context::background(), TOPIC, Message { key: String::new(), value: Some(bytes.clone()), id: String::new() }).unwrap();
+    node.close().unwrap();
+    let before = std::fs::read(dir.join("journal.v1")).unwrap();
+    let refused = Store::open(&dir).expect_err("completion without a run must not replay");
+    assert!(refused.to_string().starts_with("workflow transition 0:"), "{refused}");
+    assert_eq!(std::fs::read(dir.join("journal.v1")).unwrap(), before);
+    assert!(!dir.join("WORKFLOW-ID").exists());
+    let original = Node::open_segmented(&dir, &cfg).unwrap();
+    let record = original.read(&Context::background(), &Partition::new(TOPIC, 0), 0, false).unwrap();
+    assert_eq!(record.value.get().unwrap(), bytes);
+    original.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

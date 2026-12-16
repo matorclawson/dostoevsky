@@ -66,11 +66,25 @@ class ReceiptTest(unittest.TestCase):
                     (output / (label + '-vectors.jsonl')).write_bytes(raw)
                     counts[label] = {'rows': len(ids), 'sha256': sha(raw)}
                 (root / 'receipt').write_text(json.dumps({'model_sha256': MODEL_SHA, 'tokenizer_sha256': TOKENIZER_SHA, 'source_sha256': {k: sha(v) for k, v in sources.items()},
-                    'counts': counts, 'batch_size': 2, 'input_trace_sha256': sha(trace)}))
+                    'counts': counts, 'batch_size': 2, 'input_trace_sha256': sha(trace),
+                    'max_tokens': 256, 'document_text': 'title + newline + text',
+                    'pooling': 'attention-masked mean then L2 normalize'}))
             def check():
                 return verify(root / 'receipt', root / 'corpus', root / 'documents', root / 'queries', output)
             write_receipt(['d1', 'd2'], ['q1'])
             self.assertEqual(check()['status'], 'consistent')
+            for field, invalid in (('max_tokens', 128), ('max_tokens', 256.0),
+                                   ('document_text', 'text'), ('pooling', 'mean')):
+                for missing in (False, True):
+                    receipt = json.loads((root / 'receipt').read_text())
+                    if missing:
+                        del receipt[field]
+                    else:
+                        receipt[field] = invalid
+                    (root / 'receipt').write_text(json.dumps(receipt))
+                    with self.subTest(field=field, missing=missing), self.assertRaisesRegex(ValueError, 'settings differ'):
+                        check()
+                    write_receipt(['d1', 'd2'], ['q1'])
             for invalid_count in (True, 1.0, '1'):
                 receipt = json.loads((root / 'receipt').read_text())
                 receipt['counts']['query']['rows'] = invalid_count

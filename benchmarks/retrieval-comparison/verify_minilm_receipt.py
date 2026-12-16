@@ -49,6 +49,10 @@ def verify(receipt, corpus, documents, queries, output):
     if (data.get('model_sha256') != MODEL_SHA or
             data.get('tokenizer_sha256') != TOKENIZER_SHA):
         raise ValueError('receipt model or tokenizer identity differs')
+    if (type(data.get('max_tokens')) is not int or data['max_tokens'] != 256 or
+            data.get('document_text') != 'title + newline + text' or
+            data.get('pooling') != 'attention-masked mean then L2 normalize'):
+        raise ValueError('receipt generator settings differ')
     sources = {name: read_bounded(path) for name, path in
                [('corpus', corpus), ('documents', documents), ('queries', queries)]}
     for name, raw in sources.items():

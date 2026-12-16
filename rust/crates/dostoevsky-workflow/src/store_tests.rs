@@ -802,3 +802,45 @@ fn expired_effect_lease_cannot_mutate_and_replacement_reads_pending() {
     seam::restore();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn conflicting_effect_prepares_leave_only_one_payload() {
+    let _turn = turn();
+    let dir = own_scratch("effect-conflict-race");
+    let s = Arc::new(setup(&dir));
+    s.start_once("run", "work", 1, "queue", b"{}", &[]).unwrap();
+    let task = s.poll("queue", 600_000).unwrap().unwrap();
+    let barrier = Arc::new(std::sync::Barrier::new(3));
+    let mut threads = Vec::new();
+    for payload in [b"first".as_slice(), b"second".as_slice()] {
+        let (s, task, barrier) = (s.clone(), task.clone(), barrier.clone());
+        threads.push(std::thread::spawn(move || {
+            barrier.wait();
+            (payload, s.prepare_effect(&task, "op", payload))
+        }));
+    }
+    barrier.wait();
+    let results: Vec<_> = threads.into_iter().map(|thread| thread.join().unwrap()).collect();
+    let winners: Vec<_> = results.iter().filter(|(_, result)| matches!(result, Ok(PreparedEffect::Dispatch))).collect();
+    assert_eq!(winners.len(), 1);
+    assert_eq!(results.iter().filter(|(_, result)| matches!(result, Err(e) if e.is(Kind::Conflict))).count(), 1);
+    assert_eq!(s.effect(&task, "op").unwrap().unwrap().payload, winners[0].0);
+    s.close().unwrap();
+    let reopened = Store::open(&dir).unwrap();
+    assert_eq!(reopened.effect(&task, "op").unwrap().unwrap().payload, winners[0].0);
+    reopened.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn unrelated_append_does_not_displace_effect_lease() {
+    let _turn = turn();
+    let dir = own_scratch("effect-unrelated");
+    let s = setup(&dir);
+    s.start_once("run", "work", 1, "queue", b"{}", &[]).unwrap();
+    let task = s.poll("queue", 600_000).unwrap().unwrap();
+    s.start_once("other", "work", 1, "queue", b"{}", &[]).unwrap();
+    assert_eq!(s.prepare_effect(&task, "op", b"payload").unwrap(), PreparedEffect::Dispatch);
+    s.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -978,3 +978,56 @@ fn effect_transitions_race_lease_replacement() {
         println!("race_outcomes kind=replacement transition={} succeeded={succeeded} stale={stale}", if complete { "complete" } else { "prepare" });
     }
 }
+
+#[test]
+fn effect_transitions_ordered_around_expiry_and_replacement() {
+    let _turn = turn();
+    for replacement in [false, true] {
+        for complete in [false, true] {
+            for transition_first in [false, true] {
+                seam::fix(1_700_000_000_000_000_000, 0, 42);
+                let dir = own_scratch(&format!("effect-ordered-{replacement}-{complete}-{transition_first}"));
+                let store = Store::open(&dir).unwrap();
+                store.register("work", 1, &[activity("send", 2)]).unwrap();
+                store.start_once("run", "work", 1, "queue", b"{}", &[]).unwrap();
+                let old = store.poll("queue", 1000).unwrap().unwrap();
+                if complete {
+                    assert_eq!(store.prepare_effect(&old, "op", b"payload").unwrap(), PreparedEffect::Dispatch);
+                }
+                let transition = || {
+                    if complete {
+                        store.complete_effect(&old, "op", b"receipt").map(|_| ())
+                    } else {
+                        store.prepare_effect(&old, "op", b"payload").map(|_| ())
+                    }
+                };
+                let mut result = if transition_first { Some(transition()) } else { None };
+                seam::advance(1_000_000_000);
+                let current = if replacement {
+                    let new = store.poll("queue", 1000).unwrap().expect("replacement lease");
+                    assert_ne!(old.token, new.token);
+                    new
+                } else {
+                    old.clone()
+                };
+                if !transition_first { result = Some(transition()); }
+                let result = result.unwrap();
+                if transition_first { assert!(result.is_ok()); }
+                else { assert!(matches!(&result, Err(e) if e.is(Kind::Stale))); }
+                let observed = store.effect(&current, "op").unwrap();
+                if complete {
+                    assert_eq!(observed.as_ref().unwrap().completion.as_deref(), if transition_first { Some(b"receipt".as_slice()) } else { None });
+                } else {
+                    assert_eq!(observed.is_some(), transition_first);
+                }
+                store.close().unwrap();
+                let reopened = Store::open(&dir).unwrap();
+                assert_eq!(reopened.effect(&current, "op").unwrap(), observed);
+                reopened.close().unwrap();
+                println!("ordered_effect replacement={replacement} complete={complete} transition_first={transition_first} result={}", if transition_first { "success" } else { "stale" });
+                seam::restore();
+                std::fs::remove_dir_all(&dir).unwrap();
+            }
+        }
+    }
+}

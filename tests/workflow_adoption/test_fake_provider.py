@@ -54,4 +54,8 @@ with (ledger / "invocations.jsonl").open("ab") as handle:
     handle.flush()
 result = subprocess.run(base + ["lookup", "--operation", "order-1"], capture_output=True)
 assert result.returncode != 0, "a partial ledger must fail closed"
+corrupt_bytes = (ledger / "invocations.jsonl").read_bytes()
+result = subprocess.run(base + ["invoke", "--operation", "order-1", "--payload-file", str(payload)], capture_output=True)
+assert result.returncode != 0, "a partial ledger must reject invocation"
+assert (ledger / "invocations.jsonl").read_bytes() == corrupt_bytes, "rejected invocation must not append an effect"
 print("fake-provider fixture: concurrent, reopen and corrupt-ledger checks passed")

@@ -246,20 +246,25 @@ class ReferenceVectorsTest(unittest.TestCase):
                 batch = rows[start:start + 2]
                 arrays = tokenizer([text for _, text in batch])
                 batches.append({'group': label, 'ids': [key for key, _ in batch],
-                                'inputs': {key: value.tolist() for key, value in arrays.items()}})
+                                'inputs': {key: value.tolist() for key, value in arrays.items()},
+                                'input_metadata': {key: {'dtype': str(value.dtype), 'shape': list(value.shape)}
+                                                   for key, value in arrays.items()}})
         trace = {'batch_size': 2, 'batches': batches}
         check(trace, groups, tokenizer)
         for size in (1, 3, True, 2.0):
             with self.subTest(batch_size=size), self.assertRaisesRegex(ValueError, 'batch size must be 2'):
                 check({'batch_size': size, 'batches': batches}, groups, tokenizer)
         import copy
-        for mutation in ('mask', 'identity', 'missing', 'extra', 'float'):
+        for mutation in ('mask', 'identity', 'missing', 'extra', 'float', 'dtype', 'shape', 'metadata'):
             bad = copy.deepcopy(trace)
             if mutation == 'mask': bad['batches'][0]['inputs']['attention_mask'][0][0] = 0
             if mutation == 'identity': bad['batches'][1]['group'] = 'query'
             if mutation == 'missing': bad['batches'].pop()
             if mutation == 'extra': bad['batches'].append(bad['batches'][0])
             if mutation == 'float': bad['batches'][0]['inputs']['input_ids'][0][0] = 4.0
+            if mutation == 'dtype': bad['batches'][0]['input_metadata']['input_ids']['dtype'] = 'int32'
+            if mutation == 'shape': bad['batches'][0]['input_metadata']['input_ids']['shape'] = [1, 4]
+            if mutation == 'metadata': del bad['batches'][0]['input_metadata']
             with self.subTest(mutation=mutation), self.assertRaises(ValueError):
                 check(bad, groups, tokenizer)
 

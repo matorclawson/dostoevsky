@@ -134,7 +134,9 @@ def main():
         tok.enable_truncation(max_length=256)
         tok.enable_padding(pad_id=0, pad_token='[PAD]')
         session = ort.InferenceSession(model_bytes, providers=['CPUExecutionProvider'])
-        if [i.name for i in session.get_inputs()] != ['input_ids', 'attention_mask', 'token_type_ids']:
+        model_inputs = session.get_inputs()
+        if ([i.name for i in model_inputs] != ['input_ids', 'attention_mask', 'token_type_ids'] or
+                any(i.type != 'tensor(int64)' or len(i.shape) != 2 for i in model_inputs)):
             raise ValueError('unexpected ONNX inputs')
         result = {'model_sha256': MODEL_SHA, 'tokenizer_sha256': TOKENIZER_SHA,
                   'source_sha256': {name: hashlib.sha256(raw).hexdigest() for name, raw in sources.items()},
@@ -157,7 +159,9 @@ def main():
                               'token_type_ids': np.asarray([e.type_ids for e in encoded], dtype=np.int64)}
                     if a.trace_inputs:
                         input_trace.append({'group': label, 'ids': [key for key, _ in batch],
-                                            'inputs': {name: value.tolist() for name, value in inputs.items()}})
+                                            'inputs': {name: value.tolist() for name, value in inputs.items()},
+                                            'input_metadata': {name: {'dtype': str(value.dtype), 'shape': list(value.shape)}
+                                                               for name, value in inputs.items()}})
                     hidden = session.run(None, inputs)[0]
                     vectors = pool_hidden(hidden, inputs['attention_mask'], len(batch))
                     for (key, _), vec in zip(batch, vectors):

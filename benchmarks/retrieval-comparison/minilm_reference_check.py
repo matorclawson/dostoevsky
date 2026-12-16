@@ -139,9 +139,19 @@ def compare_input_trace(trace, groups, tokenizer):
             raise ValueError('input trace names differ')
         reference = tokenizer([text for _, text in batch], padding=True, truncation=True,
                               max_length=256, return_tensors='np')
+        metadata = recorded.get('input_metadata')
+        if not isinstance(metadata, dict) or set(metadata) != set(inputs):
+            raise ValueError('input trace metadata differs')
         for name in inputs:
             observed = np.asarray(inputs[name])
-            if observed.dtype.kind not in 'iu' or name not in reference or not np.array_equal(observed, reference[name]):
+            detail = metadata[name]
+            if (not isinstance(detail, dict) or set(detail) != {'dtype', 'shape'} or
+                    detail['dtype'] != 'int64' or type(detail['shape']) is not list or
+                    any(type(n) is not int or n < 0 for n in detail['shape']) or
+                    detail['shape'] != list(observed.shape) or observed.dtype.kind not in 'iu' or
+                    name not in reference or reference[name].dtype != np.dtype('int64') or
+                    detail['shape'] != list(reference[name].shape) or
+                    not np.array_equal(observed, reference[name])):
                 raise ValueError(f'input trace {name} differs')
 
 

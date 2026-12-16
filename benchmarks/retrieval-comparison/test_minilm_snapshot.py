@@ -16,6 +16,10 @@ class SnapshotTest(unittest.TestCase):
         numpy.__version__ = 'stub'
         numpy.int64 = object()
         class Array(list):
+            dtype = 'int64'
+            @property
+            def shape(self):
+                return (len(self), len(self[0]))
             def tolist(self):
                 return list(self)
         numpy.asarray = lambda value, dtype=None: Array(value)
@@ -23,7 +27,7 @@ class SnapshotTest(unittest.TestCase):
         ort.__version__ = 'stub'
         session = mock.Mock()
         session.run.return_value = [object()]
-        session.get_inputs.return_value = [types.SimpleNamespace(name=n) for n in ('input_ids', 'attention_mask', 'token_type_ids')]
+        session.get_inputs.return_value = [types.SimpleNamespace(name=n, type='tensor(int64)', shape=['batch', 'sequence']) for n in ('input_ids', 'attention_mask', 'token_type_ids')]
         session.get_providers.return_value = ['stub']
         ort.InferenceSession = mock.Mock(return_value=session)
         tokenizers = types.ModuleType('tokenizers')
@@ -52,6 +56,7 @@ class SnapshotTest(unittest.TestCase):
                 self.assertEqual([b['group'] for b in batches], ['document', 'query'])
                 for batch, call in zip(batches, session.run.call_args_list):
                     self.assertEqual(batch['inputs'], {k: v.tolist() for k, v in call.args[1].items()})
+                    self.assertEqual(batch['input_metadata'], {k: {'dtype': str(v.dtype), 'shape': list(v.shape)} for k, v in call.args[1].items()})
                 for label, key in [('document', 'd'), ('query', 'q')]:
                     raw = (root / 'out' / (label + '-vectors.jsonl')).read_bytes()
                     self.assertEqual(json.loads(raw), {'id': key, 'vector': [1.0, 2.0]})
@@ -80,7 +85,7 @@ class SnapshotTest(unittest.TestCase):
         ort = types.ModuleType('onnxruntime')
         ort.__version__ = 'stub'
         session = mock.Mock()
-        session.get_inputs.return_value = [types.SimpleNamespace(name=n) for n in ('input_ids', 'attention_mask', 'token_type_ids')]
+        session.get_inputs.return_value = [types.SimpleNamespace(name=n, type='tensor(int64)', shape=['batch', 'sequence']) for n in ('input_ids', 'attention_mask', 'token_type_ids')]
         session.get_providers.return_value = ['stub']
         ort.InferenceSession = mock.Mock(return_value=session)
         tokenizers = types.ModuleType('tokenizers')

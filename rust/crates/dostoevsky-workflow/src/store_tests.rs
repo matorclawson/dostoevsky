@@ -871,6 +871,8 @@ fn pending_effect_remains_claimable_after_attempt_limit() {
 fn effect_transitions_race_controlled_expiry() {
     let _turn = turn();
     for complete in [false, true] {
+        let mut succeeded = 0;
+        let mut stale = 0;
         for iteration in 0..8 {
             seam::fix(1_700_000_000_000_000_000, 0, 42);
             let dir = own_scratch(&format!("effect-expiry-race-{complete}-{iteration}"));
@@ -902,6 +904,7 @@ fn effect_transitions_race_controlled_expiry() {
             let result = worker.join().unwrap();
             clock.join().unwrap();
             assert!(result.is_ok() || matches!(&result, Err(e) if e.is(Kind::Stale)));
+            if result.is_ok() { succeeded += 1; } else { stale += 1; }
             let observed = store.effect(&task, "op").unwrap();
             if complete {
                 assert_eq!(observed.as_ref().unwrap().completion.as_deref(), if result.is_ok() { Some(b"receipt".as_slice()) } else { None });
@@ -915,6 +918,7 @@ fn effect_transitions_race_controlled_expiry() {
             seam::restore();
             std::fs::remove_dir_all(&dir).unwrap();
         }
+        println!("race_outcomes kind=expiry transition={} succeeded={succeeded} stale={stale}", if complete { "complete" } else { "prepare" });
     }
 }
 
@@ -922,6 +926,8 @@ fn effect_transitions_race_controlled_expiry() {
 fn effect_transitions_race_lease_replacement() {
     let _turn = turn();
     for complete in [false, true] {
+        let mut succeeded = 0;
+        let mut stale = 0;
         for iteration in 0..8 {
             seam::fix(1_700_000_000_000_000_000, 0, 42);
             let dir = own_scratch(&format!("effect-replacement-race-{complete}-{iteration}"));
@@ -953,6 +959,7 @@ fn effect_transitions_race_lease_replacement() {
             let new = poller.join().unwrap();
             assert_ne!(old.token, new.token);
             assert!(result.is_ok() || matches!(&result, Err(e) if e.is(Kind::Stale)));
+            if result.is_ok() { succeeded += 1; } else { stale += 1; }
             let observed = store.effect(&new, "op").unwrap();
             if complete {
                 assert_eq!(observed.as_ref().unwrap().completion.as_deref(), if result.is_ok() { Some(b"receipt".as_slice()) } else { None });
@@ -968,5 +975,6 @@ fn effect_transitions_race_lease_replacement() {
             seam::restore();
             std::fs::remove_dir_all(&dir).unwrap();
         }
+        println!("race_outcomes kind=replacement transition={} succeeded={succeeded} stale={stale}", if complete { "complete" } else { "prepare" });
     }
 }

@@ -74,6 +74,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             store.close()?;
             println!("{{\"reconciled\":true}}");
         }
+        "verify-completion" => {
+            let fixture = std::env::var("FAKE_PROVIDER")?;
+            let verifier = std::env::var("FAKE_PROVIDER_VERIFIER")?;
+            let output = Command::new("python3").arg(verifier).arg(fixture).arg(&provider)
+                .arg(&operation).arg(&payload_path).output()?;
+            if !output.status.success() { return Err("provider evidence unavailable or inconclusive".into()); }
+            let identity = Task { run: "run".into(), step: 0, ..Task::default() };
+            let effect = store.effect(&identity, &operation)?.ok_or("missing effect")?;
+            if effect.payload != std::fs::read(&payload_path)? || effect.completion.as_deref() != Some(output.stdout.as_slice()) {
+                return Err("stored completion differs from provider evidence".into());
+            }
+            store.close()?;
+            println!("{{\"evidence_verified\":true}}");
+        }
         "resume" => {
             // This is a real replacement lease; pending intents are deliberately held.
             std::thread::sleep(Duration::from_millis(2200));

@@ -76,6 +76,8 @@ def main():
         run_json(worker + ["reconcile"] + common)
         if run_json(worker + ["inspect"] + common) != {"state": "complete"} or run_json(lookup)["count"] != 1:
             raise AssertionError("reconciliation failed or dispatched again")
+        if run_json(worker + ["verify-completion"] + common) != {"evidence_verified": True}:
+            raise AssertionError("reopened completion does not match provider evidence")
     print(json.dumps({"barrier": args.barrier, "state": before["state"], "provider_calls": after_calls,
                       "reconciled": args.reconcile}, sort_keys=True))
 

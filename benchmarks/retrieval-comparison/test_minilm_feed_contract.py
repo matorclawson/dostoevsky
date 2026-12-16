@@ -26,11 +26,15 @@ class FeedContract(unittest.TestCase):
                 ([types.SimpleNamespace(name=n, type='tensor(int64)', shape=[True, 3]) for n in names], feed),
                 (contract, dict(feed, input_ids=np.ones((2, 3), dtype=np.int32))),
                 (contract, dict(feed, input_ids=np.ones((2, 0), dtype=np.int64))),
+                (contract, dict(feed, attention_mask=np.ones((1, 3), dtype=np.int64))),
                 (contract, {names[0]: feed[names[0]]}),
             ]
             for declared, actual in invalid:
                 with self.subTest(declared=declared, keys=list(actual)), self.assertRaises(ValueError):
                     module.validate_feed(declared, actual)
+            repeated = [types.SimpleNamespace(name=n, type='tensor(int64)', shape=['same', 'same']) for n in names]
+            with self.assertRaises(ValueError):
+                module.validate_feed(repeated, feed)
 
 
 if __name__ == '__main__':

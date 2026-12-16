@@ -114,6 +114,7 @@ def validate_feed(model_inputs, feeds):
     names = ('input_ids', 'attention_mask', 'token_type_ids')
     if ([item.name for item in model_inputs] != list(names) or set(feeds) != set(names)):
         raise ValueError('unexpected ONNX inputs')
+    symbols = {}
     for item in model_inputs:
         if item.type != 'tensor(int64)' or not isinstance(item.shape, (list, tuple)) or len(item.shape) != 2:
             raise ValueError('invalid ONNX input contract')
@@ -128,6 +129,10 @@ def validate_feed(model_inputs, feeds):
                     raise ValueError('ONNX static dimension mismatch')
             elif declared is not None and (type(declared) is not str or not declared):
                 raise ValueError('invalid ONNX declared dimension')
+            elif isinstance(declared, str):
+                if declared in symbols and symbols[declared] != actual:
+                    raise ValueError('ONNX symbolic dimension mismatch')
+                symbols[declared] = actual
 
 
 def main():

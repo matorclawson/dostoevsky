@@ -1085,3 +1085,33 @@ fn uncertain_effect_prepare_stops_store_and_reopens_as_readback() {
     reopened.close().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn uncertain_effect_completion_stops_store_and_reopens_idempotently() {
+    let _turn = turn();
+    let dir = own_scratch("completion-uncertain-witness");
+    let store = setup(&dir);
+    store.start_once("run", "work", 1, "queue", b"{}", &[]).unwrap();
+    let task = store.poll("queue", 600_000).unwrap().unwrap();
+    assert_eq!(store.prepare_effect(&task, "op", b"payload").unwrap(), PreparedEffect::Dispatch);
+    let point = "workflow.after_witness_before_reply";
+    seam::arm(point, false, 0).unwrap();
+    let failed = store.complete_effect(&task, "op", b"receipt");
+    assert!(seam::disarm(), "effect completion did not reach {point}");
+    let failure = failed.expect_err("completion reply was lost after witness").to_string();
+    assert!(failure.ends_with(&format!("injected failure at {point}")), "{failure}");
+    assert_eq!(store.complete_effect(&task, "op", b"receipt").unwrap_err().to_string(), failure);
+    assert_eq!(store.effect(&task, "op").unwrap_err().to_string(), failure);
+    assert_eq!(store.start_once("other", "work", 1, "queue", b"{}", &[]).unwrap_err().to_string(), failure);
+    let _ = store.close();
+    let reopened = Store::open(&dir).unwrap();
+    let effect = reopened.effect(&task, "op").unwrap().expect("witnessed effect survives reopen");
+    assert_eq!(effect.payload, b"payload");
+    assert_eq!(effect.completion.as_deref(), Some(b"receipt".as_slice()));
+    reopened.complete_effect(&task, "op", b"receipt").unwrap();
+    assert!(matches!(reopened.complete_effect(&task, "op", b"different"), Err(e) if e.is(Kind::Conflict)));
+    assert_eq!(reopened.effect(&task, "op").unwrap().unwrap(), effect);
+    assert!(matches!(reopened.prepare_effect(&task, "op", b"payload").unwrap(), PreparedEffect::Existing(_)));
+    reopened.close().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

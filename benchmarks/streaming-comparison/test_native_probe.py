@@ -21,11 +21,21 @@ class ProbeTest(unittest.TestCase):
                 return object() if self.occupied else None
             def publish(self, topic, payload):
                 self.calls.append(('publish', topic, payload))
-                return type('Receipt', (), {'offset': 4})()
+                return type('Receipt', (), {'offset': 4, 'partition': 0})()
         client = Client()
         adapter = TopicAdapter(client, 'bench-isolated')
         self.assertEqual(adapter.publish(b'x'), 4)
         self.assertEqual(client.calls, [('read', 'bench-isolated', 0, 0), ('publish', 'bench-isolated', b'x')])
+        class WrongPartition(Client):
+            def publish(self, topic, payload):
+                return type('Receipt', (), {'offset': 4, 'partition': 1})()
+        with self.assertRaisesRegex(ValueError, 'unexpected partition'):
+            TopicAdapter(WrongPartition(), 'bench-isolated').publish(b'x')
+        class BooleanPartition(Client):
+            def publish(self, topic, payload):
+                return type('Receipt', (), {'offset': 4, 'partition': False})()
+        with self.assertRaisesRegex(ValueError, 'unexpected partition'):
+            TopicAdapter(BooleanPartition(), 'bench-isolated').publish(b'x')
         client.occupied = True
         with self.assertRaisesRegex(ValueError, 'not empty'):
             TopicAdapter(client, 'bench-occupied')

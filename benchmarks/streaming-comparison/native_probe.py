@@ -48,7 +48,10 @@ class TopicAdapter:
             raise ValueError('topic is not empty at offset zero')
 
     def publish(self, payload):
-        return self.client.publish(self.topic, payload).offset
+        receipt = self.client.publish(self.topic, payload)
+        if type(receipt.partition) is not int or receipt.partition != 0:
+            raise ValueError('publish acknowledged on unexpected partition')
+        return receipt.offset
 
     def read(self, offset):
         record = self.client.read(self.topic, 0, offset)
@@ -64,6 +67,8 @@ def main():
     parser.add_argument('--topic', required=True, help='fresh dedicated topic on an isolated server')
     parser.add_argument('--out', type=Path, required=True, help='new output directory')
     args = parser.parse_args()
+    if args.count < 1:
+        parser.error('--count must be positive')
     token = os.environ['DOSTOEVSKY_TOKEN']
     # Callers must bind the client identity and isolate the server and topic.
     from dostoevsky_client.native import NativeClient

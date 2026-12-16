@@ -115,12 +115,17 @@ def validate_feed(model_inputs, feeds):
     if ([item.name for item in model_inputs] != list(names) or set(feeds) != set(names)):
         raise ValueError('unexpected ONNX inputs')
     symbols = {}
+    feed_shape = None
     for item in model_inputs:
         if item.type != 'tensor(int64)' or not isinstance(item.shape, (list, tuple)) or len(item.shape) != 2:
             raise ValueError('invalid ONNX input contract')
         value = feeds[item.name]
         if value.dtype != np.dtype('int64') or len(value.shape) != 2:
             raise ValueError('invalid ONNX feed dtype or rank')
+        if feed_shape is None:
+            feed_shape = value.shape
+        elif value.shape != feed_shape:
+            raise ValueError('ONNX feed shapes differ')
         for declared, actual in zip(item.shape, value.shape):
             if type(actual) is not int or actual < 1:
                 raise ValueError('invalid ONNX feed dimension')

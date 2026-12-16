@@ -32,6 +32,12 @@ class FeedContract(unittest.TestCase):
             for declared, actual in invalid:
                 with self.subTest(declared=declared, keys=list(actual)), self.assertRaises(ValueError):
                     module.validate_feed(declared, actual)
+            unnamed = [types.SimpleNamespace(name=n, type='tensor(int64)', shape=[None, None]) for n in names]
+            module.validate_feed(unnamed, feed)
+            with self.assertRaises(ValueError):
+                module.validate_feed(unnamed, dict(feed, attention_mask=np.ones((1, 3), dtype=np.int64)))
+            with self.assertRaises(ValueError):
+                module.validate_feed(unnamed, dict(feed, token_type_ids=np.ones((2, 4), dtype=np.int64)))
             repeated = [types.SimpleNamespace(name=n, type='tensor(int64)', shape=['same', 'same']) for n in names]
             with self.assertRaises(ValueError):
                 module.validate_feed(repeated, feed)

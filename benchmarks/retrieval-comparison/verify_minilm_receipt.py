@@ -131,6 +131,8 @@ def verify(receipt, corpus, documents, queries, output):
             if any(len(row) != width or any(type(v) is not int or not -(2**63) <= v < 2**63
                                              for v in row) for row in rows):
                 raise ValueError('input trace feed values or shape differ')
+            if name == 'attention_mask' and any(v not in (0, 1) for row in rows for v in row):
+                raise ValueError('input trace feed attention mask is not binary')
             current_shape = [len(ids), width]
             if (shape is not None and shape != current_shape or
                     not isinstance(detail, dict) or set(detail) != {'dtype', 'shape'} or

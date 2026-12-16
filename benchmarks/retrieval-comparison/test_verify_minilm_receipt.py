@@ -60,7 +60,7 @@ class ReceiptTest(unittest.TestCase):
             def batch(group, ids):
                 names = ('input_ids', 'attention_mask', 'token_type_ids')
                 return {'group': group, 'ids': ids,
-                        'inputs': {name: [[1, 2] for _ in ids] for name in names},
+                        'inputs': {name: [[1, 1] if name == 'attention_mask' else [1, 2] for _ in ids] for name in names},
                         'input_metadata': {name: {'dtype': 'int64', 'shape': [len(ids), 2]} for name in names}}
             good_batches = [batch('document', ['d1', 'd2']), batch('query', ['q1'])]
             trace = json.dumps({'batch_size': 2, 'batches': good_batches}).encode()
@@ -165,7 +165,7 @@ class ReceiptTest(unittest.TestCase):
                 with self.subTest(batches=batches), self.assertRaisesRegex(ValueError, 'input trace batch'):
                     check()
             import copy
-            for mutation in ('missing', 'ragged', 'bool', 'dtype', 'shape', 'wide', 'range'):
+            for mutation in ('missing', 'ragged', 'bool', 'dtype', 'shape', 'wide', 'range', 'mask'):
                 batches = copy.deepcopy(good_batches)
                 first = batches[0]
                 if mutation == 'missing': del first['inputs']['input_ids']
@@ -175,6 +175,7 @@ class ReceiptTest(unittest.TestCase):
                 if mutation == 'shape': first['input_metadata']['input_ids']['shape'] = [2, True]
                 if mutation == 'wide': first['inputs']['input_ids'] = [[1] * 257, [1] * 257]
                 if mutation == 'range': first['inputs']['input_ids'][0][0] = 2**63
+                if mutation == 'mask': first['inputs']['attention_mask'][0][0] = 2
                 bad_trace = json.dumps({'batch_size': 2, 'batches': batches}).encode()
                 (output / 'input-trace.json').write_bytes(bad_trace)
                 receipt = json.loads((root / 'receipt').read_text())

@@ -109,6 +109,27 @@ def pool_hidden(hidden, attention_mask, batch_size):
     return vectors
 
 
+def validate_feed(model_inputs, feeds):
+    """Check observed arrays against session-declared input types and dimensions."""
+    names = ('input_ids', 'attention_mask', 'token_type_ids')
+    if ([item.name for item in model_inputs] != list(names) or set(feeds) != set(names)):
+        raise ValueError('unexpected ONNX inputs')
+    for item in model_inputs:
+        if item.type != 'tensor(int64)' or not isinstance(item.shape, (list, tuple)) or len(item.shape) != 2:
+            raise ValueError('invalid ONNX input contract')
+        value = feeds[item.name]
+        if value.dtype != np.dtype('int64') or len(value.shape) != 2:
+            raise ValueError('invalid ONNX feed dtype or rank')
+        for declared, actual in zip(item.shape, value.shape):
+            if type(actual) is not int or actual < 1:
+                raise ValueError('invalid ONNX feed dimension')
+            if type(declared) is int:
+                if declared < 1 or declared != actual:
+                    raise ValueError('ONNX static dimension mismatch')
+            elif declared is not None and (type(declared) is not str or not declared):
+                raise ValueError('invalid ONNX declared dimension')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ('corpus', 'documents', 'queries', 'model-dir', 'out'):
@@ -157,6 +178,7 @@ def main():
                     inputs = {'input_ids': np.asarray([e.ids for e in encoded], dtype=np.int64),
                               'attention_mask': np.asarray([e.attention_mask for e in encoded], dtype=np.int64),
                               'token_type_ids': np.asarray([e.type_ids for e in encoded], dtype=np.int64)}
+                    validate_feed(model_inputs, inputs)
                     if a.trace_inputs:
                         input_trace.append({'group': label, 'ids': [key for key, _ in batch],
                                             'inputs': {name: value.tolist() for name, value in inputs.items()},

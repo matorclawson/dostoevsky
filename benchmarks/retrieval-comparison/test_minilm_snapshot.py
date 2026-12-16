@@ -15,6 +15,7 @@ class SnapshotTest(unittest.TestCase):
         numpy = types.ModuleType('numpy')
         numpy.__version__ = 'stub'
         numpy.int64 = object()
+        numpy.dtype = lambda value: value
         class Array(list):
             dtype = 'int64'
             @property

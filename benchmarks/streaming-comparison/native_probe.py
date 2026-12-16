@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import sys
 import time
 
 
@@ -38,23 +37,44 @@ def run(adapter, count, sent, received, clock=time.monotonic_ns):
         received.flush()
 
 
+
+class TopicAdapter:
+    """Bind one client to a caller-supplied topic; freshness check is not a lock."""
+    def __init__(self, client, topic):
+        if not topic:
+            raise ValueError('topic must be nonempty')
+        self.client, self.topic = client, topic
+        if client.read(topic, 0, 0) is not None:
+            raise ValueError('topic is not empty at offset zero')
+
+    def publish(self, payload):
+        return self.client.publish(self.topic, payload).offset
+
+    def read(self, offset):
+        record = self.client.read(self.topic, 0, offset)
+        if record is None:
+            raise LookupError('acknowledged offset is unavailable')
+        return record.value
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--addr', required=True)
     parser.add_argument('--count', type=int, required=True)
+    parser.add_argument('--topic', required=True, help='fresh dedicated topic on an isolated server')
     parser.add_argument('--out', type=Path, required=True, help='new output directory')
     args = parser.parse_args()
     token = os.environ['DOSTOEVSKY_TOKEN']
-    # Reuse this checkout's existing native adapter and client; callers must bind their identities.
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'clients' / 'python'))
-    from adapters import Native
+    # Callers must bind the client identity and isolate the server and topic.
+    from dostoevsky_client.native import NativeClient
+    host, port = args.addr.rsplit(':', 1)
     args.out.mkdir()
     with (args.out / 'sent.jsonl').open('x') as sent, (args.out / 'received.jsonl').open('x') as received:
-        adapter = Native(args.addr, token, 1)
+        client = NativeClient((host, int(port)), token)
         try:
-            run(adapter, args.count, sent, received)
+            run(TopicAdapter(client, args.topic), args.count, sent, received)
         finally:
-            adapter.close()
+            client.close()
 
 
 if __name__ == '__main__':

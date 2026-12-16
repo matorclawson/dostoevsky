@@ -1,7 +1,7 @@
 import io
 import json
 import unittest
-from native_probe import run
+from native_probe import TopicAdapter, run
 
 
 class Fake:
@@ -13,6 +13,25 @@ class Fake:
 
 
 class ProbeTest(unittest.TestCase):
+    def test_explicit_topic_and_nonempty_refusal(self):
+        class Client:
+            def __init__(self): self.calls = []; self.occupied = False
+            def read(self, topic, partition, offset):
+                self.calls.append(('read', topic, partition, offset))
+                return object() if self.occupied else None
+            def publish(self, topic, payload):
+                self.calls.append(('publish', topic, payload))
+                return type('Receipt', (), {'offset': 4})()
+        client = Client()
+        adapter = TopicAdapter(client, 'bench-isolated')
+        self.assertEqual(adapter.publish(b'x'), 4)
+        self.assertEqual(client.calls, [('read', 'bench-isolated', 0, 0), ('publish', 'bench-isolated', b'x')])
+        client.occupied = True
+        with self.assertRaisesRegex(ValueError, 'not empty'):
+            TopicAdapter(client, 'bench-occupied')
+        with self.assertRaises(ValueError):
+            TopicAdapter(client, '')
+
     def test_records_real_payload_and_boundaries(self):
         sent, received = io.StringIO(), io.StringIO()
         clock = iter(range(100)).__next__

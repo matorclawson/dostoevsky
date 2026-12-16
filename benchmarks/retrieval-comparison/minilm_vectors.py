@@ -92,6 +92,8 @@ def validate_hidden_shape(hidden, attention_mask, batch_size):
 def pool_hidden(hidden, attention_mask, batch_size):
     """Pool valid hidden states and reject invalid masks and normalization."""
     validate_hidden_shape(hidden, attention_mask, batch_size)
+    if hidden.dtype != np.dtype('float32'):
+        raise ValueError('unexpected ONNX hidden-state dtype')
     if not np.isfinite(hidden).all() or not np.isin(attention_mask, (0, 1)).all():
         raise ValueError('invalid hidden state or attention mask')
     mask = attention_mask[..., None].astype(np.float32)

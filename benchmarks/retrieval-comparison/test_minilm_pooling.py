@@ -32,6 +32,8 @@ class PoolingTest(unittest.TestCase):
     def test_rejects_invalid_inputs(self):
         valid = np.ones((1, 2, 384), dtype=np.float32)
         cases = [(valid, [[0, 0]]), (valid, [[1, 2]]),
+                 (valid.astype(np.float64), [[1, 1]]),
+                 (valid.astype(np.int64), [[1, 1]]),
                  (np.full_like(valid, np.nan), [[1, 1]]),
                  (np.zeros_like(valid), [[1, 1]]),
                  (np.full_like(valid, 1e30), [[1, 1]])]

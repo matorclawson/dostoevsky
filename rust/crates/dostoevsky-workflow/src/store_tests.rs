@@ -731,6 +731,8 @@ fn effect_intent_and_completion_survive_reopen_without_new_entitlement() {
     assert!(s.start_once("run", "work", 1, "queue", b"{}", &[]).unwrap());
     let task = s.poll("queue", 600_000).unwrap().unwrap();
     assert_eq!(s.prepare_effect(&task, "operation", b"payload").unwrap(), PreparedEffect::Dispatch);
+    assert!(matches!(s.finish("run", &task.token, Some(b"{}"), b""), Err(e) if e.is(Kind::Conflict)));
+    assert!(matches!(s.finish("run", &task.token, None, b"failure"), Err(e) if e.is(Kind::Conflict)));
     assert!(matches!(s.prepare_effect(&task, "operation", b"other"), Err(e) if e.is(Kind::Conflict)));
     let mut stale_task = task.clone();
     stale_task.token = "displaced".into();

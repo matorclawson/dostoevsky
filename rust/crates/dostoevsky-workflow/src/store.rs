@@ -542,6 +542,13 @@ impl State {
                 }
             }
             "finish" | "failure" | "timeout" => {
+                // An ambiguous effect must remain discoverable on this activity. Timeouts may
+                // still move the lease to a replacement worker that can reconcile it.
+                if t.kind != "timeout" && self.effects.iter().any(|((id, step, _), effect)| {
+                    id == run && self.runs.get(run).is_some_and(|r| *step == r.step as i64) && effect.completion.is_none()
+                }) {
+                    return Err(conflict());
+                }
                 let Some(r) = self.runs.get_mut(run) else {
                     return Err(invalid());
                 };
@@ -1078,6 +1085,11 @@ impl Store {
             let now = now_millis();
             if token.is_empty() || r.token != token || r.due <= now {
                 return Err(stale());
+            }
+            if s.effects.iter().any(|((run, step, _), effect)| {
+                run == &id && *step == r.step as i64 && effect.completion.is_none()
+            }) {
+                return Err(conflict());
             }
             let mut t = Transition {
                 kind: "finish".into(),

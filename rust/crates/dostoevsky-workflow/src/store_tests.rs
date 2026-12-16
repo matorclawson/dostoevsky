@@ -1031,3 +1031,31 @@ fn effect_transitions_ordered_around_expiry_and_replacement() {
         }
     }
 }
+
+#[test]
+fn producer_retry_receipt_and_conflict_survive_reopen() {
+    use dostoevsky_core::node::{Context, Message, Partition};
+    let _turn = turn();
+    for segmented in [false, true] {
+        let dir = own_scratch(&format!("producer-retry-{segmented}"));
+        let open = || if segmented { Node::open_segmented(&dir, &workflow_config()) } else { Node::open(&dir, &workflow_config()) };
+        let message = |value: &[u8]| Message { key: "key".into(), id: "producer-1".into(), value: Some(value.to_vec()) };
+        let node = open().unwrap();
+        let first = node.publish(&Context::background(), TOPIC, message(b"original")).unwrap();
+        let retry = node.publish(&Context::background(), TOPIC, message(b"original")).unwrap();
+        assert_eq!(first.offset, retry.offset);
+        assert!(matches!(node.publish(&Context::background(), TOPIC, message(b"changed")), Err(e) if e.is(Kind::Conflict)));
+        node.close().unwrap();
+        let reopened = open().unwrap();
+        let retry = reopened.publish(&Context::background(), TOPIC, message(b"original")).unwrap();
+        assert_eq!(first.offset, retry.offset);
+        assert!(matches!(reopened.publish(&Context::background(), TOPIC, message(b"changed")), Err(e) if e.is(Kind::Conflict)));
+        let stored = reopened.read_by_id(&Context::background(), &Partition::new(TOPIC, 0), "producer-1").unwrap().unwrap();
+        assert_eq!(stored.offset, first.offset);
+        assert_eq!(stored.value.get().unwrap(), b"original");
+        assert!(reopened.read(&Context::background(), &Partition::new(TOPIC, 0), first.offset + 1, false).is_err());
+        reopened.close().unwrap();
+        println!("producer_retry segmented={segmented} offset={} retry=original conflict=changed reopen=original", first.offset);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

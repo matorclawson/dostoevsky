@@ -917,3 +917,56 @@ fn effect_transitions_race_controlled_expiry() {
         }
     }
 }
+
+#[test]
+fn effect_transitions_race_lease_replacement() {
+    let _turn = turn();
+    for complete in [false, true] {
+        for iteration in 0..8 {
+            seam::fix(1_700_000_000_000_000_000, 0, 42);
+            let dir = own_scratch(&format!("effect-replacement-race-{complete}-{iteration}"));
+            let store = Arc::new(Store::open(&dir).unwrap());
+            store.register("work", 1, &[activity("send", 2)]).unwrap();
+            store.start_once("run", "work", 1, "queue", b"{}", &[]).unwrap();
+            let old = store.poll("queue", 1000).unwrap().unwrap();
+            if complete {
+                assert_eq!(store.prepare_effect(&old, "op", b"payload").unwrap(), PreparedEffect::Dispatch);
+            }
+            let barrier = Arc::new(std::sync::Barrier::new(3));
+            let (worker_store, worker_old, worker_barrier) = (store.clone(), old.clone(), barrier.clone());
+            let worker = std::thread::spawn(move || {
+                worker_barrier.wait();
+                if complete {
+                    worker_store.complete_effect(&worker_old, "op", b"receipt").map(|_| ())
+                } else {
+                    worker_store.prepare_effect(&worker_old, "op", b"payload").map(|_| ())
+                }
+            });
+            let (poll_store, poll_barrier) = (store.clone(), barrier.clone());
+            let poller = std::thread::spawn(move || {
+                poll_barrier.wait();
+                seam::advance(1_000_000_000);
+                poll_store.poll("queue", 1000).unwrap().expect("replacement lease")
+            });
+            barrier.wait();
+            let result = worker.join().unwrap();
+            let new = poller.join().unwrap();
+            assert_ne!(old.token, new.token);
+            assert!(result.is_ok() || matches!(&result, Err(e) if e.is(Kind::Stale)));
+            let observed = store.effect(&new, "op").unwrap();
+            if complete {
+                assert_eq!(observed.as_ref().unwrap().completion.as_deref(), if result.is_ok() { Some(b"receipt".as_slice()) } else { None });
+            } else {
+                assert_eq!(observed.is_some(), result.is_ok());
+            }
+            assert!(matches!(store.prepare_effect(&old, "other", b"payload"), Err(e) if e.is(Kind::Stale)));
+            assert!(matches!(store.complete_effect(&old, "op", b"receipt"), Err(e) if e.is(Kind::Stale)));
+            store.close().unwrap();
+            let reopened = Store::open(&dir).unwrap();
+            assert_eq!(reopened.effect(&new, "op").unwrap(), observed);
+            reopened.close().unwrap();
+            seam::restore();
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+}

@@ -11,3 +11,5 @@ After reconciliation the driver also calls `verify-completion` in a separate wor
 The optional `--fresh-after-absent` case is limited to `before-intent` with absent state and zero provider calls. After the hold check, a new lease must receive a fresh dispatch entitlement, invoke the fake provider once and persist completion; a reopened read and ledger count are checked. It does not authorize redispatch of a pending intent. This remains unexecuted.
 
 The optional `--reject-inconclusive` case applies to `after-intent` with pending state and zero provider calls. It asks a replacement worker to reconcile against the empty fake-provider ledger and requires nonzero exit, unchanged reopened pending state and zero calls. This draft has not run.
+
+The optional `--retry-completion` case applies after the completion barrier. A replacement worker retries the identical fixture receipt, requires a divergent receipt to return a conflict, and the driver reopens the effect and checks the provider count remains one. This draft has not run.

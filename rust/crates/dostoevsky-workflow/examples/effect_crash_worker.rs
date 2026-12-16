@@ -91,6 +91,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             store.close()?;
             println!("{{\"fresh_completed\":true}}");
         }
+        "retry-completion" => {
+            std::thread::sleep(Duration::from_millis(2200));
+            let task = store.poll("queue", 2000)?.ok_or("no retry lease")?;
+            store.complete_effect(&task, &operation, b"fixture-receipt")?;
+            let rejected = store.complete_effect(&task, &operation, b"different-receipt")
+                .expect_err("divergent completion must conflict");
+            if !rejected.is(dostoevsky_core::errors::Kind::Conflict) {
+                return Err("divergent completion returned a different error".into());
+            }
+            store.close()?;
+            println!("{{\"retry_checked\":true}}");
+        }
         "verify-completion" => {
             let fixture = std::env::var("FAKE_PROVIDER")?;
             let verifier = std::env::var("FAKE_PROVIDER_VERIFIER")?;

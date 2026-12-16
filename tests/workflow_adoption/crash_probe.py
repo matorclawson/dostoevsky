@@ -47,6 +47,7 @@ def main():
     parser.add_argument("--reconcile", action="store_true")
     parser.add_argument("--fresh-after-absent", action="store_true")
     parser.add_argument("--reject-inconclusive", action="store_true")
+    parser.add_argument("--retry-completion", action="store_true")
     args = parser.parse_args()
     store, provider = Path(args.store), Path(args.provider)
     if not store.is_dir() or not provider.is_dir() or store.resolve() == provider.resolve():
@@ -88,6 +89,13 @@ def main():
             raise AssertionError("reconciliation did not report inconclusive provider evidence")
         if run_json(worker + ["inspect"] + common) != before or run_json(lookup)["count"] != 0:
             raise AssertionError("inconclusive reconciliation changed the effect or dispatched")
+    if args.retry_completion:
+        if args.barrier != "after-completion" or before != {"state": "complete"} or before_calls != 1:
+            raise ValueError("completion retry requires a completed effect and one provider call")
+        if run_json(worker + ["retry-completion"] + common) != {"retry_checked": True}:
+            raise AssertionError("completion retry was not checked")
+        if run_json(worker + ["inspect"] + common) != before or run_json(lookup)["count"] != 1:
+            raise AssertionError("completion retry changed state or dispatched")
     if args.fresh_after_absent:
         if args.barrier != "before-intent" or before != {"state": "absent"} or before_calls != 0:
             raise ValueError("fresh case requires the absent pre-intent state")
@@ -97,7 +105,7 @@ def main():
             raise AssertionError("fresh attempt did not produce exactly one provider call")
     print(json.dumps({"barrier": args.barrier, "state": before["state"], "provider_calls": after_calls,
                       "reconciled": args.reconcile, "fresh_after_absent": args.fresh_after_absent,
-                      "inconclusive_rejected": args.reject_inconclusive}, sort_keys=True))
+                      "inconclusive_rejected": args.reject_inconclusive, "completion_retry_checked": args.retry_completion}, sort_keys=True))
 
 
 if __name__ == "__main__":

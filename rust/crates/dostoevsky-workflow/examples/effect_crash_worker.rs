@@ -74,6 +74,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             store.close()?;
             println!("{{\"reconciled\":true}}");
         }
+        "fresh" => {
+            // This mode is only for the pre-intent crash: it requires a newly granted entitlement.
+            std::thread::sleep(Duration::from_millis(2200));
+            let task = store.poll("queue", 2000)?.ok_or("no fresh lease")?;
+            let payload = std::fs::read(&payload_path)?;
+            if store.prepare_effect(&task, &operation, &payload)? != PreparedEffect::Dispatch {
+                return Err("fresh attempt did not receive entitlement".into());
+            }
+            let fixture = std::env::var("FAKE_PROVIDER")?;
+            let status = Command::new("python3").arg(fixture).arg("--ledger-dir").arg(&provider)
+                .arg("invoke").arg("--operation").arg(&operation).arg("--payload-file").arg(&payload_path)
+                .stdout(Stdio::null()).status()?;
+            if !status.success() { return Err("provider failed".into()); }
+            store.complete_effect(&task, &operation, b"fixture-receipt")?;
+            store.close()?;
+            println!("{{\"fresh_completed\":true}}");
+        }
         "verify-completion" => {
             let fixture = std::env::var("FAKE_PROVIDER")?;
             let verifier = std::env::var("FAKE_PROVIDER_VERIFIER")?;

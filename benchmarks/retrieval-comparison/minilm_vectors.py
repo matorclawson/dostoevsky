@@ -149,6 +149,7 @@ def validate_output_contract(outputs):
     output = outputs[0]
     if (output.name != 'last_hidden_state' or output.type != 'tensor(float)' or
             not isinstance(output.shape, (list, tuple)) or len(output.shape) != 3 or
+            list(output.shape[:2]) != ['batch_size', 'sequence_length'] or
             type(output.shape[2]) is not int or output.shape[2] != 384):
         raise ValueError('unexpected ONNX output contract')
 

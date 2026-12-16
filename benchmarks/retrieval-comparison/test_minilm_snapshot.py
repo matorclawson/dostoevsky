@@ -27,7 +27,7 @@ class SnapshotTest(unittest.TestCase):
         ort = types.ModuleType('onnxruntime')
         ort.__version__ = 'stub'
         session = mock.Mock()
-        session.get_outputs.return_value = [types.SimpleNamespace(name='last_hidden_state', type='tensor(float)', shape=['batch', 'sequence', 384])]
+        session.get_outputs.return_value = [types.SimpleNamespace(name='last_hidden_state', type='tensor(float)', shape=['batch_size', 'sequence_length', 384])]
         session.run.return_value = [object()]
         session.get_inputs.return_value = [types.SimpleNamespace(name=n, type='tensor(int64)', shape=['batch', 'sequence']) for n in ('input_ids', 'attention_mask', 'token_type_ids')]
         session.get_providers.return_value = ['stub']
@@ -88,9 +88,9 @@ class SnapshotTest(unittest.TestCase):
         with mock.patch.dict(sys.modules, {'numpy': numpy, 'onnxruntime': ort, 'tokenizers': tokenizers}):
             sys.modules.pop('minilm_vectors', None)
             module = importlib.import_module('minilm_vectors')
-            make = lambda name='last_hidden_state', kind='tensor(float)', shape=['batch', 'sequence', 384]: types.SimpleNamespace(name=name, type=kind, shape=shape)
+            make = lambda name='last_hidden_state', kind='tensor(float)', shape=['batch_size', 'sequence_length', 384]: types.SimpleNamespace(name=name, type=kind, shape=shape)
             module.validate_output_contract([make()])
-            for outputs in ([], [make(), make()], [make(name='other')], [make(kind='tensor(double)')], [make(shape=[384])], [make(shape=['batch', 'sequence', True])], [make(shape=['batch', 'sequence', 383])]):
+            for outputs in ([], [make(), make()], [make(name='other')], [make(kind='tensor(double)')], [make(shape=[384])], [make(shape=['batch_size', 'sequence_length', True])], [make(shape=['batch_size', 'sequence_length', 383])], [make(shape=['sequence_length', 'batch_size', 384])], [make(shape=[None, 'sequence_length', 384])]):
                 with self.subTest(outputs=outputs), self.assertRaises(ValueError):
                     module.validate_output_contract(outputs)
 
@@ -100,7 +100,7 @@ class SnapshotTest(unittest.TestCase):
         ort = types.ModuleType('onnxruntime')
         ort.__version__ = 'stub'
         session = mock.Mock()
-        session.get_outputs.return_value = [types.SimpleNamespace(name='last_hidden_state', type='tensor(float)', shape=['batch', 'sequence', 384])]
+        session.get_outputs.return_value = [types.SimpleNamespace(name='last_hidden_state', type='tensor(float)', shape=['batch_size', 'sequence_length', 384])]
         session.get_inputs.return_value = [types.SimpleNamespace(name=n, type='tensor(int64)', shape=['batch', 'sequence']) for n in ('input_ids', 'attention_mask', 'token_type_ids')]
         session.get_providers.return_value = ['stub']
         ort.InferenceSession = mock.Mock(return_value=session)

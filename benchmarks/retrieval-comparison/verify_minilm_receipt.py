@@ -102,10 +102,10 @@ def verify(receipt, corpus, documents, queries, output):
         raise ValueError('input trace hash differs')
     trace = strict_json(trace_bytes)
     batch_size = data['batch_size']
-    if (not isinstance(batch_size, int) or isinstance(batch_size, bool) or batch_size < 1 or
+    if (type(batch_size) is not int or batch_size != 2 or
             not isinstance(trace, dict) or type(trace.get('batch_size')) is not int or
             trace['batch_size'] != batch_size):
-        raise ValueError('trace and receipt batch size differ or are invalid')
+        raise ValueError('trace and receipt batch size must both be 2')
     expected_batches = [(label, ids[start:start + batch_size])
                         for label, ids in expected_ids.items()
                         for start in range(0, len(ids), batch_size)]

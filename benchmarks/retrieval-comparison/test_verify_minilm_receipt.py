@@ -152,6 +152,16 @@ class ReceiptTest(unittest.TestCase):
                 (root / 'receipt').write_text(json.dumps(receipt))
                 with self.subTest(trace=bad_trace), self.assertRaises(ValueError):
                     check()
+            single_batches = [batch('document', ['d1']), batch('document', ['d2']), batch('query', ['q1'])]
+            single_trace = json.dumps({'batch_size': 1, 'batches': single_batches}).encode()
+            (output / 'input-trace.json').write_bytes(single_trace)
+            receipt = json.loads((root / 'receipt').read_text())
+            receipt['batch_size'] = 1
+            receipt['input_trace_sha256'] = sha(single_trace)
+            (root / 'receipt').write_text(json.dumps(receipt))
+            with self.assertRaisesRegex(ValueError, 'batch size must both be 2'):
+                check()
+            write_receipt(['d1', 'd2'], ['q1'])
             for batches in ([], [{'group': 'document', 'ids': ['d2', 'd1']},
                                   {'group': 'query', 'ids': ['q1']}],
                             [{'group': 'query', 'ids': ['d1', 'd2']},

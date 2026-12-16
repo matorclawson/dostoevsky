@@ -709,7 +709,7 @@ mod tests {
     /// output of `json.Marshal` in hex, with and without HTML escaping.
     #[test]
     fn strings_match_the_go_encoder() {
-        let vectors = include_str!("../../../testdata/gojson-strings.txt");
+        let vectors = include_str!("../testdata/gojson-strings.txt");
         let unhex = |h: &str| {
             (0..h.len() / 2)
                 .map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap())
@@ -770,7 +770,7 @@ mod tests {
     /// Vectors from the Go decoder: what it refuses, what it accepts, and the string it decodes.
     #[test]
     fn reads_and_refuses_exactly_what_the_go_decoder_does() {
-        let vectors = include_str!("../../../testdata/gojson-reader.txt");
+        let vectors = include_str!("../testdata/gojson-reader.txt");
         let unhex = |h: &str| {
             (0..h.len() / 2)
                 .map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap())

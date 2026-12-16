@@ -1,13 +1,23 @@
 [package]
 name = "dostoevsky-node"
-description = "The Node addon (row 14). Empty until its binding crates can be added."
+description = "The Node addon: the store behind Node-API, with no outside crate."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+build = "build.rs"
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+# Adds fixInputs and advance, which set the engine's clock and random source. For tests only: the differential
+# against the Go engine needs both engines to read the same clock.
+test-seam = []
 
 [lints]
 workspace = true
 
 [dependencies]
+dostoevsky-core = { path = "../dostoevsky-core" }

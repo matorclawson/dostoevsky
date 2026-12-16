@@ -27,6 +27,15 @@ fn field(f: &str) -> Vec<u8> {
     )
 }
 
+/// A segment's identity hint, `seg-<16 hex digits>.ident`, in whatever directory.
+fn is_identity_hint(name: &str) -> bool {
+    let file = name.rsplit('/').next().unwrap_or(name);
+    file.len() == 26
+        && file.starts_with("seg-")
+        && file.ends_with(".ident")
+        && file[4..20].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn tree_of(text: &str) -> Tree {
     if text == "." {
         return Tree::new();
@@ -55,13 +64,20 @@ fn own_scratch(stem: &str) -> PathBuf {
 fn lay(dir: &Path, tree: &Tree) {
     for (name, bytes) in tree {
         let path = dir.join(name);
+        // A name that ends with "/" is a directory with nothing in it.
+        if name.ends_with('/') {
+            std::fs::create_dir_all(path).unwrap();
+            continue;
+        }
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, bytes).unwrap();
     }
 }
 
 fn take(top: &Path, dir: &Path, into: &mut Tree) {
+    let mut empty = true;
     for entry in std::fs::read_dir(dir).unwrap() {
+        empty = false;
         let path = entry.unwrap().path();
         if path.is_dir() {
             take(top, &path, into);
@@ -69,6 +85,10 @@ fn take(top: &Path, dir: &Path, into: &mut Tree) {
             let name = path.strip_prefix(top).unwrap().to_str().unwrap().to_string();
             into.insert(name, std::fs::read(&path).unwrap());
         }
+    }
+    if empty && dir != top {
+        let name = dir.strip_prefix(top).unwrap().to_str().unwrap();
+        into.insert(format!("{name}/"), Vec::new());
     }
 }
 
@@ -165,10 +185,11 @@ fn run(dir: &Path, above: i64, steps: &str) -> Vec<String> {
                     }
                 }
             }
-            "pub" | "pub0" | "pubmany" | "cpub" => {
+            "pub" | "pub0" | "pubmany" | "pubmost" | "cpub" => {
                 let items: Vec<Publication> = match verb {
                     "pub0" => Vec::new(),
                     "pubmany" => (0..1025).map(|_| message(b"v", b"")).collect(),
+                    "pubmost" => (0..1024).map(|_| message(b"v", b"")).collect(),
                     "cpub" => vec![message(b"v", b"")],
                     _ => arg
                         .split('+')
@@ -260,7 +281,7 @@ fn run(dir: &Path, above: i64, steps: &str) -> Vec<String> {
 
 #[test]
 fn the_witness_and_the_log_are_go_s() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/workflowlog-go.txt");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/workflowlog-go.txt");
     let text = std::fs::read_to_string(path).unwrap();
     let _turn = seam::test_turn();
     let top = own_scratch("workflowlog");
@@ -297,6 +318,8 @@ fn the_witness_and_the_log_are_go_s() {
                 seam::restore();
                 let mut after = Tree::new();
                 take(&dir, &dir, &mut after);
+                // A segment's identity hint is Rust's own, as the differential driver leaves it out: Go has none.
+                after.retain(|name, _| !is_identity_hint(name));
                 let want: Vec<&str> = f[4].split(',').collect();
                 steps_run += want.len();
                 let want_after = tree_of(f[5]);

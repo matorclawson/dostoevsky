@@ -16,7 +16,7 @@ x86-64, Go 1.24.7, Rust 1.97.0, a stand-in for `subtle`. Its three NOT_RUN lines
 ## What the kill steps cover
 
 `store-kills` kills each engine seven times in the segmented format and four times in the legacy one, opens the
-store again each time, and goes on: a first segmented initialisation at `range.publish`; a publish at
+store again each time, and goes on: a first segmented initialization at `range.publish`; a publish at
 `journal.sync` or `segment.sync` and at `journal.write` or `segment.write`; a commit at the write; a batch at the
 sync; segmented retention at `range.publish` and at `dirsync`. Both engines die at the same point on the same pass,
 answer the same afterwards, and leave the same 10 files.

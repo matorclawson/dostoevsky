@@ -1,5 +1,5 @@
 //! The memory writer must propagate a failed segment sync to its caller.
-#[path = "../../../tests/support/temp_dir.rs"]
+#[path = "../test-support/temp_dir.rs"]
 mod temp_dir;
 use dostoevsky_core::seam;
 use dostoevsky_format::sha256;
@@ -14,7 +14,7 @@ fn failed_sync_is_not_acknowledged_and_the_same_input_can_be_retried() {
     let file = root.join("record");
     fs::write(&file, b"revision").unwrap();
     let hash = sha256::hex(&sha256::digest(b"revision"));
-    let id = format!("atlas/press/SOW-1/revision/{hash}");
+    let id = format!("atlas/press/PLAN-1/revision/{hash}");
     let store = root.join("store");
     {
         let node = open(&store).unwrap();

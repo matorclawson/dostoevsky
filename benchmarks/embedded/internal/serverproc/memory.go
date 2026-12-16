@@ -74,6 +74,25 @@ func snapshotTree(root int, source string) (map[int]uint64, error) {
 	return out, nil
 }
 
+// residentNow is the current resident size, in KiB, of the processes of one snapshotTree reading, summed.
+// With ps the readings already are current sizes; on Linux they are peaks, so VmRSS is read for the same
+// processes (a process that ended in between counts as nothing).
+func residentNow(readings map[int]uint64, source string) uint64 {
+	var sum uint64
+	for pid, kib := range readings {
+		if source != SourceVmHWM {
+			sum += kib
+			continue
+		}
+		if b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status"); err == nil {
+			if now, ok := parseStatusKiB(string(b), "VmRSS:"); ok {
+				sum += now
+			}
+		}
+	}
+	return sum
+}
+
 // parsePS reads the output of `ps -A -o pid=,ppid=,rss=`: three integers per line.
 func parsePS(out string) (parent map[int]int, rss map[int]uint64, err error) {
 	parent, rss = map[int]int{}, map[int]uint64{}
@@ -117,9 +136,12 @@ func descendants(parent map[int]int, root int) []int {
 }
 
 // parseVmHWM reads the VmHWM line of a /proc/<pid>/status text, in KiB.
-func parseVmHWM(status string) (uint64, bool) {
+func parseVmHWM(status string) (uint64, bool) { return parseStatusKiB(status, "VmHWM:") }
+
+// parseStatusKiB reads one "Name:   N kB" line of a /proc/<pid>/status text.
+func parseStatusKiB(status, name string) (uint64, bool) {
 	for _, line := range strings.Split(status, "\n") {
-		if rest, ok := strings.CutPrefix(line, "VmHWM:"); ok {
+		if rest, ok := strings.CutPrefix(line, name); ok {
 			if f := strings.Fields(rest); len(f) >= 1 {
 				if kib, err := strconv.ParseUint(f[0], 10, 64); err == nil {
 					return kib, true

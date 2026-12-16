@@ -46,6 +46,14 @@ func TestSamplesATreeAndStops(t *testing.T) {
 	if kib, err := p.PeakKiB(); err != nil || kib == 0 {
 		t.Fatalf("no memory sampled: %d KiB, %v", kib, err)
 	}
+	if kib, n := p.SteadyKiB(); kib == 0 || n == 0 {
+		t.Fatalf("no steady memory: %d KiB over %d samples", kib, n)
+	}
+	p.MarkSteady()
+	p.Sample()
+	if kib, n := p.SteadyKiB(); kib == 0 || n == 0 || n > 3 {
+		t.Fatalf("after MarkSteady and one sample: %d KiB over %d samples, want a figure over one to three", kib, n)
+	}
 	if err := p.Stop(5 * time.Second); err != nil {
 		t.Fatal(err)
 	}
@@ -290,5 +298,30 @@ func TestEachSourceMeasuresThisProcess(t *testing.T) {
 	}
 	if Source() != want {
 		t.Fatalf("Source() = %s on %s", Source(), runtime.GOOS)
+	}
+}
+
+func TestMedianAndStatusLines(t *testing.T) {
+	for _, c := range []struct {
+		in   []uint64
+		want uint64
+	}{{nil, 0}, {[]uint64{7}, 7}, {[]uint64{9, 1}, 1}, {[]uint64{5, 1, 9}, 5}, {[]uint64{4, 3, 2, 1}, 2}} {
+		if got := median(c.in); got != c.want {
+			t.Errorf("median(%v) = %d, want %d", c.in, got, c.want)
+		}
+	}
+	status := "Name:\tx\nVmHWM:\t   2048 kB\nVmRSS:\t   1024 kB\n"
+	if kib, ok := parseStatusKiB(status, "VmRSS:"); !ok || kib != 1024 {
+		t.Errorf("VmRSS read as %d, %v", kib, ok)
+	}
+	if kib, ok := parseVmHWM(status); !ok || kib != 2048 {
+		t.Errorf("VmHWM read as %d, %v", kib, ok)
+	}
+	if _, ok := parseStatusKiB("Name:\tx\n", "VmRSS:"); ok {
+		t.Error("a status text without VmRSS gave a value")
+	}
+	// With ps the readings are current sizes and are summed as they are.
+	if got := residentNow(map[int]uint64{1: 10, 2: 32}, SourcePSSampled); got != 42 {
+		t.Errorf("residentNow of two ps readings = %d, want 42", got)
 	}
 }

@@ -31,7 +31,8 @@ impl Node {
     }
 
     /// Physical journal bytes, including checkpoints in segmented stores. Derived indexes, lock files and
-    /// directory metadata are excluded. Go's `JournalSize`.
+    /// directory metadata are excluded. Go's `JournalSize`. Of an active segment made at its full length (version
+    /// 4) it counts the data written, not the zeros and marks beyond it: the cap is on what the store holds.
     pub fn journal_size(&self) -> i64 {
         let n = self.read_lock();
         if let Some(log) = n.seg() {

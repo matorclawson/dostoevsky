@@ -1,5 +1,7 @@
 # Vectors written by the Go engine
 
+These historical vectors are retained for Rust tests. Regenerating the Go-derived vectors requires the pre-retirement source commit `fdb9f7f317f3f5b40b25c7390ee9df3c5628a56d`; the historical generator is not a current-tree gate.
+
 Each file here is the Go engine's own answer to a list of inputs, and a Rust test replays it line for line. None is
 edited by hand. `regenerate.sh` writes them all again.
 
@@ -8,6 +10,7 @@ edited by hand. `regenerate.sh` writes them all again.
 | `gojson-strings.txt` | `gojson_vectors.go`, **Go 1.27.0** | 2,075 | `gojson::write_string`, with and without HTML escaping |
 | `gojson-reader.txt` | `gojson_reader_vectors.go`, **Go 1.27.0** | 1,595 | `gojson::parse`: what Go refuses, accepts and decodes |
 | `seam-go.txt` | `seam_vectors.go` | 64 | the fixed clock and random source against `internal/seam` |
+| `sketch-go.txt` | `sketch_vectors.go` | 201 | the three sketches against package `sketch`: a HyperLogLog's bytes and estimate, a histogram's percentiles, the hot topics of one bucket |
 | `wire-go.txt` | `wire_vectors.go` | 8,513 | every verdict and decoded field of package `wire` on damaged frames, the long one included |
 | `wire-more-go.txt` | `wire_more_vectors.go` | 8,545 | package `wire` on 2,968 large inputs, fields at and beyond every limit up to a body one byte too long; and its three encoders on 5,577 calls, with what they refuse |
 | `driver-requests-go.txt` | `driver_vectors_test.go.txt`, **Go 1.27.0** | 7,625 | how the Go conformance driver binds a request: bytes as numbers, folded names, `null`, a key given two and three times |
@@ -22,14 +25,14 @@ edited by hand. `regenerate.sh` writes them all again.
 | `segindex-go.txt` | the same | 801 | the segment index: 22 built record by record and asked up to the largest offset, 779 idx files read whole, cut or damaged |
 | `index-misc-go.txt` | the same | 92 | the admission sketch, 32 of them one ID driven up to and past the counter's limit and across each halving; the location index |
 | `logstate-go.txt` | the same | 19,276 | the log state and the replayer: 120 random walks over two states, with Go's answer to every step |
-| `journal-entries-go.txt` | the same, Go 1.24.7 for now | 5,579 | a journal frame's payload: whether `json.Unmarshal` accepts it and what `json.Marshal` writes for what it bound; 14 rows are times at the edges of years 0000 and 9999 that Go keeps in their zone and Rust refuses to write |
-| `journal-go.txt` | the same, Go 1.24.7 for now | 1,697 | the journal: frames encoded, 402 recoveries of files whole and damaged, `frameAt` and `laterFrames` |
-| `retention-go.txt` | the same writer; Go 1.24.7 on `main` `f6816266` | 34 | legacy retention of journals another program might have written: record times in other zones and at both edges of the years, groups, floors 0 to 9, one and two partitions. Each row is a journal, its floors, and the journal after |
-| `repair-go.txt` | the same writer; Go 1.24.7 on `main` `18da5402` | 1,844 | 461 journal files, whole and damaged in every part of a frame, of both signatures, with torn and zero-filled tails, payloads that are no entry, impossible lengths, and the markers of the other kinds of store. For each: the inspection report, the repair with and without discarding later frames, and the upgrade, with the journal after and the file left beside it |
-| `json-errors-go.txt` | the same writer; go1.27.0's rows (10,401 as Go 1.24.7 also writes them on `main` `01c97e66`, 3,785 as go1.27.0 wrote them elsewhere and returned them) | 14,186 | Texts that are not JSON, or that do not bind: every byte in each place of the grammar, texts cut short at every length, literals and numbers and escapes that go wrong, nesting past the limit; then values of every kind in each field of a journal entry and of a `Config`. For each, the words of `json.Unmarshal`'s error, or `ok`. The words depend on the release, so only go1.27.0 may write the file. Rows whose error comes from a field's own decoder (a time, base64 text) are left out: note 93 | `tests/json_error_vectors.rs` |
-| `workflowlog-go.txt` | the same writer; Go 1.24.7 on `main` `01c97e66` | 1,843 | The workflow log. 24 witnesses with their bytes, and 644 byte strings read as a witness: every byte of four witnesses changed, witnesses cut short and lengthened, and fields no witness holds under a digest that is right. Then 1,175 directories with what is done to a log on each, what every step gave and the directory afterwards: stores written in order, with and without a roll; a witness that cannot be written, or is written and reported as failed; every point at which a write, a roll or an opening can fail, on each of its passes; a failure at the first and at the last sync of a directory above the store's; stores whose witness, identity, `RANGE` or segments were changed while closed; stores from before the witness, whole and damaged; and directories that hold no such store. The clock and the randomness are fixed. No row depends on how deep the temporary directory lies: a fault at an opening is counted from the opening's own work (note 95). The writer gives the same rows with the temporary directory two, three and six directories below its mount | `src/workflow_log_tests.rs` |
-| `foreign-text-go.txt` | the same writer; **derived**, not written by go1.27.0: Go 1.24.7's rows with each `\ufffd` escape of an exported journal replaced by the three bytes go1.27.0 writes, and each frame's length and checks computed again. The file's own header says so | 8 | Segmented stores whose keys and IDs are not valid UTF-8 (sequences cut short, bytes that begin no character, a surrogate, the replacement character itself), each with the legacy journal `Backup` exports from it. Only go1.27.0 may write the file | `tests/foreign_text.rs` |
-| `seglayer-go.txt` | the same, Go 1.24.7 for now | 5,334 | the segment layer: names and headers, 220 scans of a segment file whole and damaged, 70 lives of a segment log step by step with the directory's files, the `RANGE` file, the abandoned first initialisation |
+| `journal-entries-go.txt` | the same, go1.27.0 | 5,579 | a journal frame's payload: whether `json.Unmarshal` accepts it and what `json.Marshal` writes for what it bound; 14 rows are times at the edges of years 0000 and 9999 that Go keeps in their zone and Rust refuses to write |
+| `journal-go.txt` | the same, go1.27.0 | 1,697 | the journal: frames encoded, 402 recoveries of files whole and damaged, `frameAt` and `laterFrames` |
+| `retention-go.txt` | the same writer; go1.27.0 | 34 | legacy retention of journals another program might have written: record times in other zones and at both edges of the years, groups, floors 0 to 9, one and two partitions. Each row is a journal, its floors, and the journal after |
+| `repair-go.txt` | the same writer; go1.27.0 | 1,844 | 461 journal files, whole and damaged in every part of a frame, of both signatures, with torn and zero-filled tails, payloads that are no entry, impossible lengths, and the markers of the other kinds of store. For each: the inspection report, the repair with and without discarding later frames, and the upgrade, with the journal after and the file left beside it |
+| `json-errors-go.txt` | the same writer; go1.27.0 | 14,186 | Texts that are not JSON, or that do not bind: every byte in each place of the grammar, texts cut short at every length, literals and numbers and escapes that go wrong, nesting past the limit; then values of every kind in each field of a journal entry and of a `Config`. For each, the words of `json.Unmarshal`'s error, or `ok`. The words depend on the release, so only go1.27.0 may write the file. Rows whose error comes from a field's own decoder (a time, base64 text) are left out: note 93 | `tests/json_error_vectors.rs` |
+| `workflowlog-go.txt` | the same writer; go1.27.0 | 1,908 | The workflow log. 24 witnesses with their bytes, and 644 byte strings read as a witness: every byte of four witnesses changed, witnesses cut short and lengthened, and fields no witness holds under a digest that is right. Then 1,240 directories with what is done to a log on each, what every step gave and the directory afterwards: stores written in order, with and without a roll; a witness that cannot be written, or is written and reported as failed; every point at which a write, a roll or an opening can fail, on each of its passes; a failure at the first and at the last sync of a directory above the store's; a replay that reads and one that refuses, on stores with a witness and without; a batch of 1024 items and one of 1025; stores whose witness, identity, `RANGE` or segments were changed while closed, a stray successor's names and `RANGE`'s staging name as directories among them; stores from before the witness, whole and damaged; and directories that hold no such store. The clock and the randomness are fixed. No row depends on how deep the temporary directory lies: a fault at an opening is counted from the opening's own work (note 95). The writer gives the same rows with the temporary directory two, three and six directories below its mount | `src/workflow_log_tests.rs` |
+| `foreign-text-go.txt` | the same writer; go1.27.0 | 8 | Segmented stores whose keys and IDs are not valid UTF-8 (sequences cut short, bytes that begin no character, a surrogate, the replacement character itself), each with the legacy journal `Backup` exports from it. Only go1.27.0 may write the file | `tests/foreign_text.rs` |
+| `seglayer-go.txt` | the same, go1.27.0 | 5,334 | the segment layer: names and headers, 220 scans of a segment file whole and damaged, 70 lives of a segment log step by step with the directory's files, the `RANGE` file, the abandoned first initialization |
 | `goquote-go.txt` | `quote_vectors.go`, **Go 1.27.0** | 665 | `strconv.Quote`, which is `%q` in Go's error texts |
 | `sha256-lengths.txt` | Python's `hashlib` | 200 | SHA-256 at lengths around the block boundaries |
 
@@ -39,14 +42,14 @@ overlay on its package, so nothing is written into the source tree; the script w
 copies its results only when every expected file is there. `quote_table.go` writes a Rust source file,
 `rust/crates/dostoevsky-format/src/goquote_table.rs`, and the script copies that too.
 
-Each file's first line names the Go that wrote it. On the pinned toolchain `regenerate.sh` changes no data row in
-any of them. Eight are written only by Go 1.27.0, because they depend on it, and `regenerate.sh` leaves them alone
+Each file's first line names the Go whose rows it holds. On the pinned toolchain `regenerate.sh` changes no data row
+in any of them. Ten are written only by go1.27.0, because they depend on it, and `regenerate.sh` leaves them alone
 under any other release:
 
-- the two JSON files, which define a format, and `recordscan-go.txt`, whose inputs are built with the JSON encoder;
+- the two JSON files, which define a format, `recordscan-go.txt`, whose inputs are built with the JSON encoder, and
+  `foreign-text-go.txt`, whose journals the encoder writes;
 - `driver-requests-go.txt`, `journal-entries-go.txt` and `journal-go.txt`, which hold how the JSON decoder binds a
-  value. The last two were written with Go 1.24.7, the release at hand when row 4 was ported, and are to be written
-  again; their inputs leave out what is known to differ between the releases;
+  value, and `json-errors-go.txt`, which holds the words of its errors;
 - `goquote-go.txt` and `goquote_table.rs`, which follow the release's Unicode tables.
 
 Five rows are the exception to "written by Go": the last row of `goquote-go.txt` and the last four of

@@ -1,5 +1,5 @@
 //! Mirrors `segmented_node.go`: the `RANGE` file, which names the first and last segment a store needs, the
-//! checks for a first initialisation that was abandoned part of the way, and the node's half of a segmented
+//! checks for a first initialization that was abandoned part of the way, and the node's half of a segmented
 //! store: opening, publishing, committing, retention and reading a page.
 
 use crate::batch::{Limits, Page};
@@ -15,8 +15,8 @@ use crate::node::{
 use crate::publish_batch::Publication;
 use crate::seam;
 use crate::seglayer::{
-    corrupt, corrupt_log, open_seg_log, read_full_at, scan_segment_core, seg_name, seg_tmp_name, FrameReader,
-    OwnedRecord, Result, SegError, SegLog, SEG_HEADER_SIZE,
+    corrupt, corrupt_log, open_seg_log, open_seg_log_as, read_full_at, scan_segment_core, seg_name, seg_tmp_name,
+    FrameReader, MarkWhen, OwnedRecord, Result, SegError, SegLog, SEG_HEADER_SIZE,
 };
 use crate::sync::{sync_dir, SyncDirError};
 use dostoevsky_format::checkpoint3::append_checkpoint3;
@@ -97,18 +97,25 @@ pub(crate) fn write_segment_range(log: &SegLog, first: u64) -> Result<()> {
 
 /// Writes `RANGE` in the segment directory `dir` for the segments `first` to `last`.
 pub(crate) fn write_range(dir: &Path, first: u64, last: u64) -> Result<()> {
+    // Each step's error names the step and the path, as the errors of Go's `os` package do.
     let tmp = join(dir, "RANGE.tmp");
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
-        .open(&tmp)?;
-    file.write_all(&range_bytes(first, last))?;
-    file.sync_all()?;
-    drop(file);
+        .open(&tmp)
+        .map_err(|e| named("open", &tmp, e))?;
+    // Go closes the staging file whatever the write and the sync gave, and a close that fails stops the
+    // publication like either of them.
+    let written = file
+        .write_all(&range_bytes(first, last))
+        .map_err(|e| named("write", &tmp, e))
+        .and_then(|()| crate::sync::sync_file(&file, &tmp));
+    crate::sync::closing(written, file, &tmp, false)?;
     seam::at("range.publish").map_err(SegError::Injected)?;
-    std::fs::rename(&tmp, join(dir, "RANGE"))?;
+    let to = join(dir, "RANGE");
+    std::fs::rename(&tmp, &to).map_err(|e| crate::errors::renamed(&tmp, &to, e))?;
     sync(dir)
 }
 
@@ -129,18 +136,20 @@ pub fn partial_marker(dir: &Path, b: &[u8]) -> bool {
     std::fs::symlink_metadata(join(dir, "segments")).is_ok()
 }
 
-/// Undoes a first initialisation that was abandoned: empties the marker, then removes the segment directory
+/// Undoes a first initialization that was abandoned: empties the marker, then removes the segment directory
 /// `path` inside `dir`, syncing at each step so that a crash in the middle leaves a state this can undo again.
 /// Go's `clearAbandonedInit`.
 pub(crate) fn clear_abandoned_init(marker: &File, dir: &Path, path: &Path) -> Result<()> {
-    marker.set_len(0)?;
-    marker.sync_all()?;
-    match std::fs::remove_file(join(path, "RANGE")) {
+    // The marker is the journal file, opened by its joined path.
+    let journal = join(dir, "journal.v1");
+    marker.set_len(0).map_err(|e| named("truncate", &journal, e))?;
+    crate::sync::sync_file(marker, &journal)?;
+    match crate::journal::remove(&join(path, "RANGE")) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}
     }
     sync(path)?;
-    match std::fs::remove_dir_all(path) {
+    match crate::goos::remove_all(path) {
         // Go's RemoveAll does not mind a directory that is already gone.
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}
@@ -148,22 +157,22 @@ pub(crate) fn clear_abandoned_init(marker: &File, dir: &Path, path: &Path) -> Re
     sync(&sync_path(dir))
 }
 
-/// Whether the segment directory `path` holds nothing but a first initialisation that never completed: at most
+/// Whether the segment directory `path` holds nothing but a first initialization that never completed: at most
 /// segment 1, `RANGE` and their temporary files, all regular files; a `RANGE` only together with segment 1 and
 /// naming exactly it; and a segment 1 that is a whole start checkpoint of an empty state and nothing after it.
 /// Go's `abandonedFirstInit`.
 pub fn abandoned_first_init(path: &Path) -> Result<bool> {
     let (mut first, mut ranged) = (false, false);
-    for entry in std::fs::read_dir(path)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        match name.to_str() {
+    for entry in crate::goos::read_dir(path).map_err(io::Error::from)? {
+        match entry.name.to_str() {
             Some(name) if name == seg_name(1) => first = true,
             Some("RANGE") => ranged = true,
             Some(name) if name == seg_tmp_name(1) || name == "RANGE.tmp" => {}
+            // What a version 4 store writes before its first segment. Go has neither and never made one.
+            Some("FORMAT" | "FORMAT.tmp") => {}
             _ => return Ok(false),
         }
-        if !entry.file_type()?.is_file() {
+        if !entry.is_regular(path)? {
             return Ok(false);
         }
     }
@@ -180,7 +189,52 @@ pub fn abandoned_first_init(path: &Path) -> Result<bool> {
         return Ok(false);
     };
     let size = std::fs::metadata(join(path, seg_name(1)))?.len() as i64;
-    Ok(segment.end == segment.data_start && size == segment.end && state.partition_count() == 0)
+    let whole = size == segment.end || segment.is_full_length();
+    Ok(segment.end == segment.data_start && whole && state.partition_count() == 0)
+}
+
+/// Makes the segmented store in `dir` a version 4 store, whose active segment is written to its full length, and
+/// says whether there was anything to do. The directory must not be open: the locks opening takes are held
+/// throughout. No record is copied or moved, sealed segments stay as they are, and there is no way back but a
+/// backup taken before. A migration that was interrupted is finished by running this again; until then nothing
+/// else opens the store. A workflow store is refused: it stays version 3.
+pub fn migrate_format(dir: &Path) -> NodeResult<bool> {
+    change_format(dir, false)
+}
+
+/// Takes back a migration that [`migrate_format`] began and did not finish, under the same locks, and says
+/// whether there was one: the store is version 3 again, to the byte. A store that is version 4 is refused, since
+/// records may have been written to it; the way back from there is a backup.
+pub fn undo_migrate_format(dir: &Path) -> NodeResult<bool> {
+    change_format(dir, true)
+}
+
+fn change_format(dir: &Path, undo: bool) -> NodeResult<bool> {
+    let journal = join(dir, "journal.v1");
+    if let Err(e) = std::fs::metadata(&journal) {
+        let why = crate::node::path_error("stat", &journal, &e);
+        return Err(Error::other(format!("no store to migrate: {}", why.message())));
+    }
+    let j = crate::journal::open_journal(dir).map_err(crate::node::from_journal)?;
+    let mut b = [0u8; SEGMENT_MARKER.len() + 1];
+    let k = read_full_at(j.file(), &mut b, 0).map_err(from_io)?;
+    if b[..k].starts_with(WORKFLOW_MAGIC) {
+        return Err(workflow_store());
+    }
+    if b[..k] != *SEGMENT_MARKER.as_bytes() {
+        return Err(Error::other(
+            "not a segmented store: only a segmented store has a format to migrate",
+        ));
+    }
+    let path = join(dir, "segments");
+    check_segment_range(&path).map_err(from_seg)?;
+    let migrated = match undo {
+        true => crate::seglayer::undo_migration(&path),
+        false => crate::seglayer::migrate_to_full(&path, None),
+    };
+    let migrated = migrated.map_err(from_seg)?;
+    drop(j);
+    Ok(migrated)
 }
 
 // ----- the node's half -----
@@ -207,6 +261,11 @@ fn workflow_store() -> Error {
         Kind::SegmentedJournal,
         "this is a workflow store: only the workflow package opens it, and there is no separate inspection tool",
     )
+}
+
+/// What the workflow package is told of a store whose segments have their full length.
+fn full_length_workflow() -> Error {
+    Error::other("the store's segments are version 4, and a workflow store is version 3: it is left as it is")
 }
 
 fn record_from(p: &Partition, r: OwnedRecord) -> Record {
@@ -250,7 +309,7 @@ pub(crate) fn retire_segment(log: &mut SegLog, id: u64) -> Result<Option<i64>> {
     if let Err(e) = write_segment_range(log, id + 1) {
         return Err(log.fail(e));
     }
-    std::fs::remove_file(&path)?;
+    crate::journal::remove(&path)?;
     // Persist each prefix deletion before deleting its successor.
     if let Err(e) = sync(&log.dir) {
         return Err(log.fail(e));
@@ -318,7 +377,17 @@ impl Inner {
         if marked {
             check_segment_range(&path).map_err(from_seg)?;
         }
-        let mut log = open_seg_log(&path).map_err(from_seg)?;
+        // A workflow store reads its segments by their size and stays version 3 whatever the environment says.
+        let mut log = match workflow {
+            true => open_seg_log_as(&path, false, MarkWhen::default()),
+            false => open_seg_log(&path),
+        }
+        .map_err(from_seg)?;
+        if workflow && log.is_full_length() {
+            // The witness is checked and the tail past it removed by the file's size, which in a full-length
+            // segment is not where the data ends: a version 4 store is refused before anything of it is cut.
+            return Err(full_length_workflow());
+        }
         if marked {
             let Some(active) = log.active.as_ref().map(|a| a.id) else {
                 return Err(Error::other("segmented store has no active segment"));
@@ -361,8 +430,11 @@ impl Inner {
             log.start(&cp).map_err(from_seg)?;
             write_segment_range(&log, 1).map_err(from_seg)?;
             sync(&sync_path(dir)).map_err(from_seg)?;
-            j.file().write_all_at(SEGMENT_MARKER.as_bytes(), 0).map_err(from_io)?;
-            j.file().sync_all().map_err(from_io)?;
+            let journal = join(dir, "journal.v1");
+            j.file()
+                .write_all_at(SEGMENT_MARKER.as_bytes(), 0)
+                .map_err(|e| from_io(named("write", &journal, e)))?;
+            crate::sync::sync_file(j.file(), &journal).map_err(from_io)?;
         }
         let active = log.active.as_ref().expect("a store that opened has an active segment");
         log.bytes = active.end;
@@ -386,7 +458,7 @@ impl Inner {
     }
 
     /// The record already stored under a message ID in the partition, if one is. Go's `segmentPrior`.
-    fn segment_prior(log: &mut SegLog, p: &Partition, id: &str) -> NodeResult<Option<Record>> {
+    pub(crate) fn segment_prior(log: &mut SegLog, p: &Partition, id: &str) -> NodeResult<Option<Record>> {
         let Some(pid) = log.state.pid(&p.key()) else {
             return Ok(None);
         };
@@ -452,7 +524,10 @@ impl Inner {
         log.check_failed().map_err(from_seg)?;
         let active = log.active.as_ref().expect("an open store has an active segment");
         // A catalog checkpoint may exceed the segment target. Count only the appended tail.
-        if active.end - active.data_start >= self.roll_bytes {
+        // A full-length segment that has no room left for the frames is rolled as well, and its successor is made
+        // with room for them.
+        let fits = active.fits(frames.len());
+        if active.end - active.data_start >= self.roll_bytes || !fits {
             let id = active.id + 1;
             let cp = log.state.snapshot(id, id);
             if ceiling > 0 {
@@ -461,6 +536,9 @@ impl Inner {
                 if (encoded.len() + SEG_HEADER_SIZE + frames.len()) as i64 > ceiling - log.bytes {
                     return Err(journal_full());
                 }
+            }
+            if !fits {
+                log.next_room = frames.len() as i64;
             }
             Self::segment_roll(log, &cp)?;
         }

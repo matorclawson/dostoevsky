@@ -1,6 +1,6 @@
 [package]
 name = "dostoevsky-client"
-version = "0.1.0"
+version = "0.6.0"
 edition = "2021"
 license = "MIT"
 description = "Synchronous, dependency-free client for the Dostoevsky binary HTTP API (plain http only)"

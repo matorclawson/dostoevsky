@@ -14,6 +14,7 @@
 
 use crate::base64;
 use crate::gojson::Value;
+use std::collections::HashMap;
 
 pub type Decoded<T> = Result<T, String>;
 
@@ -230,6 +231,27 @@ pub fn set_list_at<T: Default>(
     }
 }
 
+/// Where each key of a map is in the list that holds it. A map is a list in the order its keys first came; an
+/// object of many members is bound to it by these places, not by a search of the list for each member.
+fn places_of<T>(map: &[(String, T)]) -> HashMap<String, usize> {
+    let mut places = HashMap::with_capacity(map.len());
+    for (at, entry) in map.iter().enumerate() {
+        places.insert(entry.0.clone(), at);
+    }
+    places
+}
+
+/// Gives `key` its value in a map: over the value the key has, or as a new entry at the end.
+fn put<T>(map: &mut Vec<(String, T)>, places: &mut HashMap<String, usize>, key: &str, value: T) {
+    match places.get(key) {
+        Some(&at) => map[at].1 = value,
+        None => {
+            places.insert(key.to_string(), map.len());
+            map.push((key.to_string(), value));
+        }
+    }
+}
+
 /// `set_map` for a field whose error names its Go type, with the member's key given to `element`.
 pub fn set_map_at<T: Default>(
     to: &mut Option<Vec<(String, T)>>,
@@ -245,13 +267,11 @@ pub fn set_map_at<T: Default>(
         }
         Value::Object(members) => {
             let map = to.get_or_insert_with(Vec::new);
+            let mut places = places_of(map);
             for (key, v) in members {
                 let mut value = T::default();
                 element(key, &mut value, v)?;
-                match map.iter_mut().find(|entry| entry.0 == *key) {
-                    Some(entry) => entry.1 = value,
-                    None => map.push((key.clone(), value)),
-                }
+                put(map, &mut places, key, value);
             }
             Ok(())
         }
@@ -274,13 +294,11 @@ pub fn set_map<T: Default>(
         }
         Value::Object(members) => {
             let map = to.get_or_insert_with(Vec::new);
+            let mut places = places_of(map);
             for (key, v) in members {
                 let mut value = T::default();
                 element(&mut value, v)?;
-                match map.iter_mut().find(|entry| entry.0 == *key) {
-                    Some(entry) => entry.1 = value,
-                    None => map.push((key.clone(), value)),
-                }
+                put(map, &mut places, key, value);
             }
             Ok(())
         }

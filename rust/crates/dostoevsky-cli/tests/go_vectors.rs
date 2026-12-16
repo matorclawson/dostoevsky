@@ -1,6 +1,9 @@
 //! Checks the driver's request binding against the Go driver's own, row for row. The rows are written by
 //! `rust/testdata/driver_vectors_test.go.txt` inside the Go driver's package.
 
+#[path = "../test-support/core_testing.rs"]
+mod testing;
+
 use dostoevsky_cli::conform::{decode, Request, Slice};
 use dostoevsky_format::gojson::{self, ParseError, Value};
 
@@ -116,7 +119,8 @@ fn unhex(field: &str) -> Vec<u8> {
 
 #[test]
 fn requests_bind_as_the_go_driver_binds_them() {
-    let rows = include_str!("../../../testdata/driver-requests-go.txt");
+    testing::limit();
+    let rows = include_str!("../testdata/driver-requests-go.txt");
     let (mut bound, mut refused, mut empty) = (0, 0, 0);
     // Rows that show each thing Go's binding accepts beyond the plain case: these must be among the vectors.
     let (mut byte_arrays, mut folded, mut nulls, mut repeated) = (0, 0, 0, 0);

@@ -1,0 +1,25 @@
+name: Client verifier dry run
+
+# Manual development check only. This job neither authenticates release
+# handoffs nor publishes artifacts; it cannot authorize a release.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verifier-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the selected commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Record source and interpreter
+        run: |
+          git rev-parse HEAD
+          python3 --version
+      - name: Run wheel verifier tests
+        run: python3 -B -W error::ResourceWarning tests/test_verify_publish_wheels.py -v

@@ -1,0 +1,48 @@
+{
+  "name": "dostoevsky-wasm-unnamed",
+  "version": "0.6.0",
+  "private": true,
+  "description": "Dostoevsky's frame format and wire codec as a WebAssembly module with a small wrapper: no dependency, no imports, for browsers and Node",
+  "exports": {
+    ".": {
+      "types": "./index.d.mts",
+      "default": "./index.mjs"
+    },
+    "./node": {
+      "types": "./node.d.mts",
+      "default": "./node.mjs"
+    },
+    "./dostoevsky_wasm.wasm": "./dostoevsky_wasm.wasm",
+    "./package.json": "./package.json"
+  },
+  "types": "./index.d.mts",
+  "engines": {
+    "node": ">=18"
+  },
+  "files": [
+    "index.mjs",
+    "index.d.mts",
+    "node.mjs",
+    "node.d.mts",
+    "dostoevsky_wasm.wasm",
+    "README.md",
+    "LICENSE"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rodriveracom/dostoevsky.git",
+    "directory": "rust/crates/dostoevsky-wasm"
+  },
+  "homepage": "https://github.com/rodriveracom/dostoevsky/blob/main/docs/node.md",
+  "bugs": {
+    "url": "https://github.com/rodriveracom/dostoevsky/issues"
+  },
+  "keywords": [
+    "dostoevsky",
+    "webassembly",
+    "wasm",
+    "crc32c",
+    "codec"
+  ]
+}

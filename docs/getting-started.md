@@ -1,6 +1,8 @@
 # Getting started
 
-This guide takes you from an empty directory to a durable event log you can restart, replay, trim and back up. Every code block is copied from [`getting_started_test.go`](../getting_started_test.go), where `go test` runs it, and `TestDocSnippetsMatch` fails if a copy here drifts.
+> Historical Go-engine documentation: examples and commands on this page refer to the retained pre-retirement commit `fdb9f7f317f3f5b40b25c7390ee9df3c5628a56d`. Use the Rust [client guide](clients.md) for current operation.
+
+This guide takes you from an empty directory to a durable event log you can restart, replay, trim and back up. Every code block is copied from [`getting_started_test.go`](https://github.com/rodriveracom/dostoevsky/blob/fdb9f7f317f3f5b40b25c7390ee9df3c5628a56d/getting_started_test.go), where `go test` runs it, and `TestDocSnippetsMatch` fails if a copy here drifts.
 
 ## 1. Install
 

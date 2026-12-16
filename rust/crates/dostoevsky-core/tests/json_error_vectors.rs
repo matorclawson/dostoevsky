@@ -17,7 +17,7 @@ fn unhex(field: &str) -> Vec<u8> {
 
 #[test]
 fn json_errors_have_go_s_words() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/json-errors-go.txt");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/json-errors-go.txt");
     let text = std::fs::read_to_string(path).unwrap();
     let (mut any, mut entries, mut configs, mut refused, mut wrong) = (0, 0, 0, 0, 0);
     let mut differing = std::collections::BTreeSet::new();

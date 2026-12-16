@@ -1,0 +1,18 @@
+[package]
+name = "dostoevsky-wasm"
+description = "The codec and the frame format as a WebAssembly module with plain exports."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+dostoevsky-format = { path = "../dostoevsky-format" }
+dostoevsky-wire = { path = "../dostoevsky-wire" }

@@ -8,7 +8,7 @@
 // Standard output carries two lines for the driver and nothing else:
 //
 //	READY addr=127.0.0.1:PORT pid=N token=SECRET
-//	STOPPED server_rss_KiB=N rss_source=VmHWM|ps-sampled verdict=clean
+//	STOPPED server_rss_KiB=N rss_source=VmHWM|ps-sampled fresh_ready_ms=F boot_peak_KiB=N steady_rss_KiB=N steady_samples=N verdict=clean
 //
 // The token is private to this trial: a driver must never copy the READY line into a
 // receipt or a log. Memory is the server tree's peak resident size, and rss_source says how it
@@ -140,6 +140,7 @@ func serve(ctx context.Context, engine, bin string, stdin io.Reader, out io.Writ
 		return fmt.Errorf("writing the READY line: %w", err)
 	}
 
+	s.Proc.MarkSteady() // the steady figure is about the server at work, from here to the stop
 	closed := make(chan struct{})
 	go func() { io.Copy(io.Discard, stdin); close(closed) }()
 	select {
@@ -149,6 +150,7 @@ func serve(ctx context.Context, engine, bin string, stdin io.Reader, out io.Writ
 
 	s.Proc.Sample() // a last reading before the server is signaled
 	kib, merr := s.Proc.PeakKiB()
+	steady, steadyN := s.Proc.SteadyKiB()
 	stopped = true
 	if err = s.Stop(); err != nil {
 		return fmt.Errorf("the server did not stop cleanly: %w", err)
@@ -163,7 +165,7 @@ func serve(ctx context.Context, engine, bin string, stdin io.Reader, out io.Writ
 	if err = cleanup(); err != nil {
 		return fmt.Errorf("removing the trial directory: %w", err)
 	}
-	if _, err = fmt.Fprintf(out, "STOPPED server_rss_KiB=%d rss_source=%s fresh_ready_ms=%.3f boot_peak_KiB=%d verdict=clean\n", kib, s.Proc.Source(), readyMS, bootPeak); err != nil {
+	if _, err = fmt.Fprintf(out, "STOPPED server_rss_KiB=%d rss_source=%s fresh_ready_ms=%.3f boot_peak_KiB=%d steady_rss_KiB=%d steady_samples=%d verdict=clean\n", kib, s.Proc.Source(), readyMS, bootPeak, steady, steadyN); err != nil {
 		return fmt.Errorf("writing the STOPPED line: %w", err)
 	}
 	return nil

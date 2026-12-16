@@ -46,7 +46,7 @@
 //! ```compile_fail
 //! // private: create_segment
 //! let cp = dostoevsky_format::checkpoint3::Checkpoint3::default();
-//! let _ = dostoevsky_core::seglayer::create_segment(std::path::Path::new("segments"), 1, &cp);
+//! let _ = dostoevsky_core::seglayer::create_segment(std::path::Path::new("segments"), 1, &cp, None);
 //! ```
 //!
 //! Starting a log, appending to it, rolling it, and forgetting a segment:
@@ -86,7 +86,7 @@
 //! }
 //! ```
 //!
-//! The range file, an abandoned first initialisation, and the retirement of a segment:
+//! The range file, an abandoned first initialization, and the retirement of a segment:
 //!
 //! ```compile_fail
 //! // private: write_segment_range
@@ -179,6 +179,8 @@
 
 pub mod entry;
 pub mod errors;
+pub mod gohttp;
+pub mod goos;
 pub mod seam;
 
 pub mod admission;
@@ -207,8 +209,12 @@ pub mod upgrade;
 pub mod workflow_log;
 
 #[cfg(test)]
+mod seglayer_full_tests;
+#[cfg(test)]
 mod seglayer_tests;
 #[cfg(test)]
 mod seglayer_vector_tests;
 #[cfg(test)]
 mod sync_path_tests;
+#[cfg(test)]
+mod testing;

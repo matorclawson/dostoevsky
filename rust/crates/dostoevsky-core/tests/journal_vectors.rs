@@ -71,7 +71,7 @@ fn the_journal_matches_go() {
     let mut scratch = Scratch::new("journal-vectors");
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     let (mut torn, mut refused_to_cut, mut failed_calls, mut scanned, mut decoded) = (0, 0, 0, 0, 0);
-    for line in include_str!("../../../testdata/journal-go.txt")
+    for line in include_str!("../testdata/journal-go.txt")
         .lines()
         .filter(|l| !l.starts_with('#'))
     {

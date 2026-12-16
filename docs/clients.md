@@ -2,12 +2,14 @@
 
 One Go process owns the durable journal. Clients in any of these languages publish to it and consume from it over a small HTTP API: binary payloads, idempotent publish, bounded long polling and durable consumer checkpoints. Each client is one thin package that depends on nothing beyond its language's standard library.
 
+To run the Rust engine inside a Node process, with no server, see [the Node addon](node.md).
+
 ## Quickstart (five lines each)
 
 Start the gateway first, from the repository root, in its own terminal. It listens on loopback, port 8787:
 
 ```sh
-export DOSTOEVSKY_TOKEN=$(go run ./cmd/dostoevsky-gateway -gen-token)   # 32 random bytes; keep it secret
+export DOSTOEVSKY_TOKEN=$(.dev/bin/dostoevsky-gateway-rust -gen-token)   # 32 random bytes; keep it secret
 make dev-gateway
 ```
 

@@ -127,6 +127,7 @@ mod tests {
 
     #[test]
     fn a_signal_reaches_the_subscribers_of_its_key_and_the_limit_counts_them() {
+        crate::testing::limit();
         let n: Notifications<&str> = Notifications::new(3);
         let (a1, mut a2, b) = (
             n.subscribe("a").unwrap(),

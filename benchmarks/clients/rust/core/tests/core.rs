@@ -98,6 +98,12 @@ fn the_histogram_matches_the_shared_vector() {
 fn a_record_is_512_bytes_starting_with_its_index() {
     let p = payload(258);
     assert_eq!((p.len(), &p[..8]), (512, &[0u8, 0, 0, 0, 0, 0, 1, 2][..]));
+    // The filler is fixed by the index (values computed apart from this code) and differs from record to record.
+    assert_eq!((&p[8..16], &p[504..]), (&[0xf5u8, 0xbb, 0xd6, 0xf4, 0xf1, 0x4a, 0x54, 0x9f][..], &[0x7cu8, 0x02, 0xe4, 0xab, 0xb1, 0xa2, 0x19, 0x58][..]));
+    let zero = payload(0);
+    assert_eq!((&zero[..8], &zero[8..16], &zero[504..]), (&[0u8; 8][..], &[0x1au8, 0xc0, 0x46, 0xdd, 0xa8, 0xe8, 0x6e, 0x2a][..], &[0xf7u8, 0xd6, 0x5a, 0x62, 0xaa, 0x36, 0xf6, 0xcd][..]));
+    assert_eq!(payload(258), p);
+    assert!(payload(259)[8..] != p[8..] && !p[8..].iter().all(|b| *b == 0));
 }
 
 #[test]
@@ -216,6 +222,10 @@ fn one_trial_prints_one_line_and_never_the_token() {
     assert_eq!(code, 0);
     assert_eq!(out.trim().lines().count(), 1);
     assert!(out.contains("verified=200") && !out.contains("secret-token-value"), "{out}");
+    let mut last = out.trim_end().rsplit(' ');
+    assert_eq!(last.next(), Some("verify_mode=per_record"), "the line ends with how the read-back was made: {out}");
+    let took = last.next().and_then(|f| f.strip_prefix("verify_s=")).and_then(|v| v.parse::<f64>().ok());
+    assert!(took.is_some_and(|t| (0.0..60.0).contains(&t)), "and before it the read-back time: {out}");
     let (code, out, _) = trial(&["--engine", "memory", "--addr", "x:1", "--target", "50"], Memory::with(11, false, "n/a", 0));
     assert!(code == 0 && out.contains("stop=failed") && out.contains("result=FAILED") && out.contains("acked=10 verified=10"), "{out}");
     let (code, out, _) = trial(&["--engine", "memory", "--addr", "x:1", "--target", "20"], Memory::with(0, true, "n/a", 0));
@@ -284,4 +294,164 @@ fn a_panic_prints_one_fixed_sentence_and_never_its_message() {
     assert!(!out.status.success(), "the probe must panic");
     assert_eq!(err.trim(), PANIC_SENTENCE, "stderr is the fixed sentence and nothing else");
     assert!(!err.contains("hunter2") && !err.contains("adapter bug"), "{err}");
+}
+
+#[test]
+fn groups_take_their_size_a_turn_and_every_record_is_acknowledged_once() {
+    for (workers, target, batch) in [(1usize, 100u64, 16usize), (8, 500, 16), (3, 7, 256), (4, 64, 1)] {
+        let m = Memory::new();
+        let r = run_workload_batched(m.clone(), workers, target, 0.0, batch);
+        assert_eq!((r.stop.as_str(), r.acked, m.log.lock().unwrap().len() as u64), (REACHED, target, target), "{workers} {target} {batch}");
+        let mut idx: Vec<u64> = r.records.iter().map(|x| x.0).collect();
+        idx.sort();
+        assert_eq!(idx, (0..target).collect::<Vec<u64>>());
+        assert_eq!(verify(m.as_ref(), &r.records), "");
+    }
+    // One producer, 100 records in groups of 16: six whole groups and a last one of four, one histogram value each.
+    let r = run_workload_batched(Memory::new(), 1, 100, 0.0, 16);
+    assert_eq!(r.hist.total(), 7);
+    assert_eq!(run_workload_batched(Memory::new(), 1, 100, 0.0, 1).hist.total(), 100);
+}
+
+#[test]
+fn a_failure_inside_a_group_fails_the_run_and_keeps_what_the_group_acknowledged() {
+    // The sixth publish fails: it is the sixth record of the first group of 16. The fake publishes a group one record
+    // after another and goes on after the failure, so 15 of the 16 are acknowledged and all 15 are read back.
+    let m = Memory::with(6, false, "n/a", 0);
+    let r = run_workload_batched(m.clone(), 1, 100, 0.0, 16);
+    assert_eq!((r.stop.as_str(), r.acked, m.attempts.load(Ordering::SeqCst)), (FAILED, 15, 16));
+    assert!(r.detail.contains("publish 5: ConnectionReset:connection") && r.detail.contains("after 15 acknowledged"), "{}", r.detail);
+    assert_eq!(r.hist.total(), 0, "a group that was not acknowledged whole has no latency");
+    assert_eq!(verify(m.as_ref(), &r.records), "");
+}
+
+#[test]
+fn an_adapter_that_answers_for_fewer_records_than_it_was_given_fails_the_run() {
+    struct Short(Arc<Memory>);
+    impl Adapter for Short {
+        fn publish(&self, data: &[u8]) -> Result<u64, EngineError> {
+            self.0.publish(data)
+        }
+        fn publish_batch(&self, records: &[Vec<u8>]) -> Vec<Result<u64, EngineError>> {
+            records.iter().skip(1).map(|r| self.0.publish(r)).collect()
+        }
+        fn read(&self, o: u64) -> Result<Vec<u8>, EngineError> {
+            self.0.read(o)
+        }
+        fn client_name(&self) -> String {
+            "short-0".into()
+        }
+    }
+    let r = run_workload_batched(Arc::new(Short(Memory::new())), 1, 32, 0.0, 8);
+    assert_eq!(r.stop, FAILED);
+    assert!(r.detail.contains("batch 0: IncompleteBatch:protocol"), "{}", r.detail);
+}
+
+fn trial_with_batch(batch: &str, adapter: Arc<dyn Adapter>) -> (i32, String, String) {
+    let argv: Vec<String> = ["--engine", "memory", "--addr", "x:1", "--workers", "2", "--target", "100"].iter().map(|s| s.to_string()).collect();
+    let mut engines: BTreeMap<String, Factory> = BTreeMap::new();
+    engines.insert("memory".into(), Box::new(move |_, _, _| Ok(adapter.clone())));
+    let env = BTreeMap::from([("BENCH_TOKEN".to_string(), "secret-token-value".to_string()), ("BENCH_BATCH_SIZE".to_string(), batch.to_string())]);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = run(&argv, &env, &mut out, &mut err, &engines);
+    (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+}
+
+#[test]
+fn the_group_size_comes_from_the_environment_and_marks_the_line() {
+    let (code, out, _) = trial_with_batch("16", Memory::new());
+    assert!(code == 0 && out.contains("verified=100") && out.trim_end().ends_with(" batch_size=16 latency_unit=batch"), "{out}");
+    let (code, out, _) = trial_with_batch("1", Memory::new());
+    assert!(code == 0 && out.contains("verified=100") && !out.contains("batch_size"), "{out}");
+    for bad in ["0", "257", "-1", "1.5", "many", ""] {
+        let (code, out, err) = trial_with_batch(bad, Memory::new());
+        assert!(code == 2 && out.is_empty() && err.contains("BENCH_BATCH_SIZE must be 1 to 256"), "{bad:?}: {code} {out} {err}");
+    }
+}
+
+/// Records what the core asks of it, in order, and takes its time to get ready.
+struct Ordered {
+    inner: Arc<Memory>,
+    events: Mutex<Vec<String>>,
+    ready_ms: u64,
+    refuse: bool,
+    stream: bool,
+}
+
+impl Ordered {
+    fn new(ready_ms: u64, refuse: bool, stream: bool) -> Arc<Ordered> {
+        Arc::new(Ordered { inner: Memory::new(), events: Mutex::new(vec![]), ready_ms, refuse, stream })
+    }
+}
+
+impl Adapter for Ordered {
+    fn prepare(&self, workers: usize, batch: usize) -> Result<(), String> {
+        std::thread::sleep(std::time::Duration::from_millis(self.ready_ms));
+        self.events.lock().unwrap().push(format!("prepare {workers} {batch}"));
+        if self.refuse {
+            return Err("an engine said something that must not be printed".into());
+        }
+        Ok(())
+    }
+    fn publish(&self, data: &[u8]) -> Result<u64, EngineError> {
+        self.events.lock().unwrap().push("publish".into());
+        self.inner.publish(data)
+    }
+    fn publish_batch(&self, records: &[Vec<u8>]) -> Vec<Result<u64, EngineError>> {
+        self.events.lock().unwrap().push("publish".into());
+        records.iter().map(|r| self.inner.publish(r)).collect()
+    }
+    fn read(&self, offset: u64) -> Result<Vec<u8>, EngineError> {
+        self.inner.read(offset)
+    }
+    fn read_mode(&self) -> &'static str {
+        if self.stream {
+            "stream"
+        } else {
+            "per_record"
+        }
+    }
+    fn client_name(&self) -> String {
+        "ordered-0".into()
+    }
+}
+
+fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    line.split_whitespace().find_map(|f| f.strip_prefix(key).and_then(|v| v.strip_prefix('=')))
+}
+
+#[test]
+fn the_clock_starts_only_after_the_adapter_was_prepared() {
+    // Getting ready takes 400 ms; publishing 100 records to memory takes far less. If the time of getting ready were
+    // inside the timed part, elapsed_s would be 0.40 or more.
+    for batch in ["1", "16"] {
+        let a = Ordered::new(400, false, false);
+        let (code, out, _) = trial_with_batch(batch, a.clone());
+        assert!(code == 0 && out.contains("verified=100"), "{batch}: {out}");
+        let events = a.events.lock().unwrap();
+        assert_eq!(events[0], format!("prepare 2 {batch}"), "prepared first, with the producers and the group size");
+        assert_eq!(events.iter().filter(|e| e.starts_with("prepare")).count(), 1, "and once");
+        assert!(events.len() > 1 && events[1..].iter().all(|e| e == "publish"));
+        let elapsed: f64 = field(&out, "elapsed_s").and_then(|v| v.parse().ok()).expect("elapsed_s");
+        assert!(elapsed < 0.3, "{batch}: getting ready is not inside the timed part: {out}");
+    }
+}
+
+#[test]
+fn an_adapter_that_cannot_get_ready_publishes_nothing() {
+    let a = Ordered::new(0, true, false);
+    let (code, out, err) = trial_with_batch("16", a.clone());
+    assert!(code == 1 && out.is_empty() && err.contains("could not set up the memory adapter"), "{code} {out} {err}");
+    assert!(!err.contains("must not be printed"), "{err}");
+    assert_eq!(*a.events.lock().unwrap(), vec!["prepare 2 16".to_string()]);
+}
+
+#[test]
+fn the_line_says_how_the_read_back_was_made() {
+    let (_, out, _) = trial_with_batch("1", Ordered::new(0, false, true));
+    assert_eq!(field(&out, "verify_mode"), Some("stream"), "{out}");
+    assert!(out.trim_end().ends_with(" verify_mode=stream"), "{out}");
+    let (_, out, _) = trial_with_batch("16", Ordered::new(0, false, false));
+    assert_eq!(field(&out, "verify_mode"), Some("per_record"), "{out}");
+    assert!(out.trim_end().ends_with(" verify_mode=per_record batch_size=16 latency_unit=batch"), "{out}");
 }

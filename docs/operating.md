@@ -1,5 +1,7 @@
 # Operating Dostoevsky
 
+> The durability notes below include historical Go-engine behavior; verify behavior against the Rust engine before relying on it. Use the Rust [client guide](clients.md) for current operation.
+
 What is guaranteed and what is not, retention, backups and deployment. The mechanisms are explained in [how it works](how-it-works.md).
 
 ## Durability and operating limits
@@ -23,28 +25,13 @@ Restart scans the compacted journal. Retention reduces the amount of history to 
 
 ## Development and deployment
 
-Run `make help` for the command list. The Makefile targets Linux with GNU Make and coreutils. Go 1.22+ and gofmt must be on PATH. The race check also requires a C compiler.
+Run `make help` for the current targets. `make rust-build` builds the Rust server and gateway; `make rust-verify` runs Rust tests and external contracts, and `make verify` adds documentation and utility checks. `make rust-install DESTDIR=...` installs the Rust command and checksum. `make release` creates a source archive; `make release-check` verifies its checksum and builds the Rust server and gateway from it.
 
-Inside this repository `go.mod` names `toolchain go1.27.0`. Under automatic toolchain selection a newer Go is used as it is; an older one (1.22 to 1.26) switches to an installed or cached go1.27.0, or downloads it where it can, so commands that run offline (`make test`, `make verify`) need it already there when the local Go is older. Only `scripts/release.sh` (`make release`) requires exactly go1.27.0. Applications that import the library need only Go 1.22 or later.
-
-| Workflow | Command | Result |
-| --- | --- | --- |
-| Development | `make dev` | Checks formatting, vets, tests, runs the race detector and builds examples in `.dev/bin/` |
-| Local demos | `make dev-wordcount WORDS='blue red blue'` or `make dev-mesh-a` and `make dev-mesh-b` | Keeps demo journals in `.dev/data/` |
-| Release the library | `make release` | Writes a versioned source tarball and SHA-256 file to `dist/` after testing an extracted copy |
-| Verify a release | `make release-check` | Checks the checksum and reruns offline tests from the archive |
-| Build for deployment | `make deploy-build APP_DIR=../orders APP_PACKAGE=./cmd/orders APP_NAME=orders ARCH=arm64` | Builds a pure-Go Linux executable in `build/deploy/linux-arm64/` |
-| Install | `make deploy APP_DIR=../orders APP_PACKAGE=./cmd/orders APP_NAME=orders ARCH=arm64 DESTDIR=/srv/orders/bin` | Builds and atomically replaces the named executable in the selected directory |
-
-**Deployment unit.** Ship the Go application that imports Dostoevsky. Set `APP_DIR` to that application's module and `APP_PACKAGE` to its main package. The build uses the dependency version selected by the host's go.mod. To use an unpublished source release, point the host's go.mod replace directive for `github.com/rodriveracom/dostoevsky` at the extracted module. Choose the target architecture explicitly for cross-compilation. The host application supplies its production journal directory, topology, credentials and process supervision. Installing a binary leaves the running process and its journal alone until your deployment system restarts it.
+The operator supplies the journal directory, credentials, process supervision and backup procedure. See the [client guide](clients.md) for the Rust gateway.
 
 ## Performance comparisons
 
-Run `make dev-bench-embedded` on Linux to compare embedded single-node publishers on your disk. Set `TMPDIR` to a directory on the intended volume. The benchmark module requires Go 1.26 or later. See [workloads and measurements](embedded-performance.md).
-
-Concurrent calls to `Node.Publish` can share a journal sync. A lone producer writes immediately. Acknowledgments follow the sync, and messages from different calls keep their own receipts. Run `make dev-bench-publish` on Linux for the [concurrent publishing comparison](concurrent-publishing.md).
-
-Run `make dev-bench-publish-gate` on Linux to compare synchronous publishers at one, eight and 32 producers. The command checks median throughput and peak process memory against embedded JetStream. See [measurements and reproduction](publisher-gate.md).
+Historical Go-engine measurements and their methods are retained in [benchmarks](benchmarks.md). They do not measure the current Rust engine.
 
 ## Design lineage and verification
 

@@ -1,8 +1,10 @@
 # Integrations
 
+> Historical Go-engine documentation: examples and commands on this page refer to the retained pre-retirement commit `fdb9f7f317f3f5b40b25c7390ee9df3c5628a56d`. Use the Rust [client guide](clients.md) for current operation.
+
 ## An HTTP service
 
-A handler can publish to an embedded node directly. The response means the event is durable, and a stable, non-empty `Idempotency-Key` header becomes the producer ID so a client retry cannot duplicate it (without the header there is no ID and no deduplication) (copied from [`getting_started_test.go`](../getting_started_test.go), which runs it):
+A handler can publish to an embedded node directly. The response means the event is durable, and a stable, non-empty `Idempotency-Key` header becomes the producer ID so a client retry cannot duplicate it (without the header there is no ID and no deduplication) (copied from [`getting_started_test.go`](https://github.com/rodriveracom/dostoevsky/blob/fdb9f7f317f3f5b40b25c7390ee9df3c5628a56d/getting_started_test.go), which runs it):
 
 <!-- snippet:http -->
 ```go
@@ -26,11 +28,11 @@ Close the node on shutdown and give each directory exactly one owner process. Re
 
 ## Several nodes: the mesh
 
-Run the same library in each application and mount its peer handler on your own HTTP server. Every node shares the ordered membership list and partition counts. For explicitly declared topics a partition's owner is its partition number modulo the node count; wildcard topics add a hash of the topic name to that placement. `Mesh` routes `Publish`, `Read`, `Position` and `Commit` to the owner; peer requests carry a configuration fingerprint and a shared bearer token. Run `make dev-mesh-a` and `make dev-mesh-b` in two terminals for a working pair ([`examples/mesh`](../examples/mesh/main.go)). Use HTTPS between machines. Each partition still has one durable copy: an offline owner makes its partitions unavailable, and there is no automatic failover.
+Run the same library in each application and mount its peer handler on your own HTTP server. Every node shares the ordered membership list and partition counts. For explicitly declared topics a partition's owner is its partition number modulo the node count; wildcard topics add a hash of the topic name to that placement. `Mesh` routes `Publish`, `Read`, `Position` and `Commit` to the owner; peer requests carry a configuration fingerprint and a shared bearer token. Run `make dev-mesh-a` and `make dev-mesh-b` in two terminals for a working pair ([`examples/mesh`](https://github.com/rodriveracom/dostoevsky/blob/fdb9f7f317f3f5b40b25c7390ee9df3c5628a56d/examples/mesh/main.go)). Use HTTPS between machines. Each partition still has one durable copy: an offline owner makes its partitions unavailable, and there is no automatic failover.
 
 ## A durable task queue
 
-[`examples/taskqueue`](../examples/taskqueue/main.go) is a producer, one worker goroutine per partition, retries with a bounded attempt count, and a dead-letter topic, with a restart test (`go test ./examples/taskqueue`). The job ID routes every retry to the same partition, and stable producer IDs deduplicate repeated publications. A worker publishes the result, retry or dead letter first and then acknowledges the job by committing its offset, so after an interruption a handler may run again: use an idempotency key at any external destination. It has no worker leases or scheduled delivery. The [README section](../README.md#use-a-topic-as-a-background-task-queue) walks through it with `make` targets.
+[`examples/taskqueue`](https://github.com/rodriveracom/dostoevsky/blob/fdb9f7f317f3f5b40b25c7390ee9df3c5628a56d/examples/taskqueue/main.go) is a producer, one worker goroutine per partition, retries with a bounded attempt count, and a dead-letter topic, with a restart test (`go test ./examples/taskqueue`). The job ID routes every retry to the same partition, and stable producer IDs deduplicate repeated publications. A worker publishes the result, retry or dead letter first and then acknowledges the job by committing its offset, so after an interruption a handler may run again: use an idempotency key at any external destination. It has no worker leases or scheduled delivery.
 
 ## Coming from NATS JetStream
 

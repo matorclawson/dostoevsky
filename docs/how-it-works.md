@@ -1,5 +1,7 @@
 # How Dostoevsky works
 
+> Historical Go-engine documentation: examples and commands on this page refer to the retained pre-retirement commit `fdb9f7f317f3f5b40b25c7390ee9df3c5628a56d`. Use the Rust [client guide](clients.md) for current operation.
+
 This page explains the mechanisms behind the numbers in the [README](../README.md): what an acknowledgment means, why throughput rises with producers, how a fold stays consistent across a crash, and where the sketches and the memory limits are. Every claim names the test or receipt that backs it.
 
 ## Group commit: why more producers means more throughput
@@ -122,6 +124,6 @@ The chart is generated from [the accuracy receipt](sketch-accuracy-results.txt) 
 - **In RAM:** per partition, the location of every record (an offset and a length) and the producer IDs after the first. The first record's location and ID are stored inline, and the tail index, waiters and checkpoint maps are created on demand.
 - **On disk:** payloads, read back by position when a consumer asks for them.
 - **In the gate run:** 16,000 records and one topic, peak RSS for the whole process was 9.7 to 11.3 MiB across trials against 42.9 to 43.9 MiB for embedded JetStream ([receipt](publisher-gate-results.txt)). Per-record index cost grows with the number of retained records, so a large retained journal costs memory, and one million single-record topics measured 163 MiB of live heap ([notes](embedded-performance.md)).
-- **Limits you should plan for:** startup scans the whole retained journal, so reopen time grows with it (43 to 120 ms across the gate's trials of 16,000 records, against 9 to 23 ms for JetStream: see the chart below). There is no startup snapshot and no on-disk index yet. Open verifies every frame's checksum and refuses a record whose value or time does not decode; from a record frame it recognises it keeps only the topic, partition, offset and ID, and any other frame is decoded in full. `Retain` shortens the journal, rewrites it under the node lock and needs room for a second copy while it runs.
+- **Limits you should plan for:** startup scans the whole retained journal, so reopen time grows with it (43 to 120 ms across the gate's trials of 16,000 records, against 9 to 23 ms for JetStream: see the chart below). There is no startup snapshot and no on-disk index yet. Open verifies every frame's checksum and refuses a record whose value or time does not decode; from a record frame it recognizes it keeps only the topic, partition, offset and ID, and any other frame is decoded in full. `Retain` shortens the journal, rewrites it under the node lock and needs room for a second copy while it runs.
 
 ![Median time to reopen the store, in milliseconds, at 1, 8 and 32 producers. The time stops before the records are verified; embedded JetStream reopens faster.](img/reopen.svg)

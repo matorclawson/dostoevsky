@@ -21,7 +21,7 @@ import (
 	"time"
 
 	"github.com/rodriveracom/dostoevsky/benchmarks/embedded/internal/serverproc"
-	"github.com/rodriveracom/dostoevsky/wire"
+	"github.com/rodriveracom/dostoevsky/benchmarks/embedded/internal/wire"
 )
 
 // RedisDurability is the persistence part of every Redis and Valkey configuration:

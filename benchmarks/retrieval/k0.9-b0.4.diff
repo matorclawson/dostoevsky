@@ -1,0 +1,15 @@
+diff --git a/rust/crates/dostoevsky-memory/src/index.rs b/rust/crates/dostoevsky-memory/src/index.rs
+index e8d1c0a..c368928 100644
+--- a/rust/crates/dostoevsky-memory/src/index.rs
++++ b/rust/crates/dostoevsky-memory/src/index.rs
+@@ -37,8 +37,8 @@ const TAGS_MAGIC: &[u8; 8] = b"DMITAG01";
+ const DERIVED_PREFIX: u8 = b'~';
+ const MAX_TERM_BYTES: usize = 64;
+ const SEG_HEADER_SIZE: usize = 16;
+-const BM25_K1: f64 = 1.2;
+-const BM25_B: f64 = 0.75;
++const BM25_K1: f64 = 0.9;
++const BM25_B: f64 = 0.4;
+ const BM25_DERIVED_WEIGHT: f64 = 0.75;
+ /// Reciprocal Rank Fusion constant (`score = sum_i 1 / (RRF_K + rank_i)` with 1-based rank).
+ pub const RRF_K: f64 = 60.0;

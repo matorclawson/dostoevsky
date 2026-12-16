@@ -234,6 +234,7 @@ mod tests {
 
     #[test]
     fn a_group_is_one_write_unless_a_call_in_it_must_be_refused_alone() {
+        crate::testing::limit();
         let _turn = crate::seam::test_turn();
         for segmented in [false, true] {
             let dir = std::env::temp_dir().join(format!("dostoevsky-queue-{segmented}-{}", std::process::id()));

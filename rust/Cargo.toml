@@ -4,6 +4,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/dostoevsky",
     "crates/dostoevsky-wire",
     "crates/dostoevsky-memory",
     "crates/dostoevsky-format",
@@ -12,15 +13,30 @@ members = [
     "crates/dostoevsky-server",
     "crates/dostoevsky-cli",
     "crates/dostoevsky-py",
+    "crates/dostoevsky-capi",
     "crates/dostoevsky-node",
+    "crates/dostoevsky-wasm",
 ]
 
 [workspace.package]
-version = "0.0.0"
+# The repository's VERSION. Every published crate has it, and the dependencies between them are pinned to it.
+version = "0.6.0"
 edition = "2021"
 rust-version = "1.89"
 license = "MIT"
+repository = "https://github.com/rodriveracom/dostoevsky"
+keywords = ["queue", "log", "stream", "durable", "embedded"]
+categories = ["database-implementations"]
+# Nothing is published before an approved release: that row removes this line's effect.
 publish = false
+
+[workspace.dependencies]
+dostoevsky-format = { path = "crates/dostoevsky-format", version = "=0.6.0" }
+dostoevsky-wire = { path = "crates/dostoevsky-wire", version = "=0.6.0" }
+dostoevsky-core = { path = "crates/dostoevsky-core", version = "=0.6.0" }
+dostoevsky-workflow = { path = "crates/dostoevsky-workflow", version = "=0.6.0" }
+dostoevsky-memory = { path = "crates/dostoevsky-memory", version = "=0.6.0" }
+dostoevsky-server = { path = "crates/dostoevsky-server", version = "=0.6.0" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
@@ -29,3 +45,10 @@ unsafe_op_in_unsafe_fn = "deny"
 opt-level = 3
 lto = true
 codegen-units = 1
+
+# A library that another program loads (the Python module of crates/dostoevsky-py, the Node addon) is built with this
+# one. A release build strips the library after it is linked, and the loader of macOS 27.2 refuses a library that
+# was: "mis-aligned LINKEDIT string pool".
+[profile.addon]
+inherits = "release"
+strip = "none"

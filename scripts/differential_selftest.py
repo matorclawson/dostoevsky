@@ -105,6 +105,11 @@ CASES = [
     ("below as the parent", {"about": "x", "formats": ["legacy"], "below": "..", "requests": [{"op": "close"}]}, [OK], [OK], 2),
     ("below that is not text", {"about": "x", "formats": ["legacy"], "below": 7, "requests": [{"op": "close"}]}, [OK], [OK], 2),
     ("no formats", {"about": "x", "formats": [], "requests": [{"op": "close"}]}, [], [], 2),
+    ("the workflow format, an input as text, as bytes and by size", {"about": "x", "formats": ["workflow"], "requests": [{"op": "wf_start_once", "input": "0"}, {"op": "wf_finish", "failure": {"base64": "/w=="}}, {"op": "wf_start_once", "input_size": 9}]}, [OK, OK, OK], [OK, OK, OK], 0),
+    ("an input that is a number", {"about": "x", "formats": ["workflow"], "requests": [{"op": "wf_start_once", "input": 7}]}, [], [], 2),
+    ("a failure whose bytes are not text", {"about": "x", "formats": ["workflow"], "requests": [{"op": "wf_finish", "failure": {"base64": 7}}]}, [], [], 2),
+    ("an input size beside an input", {"about": "x", "formats": ["workflow"], "requests": [{"op": "wf_start_once", "input": "0", "input_size": 9}]}, [], [], 2),
+    ("an input size too small to be a string", {"about": "x", "formats": ["workflow"], "requests": [{"op": "wf_start_once", "input_size": 1}]}, [], [], 2),
     ("a request without an op", {"about": "x", "formats": ["legacy"], "requests": [{"dir": "d"}]}, [], [], 2),
     ("a trace that is not JSON", None, [], [], 2),
     ("streams: the same bytes and status", {"about": "x", "streams": [{"about": "s", "input": "{}\n"}]}, [b'{"ok":true}\n'], [b'{"ok":true}\n'], 0),
@@ -211,7 +216,34 @@ def main():
             good = (stores(label, layout) == one) == same
             failed += not good
             print("%s  backup directories with %s: %s" % ("ok  " if good else "FAIL", label, "the same tree" if same else "another tree"))
-    print("%d cases, %d failed" % (len(CASES) + 15, failed))
+        # A segment's identity hint is left out of a tree, and nothing but a file of exactly that name is.
+        hint = "store/segments/seg-00000000000000a1.ident"
+        one = stores("c", {"store/segments/seg-00000000000000a1.log": b"s"})
+        for label, layout, same in (("a hint", {hint: b"x"}, True),
+                                    ("another hint's bytes", {hint: b"y"}, True),
+                                    ("a hint with the first offsets (second form)", {hint: b"DOSTIDN2" + bytes(range(60))}, True),
+                                    ("a hint of the first form", {hint: b"DOSTIDN1" + bytes(32)}, True),
+                                    ("a hint for a segment that is gone", {"store/segments/seg-00000000000000b2.ident": b"x"}, True),
+                                    ("upper-case digits", {"store/segments/seg-00000000000000A1.ident": b"x"}, False),
+                                    ("fifteen digits", {"store/segments/seg-0000000000000a1.ident": b"x"}, False),
+                                    ("its staging file", {hint + ".tmp": b"x"}, False),
+                                    ("another suffix", {"store/segments/seg-00000000000000a1.idents": b"x"}, False),
+                                    ("a prefix", {"store/segments/xseg-00000000000000a1.ident": b"x"}, False),
+                                    ("a filter", {"store/segments/seg-00000000000000a1.bloom": b"x"}, False),
+                                    ("a directory of that name", {hint: None}, False)):
+            layout = dict(layout, **{"store/segments/seg-00000000000000a1.log": b"s"})
+            good = (stores("c-" + label, layout) == one) == same
+            failed += not good
+            print("%s  identity hints, %s: %s" % ("ok  " if good else "FAIL", label, "the same tree" if same else "another tree"))
+        root = os.path.join(top, "c-link")
+        os.makedirs(os.path.join(root, "store", "segments"))
+        with open(os.path.join(root, "store", "segments", "seg-00000000000000a1.log"), "wb") as f:
+            f.write(b"s")
+        os.symlink("seg-00000000000000a1.log", os.path.join(root, hint))
+        good = runner.tree(root) != one
+        failed += not good
+        print("%s  identity hints, a link of that name: %s" % ("ok  " if good else "FAIL", "another tree"))
+    print("%d cases, %d failed" % (len(CASES) + 28, failed))
     sys.exit(1 if failed else 0)
 
 

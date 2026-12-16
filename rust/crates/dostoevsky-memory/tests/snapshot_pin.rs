@@ -345,5 +345,14 @@ fn acceptance_snapshot_buffer_releases_records_only_for_verified_pin() {
     assert!(verified_rows(&node, &wrong_hash).is_err());
     assert!(verified_rows(&node, &future).is_err());
     assert_eq!(verified_rows(&node, &valid).unwrap(), vec![b"A".to_vec()]);
+    std::fs::write(&file, b"B").unwrap();
+    let later_hash = sha256::hex(&sha256::digest(b"B"));
+    put(&node, &format!("p/s/key/r/{later_hash}"), &later_hash, &file, 2, "b").unwrap();
+    assert_eq!(verified_rows(&node, &valid).unwrap(), vec![b"A".to_vec()]);
     node.close().unwrap();
+    let reopened = open(&dir.0.join("store")).unwrap();
+    assert!(verified_rows(&reopened, &wrong_hash).is_err());
+    assert!(verified_rows(&reopened, &future).is_err());
+    assert_eq!(verified_rows(&reopened, &valid).unwrap(), vec![b"A".to_vec()]);
+    reopened.close().unwrap();
 }

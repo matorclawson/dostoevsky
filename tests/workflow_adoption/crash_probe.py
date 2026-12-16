@@ -84,8 +84,8 @@ def main():
         if args.barrier != "after-intent" or before != {"state": "pending"} or before_calls != 0:
             raise ValueError("inconclusive case requires a pending intent and no provider call")
         result = subprocess.run(worker + ["reconcile"] + common, text=True, capture_output=True, timeout=30)
-        if result.returncode == 0:
-            raise AssertionError("inconclusive reconciliation unexpectedly succeeded")
+        if result.returncode == 0 or "provider evidence unavailable or inconclusive" not in result.stderr:
+            raise AssertionError("reconciliation did not report inconclusive provider evidence")
         if run_json(worker + ["inspect"] + common) != before or run_json(lookup)["count"] != 0:
             raise AssertionError("inconclusive reconciliation changed the effect or dispatched")
     if args.fresh_after_absent:

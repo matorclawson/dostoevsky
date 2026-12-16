@@ -866,3 +866,54 @@ fn pending_effect_remains_claimable_after_attempt_limit() {
     seam::restore();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn effect_transitions_race_controlled_expiry() {
+    let _turn = turn();
+    for complete in [false, true] {
+        for iteration in 0..8 {
+            seam::fix(1_700_000_000_000_000_000, 0, 42);
+            let dir = own_scratch(&format!("effect-expiry-race-{complete}-{iteration}"));
+            let store = Arc::new(Store::open(&dir).unwrap());
+            store.register("work", 1, &[activity("send", 2)]).unwrap();
+            store.start_once("run", "work", 1, "queue", b"{}", &[]).unwrap();
+            let task = store.poll("queue", 1000).unwrap().unwrap();
+            if complete {
+                assert_eq!(store.prepare_effect(&task, "op", b"payload").unwrap(), PreparedEffect::Dispatch);
+            }
+            let barrier = Arc::new(std::sync::Barrier::new(3));
+            let worker_store = store.clone();
+            let worker_task = task.clone();
+            let worker_barrier = barrier.clone();
+            let worker = std::thread::spawn(move || {
+                worker_barrier.wait();
+                if complete {
+                    worker_store.complete_effect(&worker_task, "op", b"receipt").map(|_| ())
+                } else {
+                    worker_store.prepare_effect(&worker_task, "op", b"payload").map(|_| ())
+                }
+            });
+            let clock_barrier = barrier.clone();
+            let clock = std::thread::spawn(move || {
+                clock_barrier.wait();
+                seam::advance(1_000_000_000);
+            });
+            barrier.wait();
+            let result = worker.join().unwrap();
+            clock.join().unwrap();
+            assert!(result.is_ok() || matches!(&result, Err(e) if e.is(Kind::Stale)));
+            let observed = store.effect(&task, "op").unwrap();
+            if complete {
+                assert_eq!(observed.as_ref().unwrap().completion.as_deref(), if result.is_ok() { Some(b"receipt".as_slice()) } else { None });
+            } else {
+                assert_eq!(observed.is_some(), result.is_ok());
+            }
+            store.close().unwrap();
+            let reopened = Store::open(&dir).unwrap();
+            assert_eq!(reopened.effect(&task, "op").unwrap(), observed);
+            reopened.close().unwrap();
+            seam::restore();
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+}

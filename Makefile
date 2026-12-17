@@ -217,8 +217,8 @@ REFERENCE := contracts/v1/workflows/reference-go
 contracts-workflows: ## Run the workflow contract cases against the Go reference
 	PYTHONDONTWRITEBYTECODE=1 python3 contracts/v1/workflows/test_run.py
 	@mkdir -p .dev/contracts
-	cd $(REFERENCE) && GOPROXY=$${REFERENCE_GOPROXY:-https://proxy.golang.org} CGO_ENABLED=1 CGO_LDFLAGS_ALLOW="$${CGO_LDFLAGS_ALLOW:--l:libsqlite3\.so\.0}" "$(GO)" build -o $(CURDIR)/.dev/contracts/system .
-	cd $(REFERENCE) && GOPROXY=$${REFERENCE_GOPROXY:-https://proxy.golang.org} CGO_ENABLED=0 "$(GO)" build -o $(CURDIR)/.dev/contracts/portable .
+	cd $(REFERENCE) && GOPROXY=$${REFERENCE_GOPROXY:-https://proxy.golang.org} CGO_ENABLED=1 CGO_LDFLAGS_ALLOW="$${CGO_LDFLAGS_ALLOW:--l:libsqlite3\.so\.0}" "$(GO)" build -o "$(CURDIR)/.dev/contracts/system" .
+	cd $(REFERENCE) && GOPROXY=$${REFERENCE_GOPROXY:-https://proxy.golang.org} CGO_ENABLED=0 "$(GO)" build -o "$(CURDIR)/.dev/contracts/portable" .
 	PYTHONDONTWRITEBYTECODE=1 python3 contracts/v1/workflows/run.py --engine system=.dev/contracts/system --engine portable=.dev/contracts/portable \
 		--sqlite system --sqlite portable --migrator contracts/v1/workflows/stand_in_migrator.py \
 		--migrator-lacks refuses_leased --lacks system=start_once_at --lacks portable=start_once_at

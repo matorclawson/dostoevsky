@@ -556,8 +556,11 @@ def admits(engine, db, case):
 def tree(db):
     """Every file beside the store, by name and content: what a refused migration must leave as it found it."""
     folder = pathlib.Path(db).parent
+    def idle_journal(f):
+        # SQLite may leave an empty -wal or -shm after a read; that is not a change to the store.
+        return f.name.endswith(("-wal", "-shm")) and f.stat().st_size == 0
     return {str(f.relative_to(folder)): hashlib.sha256(f.read_bytes()).hexdigest()
-            for f in sorted(folder.rglob("*")) if f.is_file()}
+            for f in sorted(folder.rglob("*")) if f.is_file() and not idle_journal(f)}
 
 
 def takes_all(engine, db, case):

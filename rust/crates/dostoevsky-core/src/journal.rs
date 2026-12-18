@@ -310,6 +310,7 @@ pub struct Journal {
     path: PathBuf,
     file: File,
     _lock: File,
+    owner_pid: u32,
     /// Where the next frame goes: the end of the last frame that verified.
     end: i64,
     /// False for a journal that held bytes when it was opened, until `recover` has succeeded. Until then `end` is
@@ -327,6 +328,17 @@ pub struct Journal {
     torn: Truncation,
     /// How much of the file recovery reads at a time. Go's `replayChunk`, which its tests lower.
     replay_chunk: usize,
+}
+
+impl Drop for Journal {
+    fn drop(&mut self) {
+        // A fork can keep these file descriptions alive after the writer closes.
+        // Only the process that opened the journal can release its shared locks.
+        if std::process::id() == self.owner_pid {
+            let _ = self.file.unlock();
+            let _ = self._lock.unlock();
+        }
+    }
 }
 
 fn open_private(path: &Path) -> io::Result<File> {
@@ -363,6 +375,7 @@ pub fn open_journal(dir: &Path) -> Result<Journal> {
         path,
         file,
         _lock: lock,
+        owner_pid: std::process::id(),
         end: 0,
         recovered,
         failed: None,
@@ -789,6 +802,22 @@ mod tests {
     }
 
     use super::window;
+
+    #[test]
+    fn owner_close_releases_locks_with_duplicated_descriptors() {
+        let dir = std::env::temp_dir().join(format!("dostoevsky-journal-locks-{}", std::process::id()));
+        let journal = super::open_journal(&dir).unwrap();
+        // Like fork, duplication keeps the same open file descriptions alive.
+        let inherited_lock = journal._lock.try_clone().unwrap();
+        let inherited_file = journal.file.try_clone().unwrap();
+        assert!(matches!(super::open_journal(&dir), Err(super::JournalError::Locked(_))));
+
+        journal.close();
+        let reopened = super::open_journal(&dir);
+        drop((inherited_lock, inherited_file));
+        let _ = std::fs::remove_dir_all(&dir);
+        reopened.unwrap().close();
+    }
 
     #[test]
     fn a_file_that_ends_before_its_size_is_an_error_not_a_torn_tail() {

@@ -8,6 +8,11 @@ use std::fs::File;
 
 const GROUP_SIZE: usize = 128;
 
+#[cfg(test)]
+thread_local! {
+    static AFTER_PIN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None);
+}
+
 /// A record's logical position and the producer ID expected at that position.
 #[derive(Clone, Copy, Debug)]
 pub struct DocumentLocator<'a> {
@@ -116,6 +121,13 @@ impl Node {
             pid
         };
 
+        #[cfg(test)]
+        AFTER_PIN.with(|hook| {
+            if let Some(action) = hook.borrow_mut().take() {
+                action();
+            }
+        });
+
         let mut records = Vec::with_capacity(items.len());
         for (item, (id, pos)) in items.iter().zip(positions) {
             ctx.err()?;
@@ -155,6 +167,62 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn pinned_descriptor_survives_retirement_before_read() {
+        let scratch = Scratch::new();
+        let mut nodes = Slice::default();
+        nodes.set(vec!["a".to_owned()]);
+        let config = Config {
+            node: "a".into(),
+            nodes,
+            topics: Some(vec![("events".into(), 1)]),
+        };
+        let node = Node::open_segmented(&scratch.0, &config).unwrap();
+        let ctx = Context::background();
+        let partition = Partition::new("events", 0);
+        for id in ["warmup", "older"] {
+            node.publish(
+                &ctx,
+                "events",
+                Message {
+                    id: id.into(),
+                    value: Some(id.as_bytes().to_vec()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        node.commit_batch(&ctx, &partition, "consumer", 0, 1, None).unwrap();
+        node.retain(&ctx, &BTreeMap::from([(partition.clone(), 1)])).unwrap();
+        node.commit_batch(&ctx, &partition, "consumer", 1, 2, None).unwrap();
+        let retired = scratch.0.join("segments").join(seg_name(1));
+        assert!(retired.exists());
+        let writer = node.clone();
+        let part = partition.clone();
+        AFTER_PIN.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                writer
+                    .retain(&Context::background(), &BTreeMap::from([(part, 2)]))
+                    .unwrap();
+                assert!(!retired.exists());
+            }))
+        });
+        let result = node
+            .read_at_checked(
+                &ctx,
+                &partition,
+                2,
+                &[DocumentLocator {
+                    offset: 1,
+                    expected_id: "older",
+                }],
+            )
+            .unwrap();
+        assert_eq!(result[0].id, "older");
+        assert_eq!(result[0].offset, 1);
+        node.close().unwrap();
     }
 
     #[test]

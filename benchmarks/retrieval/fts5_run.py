@@ -18,13 +18,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from make_run import terms  # noqa: E402
 
 
-def build(db, docs):
+def build(db, docs, tokenizer):
     if os.path.exists(db):
         raise SystemExit(f"{db} exists; use a new path")
     c = sqlite3.connect(db)
     c.execute("PRAGMA journal_mode=WAL")
     c.execute("PRAGMA synchronous=FULL")
-    c.execute("CREATE VIRTUAL TABLE d USING fts5(docid UNINDEXED, body, tokenize='unicode61')")
+    # tokenizer is restricted to two literal values by argparse choices, so formatting it in is safe
+    c.execute("CREATE VIRTUAL TABLE d USING fts5(docid UNINDEXED, body, tokenize='" + tokenizer + "')")
     n = 0
     names = sorted(f for f in os.listdir(docs) if f.endswith(".txt"))
     for f in names:
@@ -46,10 +47,13 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--db", required=True)
     ap.add_argument("--limit", type=int, default=1000)
-    ap.add_argument("--tag", default="sqlite-fts5-bm25")
+    ap.add_argument("--tokenizer", default="unicode61", choices=["unicode61", "porter unicode61"],
+                    help="unicode61 is the plain row; 'porter unicode61' adds Porter stemming, the analyser Lucene used in the existing result")
+    ap.add_argument("--tag", default=None, help="default: sqlite-fts5-bm25, or sqlite-fts5-porter-bm25 with the porter tokenizer")
     a = ap.parse_args()
+    a.tag = a.tag or ("sqlite-fts5-porter-bm25" if "porter" in a.tokenizer else "sqlite-fts5-bm25")
     t0 = time.monotonic()
-    c, n = build(a.db, a.docs)
+    c, n = build(a.db, a.docs, a.tokenizer)
     print(f"indexed {n} documents in {time.monotonic() - t0:.1f} s, sqlite {sqlite3.sqlite_version}", file=sys.stderr)
     with open(a.queries, encoding="utf-8") as q, open(a.out, "w", encoding="utf-8") as out:
         for line in q:

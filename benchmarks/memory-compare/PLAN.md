@@ -42,4 +42,4 @@ Budget and model for Suite B (an operator decision), host class and install rule
 | sqlite-vec | v0.1.9 | 2026-03-31 | Pre-1.0; brute-force vector scan, so it only fits a small-corpus embedding row. |
 | Qdrant | v1.20.4 | 2026-12-15 | Server over loopback; needs a pinned embedding model for the corpus. |
 | LanceDB | v0.42.1 | 2026-11-30 | Embedded library; same embedding model requirement. |
-| Mem0 | latest tag seen is `ts-v3.3.1` (2026-09-25, the TypeScript package); the Python package release still to be found | | DolphinBench's reference provider list names Mem0; which package and which hosted or self-hosted configuration the reference run used must be read from `reference/memory/services.py` first. |
+| Mem0 | DolphinBench reference pins `mem0ai==2.0.20` (`reference/requirements.txt` at dolphinbench 81cb6f8) | | Use that pin for Suite B so the configuration matches the published runs; the GitHub tag `ts-v3.3.1` (TypeScript package) is not what the reference uses. Its hosted-versus-self-hosted setup must still be read from `reference/` before a run. Other reference pins read in `reference/memory/services.py`: Hindsight 0.9.2, Supermemory 0.0.8. |

@@ -11,6 +11,7 @@ The CLI contract is from rust/crates/dostoevsky-memory/README.md:
 and H chains SHA-256 over every event, so equal output means an identical log.
 """
 
+import hashlib
 import json
 import re
 import subprocess
@@ -35,6 +36,32 @@ class MemoryStores:
         if done.returncode != 0:
             raise RuntimeError(f"dostoevsky {' '.join(args)} exited {done.returncode}: {done.stderr.strip()}")
         return done.stdout
+
+    def ingest_message(self, persona, index, date, text):
+        """Store one dated history message with `mem put`.
+
+        ID rule from the README (read, not yet run): four components of
+        [A-Za-z0-9._-] then the lowercase SHA-256 of the file bytes. The
+        components here are dolphinbench / persona / date / msg. `index` (1-based
+        position in the history) is the source order, so replaying the same
+        history is idempotent. Unverified against a real CLI: confirm on a gate
+        host before relying on it."""
+        if index < 1:
+            raise ValueError("source order starts at 1")
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+            raise ValueError(f"date must be YYYY-MM-DD: {date!r}")
+        data = text.encode("utf-8")
+        if len(data) > 1_000_000:
+            raise ValueError("the CLI accepts files up to 1,000,000 bytes")
+        digest = hashlib.sha256(data).hexdigest()
+        incoming = self.root / "incoming"
+        incoming.mkdir(parents=True, exist_ok=True)
+        path = incoming / f"{persona}-{index}.txt"
+        path.write_bytes(data)
+        record_id = f"dolphinbench/{persona}/{date}/msg/{digest}"
+        self._run("mem", "put", record_id, digest, str(path), "--order", str(index),
+                  "--repo-path", f"{persona}/{date}/{index}.txt", "--store", str(self.store_dir(persona)))
+        return f"{record_id}/{index}"
 
     def snapshot(self, persona):
         out = self._run("mem", "snapshot", "--store", str(self.store_dir(persona))).strip()

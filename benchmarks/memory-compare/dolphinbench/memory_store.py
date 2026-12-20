@@ -49,8 +49,8 @@ class MemoryStores:
         write, then record the checkpoint."""
         self._run("mem", "reindex", "--store", str(self.store_dir(persona)))
         checkpoint = {"store": "dostoevsky-mem", **self.snapshot(persona)}
-        path = self.store_dir(persona) / "checkpoint.json"
-        # Written beside the store, outside the log, so it does not change the snapshot.
+        # Beside the store, never inside it: the store directory is dedicated to the store.
+        path = self.root / f"{persona}.checkpoint.json"
         path.write_text(json.dumps(checkpoint, sort_keys=True))
         return checkpoint
 

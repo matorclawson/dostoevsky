@@ -21,7 +21,7 @@ Measured: nDCG@10 and recall@100/1000 against the pinned qrels, index build time
 ## Suite B: DolphinBench (paid model calls)
 
 1. Write a harness for dostoevsky-mem: ingestion writes each dated message to a per-persona store (`mem put-many`, `reindex`), `freeze` records the store's snapshot `N:H` and content hashes, `verify_checkpoint` re-opens the store read-only and compares them, and the agent receives the read-only MCP search and get tools alongside the app tools.
-2. Run the same agent model and settings that a published DolphinBench run used, so the score is comparable; report cost from `total_cost_usd` including memory processing.
+2. Run the same harness and model as a published configuration so the score is comparable. `docs/CANONICAL_EVALUATION.md` lists the published ones: Hermes with Luna, Hermes with MiniMax, and Claude Code with Sonnet, each against Built-In, Mem0, Honcho, Hindsight and Supermemory. The comparison is on task accuracy, total ingestion plus test cost, and median task latency (`docs/methodology.md` section 7), with provider state isolated by run and persona. Ingestion and evaluation must use the same model. The choice among the three is an operator decision (it fixes the paid spend); the Built-In row is the no-extra-memory baseline to include. Grading is fixed by the benchmark (Azure gpt-5.6-sol, medium reasoning, per `docs/DRIVER_CONTRACT.md`), so grading credentials are also needed. Report report cost from `total_cost_usd` including memory processing.
 3. Do not change the benchmark's graders, tests or app state. Preserve the conversation, tool calls, model settings, usage and grading evidence with the score, as the benchmark asks.
 
 ## Fairness rules

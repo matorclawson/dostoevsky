@@ -21,7 +21,7 @@ Taken from `docs/workflow-wait-scale.md` and `docs/workflow-commit-boundary.md`,
 
 ## To establish before any run
 
-- Temporal server version, official arm64 or amd64 archive and vendor checksum; Temporal SDK version for the load generator (Go).
+- Temporal server: latest release is v1.33.0 (17 Dec 2026, github.com/temporalio/temporal), with `temporal_1.33.0_linux_arm64.tar.gz` and `..._linux_amd64.tar.gz` assets. The Temporal CLI v1.11.0 (17 Dec 2026, github.com/temporalio/cli) carries the dev server and publishes `checksums.txt` beside `temporal_cli_1.11.0_linux_arm64.tar.gz`, so the CLI's dev server is the checksum-verifiable way to run it; the server tarball's checksum source is still to be found. Both read with `gh api` on 20 Dec 2026, not yet downloaded or run. Temporal SDK version for the load generator (Go) still to pin.
 - Which persistence the comparison uses, and its fsync settings with citations.
 - Host class (production-03/-04 through the gate-job route) and whether the install is allowed under the write-only-under-ZEO_ROOT rule.
 - Whether Dostoevsky's workflow API surface used here is the public one (`benchmarks/workflow/public-api.txt` shows the existing runs).

@@ -33,6 +33,16 @@ class Test(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.m.verify_checkpoint("morgan", cp)
 
+    def test_interaction_order_is_stable_and_tests_phase_is_refused(self):
+        from types import SimpleNamespace as R
+        a = R(persona="morgan", phase="ingestion", interaction_id="i-1", narrative_time="2026-01-02T09:00:00Z", dated_message="[x] hi")
+        b = R(persona="morgan", phase="ingestion", interaction_id="i-2", narrative_time="2026-01-03T09:00:00Z", dated_message="[y] yo")
+        self.assertTrue(self.m.ingest_interaction(a).endswith("/1"))
+        self.assertTrue(self.m.ingest_interaction(b).endswith("/2"))
+        self.assertTrue(self.m.ingest_interaction(a).endswith("/1"))  # replay keeps order 1
+        with self.assertRaises(RuntimeError):
+            self.m.ingest_interaction(R(**{**a.__dict__, "phase": "tests"}))
+
     def test_bad_inputs(self):
         with self.assertRaises(ValueError): self.m.store_dir("../x")
         with self.assertRaises(ValueError): self.m.ingest_message("morgan", 0, "2026-01-02", "x")

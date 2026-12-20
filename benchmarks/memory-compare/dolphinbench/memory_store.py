@@ -63,6 +63,28 @@ class MemoryStores:
                   "--repo-path", f"{persona}/{date}/{index}.txt", "--store", str(self.store_dir(persona)))
         return f"{record_id}/{index}"
 
+    def _order_for(self, persona, interaction_id):
+        """Source order per interaction, kept beside the store so a resumed run
+        reuses the order and `mem put` stays idempotent (same ID and order)."""
+        path = self.root / f"{persona}.orders.json"
+        orders = json.loads(path.read_text()) if path.exists() else {}
+        if interaction_id not in orders:
+            orders[interaction_id] = len(orders) + 1
+            self.root.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(orders, sort_keys=True))
+            tmp.replace(path)
+        return orders[interaction_id]
+
+    def ingest_interaction(self, request):
+        """Store a DolphinBench ingestion Interaction (harness/adapter.py).
+        `narrative_time` is ISO-8601, so its first ten characters are the date.
+        Only valid in phase "ingestion": test conversations must never write."""
+        if request.phase != "ingestion":
+            raise RuntimeError("memory is read-only outside ingestion")
+        order = self._order_for(request.persona, request.interaction_id)
+        return self.ingest_message(request.persona, order, request.narrative_time[:10], request.dated_message)
+
     def snapshot(self, persona):
         out = self._run("mem", "snapshot", "--store", str(self.store_dir(persona))).strip()
         m = SNAPSHOT.match(out)
@@ -77,6 +99,7 @@ class MemoryStores:
         self._run("mem", "reindex", "--store", str(self.store_dir(persona)))
         checkpoint = {"store": "dostoevsky-mem", **self.snapshot(persona)}
         # Beside the store, never inside it: the store directory is dedicated to the store.
+        self.root.mkdir(parents=True, exist_ok=True)
         path = self.root / f"{persona}.checkpoint.json"
         path.write_text(json.dumps(checkpoint, sort_keys=True))
         return checkpoint

@@ -33,3 +33,13 @@ Measured: nDCG@10 and recall@100/1000 against the pinned qrels, index build time
 ## To establish before any run
 
 Budget and model for Suite B (an operator decision), host class and install rules, embedding model for the vector rows, whether DolphinBench results may be submitted upstream under neutral names.
+
+## Candidate versions (read with `gh api` on 20 Dec 2026; nothing downloaded, not verified against vendor checksums)
+
+| Comparator | Latest release read | Published | Notes |
+|---|---|---|---|
+| SQLite FTS5 | version used by `benchmarks/embedded` (3.54.1 inside modernc.org/sqlite v1.63.0, per `benchmarks/comparison/ENGINES.md`) | n/a | The GitHub tags API returned a mirror's tags (3.45.1), so it is not used as a source. FTS5 availability in the pure-Go build must be confirmed. |
+| sqlite-vec | v0.1.9 | 2026-03-31 | Pre-1.0; brute-force vector scan, so it only fits a small-corpus embedding row. |
+| Qdrant | v1.20.4 | 2026-12-15 | Server over loopback; needs a pinned embedding model for the corpus. |
+| LanceDB | v0.42.1 | 2026-11-30 | Embedded library; same embedding model requirement. |
+| Mem0 | latest tag seen is `ts-v3.3.1` (2026-09-25, the TypeScript package); the Python package release still to be found | | DolphinBench's reference provider list names Mem0; which package and which hosted or self-hosted configuration the reference run used must be read from `reference/memory/services.py` first. |

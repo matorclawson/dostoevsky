@@ -5,10 +5,12 @@ name: ci
 # verification runs after a merge to main and every night. There is no Go kit and no
 # Pandoc here: the engine is Rust, and the release tools are Python from the standard library.
 
+# A push to main is not a trigger here: publish.yml calls this workflow (workflow_call) as its
+# `verify` job, so the full verification is a gate of the tag and of every registry publication
+# and runs whether or not releases are switched on.
 on:
   pull_request:
-  push:
-    branches: [main]
+  workflow_call:
   schedule:
     - cron: "41 3 * * *"
 
@@ -16,7 +18,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:

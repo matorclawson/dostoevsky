@@ -8,7 +8,8 @@ registry already holds, if that is higher) plus one increment. The increment is
 the highest `bump:` of the changelog.d fragments added since that tag; with no
 fragment it is a patch. A fragment changed or deleted since the tag fails the
 run, and so does a computed version that any registry already has. A commit that
-already carries a release tag is a re-run: its version is reused.
+already carries a release tag fails the plan: resume that release with "Re-run failed jobs"
+of the run that tagged it, which reuses the original artifacts.
 
 Environment:
   REGISTRY_CHECKS  "none" skips every registry question (the tests use it);
@@ -174,9 +175,13 @@ def main():
         notes.append(body.strip())
 
     if here:
-        version = here[0]
-        print(
-            f"HEAD already carries {PREFIX}{text(version)}: a re-run", file=sys.stderr
+        # A fresh run would rebuild the archives and wheels, and their bytes differ from the ones a
+        # tagged release may already have published, attached or attested. Resume from the run that
+        # tagged the commit instead.
+        fail(
+            f"HEAD already carries {PREFIX}{text(here[0])}, so a release of it has begun: resume it with "
+            "'Re-run failed jobs' on the run that tagged it, which keeps its original artifacts. "
+            "A new run or 'Re-run all jobs' rebuilds different bytes and cannot complete it"
         )
     else:
         last = earlier[-1]

@@ -37,6 +37,10 @@ name: Publish
 on:
   push:
     branches: [main]
+  # Recovery for a run that never reached its tag (GitHub keeps one pending run per concurrency group, so
+  # a merge made while two others wait can be replaced). Run it on main: the plan counts every changelog
+  # fragment since the last tag, so the newest run releases what a dropped one would have.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -67,6 +71,10 @@ jobs:
         env:
           RELEASE_ENABLED: ${{ vars.RELEASE_ENABLED }}
         run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::releases run on main only, not on ${GITHUB_REF}"
+            exit 1
+          fi
           if [ "${RELEASE_ENABLED:-}" = true ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
@@ -104,6 +112,13 @@ jobs:
           name: release-notes
           path: release-notes.md
           if-no-files-found: error
+
+  # ---------------------------------------------------------------------------------------------
+  # 1b. verify: the full verification of ci.yml gates the tag and so every publication
+  # ---------------------------------------------------------------------------------------------
+  verify:
+    name: 1b. verify
+    uses: ./.github/workflows/ci.yml
 
   # ---------------------------------------------------------------------------------------------
   # 2a. The command-line tools
@@ -371,7 +386,7 @@ jobs:
   # ---------------------------------------------------------------------------------------------
   tag:
     name: 3. tag
-    needs: [plan, build-rust-cli, build-pypi-wheels, build-pypi-sdist, build-npm-package]
+    needs: [plan, verify, build-rust-cli, build-pypi-wheels, build-pypi-sdist, build-npm-package]
     if: needs.plan.outputs.enabled == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5

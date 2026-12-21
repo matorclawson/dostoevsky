@@ -18,3 +18,9 @@ Every merge to `main` can be a release (`.github/workflows/publish.yml`). These 
 | Environment `crates-io` | crates.io trusted publisher for the six crates, workflow `publish.yml`, environment `crates-io` |
 
 No registry token is stored anywhere.
+
+## Merges in a burst, and resuming a partial release
+
+- **A burst of merges.** GitHub keeps one waiting run per concurrency group, so with one release running, a third push replaces the second. Nothing is lost: `plan.py` counts every changelog fragment added since the last tag, so the run that does go ahead releases the merges of the dropped one, in one version. Each merge is not promised a release of its own. If a run never reached its tag, start `publish` by hand on `main` (`workflow_dispatch`; it refuses any other ref).
+- **A partial release** (a registry or the Release done, the attestation failed). The tag is already on the commit. Open the run that tagged it and choose **Re-run failed jobs**: that run's artifacts are kept, so the same bytes are published, compared and attested. **Re-run all jobs** and a new run rebuild different bytes (archive times, wheel metadata), so `plan.py` refuses a commit that already carries a release tag and says so.
+- **Verification gates the release.** `publish.yml` calls `ci.yml` as its `verify` job (`make verify`, the Node tarball test, the Python wheel test); the tag, and so every registry publication, waits for it. `ci.yml` no longer runs on its own for a push to `main`.

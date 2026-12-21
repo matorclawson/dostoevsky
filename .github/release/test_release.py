@@ -110,16 +110,46 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("version=0.6.1", done.stdout)
 
-    def test_a_rerun_reuses_its_tag(self):
+    def test_a_tagged_head_is_resumed_not_replanned(self):
+        # A partial publication (release made, attestation failed; or one registry done) leaves the
+        # tag on HEAD. A fresh plan would rebuild different bytes, so it refuses and names the way
+        # to resume: "Re-run failed jobs" of the run that tagged the commit.
         self.repo.fragment("a.md", "bump: minor\nx\n")
         self.repo.git("tag", "v0.6.0")
         done = self.repo.plan()
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("version=0.6.0", done.stdout)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("Re-run failed jobs", done.stderr)
+        self.assertNotIn("version=", done.stdout)
 
     def test_no_tag_fails(self):
         self.repo.git("tag", "-d", "v0.5.0")
         self.assertNotEqual(self.repo.plan().returncode, 0)
+
+
+ROOT = HERE.parent.parent
+
+
+class WorkflowShapeTest(unittest.TestCase):
+    """The release path's gates, read from the workflow text (no YAML library is assumed)."""
+
+    def test_the_full_verification_gates_the_tag(self):
+        publish = (ROOT / ".github/workflows/publish.yml").read_text()
+        self.assertIn("uses: ./.github/workflows/ci.yml", publish)
+        tag = publish[publish.index("\n  tag:\n") :].split("\n  publish-pypi:")[0]
+        self.assertRegex(tag, r"needs: \[[^\]]*\bverify\b")
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertIn("workflow_call:", ci)
+
+    def test_every_registry_publication_waits_for_the_tag(self):
+        publish = (ROOT / ".github/workflows/publish.yml").read_text()
+        for job in ("publish-pypi", "publish-npm", "publish-crates"):
+            block = publish[publish.index(f"\n  {job}:\n") :].split("\n  # ----")[0]
+            self.assertIn("needs: [plan, tag]", block, job)
+
+    def test_a_dropped_run_has_a_recovery_trigger(self):
+        publish = (ROOT / ".github/workflows/publish.yml").read_text()
+        self.assertIn("workflow_dispatch:", publish)
+        self.assertIn("refs/heads/main", publish)
 
 
 class StampTest(unittest.TestCase):

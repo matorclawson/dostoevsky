@@ -624,10 +624,27 @@ jobs:
           # SHA256SUMS lies outside dist/, so that the release event of attest-event, written from dist/ alone, is the same bytes.
           (cd dist && sha256sum -- $(ls | grep -v '\.sha256$')) > SHA256SUMS && cat SHA256SUMS
           python3 .github/release/event.py "${TAG}" release-notes.md dist --repository "${GITHUB_REPOSITORY}" > release-event.json
-      - name: Create the release, or accept it from an earlier attempt
+      - name: Create the release, or finish the one an earlier attempt left
         run: |
-          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            echo "${TAG}'s release already exists: a re-run"
+          set -euo pipefail
+          # gh creates a release with assets as a draft, uploads, then publishes: a run that died between
+          # leaves a draft. Only a published release holding every expected file counts as done.
+          expected=$(ls dist/*.tar.gz dist/*.whl dist/*.tgz | xargs -n1 basename; echo SHA256SUMS; echo release-event.json)
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft >/dev/null 2>&1; then
+            draft=$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq .isDraft)
+            if [ "$draft" = true ]; then
+              echo "${TAG}'s release is an unfinished draft: uploading every file again and publishing it"
+              gh release upload "${TAG}" dist/*.tar.gz dist/*.whl dist/*.tgz SHA256SUMS release-event.json \
+                --repo "${GITHUB_REPOSITORY}" --clobber
+              gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --draft=false
+            fi
+            held=$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name' | sort)
+            missing=$(comm -13 <(printf '%s\n' "$held") <(printf '%s\n' "$expected" | sort))
+            if [ -n "$missing" ]; then
+              echo "::error::${TAG}'s published release lacks: ${missing}"
+              exit 1
+            fi
+            echo "${TAG}'s release is published with every file: a re-run"
             exit 0
           fi
           gh release create "${TAG}" dist/*.tar.gz dist/*.whl dist/*.tgz SHA256SUMS release-event.json \

@@ -146,6 +146,14 @@ class WorkflowShapeTest(unittest.TestCase):
             block = publish[publish.index(f"\n  {job}:\n") :].split("\n  # ----")[0]
             self.assertIn("needs: [plan, tag]", block, job)
 
+    def test_a_retry_never_accepts_an_unfinished_draft_release(self):
+        publish = (ROOT / ".github/workflows/publish.yml").read_text()
+        step = publish[publish.index("finish the one an earlier attempt left") :].split(
+            "# 5. attest"
+        )[0]
+        for needed in ("isDraft", "--draft=false", "--clobber", "lacks:"):
+            self.assertIn(needed, step)
+
     def test_a_dropped_run_has_a_recovery_trigger(self):
         publish = (ROOT / ".github/workflows/publish.yml").read_text()
         self.assertIn("workflow_dispatch:", publish)

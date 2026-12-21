@@ -15,9 +15,14 @@ readme = "README.md"
 workspace = true
 
 [features]
+sealed-lz4 = ["dep:lz4_flex"]
+codec-probe = []
+sealed-zstd = ["dep:zstd-sys"]
 test-observe-waiters = []
 
 [dependencies]
+zstd-sys = {version="=2.0.16",optional=true,default-features=false,features=["zstdmt"]}
+lz4_flex = {version="0.13", optional=true, default-features=false,features=["std","safe-encode","safe-decode"]}
 dostoevsky-format = { workspace = true }
 
 [package.metadata.docs.rs]

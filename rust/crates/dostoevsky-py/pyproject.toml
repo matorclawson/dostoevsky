@@ -1,0 +1,11 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+[project]
+name = "pydostoevsky"
+version = "0.5.0+lab4224"
+requires-python = ">=3.10"
+[tool.maturin]
+module-name = "pydostoevsky"
+features = ["sdk18","bundle"]
+bindings = "pyo3"

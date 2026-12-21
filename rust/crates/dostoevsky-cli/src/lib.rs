@@ -11,10 +11,10 @@ pub mod owner_cookie;
 pub mod repair_tool;
 pub mod server_tool;
 pub mod storage_tool;
-pub mod version;
 pub mod upgrade_post;
 pub mod upgrade_settings;
 pub mod upgrade_target;
+pub mod version;
 
 #[cfg(test)]
 #[path = "../test-support/core_testing.rs"]

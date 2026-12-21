@@ -60,7 +60,10 @@ pub fn parse_upgrade_post(body: &[u8]) -> Option<UpgradePost> {
     if confirm.as_deref() != Some("yes") {
         return None;
     }
-    Some(UpgradePost { csrf: csrf?, version: version? })
+    Some(UpgradePost {
+        csrf: csrf?,
+        version: version?,
+    })
 }
 
 #[cfg(test)]
@@ -71,10 +74,23 @@ mod tests {
     fn accepts_browser_form_encoding() {
         assert_eq!(
             parse_upgrade_post(b"csrf=abc_1&version=v0.6.0&confirm=yes"),
-            Some(UpgradePost { csrf: "abc_1".into(), version: "v0.6.0".into() })
+            Some(UpgradePost {
+                csrf: "abc_1".into(),
+                version: "v0.6.0".into()
+            })
         );
-        assert_eq!(parse_upgrade_post(b"csrf=a%2Bb&version=v0.6.0&confirm=yes").unwrap().csrf, "a+b");
-        assert_eq!(parse_upgrade_post(b"csrf=a+b%2bc&version=v0.6.0&confirm=yes").unwrap().csrf, "a b+c");
+        assert_eq!(
+            parse_upgrade_post(b"csrf=a%2Bb&version=v0.6.0&confirm=yes")
+                .unwrap()
+                .csrf,
+            "a+b"
+        );
+        assert_eq!(
+            parse_upgrade_post(b"csrf=a+b%2bc&version=v0.6.0&confirm=yes")
+                .unwrap()
+                .csrf,
+            "a b+c"
+        );
     }
 
     #[test]

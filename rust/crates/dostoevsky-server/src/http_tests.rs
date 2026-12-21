@@ -125,15 +125,20 @@ fn unique_header_rejects_repeated_fields_case_insensitively() {
     crate::testing::limit();
     let srv = server(Arc::new(Check), TIMES);
     let mut c = connect(&srv);
-    c.write_all(b"GET / HTTP/1.1\r\nHost: h\r\nOrigin: https://owner.example\r\n\r\n").unwrap();
+    c.write_all(b"GET / HTTP/1.1\r\nHost: h\r\nOrigin: https://owner.example\r\n\r\n")
+        .unwrap();
     assert_eq!(text(&response(&mut c)), "https://owner.example");
-    c.write_all(b"GET / HTTP/1.1\r\nHost: h\r\nOrigin: https://owner.example\r\noRiGiN: https://evil.example\r\n\r\n").unwrap();
+    c.write_all(b"GET / HTTP/1.1\r\nHost: h\r\nOrigin: https://owner.example\r\noRiGiN: https://evil.example\r\n\r\n")
+        .unwrap();
     assert_eq!(text(&response(&mut c)), "refused");
-    c.write_all(b"GET / HTTP/1.1\r\nHost: h\r\nOrigin: https://owner.example\r\n \t\r\n\r\n").unwrap();
+    c.write_all(b"GET / HTTP/1.1\r\nHost: h\r\nOrigin: https://owner.example\r\n \t\r\n\r\n")
+        .unwrap();
     assert_eq!(text(&response(&mut c)), "refused");
-    c.write_all(b"GET /cookie HTTP/1.1\r\nHost: h\r\nCookie: owner=value\r\n \t\r\n\r\n").unwrap();
+    c.write_all(b"GET /cookie HTTP/1.1\r\nHost: h\r\nCookie: owner=value\r\n \t\r\n\r\n")
+        .unwrap();
     assert_eq!(text(&response(&mut c)), "refused");
-    c.write_all(b"GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n").unwrap();
+    c.write_all(b"GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+        .unwrap();
     assert_eq!(text(&response(&mut c)), "refused");
     assert!(srv.shutdown(Duration::from_secs(5)));
 }

@@ -31,8 +31,27 @@ pub fn confirmation_form(current: &str, offered: &str, csrf: &str) -> Option<Str
     let offered_version = StableVersion::from_tag(offered)?;
     if !offered_version.is_newer_than(current_version)
         || csrf.len() != 43
-        || !csrf.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        || !matches!(csrf.as_bytes()[42], b'A' | b'E' | b'I' | b'M' | b'Q' | b'U' | b'Y' | b'c' | b'g' | b'k' | b'o' | b's' | b'w' | b'0' | b'4' | b'8')
+        || !csrf
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        || !matches!(
+            csrf.as_bytes()[42],
+            b'A' | b'E'
+                | b'I'
+                | b'M'
+                | b'Q'
+                | b'U'
+                | b'Y'
+                | b'c'
+                | b'g'
+                | b'k'
+                | b'o'
+                | b's'
+                | b'w'
+                | b'0'
+                | b'4'
+                | b'8'
+        )
     {
         return None;
     }
@@ -43,7 +62,11 @@ pub fn confirmation_form(current: &str, offered: &str, csrf: &str) -> Option<Str
          <p>Current version: {}</p><p>Available version: {}</p>\
          <label><input type=\"checkbox\" name=\"confirm\" value=\"yes\" required> Confirm upgrade</label>\
          <button type=\"submit\">Upgrade to {}</button></form>",
-        escape_html(csrf), escape_html(offered), escape_html(current), escape_html(offered), escape_html(offered)
+        escape_html(csrf),
+        escape_html(offered),
+        escape_html(current),
+        escape_html(offered),
+        escape_html(offered)
     ))
 }
 

@@ -1,0 +1,378 @@
+name: Publish
+
+# Publishes the version in VERSION to crates.io, PyPI and npm and creates the GitHub release v<VERSION>.
+# Every push to main runs it. A registry that already has the version is skipped, so a push that does not
+# change VERSION publishes nothing and ends green; a push that raises VERSION publishes everywhere.
+#
+# Registry setup (GitHub Environments of this repository):
+#   crates-io  secret CARGO_REGISTRY_TOKEN        (a crates.io token that may publish the four crates below)
+#   pypi       PyPI trusted publisher: project pydostoevsky, workflow publish.yml, environment pypi (no secret)
+#   npm        secret NPM_TOKEN                    (an npm token for the account that owns the package names)
+# Repository variables for npm: NPM_ADDON_NAME (the Node addon package, e.g. @scope/name) and NPM_WASM_NAME
+# (the name the WebAssembly package carries inside the tarball packed with it; it is never published here).
+# Without NPM_ADDON_NAME the npm job is skipped with a warning.
+#
+# A manual run with dry_run builds and checks everything and publishes nothing.
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and check every artifact, publish nothing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-main
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      crates: ${{ steps.plan.outputs.crates }}
+      pypi: ${{ steps.plan.outputs.pypi }}
+      npm: ${{ steps.plan.outputs.npm }}
+      release: ${{ steps.plan.outputs.release }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Decide what is missing from each registry
+        id: plan
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NPM_ADDON_NAME: ${{ vars.NPM_ADDON_NAME }}
+          DRY_RUN: ${{ github.event.inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < VERSION)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::VERSION is not a plain semver: $version"; exit 1; }
+
+          # The version must be the same everywhere a registry will read it.
+          python3 - "$version" <<'PY'
+          import json, sys, tomllib
+          want = sys.argv[1]
+          workspace = tomllib.load(open("rust/Cargo.toml", "rb"))["workspace"]["package"]["version"]
+          node = json.load(open("rust/crates/dostoevsky-node/package.json"))["version"]
+          bad = [(n, v) for n, v in (("rust/Cargo.toml", workspace), ("dostoevsky-node/package.json", node)) if v != want]
+          if bad:
+              sys.exit("VERSION is %s but %s" % (want, ", ".join("%s says %s" % b for b in bad)))
+          PY
+
+          # The facade closure of the crates, in dependency order (scripts/check_registry_closure.py checks it).
+          python3 scripts/check_registry_closure.py
+          order="dostoevsky-format dostoevsky-core dostoevsky-workflow dostoevsky"
+
+          status() {  # prints the HTTP status of a registry URL; anything but 200 or 404 stops the run
+            local code
+            code="$(curl -sS -o /dev/null -w '%{http_code}' -A 'dostoevsky-publish (github-actions)' "$1")"
+            case "$code" in 200|404) echo "$code" ;; *) echo "::error::$1 answered $code" >&2; exit 1 ;; esac
+          }
+
+          crates=""
+          for crate in $order; do
+            if [ "$(status "https://crates.io/api/v1/crates/$crate/$version")" = 404 ]; then crates="$crates $crate"; fi
+          done
+          crates="${crates# }"
+
+          pypi=false
+          if [ "$(status "https://pypi.org/pypi/pydostoevsky/$version/json")" = 404 ]; then pypi=true; fi
+
+          npm=false
+          if [ -z "${NPM_ADDON_NAME:-}" ]; then
+            echo "::warning::NPM_ADDON_NAME is not set; the npm package is not published"
+          else
+            encoded="${NPM_ADDON_NAME/\//%2F}"
+            if [ "$(status "https://registry.npmjs.org/$encoded/$version")" = 404 ]; then npm=true; fi
+          fi
+
+          release=false
+          if ! gh release view "v$version" >/dev/null 2>&1; then release=true; fi
+
+          publish=true
+          if [ "${DRY_RUN:-false}" = true ]; then publish=false; fi
+
+          {
+            echo "version=$version"
+            echo "crates=$crates"
+            echo "pypi=$pypi"
+            echo "npm=$npm"
+            echo "release=$release"
+            echo "publish=$publish"
+          } | tee -a "$GITHUB_OUTPUT"
+          {
+            echo "### Publish plan for $version"
+            echo "- crates.io, still to publish: ${crates:-none}"
+            echo "- PyPI pydostoevsky: $pypi"
+            echo "- npm: $npm"
+            echo "- GitHub release v$version: $release"
+            echo "- publishing enabled: $publish"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  crates:
+    name: crates.io
+    needs: plan
+    if: needs.plan.outputs.crates != '' && needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: crates-io
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish in dependency order
+        shell: bash
+        working-directory: rust
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          TO_PUBLISH: ${{ needs.plan.outputs.crates }}
+        run: |
+          set -euo pipefail
+          [ -n "$CARGO_REGISTRY_TOKEN" ] || { echo "::error::secret CARGO_REGISTRY_TOKEN is not set in the crates-io environment"; exit 1; }
+          rustup toolchain install  # the toolchain pinned in rust/rust-toolchain.toml
+          for crate in $TO_PUBLISH; do
+            echo "::group::cargo publish $crate"
+            cargo publish --locked -p "$crate"
+            echo "::endgroup::"
+          done
+
+  wheels:
+    name: Wheel (${{ matrix.name }})
+    needs: plan
+    if: needs.plan.outputs.pypi == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: linux-x86_64
+            runner: ubuntu-24.04
+            container: quay.io/pypa/manylinux_2_28_x86_64
+          - name: macos-arm64
+            runner: macos-14
+    container: ${{ matrix.container }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "${{ matrix.container }}" ]; then
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            echo "/opt/python/cp312-cp312/bin" >> "$GITHUB_PATH"
+          fi
+      - uses: actions/setup-python@v5
+        if: matrix.container == ''
+        with:
+          python-version: '3.12'
+      - name: Build the wheel, read it back, install it and run the module's tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd rust && rustup toolchain install)
+          python3 scripts/python_wheel.py --out dist wheel
+          python3 scripts/python_wheel.py check dist/*.whl
+          python3 scripts/python_wheel.py --out dist test
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.name }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  pypi:
+    name: PyPI
+    needs: [plan, wheels]
+    if: needs.plan.outputs.pypi == 'true' && needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          path: dist
+          merge-multiple: true
+      - run: ls -l dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist
+          skip-existing: true
+
+  addon:
+    name: Node addon (${{ matrix.system }})
+    needs: plan
+    if: needs.plan.outputs.npm == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - system: linux-x64
+            runner: ubuntu-24.04
+          - system: linux-arm64
+            runner: ubuntu-24.04-arm
+          - system: darwin-arm64
+            runner: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the addon
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd rust && rustup toolchain install)
+          test "$(node -p 'process.platform + "-" + process.arch')" = "${{ matrix.system }}"
+          python3 scripts/node_addon_built.py --into "$RUNNER_TEMP/addon"
+          file "$RUNNER_TEMP/addon/dostoevsky.node"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: addon-${{ matrix.system }}
+          path: ${{ runner.temp }}/addon/dostoevsky.node
+          if-no-files-found: error
+
+  npm:
+    name: npm
+    needs: [plan, addon]
+    if: needs.plan.outputs.npm == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      NPM_ADDON_NAME: ${{ vars.NPM_ADDON_NAME }}
+      NPM_WASM_NAME: ${{ vars.NPM_WASM_NAME }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: addon-*
+          path: addons
+      - name: Pack, install offline from the tarball and use it once
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ -n "${NPM_WASM_NAME:-}" ] || { echo "::error::repository variable NPM_WASM_NAME is not set"; exit 1; }
+          (cd rust && rustup toolchain install && rustup target add wasm32-unknown-unknown)
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/wasm-target"
+          (cd rust && cargo build --release --locked --target wasm32-unknown-unknown --package dostoevsky-wasm)
+          python3 scripts/npm_tarballs_built.py --into out --npm npm --node node \
+            --addon "linux-x64=addons/addon-linux-x64/dostoevsky.node" \
+            --addon "linux-arm64=addons/addon-linux-arm64/dostoevsky.node" \
+            --addon "darwin-arm64=addons/addon-darwin-arm64/dostoevsky.node" \
+            --module "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/dostoevsky_wasm.wasm" \
+            --addon-name "$NPM_ADDON_NAME" --wasm-name "$NPM_WASM_NAME"
+          cat out/TARBALLS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-addon
+          path: out/*.tgz
+          if-no-files-found: error
+
+  npm-publish:
+    name: npm publish
+    needs: [plan, npm]
+    if: needs.plan.outputs.npm == 'true' && needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      NPM_ADDON_NAME: ${{ vars.NPM_ADDON_NAME }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-addon
+          path: out
+      - name: Publish the addon tarball with provenance
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -n "$NODE_AUTH_TOKEN" ] || { echo "::error::secret NPM_TOKEN is not set in the npm environment"; exit 1; }
+          file="${NPM_ADDON_NAME#@}"
+          file="out/${file//\//-}-$VERSION.tgz"
+          ls -l out
+          test -f "$file"
+          npm publish "$file" --provenance --access public
+
+  release:
+    name: GitHub release
+    needs: [plan, crates, wheels, pypi, addon, npm, npm-publish]
+    if: >-
+      always() && needs.plan.result == 'success' && needs.plan.outputs.release == 'true' &&
+      needs.plan.outputs.publish == 'true' &&
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the checked source archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          sh scripts/release.sh "$VERSION"
+          ls -l dist
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '{wheel-*,npm-addon}'
+          path: assets
+          merge-multiple: true
+        continue-on-error: true
+      - name: Checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir release
+          cp "dist/dostoevsky-$VERSION.tar.gz" release/
+          if [ -d assets ]; then find assets -type f \( -name '*.whl' -o -name '*.tgz' \) -exec cp {} release/ \; ; fi
+          (cd release && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: release/*
+      - name: Create the release
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release create "v$VERSION" release/* \
+            --target "$GITHUB_SHA" \
+            --title "Dostoevsky $VERSION" \
+            --generate-notes

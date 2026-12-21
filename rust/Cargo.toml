@@ -27,7 +27,9 @@ license = "MIT"
 repository = "https://github.com/rodriveracom/dostoevsky"
 keywords = ["queue", "log", "stream", "durable", "embedded"]
 categories = ["database-implementations"]
-# Nothing is published before an approved release: that row removes this line's effect.
+# A crate is published only if its own manifest says publish = true: the four crates of the facade closure do
+# (.github/workflows/publish.yml publishes them, in dependency order, when VERSION is not yet on crates.io). The
+# bindings, the C ABI, the CLI, the server and the memory crate stay unpublished.
 publish = false
 
 [workspace.dependencies]

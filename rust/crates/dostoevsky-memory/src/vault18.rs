@@ -1,0 +1,313 @@
+//! Experimental single-writer API. Encrypted WAL and session-private projection.
+#![allow(dead_code, unused_imports)]
+include!("crypto18.inc");
+include!("wal18.inc");
+use crate::{
+    PreparedPut,
+    index::segments::delta::{LiveCut, WaveLab},
+};
+use dostoevsky_core::node::Context;
+use std::{
+    fs,
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
+};
+fn err(e: impl std::fmt::Debug) -> io::Error {
+    io::Error::other(format!("{e:?}"))
+}
+pub struct Vault(PathBuf);
+struct Temp(PathBuf);
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+pub struct Compartment {
+    live: Projection,
+    _mount: crate::index::segments::pages::Mount,
+    scratch: Temp,
+    file: File,
+    key: Key,
+    state: State,
+    failed: bool,
+}
+impl Vault {
+    pub fn open(path: &Path) -> R<Self> {
+        fs::DirBuilder::new().mode(0o700).recursive(true).create(path)?;
+        Ok(Self(path.canonicalize()?))
+    }
+    pub fn compartment(&self, id: &str, master: &[u8]) -> R<Compartment> {
+        if id.is_empty()
+            || id.len() > 64
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return Err(bad());
+        }
+        let key = derive(&master.try_into().map_err(err)?, b"dost-v42.18-test", id.as_bytes())?;
+        let path = self.0.join(format!("{id}.wal"));
+        let file = OpenOptions::new()
+            .mode(0o600)
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        file.try_lock().map_err(err)?;
+        let fresh = file.metadata()?.len() == 0;
+        let state = if fresh {
+            let s = initialize(&file, &key)?;
+            File::open(&self.0)?.sync_all()?;
+            s
+        } else {
+            let r = recover(&file, &key)?;
+            if r.incomplete != 0 {
+                return Err(bad());
+            }
+            r.state
+        };
+        let dir = self.0.join(format!(".vault24-{:x}", u(&random::<8>()?)));
+        fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        let scratch = Temp(dir.clone());
+        let _mount=crate::index::segments::pages::mount(&dir,&key)?;
+        let live = Projection::new(dir)?;
+        if !fresh {
+            let check = replay_scan(
+                false,
+                |scope, body| {
+                    if scope != 0 {
+                        return Err(bad());
+                    }
+                    live.push(decode(body)?)?;
+                    Ok(())
+                },
+                &file,
+                &key,
+                State::empty(),
+                false,
+            )?;
+            if check.incomplete != 0 || check.state != state {
+                return Err(bad());
+            }
+            live.cut()?;
+        }
+        Ok(Compartment {
+            live,
+            _mount, scratch,
+            file,
+            key,
+            state,
+            failed: false,
+        })
+    }
+}
+// UTF-8 key TAB positive order TAB text LF, up to 1,024 rows.
+fn decode(batch: &[u8]) -> R<Vec<PreparedPut>> {
+    if batch.len() > MAX || !batch.ends_with(b"\n") {
+        return Err(bad());
+    }
+    let mut rows = Vec::new();
+    for line in std::str::from_utf8(batch).map_err(err)?.split_terminator('\n') {
+        if rows.len() >= 1024 {
+            return Err(bad());
+        }
+        let mut f = line.splitn(3, '\t');
+        let id = f.next().ok_or_else(bad)?;
+        let order: u64 = f.next().ok_or_else(bad)?.parse().map_err(err)?;
+        let body = f.next().ok_or_else(bad)?;
+        if id.is_empty() || order == 0 || body.is_empty() {
+            return Err(bad());
+        }
+        rows.push(PreparedPut::from_content(id, body.as_bytes(), order, "doc").map_err(err)?);
+    }
+    if rows.is_empty() {
+        return Err(bad());
+    }
+    Ok(rows)
+}
+impl Compartment {
+    pub fn put_many(&mut self, batch: &[u8]) -> R<u64> {
+        if self.failed {
+            return Err(bad());
+        }
+        let rows = decode(batch)?;
+        let g = self.state.seq;
+        if g >= u32::MAX as u64 {
+            return Err(bad());
+        }
+        self.failed = true;
+        let seq = append(
+            &self.file,
+            &self.key,
+            &mut self.state,
+            0,
+            ((g / W as u64) << 32) | g,
+            batch,
+        )?;
+        self.live.push(rows)?;
+        self.failed = false;
+        Ok(seq)
+    }
+    pub fn search(&self, q: &str, limit: usize) -> R<Vec<String>> {
+        if self.failed || q.trim().is_empty() || !(1..=100).contains(&limit) {
+            return Err(bad());
+        }
+        let terms = q.split_whitespace().collect::<Vec<_>>();
+        let page = self
+            .live
+            .cut()?
+            .search(&Context::background(), &terms, "", limit)
+            .map_err(err)?;
+        Ok(page.results.into_iter().map(|x| x.key).collect())
+    }
+    pub fn flush(&mut self) -> R<()> {
+        if self.failed {
+            return Err(bad());
+        }
+        self.failed = true;
+        self.live.cut()?;
+        self.failed = false;
+        Ok(())
+    }
+}
+#[test]
+fn isolation18() -> R<()> {
+    let path = std::env::temp_dir().join(format!("test18-{}", u(&random::<8>()?)));
+    let v = Vault::open(&path)?;
+    let _cleanup = Temp(path);
+    assert!(v.compartment("x", &[4; 31]).is_err());
+    let mut a = v.compartment("a", &[4; 32])?;
+    assert!(v.compartment("a", &[4; 32]).is_err());
+    assert!(a.put_many(b"lab/doc/k\t1\talpha\nbad\n").is_err());
+    assert_eq!(a.put_many(b"lab/doc/k\t1\talpha\n")?, 1);
+    assert!(v.compartment("b", &[4; 32])?.search("alpha", 1)?.is_empty());
+    a.put_many(b"lab/doc/k\t2\tbeta\n")?;
+    a.flush()?;
+    drop(a);
+    assert!(v.compartment("a", &[5; 32]).is_err());
+    let a = v.compartment("a", &[4; 32])?;
+    assert!(a.search("alpha", 1)?.is_empty());
+    assert_eq!(a.search("beta", 1)?, ["lab/doc/k"]);
+    Ok(())
+}
+
+use std::sync::{
+    Arc,
+    mpsc::{SyncSender, sync_channel},
+};
+enum Request {
+    Group(Vec<PreparedPut>),
+    Barrier(SyncSender<Arc<LiveCut>>),
+}
+struct Projection {
+    tx: Option<SyncSender<Request>>,
+    worker: Option<std::thread::JoinHandle<R<()>>>,
+}
+impl Projection {
+    fn new(path: PathBuf) -> R<Self> {
+        let (tx, rx) = sync_channel(4);
+        let (ready, init) = sync_channel(0);
+        let worker = std::thread::Builder::new()
+            .name("vault-projection".into())
+            .spawn(move || -> R<()> {
+                let ctx = Context::background();
+                let mut live = WaveLab::new(&path, &ctx).map_err(err)?;
+                live.configure4213("cap15").map_err(err)?;
+                ready.send(()).map_err(err)?;
+                let mut pending = Vec::with_capacity(8);
+                let mut dirty = false;
+                let mut seed = 0;
+                while let Ok(req) = rx.recv() {
+                    let reply = match req {
+                        Request::Group(rows) => {
+                            pending.push(rows);
+                            dirty = true;
+                            if pending.len() < 8 {
+                                continue;
+                            }
+                            None
+                        }
+                        Request::Barrier(ret) => Some(ret),
+                    };
+                    if dirty {
+                        let drain = reply.is_some();
+                        live.wave(&ctx, pending.drain(..), |_, _| {}, |_| {}, 4, 12288, drain)
+                            .map_err(err)?;
+                        if drain {
+                            live.settle_sdk19(&mut seed).map_err(err)?;
+                            dirty = false;
+                        }
+                    }
+                    if let Some(ret) = reply {
+                        ret.send(live.snapshot19().map_err(err)?).map_err(|_| bad())?;
+                    }
+                }
+                // The WAL is durable. An unobserved tail needs no scratch flush on close.
+                Ok(())
+            })?;
+        init.recv().map_err(err)?;
+        Ok(Self {
+            tx: Some(tx),
+            worker: Some(worker),
+        })
+    }
+    fn push(&self, rows: Vec<PreparedPut>) -> R<()> {
+        self.tx
+            .as_ref()
+            .ok_or_else(bad)?
+            .send(Request::Group(rows))
+            .map_err(|_| bad())
+    }
+    fn cut(&self) -> R<Arc<LiveCut>> {
+        let (tx, rx) = sync_channel(0);
+        self.tx
+            .as_ref()
+            .ok_or_else(bad)?
+            .send(Request::Barrier(tx))
+            .map_err(|_| bad())?;
+        rx.recv().map_err(err)
+    }
+}
+impl Drop for Projection {
+    fn drop(&mut self) {
+        drop(self.tx.take());
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[test]
+fn sdk19_barriers_and_wal_only() -> R<()> {
+    let path = std::env::temp_dir().join(format!("sdk19-{}", u(&random::<8>()?)));
+    let v = Vault::open(&path)?;
+    let _cleanup = Temp(path);
+    let mut a = v.compartment("x", &[3; 32])?;
+    for n in 1..=16 {
+        a.put_many(format!("lab/doc/k\t{n}\tvalue{n}\n").as_bytes())?;
+    }
+    assert_eq!(a.search("value16", 1)?, ["lab/doc/k"]);
+    assert!(a.search("value1", 1)?.is_empty());
+    a.flush()?;
+    a.put_many(b"lab/doc/k\t17\tfinal\n")?;
+    drop(a);
+    assert_eq!(fs::read_dir(&v.0)?.count(), 1);
+    let a = v.compartment("x", &[3; 32])?;
+    assert_eq!(a.search("final", 1)?, ["lab/doc/k"]);
+    assert!(a.search("value16", 1)?.is_empty());
+    Ok(())
+}
+mod stream20; pub use stream20::{Stream,Next};
+
+#[test]
+fn relative_sdk_scope() -> R<()> {
+    let dir = PathBuf::from(format!("relative24-{:x}", u(&random::<8>()?)));
+    let vault = Vault::open(&dir)?;
+    let _cleanup = Temp(dir);
+    let mut c = vault.compartment("lab", &[65; 32])?;
+    c.put_many(b"lab/doc/k\t1\tblue sky\n")?;
+    c.flush()?;
+    assert_eq!(c.search("blue", 1)?, ["lab/doc/k"]);
+    Ok(())
+}

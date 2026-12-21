@@ -1,5 +1,5 @@
 //! The memory writer must propagate a failed segment sync to its caller.
-#[path = "../test-support/temp_dir.rs"]
+#[path = "../../../tests/support/temp_dir.rs"]
 mod temp_dir;
 use dostoevsky_core::seam;
 use dostoevsky_format::sha256;

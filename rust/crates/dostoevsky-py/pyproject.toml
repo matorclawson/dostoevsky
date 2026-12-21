@@ -1,0 +1,33 @@
+# The packaging of the Python module for maturin (the release workflow builds the wheels and the source
+# distribution with it). The version is the workspace's, which .github/release/stamp.py sets at release time.
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "pydostoevsky"
+description = "The Dostoevsky engine in your Python process: a durable, embedded message and stream store."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dynamic = ["version"]
+keywords = ["dostoevsky", "streaming", "durable", "queue", "messaging"]
+classifiers = [
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Rust",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: Implementation :: CPython",
+  "Topic :: System :: Distributed Computing",
+]
+
+[project.urls]
+Homepage = "https://github.com/rodriveracom/dostoevsky"
+Source = "https://github.com/rodriveracom/dostoevsky/tree/main/rust/crates/dostoevsky-py"
+
+[tool.maturin]
+module-name = "pydostoevsky"
+# One wheel per platform for every CPython from 3.10 on (pyo3's abi3-py310 feature in Cargo.toml).
+# The profile `addon` is the release profile without stripping: the loader of macOS 27 refuses a stripped library.
+profile = "addon"
+strip = false

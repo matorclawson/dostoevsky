@@ -5,11 +5,14 @@ DESTDIR ?=
 export DESTDIR
 VERSION := $(shell cat VERSION)
 
-.PHONY: help verify rust-verify public-docs terms syncproof-test release-archive-test build test release release-check contracts conformance-rust
+.PHONY: help verify verify-fast release-tools-test rust-verify public-docs terms syncproof-test release-archive-test build test release release-check contracts conformance-rust
 help: ## List development, release and deployment commands
 	@awk 'BEGIN {FS=":.*## "} /^[a-z][a-z-]*:.*## / {printf "  %-18s %s\n", $$1, $$2}' Makefile
 
-verify: public-docs terms syncproof-test release-archive-test rust-install-test rust-verify ## Run Rust and contract checks without Go
+verify-fast: public-docs terms release-tools-test ## The quick lane of the zeo workflow: the public tree, retired terms and the release tools
+release-tools-test: ## Test the version plan and the version stamp of the release workflow (standard library only)
+	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) .github/release/test_release.py
+verify: public-docs terms release-tools-test syncproof-test release-archive-test rust-install-test rust-verify ## Run Rust and contract checks without Go
 rust-verify: rust-check contracts gateway-clients ## Check Rust and externally exercised engine, server and gateway
 public-docs: ## Keep the internal design directory out of the public tree
 	@test ! -e docs/design && test ! -L docs/design || { \

@@ -27,7 +27,8 @@ license = "MIT"
 repository = "https://github.com/rodriveracom/dostoevsky"
 keywords = ["queue", "log", "stream", "durable", "embedded"]
 categories = ["database-implementations"]
-# Nothing is published before an approved release: that row removes this line's effect.
+# A crate is published only if its own manifest says publish = true: the six crates that
+# .github/workflows/publish.yml publishes do. The bindings, the C ABI, the CLI and the server stay unpublished.
 publish = false
 
 [workspace.dependencies]

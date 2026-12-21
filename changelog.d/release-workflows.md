@@ -1,0 +1,2 @@
+bump: minor
+Releases are now cut by `.github/workflows/publish.yml` on every merge to `main`: the version is computed from the tags and the `changelog.d` fragments, the Rust command-line tools, the `pydostoevsky` wheels and source distribution, and the Node addon are built and checked, `vX.Y.Z` is tagged, and the crates, the Python package and the npm package are published by trusted publishing with a GitHub Release and an attested release event.

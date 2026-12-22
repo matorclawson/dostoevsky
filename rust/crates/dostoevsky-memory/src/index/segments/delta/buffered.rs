@@ -1876,6 +1876,17 @@ impl BufferedLive {
 pub struct WaveLab(BufferedLive);
 #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
 impl WaveLab {
+    pub(crate) fn read27(path:&Path)->Result<Arc<LiveCut>>{
+        let live=LiveCut::load(&path.join(REL))?;
+        if live.semantic.is_none() || live.head.count==0 {return Err(bad())}
+        Ok(Arc::new(live))
+    }
+    pub(crate) fn restored26(path:&Path,c:&Context)->Result<Self>{
+        let w=SegmentWriter::open_inner(path,c,false)?;
+        let live=w.into_managed_live(c)?;
+        if live.buffer.durable.semantic.is_none() || live.buffer.durable.head.count==0{return Err(bad())}
+        Ok(Self(live.with_background_keys()?))
+    }
     pub fn new(path:&Path,c:&Context)->Result<Self>{
         Ok(Self(SegmentWriter::open(path,c)?.into_managed_live(c)?.with_semantic_edits()?.with_background_keys()?))
     }

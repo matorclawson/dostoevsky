@@ -15,9 +15,10 @@ impl Vault {
     fn open(path: PathBuf) -> PyResult<Self> {
         Ok(Self(core18::Vault::open(&path)?))
     }
-    fn compartment(&self, py: Python<'_>, id: &str, key: &[u8]) -> PyResult<Compartment> {
+    #[pyo3(signature=(id,key,*,persistent=None))]
+    fn compartment(&self, py: Python<'_>, id: &str, key: &[u8],persistent:Option<bool>) -> PyResult<Compartment> {
         Ok(Compartment(Mutex::new(Some(
-            py.detach(|| self.0.compartment(id, key))?,
+            py.detach(|| self.0.compartment_with_persistence(id, key,persistent))?,
         ))))
     }
 }

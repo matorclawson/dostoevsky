@@ -82,6 +82,8 @@ fn bucket(k: &[u8], n: usize) -> usize {
     ((checksum(k) as u64 * n as u64) >> 32) as usize
 }
 pub(super) fn identity(root: &Path) -> Result<Vec<u8>> {
+    #[cfg(feature="experimental-v42")]
+    if pages::protected(root){return Ok([MAGIC,&pages::sdk_identity26(root).map_err(from_io)?].concat())}
     let m = fs::metadata(root.join("../../journal.v1")).map_err(from_io)?;
     let mut b = MAGIC.to_vec();
     write_u64(&mut b, m.dev());

@@ -23,7 +23,7 @@ struct Segment {
 }
 pub struct Stream {
     dir: PathBuf,
-    _lock: File,
+    _lock: lifecycle::WalGuard,
     key: Key,
     lossy: bool,
     quota: u64,
@@ -79,8 +79,7 @@ impl Vault {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
             Err(e) => return Err(e),
         };
-        let lock = File::open(&dir)?;
-        lock.try_lock().map_err(err)?;
+        let lock = lifecycle::WalGuard::acquire(File::open(&dir)?)?;
         let mut s = Stream {
             dir,
             _lock: lock,
@@ -510,4 +509,22 @@ mod tests {
         drop(other);
         fs::remove_dir_all(path).unwrap()
     }
+}
+
+#[test]
+fn stream_lock_control28() -> R<()> {
+    let path = std::env::temp_dir().join(format!("stream28-{}", u(&random::<8>()?)));
+    let v = Vault::open(&path)?;
+    let _clean = Temp(path);
+    let acquire = || v.stream("test", &[1; 32], false, LIMIT);
+    let mut a = acquire()?;
+    a.append_many(b"one")?;
+    let duplicate = a._lock.try_clone()?;
+    assert!(acquire().is_err());
+    drop(a);
+    let b = acquire()?;
+    assert_eq!(b.head(), 1);
+    drop(duplicate);
+    assert!(acquire().is_err());
+    Ok(())
 }

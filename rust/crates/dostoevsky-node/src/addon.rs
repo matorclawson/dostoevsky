@@ -553,12 +553,12 @@ unsafe fn vault18(env:Env,info:CallbackInfo)->Call<Value>{
             }
         })
     }
-    if op=="open"{
+    if matches!(op.as_str(),"open"|"persist"|"volatile"){
         let path=unsafe{string(env,a)?};
         let id=unsafe{string(env,b)?};
         let key=unsafe{bytes(env,c)?}.ok_or_else(||Failure::other("key"))?;
         if unsafe{boolean(env,d)?}{return Err(Failure::other("plaintext disabled"))}
-        let live=Vault::open(Path::new(&path)).and_then(|v|v.compartment(&id,&key)).map_err(fail)?;
+        let live=Vault::open(Path::new(&path)).and_then(|v|v.compartment_with_persistence(&id,&key,match op.as_str(){"persist"=>Some(true),"volatile"=>Some(false),_=>None})).map_err(fail)?;
         LIVE.with(|l|l.replace(Some(live)));
         return unsafe{undefined(env)}
     }

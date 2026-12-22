@@ -16,6 +16,8 @@ fn err(e: impl std::fmt::Debug) -> io::Error {
     io::Error::other(format!("{e:?}"))
 }
 pub struct Vault(PathBuf);
+mod lifecycle;
+mod persistent;
 struct Temp(PathBuf);
 impl Drop for Temp {
     fn drop(&mut self) {
@@ -23,10 +25,11 @@ impl Drop for Temp {
     }
 }
 pub struct Compartment {
+    root26: Option<persistent::Root>,
     live: Projection,
     _mount: crate::index::segments::pages::Mount,
     scratch: Temp,
-    file: File,
+    file: lifecycle::WalGuard,
     key: Key,
     state: State,
     failed: bool,
@@ -37,6 +40,10 @@ impl Vault {
         Ok(Self(path.canonicalize()?))
     }
     pub fn compartment(&self, id: &str, master: &[u8]) -> R<Compartment> {
+        self.compartment_with_persistence(id, master, None)
+    }
+    pub fn compartment_with_persistence(&self, id: &str, master: &[u8], persistent: Option<bool>) -> R<Compartment> {
+        let clock = Instant::now();
         if id.is_empty()
             || id.len() > 64
             || !id
@@ -46,6 +53,7 @@ impl Vault {
             return Err(bad());
         }
         let key = derive(&master.try_into().map_err(err)?, b"dost-v42.18-test", id.as_bytes())?;
+        let derived = clock.elapsed();
         let path = self.0.join(format!("{id}.wal"));
         let file = OpenOptions::new()
             .mode(0o600)
@@ -54,7 +62,7 @@ impl Vault {
             .create(true)
             .truncate(false)
             .open(path)?;
-        file.try_lock().map_err(err)?;
+        let file = lifecycle::WalGuard::acquire(file)?;
         let fresh = file.metadata()?.len() == 0;
         let state = if fresh {
             let s = initialize(&file, &key)?;
@@ -67,11 +75,65 @@ impl Vault {
             }
             r.state
         };
-        let dir = self.0.join(format!(".vault24-{:x}", u(&random::<8>()?)));
+        let recovered = clock.elapsed();
+        let dir = lifecycle::prepare(&self.0, &key, !fresh)?;
+        let enabled = persistent.unwrap_or(true);
+        let mut root26 = if enabled {
+            Some(persistent::Root::new(&self.0, &key)?)
+        } else {
+            None
+        };
+        if let Some(root) = root26.as_mut() {
+            if !fresh {
+                fs::DirBuilder::new().mode(0o700).create(&dir)?;
+                let scratch = Temp(dir.clone());
+                let _mount = crate::index::segments::pages::mount(&dir, &key)?;
+                if enabled {
+                    crate::index::segments::pages::align27(&dir)?;
+                }
+                let mount_start = clock.elapsed();
+                match root.restore(&file, &key, &state, &dir) {
+                    Ok(live) => {
+                        if std::env::var_os("DOST_PROFILE").is_some() {
+                            eprintln!("prepare_us={} checkpoint_us={}", (mount_start-recovered).as_micros(), (clock.elapsed()-mount_start).as_micros());
+                            eprintln!(
+                                "derive_us={} wal_us={} mount_us={} writer={}",
+                                derived.as_micros(),
+                                (recovered - derived).as_micros(),
+                                (clock.elapsed() - recovered).as_micros(),
+                                live.tx.is_some()
+                            );
+                        }
+                        if std::env::var_os("DOST_TRACE26").is_some() {
+                            eprintln!("restore26 {} {}", root.through, state.seq - root.through);
+                        }
+                        return Ok(Compartment {
+                            root26,
+                            live,
+                            _mount,
+                            scratch,
+                            file,
+                            key,
+                            state,
+                            failed: false,
+                        });
+                    }
+                    Err(e) => {
+                        if std::env::var_os("DOST_TRACE26").is_some() {
+                            eprintln!("fallback26 {e:?}");
+                        }
+                    }
+                }
+            }
+        }
+
         fs::DirBuilder::new().mode(0o700).create(&dir)?;
         let scratch = Temp(dir.clone());
-        let _mount=crate::index::segments::pages::mount(&dir,&key)?;
-        let live = Projection::new(dir)?;
+        let _mount = crate::index::segments::pages::mount(&dir, &key)?;
+        if enabled {
+            crate::index::segments::pages::align27(&dir)?;
+        }
+        let live = Projection::new(dir, false)?;
         if !fresh {
             let check = replay_scan(
                 false,
@@ -93,8 +155,10 @@ impl Vault {
             live.cut()?;
         }
         Ok(Compartment {
+            root26,
             live,
-            _mount, scratch,
+            _mount,
+            scratch,
             file,
             key,
             state,
@@ -132,6 +196,9 @@ impl Compartment {
             return Err(bad());
         }
         let rows = decode(batch)?;
+        if self.live.reader.is_some() {
+            self.live = Projection::new(self.scratch.0.clone(), true)?;
+        }
         let g = self.state.seq;
         if g >= u32::MAX as u64 {
             return Err(bad());
@@ -167,6 +234,9 @@ impl Compartment {
         }
         self.failed = true;
         self.live.cut()?;
+        if let Some(r) = self.root26.as_mut() {
+            r.save(&self.key, &self.state, &self.scratch.0)?;
+        }
         self.failed = false;
         Ok(())
     }
@@ -202,17 +272,42 @@ enum Request {
 }
 struct Projection {
     tx: Option<SyncSender<Request>>,
-    worker: Option<std::thread::JoinHandle<R<()>>>,
+    worker: std::sync::Mutex<Option<std::thread::JoinHandle<R<()>>>>,
+    reader: Option<Arc<LiveCut>>,
+}
+fn worker_failure(handle: std::thread::JoinHandle<R<()>>) -> io::Error {
+    match handle.join() {
+        Ok(Err(e)) => e,
+        Ok(Ok(())) => io::Error::other("projection stopped before acknowledgement"),
+        Err(p) => std::panic::resume_unwind(p),
+    }
 }
 impl Projection {
-    fn new(path: PathBuf) -> R<Self> {
+    fn reader(path: &Path) -> R<Self> {
+        let cut = WaveLab::read27(path).map_err(err)?;
+        Ok(Self {
+            tx: None,
+            worker: Default::default(),
+            reader: Some(cut),
+        })
+    }
+    fn failure(&self) -> io::Error {
+        let handle = self.worker.lock().unwrap_or_else(|p| p.into_inner()).take();
+        handle.map(worker_failure).unwrap_or_else(bad)
+    }
+    fn new(path: PathBuf, restored: bool) -> R<Self> {
         let (tx, rx) = sync_channel(4);
         let (ready, init) = sync_channel(0);
         let worker = std::thread::Builder::new()
             .name("vault-projection".into())
             .spawn(move || -> R<()> {
                 let ctx = Context::background();
-                let mut live = WaveLab::new(&path, &ctx).map_err(err)?;
+                let mut live = if restored {
+                    WaveLab::restored26(&path, &ctx)
+                } else {
+                    WaveLab::new(&path, &ctx)
+                }
+                .map_err(err)?;
                 live.configure4213("cap15").map_err(err)?;
                 ready.send(()).map_err(err)?;
                 let mut pending = Vec::with_capacity(8);
@@ -246,10 +341,13 @@ impl Projection {
                 // The WAL is durable. An unobserved tail needs no scratch flush on close.
                 Ok(())
             })?;
-        init.recv().map_err(err)?;
+        if init.recv().is_err() {
+            return Err(worker_failure(worker));
+        }
         Ok(Self {
             tx: Some(tx),
-            worker: Some(worker),
+            worker: std::sync::Mutex::new(Some(worker)),
+            reader: None,
         })
     }
     fn push(&self, rows: Vec<PreparedPut>) -> R<()> {
@@ -257,22 +355,25 @@ impl Projection {
             .as_ref()
             .ok_or_else(bad)?
             .send(Request::Group(rows))
-            .map_err(|_| bad())
+            .map_err(|_| self.failure())
     }
     fn cut(&self) -> R<Arc<LiveCut>> {
+        if let Some(v) = &self.reader {
+            return Ok(v.clone());
+        }
         let (tx, rx) = sync_channel(0);
         self.tx
             .as_ref()
             .ok_or_else(bad)?
             .send(Request::Barrier(tx))
-            .map_err(|_| bad())?;
-        rx.recv().map_err(err)
+            .map_err(|_| self.failure())?;
+        rx.recv().map_err(|_| self.failure())
     }
 }
 impl Drop for Projection {
     fn drop(&mut self) {
         drop(self.tx.take());
-        if let Some(handle) = self.worker.take() {
+        if let Some(handle) = self.worker.get_mut().unwrap_or_else(|p| p.into_inner()).take() {
             let _ = handle.join();
         }
     }
@@ -283,7 +384,7 @@ fn sdk19_barriers_and_wal_only() -> R<()> {
     let path = std::env::temp_dir().join(format!("sdk19-{}", u(&random::<8>()?)));
     let v = Vault::open(&path)?;
     let _cleanup = Temp(path);
-    let mut a = v.compartment("x", &[3; 32])?;
+    let mut a = v.compartment_with_persistence("x", &[3; 32], Some(false))?;
     for n in 1..=16 {
         a.put_many(format!("lab/doc/k\t{n}\tvalue{n}\n").as_bytes())?;
     }
@@ -293,12 +394,13 @@ fn sdk19_barriers_and_wal_only() -> R<()> {
     a.put_many(b"lab/doc/k\t17\tfinal\n")?;
     drop(a);
     assert_eq!(fs::read_dir(&v.0)?.count(), 1);
-    let a = v.compartment("x", &[3; 32])?;
+    let a = v.compartment_with_persistence("x", &[3; 32], Some(false))?;
     assert_eq!(a.search("final", 1)?, ["lab/doc/k"]);
     assert!(a.search("value16", 1)?.is_empty());
     Ok(())
 }
-mod stream20; pub use stream20::{Stream,Next};
+mod stream20;
+pub use stream20::{Next, Stream};
 
 #[test]
 fn relative_sdk_scope() -> R<()> {
@@ -309,5 +411,62 @@ fn relative_sdk_scope() -> R<()> {
     c.put_many(b"lab/doc/k\t1\tblue sky\n")?;
     c.flush()?;
     assert_eq!(c.search("blue", 1)?, ["lab/doc/k"]);
+    Ok(())
+}
+
+impl Drop for Compartment {
+    fn drop(&mut self) {
+        if !self.failed && self.root26.as_ref().is_some_and(|r| r.through != self.state.seq) {
+            let _ = self.flush();
+        }
+    }
+}
+#[test]
+fn worker_error_and_panic27() {
+    let e = worker_failure(std::thread::spawn(|| Err(io::Error::from_raw_os_error(22))));
+    assert_eq!(e.raw_os_error(), Some(22));
+    let p = std::panic::catch_unwind(|| worker_failure(std::thread::spawn(|| panic!("worker27")))).unwrap_err();
+    assert_eq!(p.downcast_ref::<&str>(), Some(&"worker27"));
+}
+#[test]
+fn lazy_reopen_then_write27() -> R<()> {
+    let dir = std::env::temp_dir().join(format!("lazy27-{:x}", u(&random::<8>()?)));
+    let v = Vault::open(&dir)?;
+    let _clean = Temp(dir);
+    let mut w = v.compartment_with_persistence("one", &[3; 32], Some(true))?;
+    w.put_many(b"lab/doc/k\t1\toldterm\n")?;
+    w.flush()?;
+    drop(w);
+    let mut c = v.compartment("one", &[3; 32])?;
+    assert!(c.live.tx.is_none());
+    assert_eq!(c.search("oldterm", 1)?, ["lab/doc/k"]);
+    c.put_many(b"lab/doc/k\t2\tnewterm\n")?;
+    assert!(c.live.tx.is_some());
+    c.flush()?;
+    drop(c);
+    let c = v.compartment("one", &[3; 32])?;
+    assert!(c.live.tx.is_none());
+    assert!(c.search("oldterm", 1)?.is_empty());
+    assert_eq!(c.search("newterm", 1)?, ["lab/doc/k"]);
+    Ok(())
+}
+
+#[test]
+fn persistent_default_and_disposable_override28() -> R<()> {
+    let path = std::env::temp_dir().join(format!("default28-{}", u(&random::<8>()?)));
+    let v = Vault::open(&path)?;
+    let _clean = Temp(path);
+    let mut a = v.compartment("one", &[1; 32])?;
+    assert!(a.root26.is_some());
+    a.put_many(b"lab/doc/k\t1\tfirst\n")?;
+    a.flush()?;
+    drop(a);
+    let mut b = v.compartment_with_persistence("one", &[1; 32], Some(false))?;
+    assert!(b.root26.is_none());
+    b.put_many(b"lab/doc/k\t2\tsecond\n")?;
+    drop(b);
+    let c = v.compartment("one", &[1; 32])?;
+    assert_eq!(c.search("second", 1)?, ["lab/doc/k"]);
+    assert!(c.search("first", 1)?.is_empty());
     Ok(())
 }

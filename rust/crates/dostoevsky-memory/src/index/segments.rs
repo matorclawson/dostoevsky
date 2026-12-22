@@ -48,6 +48,7 @@ mod pages {
  use super::*;
  pub type PageFile=File;
  pub fn protected(_: &Path)->bool{false}
+ pub fn aligned27(_: &Path)->bool{false}
  pub fn input(p:impl AsRef<Path>)->std::io::Result<Input>{File::open(p).map(Input::Native)}
  pub use std::fs::{read as read_disk,rename as relocate};
 }

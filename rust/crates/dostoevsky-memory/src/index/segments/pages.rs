@@ -10,14 +10,17 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
 };
-const PAGE: u64 = 4096;
+const PAGE: u64 = 4096 - 12 - 16;
 const FRAME: u64 = PAGE + 12 + 16;
 struct Generation {
+    secret: Key,
+    salt: Salt,
     aead: LessSafeKey,
     domain: Key,
     state: Mutex<(u64, Vec<bool>)>,
 }
 struct Scope {
+    aligned: bool,
     registrations: usize,
     key: Key,
     files: BTreeMap<PathBuf, Arc<Generation>>,
@@ -38,12 +41,22 @@ pub(crate) fn mount(dir: &Path, key: &Key) -> R<Mount> {
     mounts.insert(
         dir.into(),
         Scope {
+            aligned: false,
             registrations: 0,
             key: k,
             files: BTreeMap::new(),
         },
     );
     Ok(Mount(dir.into()))
+}
+pub fn align27(p: &Path) -> R<()> {
+    scoped(p, |s| {
+        s.aligned = true;
+        Ok(())
+    })
+}
+pub fn aligned27(p: &Path) -> bool {
+    protected(p) && scoped(p, |s| Ok(s.aligned)).unwrap_or(false)
 }
 pub fn protected(p: &Path) -> bool {
     p.ancestors()
@@ -84,6 +97,9 @@ impl PageFile {
         }
     }
     pub fn create(p: &Path, dst: &Path) -> R<Self> {
+        if protected(p) && p.try_exists()? {
+            std::fs::remove_file(p)?;
+        }
         let f = OpenOptions::new()
             .mode(0o600)
             .read(true)
@@ -107,6 +123,8 @@ impl PageFile {
             info.extend_from_slice(&salt);
             let domain = hash(&info);
             let g = Arc::new(Generation {
+                secret: s.key,
+                salt,
                 aead: cipher(&s.key, &salt, &domain)?,
                 domain,
                 state: Mutex::new((0, Vec::new())),
@@ -313,10 +331,11 @@ fn encrypted_page_roundtrip_and_rejection() -> R<()> {
     let f = PageFile::create(&p, &p)?;
     let mut body = vec![b'x'; 8192];
     f.write_all_at(&body, 0)?;
-    f.write_all_at(b"xyz", 4095)?;
-    body[4095..4098].copy_from_slice(b"xyz");
+    f.write_all_at(b"xyz", 4067)?;
+    body[4067..4070].copy_from_slice(b"xyz");
     assert_eq!(read_disk(&p)?, body);
     let raw = std::fs::read(&p)?;
+    assert_eq!(raw.len(), 3 * 4096);
     assert!(!raw.windows(32).any(|w| w == [b'x'; 32]));
     let q = d.join("manifest");
     let other = PageFile::create(&q, &q)?;
@@ -328,4 +347,91 @@ fn encrypted_page_roundtrip_and_rejection() -> R<()> {
     f.raw.set_len(30)?;
     assert!(read_disk(&p).is_err());
     std::fs::remove_dir_all(d)
+}
+
+// The caller encrypts this inventory. Each immutable file has its own original
+// key domain even after a restore into a fresh session.
+pub(crate) fn freeze26(dir: &Path, dest: &Path) -> R<Vec<u8>> {
+    let (files, key) = scoped(dir, |s| Ok((s.files.clone(), s.key)))?;
+    let mut b = key.to_vec();
+    for (p, g) in files {
+        if !p.try_exists()? {
+            continue;
+        }
+        let name = p.strip_prefix(dir).map_err(|_| bad())?.to_str().ok_or_else(bad)?;
+        let n = u16::try_from(name.len()).map_err(|_| bad())?;
+        let size = g.state.lock().map_err(|_| bad())?.0;
+        let file = File::open(&p)?;
+        if file.metadata()?.len() != size.div_ceil(PAGE) * FRAME {
+            return Err(bad());
+        }
+        file.sync_all()?;
+        std::fs::hard_link(&p, dest.join(b.len().to_string()))?;
+        b.extend(n.to_be_bytes());
+        b.extend(name.as_bytes());
+        b.extend(size.to_be_bytes());
+        b.extend(g.secret);
+        b.extend(g.salt);
+        b.extend(g.domain);
+    }
+    File::open(dest)?.sync_all()?;
+    Ok(b)
+}
+pub(crate) fn thaw26(dir: &Path, src: &Path, b: &[u8]) -> R<()> {
+    let mut i = 32;
+    let mut files = BTreeMap::new();
+    while i < b.len() {
+        let f = src.join(i.to_string());
+        let n = u16::from_be_bytes(b.get(i..i + 2).ok_or_else(bad)?.try_into().unwrap()) as usize;
+        i += 2;
+        let name = Path::new(std::str::from_utf8(b.get(i..i + n).ok_or_else(bad)?).map_err(|_| bad())?);
+        if !name.starts_with(".dostoevsky-memory/segments-v1")
+            || !name.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err(bad());
+        }
+        i += n;
+        let r = b.get(i..i + 88).ok_or_else(bad)?;
+        i += 88;
+        let size = u(r);
+        let secret: Key = r[8..40].try_into().unwrap();
+        let salt: Salt = r[40..56].try_into().unwrap();
+        let domain: Key = r[56..].try_into().unwrap();
+        let meta = std::fs::symlink_metadata(&f)?;
+        if !meta.is_file() || Some(meta.len()) != size.div_ceil(PAGE).checked_mul(FRAME) {
+            return Err(bad());
+        }
+        let p = dir.join(name);
+        std::fs::create_dir_all(p.parent().ok_or_else(bad)?)?;
+        std::fs::hard_link(f, &p)?;
+        files.insert(
+            p,
+            Arc::new(Generation {
+                secret,
+                salt,
+                domain,
+                aead: cipher(&secret, &salt, &domain)?,
+                state: Mutex::new((size, vec![])),
+            }),
+        );
+    }
+    scoped(dir, |s| {
+        s.key = b.get(..32).ok_or_else(bad)?.try_into().unwrap();
+        s.files = files;
+        Ok(())
+    })
+}
+pub(crate) fn sdk_identity26(root: &Path) -> R<Vec<u8>> {
+    scoped(root, |s| Ok(hash(&s.key)[..16].to_vec()))
+}
+
+pub(crate) fn install26(src: &Path, dst: &Path) -> R<()> {
+    scoped(src, |s| {
+        let g = s.files.get(src).cloned().ok_or_else(bad)?;
+        std::fs::hard_link(src, dst)?;
+        s.files.insert(dst.into(), g);
+        std::fs::remove_file(src)?;
+        s.files.remove(src);
+        Ok(())
+    })
 }

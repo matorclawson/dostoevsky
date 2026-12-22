@@ -14,7 +14,8 @@ fn main() -> io::Result<()> {
         return Err(io::Error::other("invalid fixture length"));
     }
     let mut batch = vec![0; size * 128];
-    let mut c = vault.compartment("bench", &[37; 32])?;
+    let mode = env::var("PERSIST_OPTION").ok().map(|s| s == "1");
+    let mut c = vault.compartment_with_persistence("bench", &[37; 32], mode)?;
     let mut seq = 0;
 
     for _ in 0..2 {
@@ -28,7 +29,7 @@ fn main() -> io::Result<()> {
         println!("{}", t.elapsed().as_nanos());
     }
     drop(c);
-    let c = vault.compartment("bench", &[37; 32])?;
+    let c = vault.compartment_with_persistence("bench", &[37; 32], mode)?;
     assert!(c.search("previous", 10)?.is_empty());
     for n in (0..nrows).step_by(nrows / 128) {
         assert_eq!(

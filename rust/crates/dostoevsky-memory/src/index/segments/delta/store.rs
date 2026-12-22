@@ -193,7 +193,14 @@ fn field<'a>(c: &mut Cursor<'a>) -> Result<&'a [u8]> {
 impl Restarts {
     fn parse(bytes: &[u8]) -> Result<(Self, usize)> {
         let len = bytes.len().checked_sub(2).ok_or_else(bad)?;
-        let n = u16::from_le_bytes(bytes[len..].try_into().unwrap()) as usize;
+        let mut n = u16::from_le_bytes(bytes[len..].try_into().unwrap()) as usize;
+        let mut len=len;
+        if n==65535 && bytes.len()==4068 {
+            len=u16::from_le_bytes(bytes[4064..4066].try_into().unwrap()) as usize;
+            if !(2..=4064).contains(&len) || bytes[len..4064].iter().any(|&x|x!=0){return Err(bad())}
+            len-=2;
+            n=u16::from_le_bytes(bytes[len..len+2].try_into().unwrap()) as usize;
+        }
         if !(1..=32).contains(&n) {
             return Err(bad());
         }
@@ -1178,12 +1185,17 @@ impl LiveCut {
         let mut rows = 0;
         let mut meta_len = 0;
         let mut meta_crc = 0;
-        let framed = cfg!(feature = "live-lz4") && level > 0 && self.blind && !self.clustered;
+        let aligned26=pages::aligned27(root);
+        let framed = !aligned26 && cfg!(feature = "live-lz4") && level > 0 && self.blind && !self.clustered;
         disk::publish(root, &p, |w| {
             let mut flush = |b: &mut Vec<u8>, k: &mut Vec<u8>| -> std::io::Result<()> {
                 if !b.is_empty() {
                     if framed {
                         *b = encode_frame(b)
+                    }
+                    if aligned26 && b.len()<=4064 && at%4068==0 {
+                        let used=b.len() as u16;
+                        b.resize(4064,0);b.extend(used.to_le_bytes());b.extend(u16::MAX.to_le_bytes());
                     }
                     w.write_all(b)?;
                     meta.clear();
@@ -1203,7 +1215,7 @@ impl LiveCut {
                 if len > MAX_ROW {
                     return Err(std::io::Error::other("delta row exceeds cap"));
                 }
-                let target = if k.first() == Some(&b'k') { state_page } else { PAGE };
+                let target = if aligned26 {4064} else if k.first() == Some(&b'k') { state_page } else { PAGE };
                 if page.len() + len + 2 + 2 * (entries / 16 + 1) > target && !page.is_empty() {
                     index.write(&mut page);
                     flush(&mut page, &mut first)?;

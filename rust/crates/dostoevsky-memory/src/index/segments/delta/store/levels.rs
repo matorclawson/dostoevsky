@@ -503,6 +503,8 @@ pub(in super::super) fn sweep_stage(root: &Path) -> Result<()> {
     Ok(())
 }
 fn install(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(feature = "experimental-v42")]
+    if pages::protected(src) {return pages::install26(src,dst)}
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         use std::{ffi::CString, os::unix::ffi::OsStrExt};

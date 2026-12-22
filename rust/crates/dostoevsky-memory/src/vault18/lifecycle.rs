@@ -1,0 +1,105 @@
+//! The WAL lock is the last resource released after the projector and scratch.
+//! Explicit unlock also releases the open-file-description lock when another
+//! descriptor was duplicated (for instance during process creation).
+use super::*;
+pub(super) struct WalGuard(pub File, u32);
+impl WalGuard {
+    pub(super) fn acquire(file: File) -> R<Self> {
+        file.try_lock().map_err(err)?;
+        Ok(Self(file, std::process::id()))
+    }
+}
+impl std::ops::Deref for WalGuard {
+    type Target = File;
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+impl Drop for WalGuard {
+    fn drop(&mut self) {
+        if self.1 == std::process::id() {
+            let _ = self.0.unlock();
+        }
+    }
+}
+
+// A fresh random salt and compartment-specific authenticator identify owned
+// disposable directories even if killed between mkdir and the first page write.
+// Never sweep legacy unlabelled scratch or another compartment's generations.
+const PREFIX: &str = ".vault24-sdk25-";
+fn label(key: &Key, salt: &Salt) -> R<String> {
+    let tag = derive(key, salt, b"dost/sdk25/owned-projection-directory")?;
+    Ok(format!(
+        "{PREFIX}{}{}",
+        dostoevsky_format::sha256::hex(salt),
+        dostoevsky_format::sha256::hex(&tag)
+    ))
+}
+pub(super) fn prepare(root: &Path, key: &Key, existing: bool) -> R<PathBuf> {
+    if existing {
+        for item in fs::read_dir(root)? {
+            let item = item?;
+            let name = item.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Some(rest) = name.strip_prefix(PREFIX) else {
+                continue;
+            };
+            if rest.len() != 96 || !rest.bytes().all(|c| c.is_ascii_hexdigit()) {
+                continue;
+            }
+            let mut salt = [0; 16];
+            for (i, b) in salt.iter_mut().enumerate() {
+                *b = u8::from_str_radix(&rest[2 * i..2 * i + 2], 16).map_err(err)?;
+            }
+            if label(key, &salt)? == name && item.file_type()?.is_dir() {
+                fs::remove_dir_all(item.path())?;
+            }
+        }
+    }
+    let start = Instant::now();
+    let salt = random()?;
+    let elapsed = start.elapsed();
+    if std::env::var_os("DOST_PROFILE").is_some() {
+        eprintln!("scratch_random_us={}", elapsed.as_micros());
+    }
+    Ok(root.canonicalize()?.join(label(key, &salt)?))
+}
+#[test]
+fn duplicate_descriptor_does_not_extend_vault_ownership() -> R<()> {
+    let path = std::env::temp_dir().join(format!("lock25-{:x}", u(&random::<8>()?)));
+    let v = Vault::open(&path)?;
+    let _clean = Temp(path);
+    let key = [4; 32];
+    let mut c = v.compartment("one", &key)?;
+    let extra = c.file.try_clone()?;
+    assert!(v.compartment("one", &key).is_err());
+    c.put_many(b"lab/doc/k\t1\treopen\n")?;
+    drop(c);
+    let c = v.compartment("one", &key)?;
+    assert_eq!(c.search("reopen", 1)?, ["lab/doc/k"]);
+    drop(extra);
+    assert!(v.compartment("one", &key).is_err());
+    Ok(())
+}
+#[test]
+fn reclaim_only_authenticated_orphans() -> R<()> {
+    let path = std::env::temp_dir().join(format!("owner25-{:x}", u(&random::<8>()?)));
+    let v = Vault::open(&path)?;
+    let _clean = Temp(path.clone());
+    let a = v.compartment("a", &[1; 32])?;
+    let b = v.compartment("b", &[1; 32])?;
+    let stale = path.join(label(&a.key, &[5; 16])?);
+    fs::create_dir(&stale)?;
+    let legacy = path.join(".vault24-legacy");
+    fs::create_dir(&legacy)?;
+    let fake = path.join(format!("{PREFIX}{}", "0".repeat(96)));
+    fs::create_dir(&fake)?;
+    let link = path.join(label(&a.key, &[6; 16])?);
+    std::os::unix::fs::symlink(&legacy, &link)?;
+    drop(a);
+    assert!(v.compartment("a", &[0; 32]).is_err());
+    assert!(stale.exists());
+    let _new = v.compartment("a", &[1; 32])?;
+    assert!(!stale.exists() && b.scratch.0.exists() && legacy.exists() && fake.exists() && link.is_symlink());
+    Ok(())
+}

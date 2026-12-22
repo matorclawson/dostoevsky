@@ -112,6 +112,38 @@ fn text(got: &Got) -> &str {
 }
 
 #[test]
+fn unique_header_rejects_repeated_fields_case_insensitively() {
+    struct Check;
+    impl Handler for Check {
+        fn serve(&self, r: &mut dyn Request) -> Response {
+            let mut w = Response::new(200);
+            let name = if r.path() == "/cookie" { "COOKIE" } else { "ORIGIN" };
+            w.body = r.unique_header(name).unwrap_or(b"refused").to_vec();
+            w
+        }
+    }
+    crate::testing::limit();
+    let srv = server(Arc::new(Check), TIMES);
+    let mut c = connect(&srv);
+    c.write_all(b"GET / HTTP/1.1\r\nHost: h\r\nOrigin: https://owner.example\r\n\r\n")
+        .unwrap();
+    assert_eq!(text(&response(&mut c)), "https://owner.example");
+    c.write_all(b"GET / HTTP/1.1\r\nHost: h\r\nOrigin: https://owner.example\r\noRiGiN: https://evil.example\r\n\r\n")
+        .unwrap();
+    assert_eq!(text(&response(&mut c)), "refused");
+    c.write_all(b"GET / HTTP/1.1\r\nHost: h\r\nOrigin: https://owner.example\r\n \t\r\n\r\n")
+        .unwrap();
+    assert_eq!(text(&response(&mut c)), "refused");
+    c.write_all(b"GET /cookie HTTP/1.1\r\nHost: h\r\nCookie: owner=value\r\n \t\r\n\r\n")
+        .unwrap();
+    assert_eq!(text(&response(&mut c)), "refused");
+    c.write_all(b"GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    assert_eq!(text(&response(&mut c)), "refused");
+    assert!(srv.shutdown(Duration::from_secs(5)));
+}
+
+#[test]
 fn a_connection_is_kept_and_a_response_is_as_go_writes_it() {
     crate::testing::limit();
     let srv = server(Arc::new(Echo), TIMES);

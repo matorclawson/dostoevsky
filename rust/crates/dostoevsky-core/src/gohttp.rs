@@ -23,6 +23,11 @@ pub trait Request {
     fn raw_query(&self) -> &str;
     /// The first value of a header, by a name in any case. Go's `r.Header.Get`.
     fn header(&self, name: &str) -> Option<&[u8]>;
+    /// Return a header only when exactly one field with that name was received.
+    /// Implementations unable to establish uniqueness must return None.
+    fn unique_header(&self, _name: &str) -> Option<&[u8]> {
+        None
+    }
     /// Whether the request is of HTTP/1.1 or later. Go's `r.ProtoAtLeast(1, 1)`.
     fn at_least_1_1(&self) -> bool {
         true

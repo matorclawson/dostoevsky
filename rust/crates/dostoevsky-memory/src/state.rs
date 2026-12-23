@@ -789,7 +789,7 @@ mod tests {
         assert_eq!(as_of_1.results[0].summary, "role=editor");
 
         // Deleting rebuildable .dostoevsky-memory/ yields identical answers.
-        dostoevsky_core::goos::remove_all(dir.join(".dostoevsky-memory")).unwrap();
+        dostoevsky_core::goos::remove_all(&dir.join(".dostoevsky-memory")).unwrap();
         let rebuilt = live_head(&node, &dir, &["entity:user_123"], Some("entity:user_123:"), None, 20).unwrap();
         assert_eq!(rebuilt, head);
 

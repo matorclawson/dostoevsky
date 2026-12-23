@@ -1388,7 +1388,7 @@ mod tests {
         assert_eq!(parent.level, 2);
         assert_eq!(parent.postings(b"match").unwrap(), (0..8).collect::<Vec<u32>>());
         drop(w);
-        dostoevsky_core::goos::remove_all(root).unwrap()
+        dostoevsky_core::goos::remove_all(&root).unwrap()
     }
     #[test]
     fn dense_ranked_prefix_continuation_and_merged_order() {
@@ -1442,7 +1442,7 @@ mod tests {
             );
         }
         drop(w);
-        dostoevsky_core::goos::remove_all(root).unwrap();
+        dostoevsky_core::goos::remove_all(&root).unwrap();
     }
     #[cfg(all(feature = "native-live", not(feature = "disk-live")))]
     #[test]
@@ -1568,7 +1568,7 @@ mod tests {
         assert!(w.search(&c, &["shared"], "", 0).unwrap().results.is_empty());
         assert_eq!(run_budget(2), 32);
         assert!(run_budget(5) > 42);
-        dostoevsky_core::goos::remove_all(root).unwrap()
+        dostoevsky_core::goos::remove_all(&root).unwrap()
     }
     #[cfg(feature = "disk-live")]
     #[test]
@@ -1640,7 +1640,7 @@ mod tests {
         let w = SegmentWriter::open(&dir, &c).unwrap();
         assert!(w.current.lock().unwrap().as_ref().unwrap().disk);
         assert_eq!(w.current_index().refresh(&c).unwrap(), 2);
-        dostoevsky_core::goos::remove_all(dir).unwrap();
+        dostoevsky_core::goos::remove_all(&dir).unwrap();
     }
     #[test]
     fn staggered_recovery_preserves_missing_heads_and_detects_damage() {
@@ -1680,7 +1680,7 @@ mod tests {
         data[21] ^= 1;
         fs::write(path, data).unwrap();
         assert!(SegmentWriter::open(&dir, &c).is_err());
-        dostoevsky_core::goos::remove_all(dir).unwrap();
+        dostoevsky_core::goos::remove_all(&dir).unwrap();
     }
     #[test]
     fn timed_rotation18() {
@@ -1699,7 +1699,7 @@ mod tests {
             let w = SegmentWriter::open(&dir, &c).unwrap();
             assert_eq!(w.search(&c, &["latest"], "", 1).unwrap().results.len(), 1);
             drop(w);
-            dostoevsky_core::goos::remove_all(dir).unwrap();
+            dostoevsky_core::goos::remove_all(&dir).unwrap();
         }
     }
     #[test]
@@ -1751,7 +1751,7 @@ mod tests {
             w.current_index().search(&c, &["item"], "", 5).unwrap().results
         );
         drop(w);
-        dostoevsky_core::goos::remove_all(dir).unwrap();
+        dostoevsky_core::goos::remove_all(&dir).unwrap();
     }
     #[test]
     fn partial_checkpoint_runs_cannot_block_tier_carries() {
@@ -1766,7 +1766,7 @@ mod tests {
         }
         assert_eq!(w.index_stats().0, 1);
         assert_eq!(w.search(&c, &["match"], "", 600).unwrap().results.len(), 516);
-        dostoevsky_core::goos::remove_all(dir).unwrap();
+        dostoevsky_core::goos::remove_all(&dir).unwrap();
     }
     #[test]
     fn intermediate_merge_preserves_external_masks_and_retired_reader() {
@@ -1832,7 +1832,7 @@ mod tests {
         assert_eq!(fresh.search(&c, &["match"], "", 2000).unwrap().results.len(), 1024);
         scrub(&node, &dir, &c).unwrap();
         node.close().unwrap();
-        dostoevsky_core::goos::remove_all(dir).unwrap();
+        dostoevsky_core::goos::remove_all(&dir).unwrap();
     }
 
     #[test]
@@ -1857,7 +1857,7 @@ mod tests {
         assert_eq!(disk::load(&w.root).unwrap().runs.len(), 8);
         assert!(disk::load(&w.root).unwrap().search(&c, &["match"], "", 10).is_err());
         drop(w);
-        dostoevsky_core::goos::remove_all(dir).unwrap();
+        dostoevsky_core::goos::remove_all(&dir).unwrap();
     }
 
     #[test]
@@ -1872,7 +1872,7 @@ mod tests {
             .is(Kind::Limit));
         assert_eq!(w.publish_batch(&c, vec![put("small", "alpha", 1)]).unwrap(), [0]);
         drop(w);
-        dostoevsky_core::goos::remove_all(dir).unwrap();
+        dostoevsky_core::goos::remove_all(&dir).unwrap();
     }
     #[test]
     fn structural_open_lazy_data_and_uncached_scrub() {
@@ -1907,7 +1907,7 @@ mod tests {
         fs::write(manifest, bytes).unwrap();
         assert!(LiveReader::open(&node, &dir).is_err());
         node.close().unwrap();
-        dostoevsky_core::goos::remove_all(dir).unwrap();
+        dostoevsky_core::goos::remove_all(&dir).unwrap();
     }
     #[test]
     fn suffix_replay_dedup_and_cross_run_visibility() {
@@ -1956,7 +1956,7 @@ mod tests {
         assert_eq!(sealed.snapshot, page.snapshot);
         assert_eq!(sealed.indexed_count, 607);
         node.close().unwrap();
-        dostoevsky_core::goos::remove_all(dir).unwrap();
+        dostoevsky_core::goos::remove_all(&dir).unwrap();
     }
     #[test]
     #[cfg(feature = "index-codecs")]
@@ -2032,7 +2032,7 @@ mod tests {
         assert_eq!(w.search(&ctx, &["tag"], "", 32).unwrap().results.len(), 16);
         assert_eq!(w.index_stats().0, 3);
         drop(w);
-        dostoevsky_core::goos::remove_all(dir).unwrap();
+        dostoevsky_core::goos::remove_all(&dir).unwrap();
     }
     #[test]
     fn frozen_is_visible_while_sealing_and_after_swap() {
@@ -2056,7 +2056,7 @@ mod tests {
         });
         assert_eq!(w.search(&c, &["red"], "", 2).unwrap().results.len(), 2);
         drop(w);
-        dostoevsky_core::goos::remove_all(dir).unwrap();
+        dostoevsky_core::goos::remove_all(&dir).unwrap();
     }
 }
 

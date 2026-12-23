@@ -3733,7 +3733,7 @@ mod tests {
             RankMode::Bm25,
         )
         .unwrap();
-        dostoevsky_core::goos::remove_all(dir.join(".dostoevsky-memory")).unwrap();
+        dostoevsky_core::goos::remove_all(&dir.join(".dostoevsky-memory")).unwrap();
         let after_wipe = search_ranked(
             &node,
             &dir,
@@ -3967,7 +3967,7 @@ mod tests {
             },
         )
         .unwrap();
-        dostoevsky_core::goos::remove_all(index_dir_path(&dir)).unwrap();
+        dostoevsky_core::goos::remove_all(&index_dir_path(&dir)).unwrap();
         let rebuilt_bm25 = search_with_options(
             &node,
             &dir,

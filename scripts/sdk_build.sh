@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the Node addon and the Python module with the compartment calls into an empty directory.
+# Builds the Node addon and the Python module with the compartment calls into a directory.
 #
 #   sh scripts/sdk_build.sh OUT
 #
@@ -11,9 +11,13 @@ set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
-python3 "$repo/scripts/node_addon_built.py" --cargo "${CARGO:-cargo}" --features "sdk18${SDK_ALLOC:+,sdk-alloc}" --into "$out"
+# One absolute target directory for Cargo, which runs in rust/, and for the copy below: a relative
+# CARGO_TARGET_DIR means relative to the directory this script was started in.
 target=${CARGO_TARGET_DIR:-$repo/.dev/rust-target}
-(cd "$repo/rust" && CARGO_TARGET_DIR="$target" "${CARGO:-cargo}" build --locked --profile addon -p dostoevsky-py --features sdk18,bundle)
+case $target in /*) ;; *) target=$(pwd)/$target ;; esac
+export CARGO_TARGET_DIR="$target"
+python3 "$repo/scripts/node_addon_built.py" --cargo "${CARGO:-cargo}" --features "sdk18${SDK_ALLOC:+,sdk-alloc}" --into "$out"
+(cd "$repo/rust" && "${CARGO:-cargo}" build --locked --profile addon -p dostoevsky-py --features sdk18,bundle)
 suffix=so
 [ "$(uname)" != Darwin ] || suffix=dylib
 cp "$target/addon/libdostoevsky_py.$suffix" "$out/pydostoevsky.abi3.so"

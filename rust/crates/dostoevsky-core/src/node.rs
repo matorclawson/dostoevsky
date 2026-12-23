@@ -563,6 +563,7 @@ pub(crate) struct Inner {
 /// locked.
 #[derive(Debug, Default)]
 struct Changed {
+    routes: crate::segmented_node::ReadRoutes,
     count: Mutex<u64>,
     sleepers: Mutex<Keyed<Arc<Condvar>>>,
     /// Those who are told of every change and do not sleep here (`Node::on_change`).
@@ -611,6 +612,9 @@ impl std::fmt::Debug for Node {
 }
 
 impl Inner {
+    pub(crate) fn invalidate_routes(&self) {
+        self.changed.routes.clear();
+    }
     /// Wakes every waiter. Go's `stream.signal`, for the whole node.
     pub(crate) fn signal(&self) {
         let mut count = held(self.changed.count.lock());
@@ -961,12 +965,17 @@ impl Node {
         self.read_lock().truncated
     }
 
+    pub(crate) fn routes(&self) -> &crate::segmented_node::ReadRoutes {
+        &self.changed.routes
+    }
+
     /// Go's `Close`.
     pub fn close(&self) -> Result<()> {
         let mut n = self.write_lock();
         if n.closed {
             return Ok(());
         }
+        n.invalidate_routes();
         n.closed = true;
         n.signal();
         n.closed_size = match n.segments.take() {
@@ -1149,6 +1158,31 @@ impl Node {
             }
             self.sleep(ctx, p, offset)?;
         }
+    }
+
+    /// Reject an index directory belonging to another open store, including
+    /// a different directory with identical first and last records.
+    pub fn check_store_dir(&self, dir: &Path) -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let n = self.read_lock();
+        if n.closed {
+            return Err(closed());
+        }
+        let actual = n.journal().file().metadata().map_err(from_io)?;
+        let other = std::fs::metadata(dir.join("journal.v1")).map_err(from_io)?;
+        if actual.dev() != other.dev() || actual.ino() != other.ino() {
+            return Err(conflict());
+        }
+        Ok(())
+    }
+
+    /// Retained partition offsets at one instant, with exclusive end. This
+    /// observation does not pin files. A later read can still return Expired.
+    pub fn retained_range(&self, p: &Partition) -> Result<std::ops::Range<i64>> {
+        let n = self.read_lock();
+        n.check_stream(p)?;
+        let (base, next) = n.stream_bounds(p);
+        Ok(base..next)
     }
 
     /// Go's `Position`.

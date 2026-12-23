@@ -18,3 +18,7 @@ mod napi;
 
 mod plain;
 mod stores;
+
+#[cfg(feature = "sdk-alloc")]
+#[global_allocator]
+static SDK_ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;

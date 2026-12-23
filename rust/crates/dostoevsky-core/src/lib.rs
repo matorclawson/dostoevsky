@@ -208,6 +208,7 @@ pub mod sync;
 pub mod upgrade;
 pub mod workflow_log;
 
+pub mod extent;
 #[cfg(test)]
 mod seglayer_full_tests;
 #[cfg(test)]

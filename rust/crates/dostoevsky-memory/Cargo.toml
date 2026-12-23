@@ -15,9 +15,73 @@ readme = "README.md"
 workspace = true
 
 [dependencies]
+rayon = {version="=1.11.0",optional=true}
+tikv-jemallocator = { version = "=0.6.0", optional = true }
+lz4_flex = {version="0.13", optional=true, default-features=false,features=["std","safe-encode","safe-decode"]}
 dostoevsky-core = { workspace = true }
 dostoevsky-format = { workspace = true }
+rusqlite = { version = "0.32.1", optional = true, default-features = false }
 
 [package.metadata.docs.rs]
 # The core is Unix only.
 targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"]
+
+[features]
+lab-jemalloc = ["dep:tikv-jemallocator"]
+lab-heap = ["experimental-v42"]
+experimental-v42 = ["codec-probe","dep:rayon","dep:libc","dep:aws-lc-rs","dep:lz4_flex"]
+bundle = ["native-live","index-codecs","dep:libc"]
+no-fold-trace = []
+ordered-runs = []
+live-arena = ["native-live"]
+live-flat = ["native-live"]
+live-three-readers = ["native-live"]
+live-lz4 = ["native-live"]
+native-live = ["dep:lz4_flex"]
+disk-live = ["dep:rusqlite"]
+index-codecs = ["sealed-lz4","sealed-zstd"]
+sealed-lz4 = ["dostoevsky-core/sealed-lz4"]
+codec-probe = ["dostoevsky-core/codec-probe"]
+sealed-zstd = ["dostoevsky-core/sealed-zstd"]
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+libc = "0.2"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+libc = {version = "0.2", optional = true}
+
+[[bin]]
+name="dost-bundle"
+path="src/bin/dost-bundle.rs"
+required-features=["bundle"]
+
+[[bin]]
+name="dost-first"
+path="src/bin/first.rs"
+required-features=["bundle"]
+
+[[bin]]
+name="handoff"
+path="src/bin/handoff.rs"
+required-features=["bundle"]
+
+[[bin]]
+name="dost"
+path="src/bin/dost.rs"
+required-features=["bundle"]
+
+[dependencies.aws-lc-rs]
+version = "=1.20.0"
+default-features = false
+features = ["aws-lc-sys","alloc"]
+optional = true
+
+[[bin]]
+name = "dost-v42-lab"
+path = "src/bin/v42lab.rs"
+required-features = ["experimental-v42"]
+
+[[bin]]
+name = "dost-sdk18"
+path = "src/bin/sdk18.rs"
+required-features = ["experimental-v42","native-live"]

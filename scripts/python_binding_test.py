@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Build the plain and seam Python bindings and run their tests.
+"""Build the plain, seam and sdk18 Python bindings and run their tests.
 
   python_binding_test.py [--cargo CARGO]
 
-Uses the interpreter running this script (Python 3.10 or later). Exit 0 if both variants pass.
+Uses the interpreter running this script (Python 3.10 or later). Exit 0 if every variant passes.
 """
 import argparse
 import json
@@ -51,7 +51,7 @@ def main():
         print("python_binding_test.py: wants Python 3.10 or later, and %s is %s" % (sys.executable, sys.version.split()[0]), file=sys.stderr)
         return 1
     environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-    for variant, features in (("plain", ""), ("seam", "seam")):
+    for variant, features in (("plain", ""), ("seam", "seam"), ("sdk18", "sdk18,bundle")):
         into = os.path.join(ROOT, ".dev", "python", variant)
         if not build(args.cargo, features, into):
             return 1

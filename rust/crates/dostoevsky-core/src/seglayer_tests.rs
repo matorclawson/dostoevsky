@@ -828,3 +828,68 @@ fn lookups_retention_and_opening_see_every_segment_with_hints() {
     log.close();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn directory_covers_all_runs_after_reopen_and_retirement() {
+    let _turn = crate::seam::test_turn();
+    let dir = scratch("id-route");
+    filtered_log(&dir, 21);
+    let mut log = open_seg_log(&dir).unwrap();
+    log.enable_id_filters();
+    for i in 0..63 {
+        let mut hits = Vec::new();
+        log.find_ids(0, format!("m{i}").as_bytes(), 21, &mut |s, off, _, _| {
+            hits.push((s, off));
+            false
+        })
+        .unwrap();
+        assert_eq!(hits, [(1 + i / 3, i)]);
+    }
+    log.retire(1);
+    for (key, expected) in [("m1", vec![]), ("m4", vec![4]), ("m62", vec![62])] {
+        let mut hits = Vec::new();
+        log.find_ids(0, key.as_bytes(), 20, &mut |_, off, _, _| {
+            hits.push(off);
+            false
+        })
+        .unwrap();
+        assert_eq!(hits, expected);
+    }
+    drop(log);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn directory_checkpoint_reuses_files_and_rejects_damage() {
+    let _turn = crate::seam::test_turn();
+    let dir = scratch("id-runs");
+    filtered_log(&dir, 21);
+    let root = dir.join("routing");
+    std::fs::create_dir(&root).unwrap();
+    let p = crate::node::Partition::new("events", 0);
+    let mut log = open_seg_log(&dir).unwrap();
+    log.enable_id_filters();
+    let (cut, bytes, keep) = log.save_routes(&root, &p).unwrap();
+    assert_eq!(cut, 63);
+    assert_eq!(log.save_routes(&root, &p).unwrap().2, keep);
+    drop(log);
+    let mut log = open_seg_log(&dir).unwrap();
+    log.enable_id_filters();
+    log.load_routes(&root, cut, &bytes).unwrap();
+    assert_eq!(log.index_loads, 0);
+    let mut hits = vec![];
+    log.find_ids(0, b"m7", 21, &mut |_, off, _, _| {
+        hits.push(off);
+        false
+    })
+    .unwrap();
+    assert_eq!(hits, [7]);
+    assert!(log.load_routes(&root, cut + 1, &bytes).is_err());
+    let path = root.join(format!("route-{:016x}.bin", keep[0]));
+    let mut data = std::fs::read(&path).unwrap();
+    *data.last_mut().unwrap() ^= 1;
+    std::fs::write(path, data).unwrap();
+    assert!(log.load_routes(&root, cut, &bytes).is_err());
+    drop(log);
+    std::fs::remove_dir_all(dir).unwrap();
+}

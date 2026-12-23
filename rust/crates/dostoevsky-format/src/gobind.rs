@@ -58,6 +58,27 @@ impl<T> Slice<T> {
     }
 }
 
+impl Slice<u8> {
+    /// Replace the complete logical value, retaining byte capacity. A recycled
+    /// record must never expose the previous suffix through Go array decoding.
+    pub fn replace_bytes(&mut self, bytes: &[u8]) {
+        let v = self.live.get_or_insert_with(Vec::new);
+        v.clear();
+        v.extend_from_slice(bytes);
+        self.spare.clear();
+    }
+}
+#[test]
+fn retained_bytes_replace_shorter_values() {
+    let mut s = Slice::default();
+    s.set(vec![1u8; 256]);
+    let ptr = s.get().unwrap().as_ptr();
+    s.replace_bytes(b"ok");
+    assert_eq!(s.get(), Some(b"ok".as_slice()));
+    assert_eq!(ptr, s.get().unwrap().as_ptr());
+    s.replace_bytes(&[]);
+    assert_eq!(s.get(), Some(b"".as_slice()));
+}
 impl<T: Default> Slice<T> {
     /// Go's `decodeState.array` for a slice.
     pub fn array(&mut self, values: &[Value], element: impl Fn(&mut T, &Value) -> Decoded<()>) -> Decoded<()> {
@@ -347,5 +368,15 @@ pub fn members<'a>(v: &'a Value, what: &str) -> Decoded<Option<&'a [(String, Val
         Value::Null => Ok(None),
         Value::Object(m) => Ok(Some(m)),
         _ => wrong(what, v, "struct"),
+    }
+}
+
+impl Slice<u8> {
+    /// Replace a binary record while retaining its allocation for the next batch.
+    pub fn copy_bytes(&mut self, value: &[u8]) {
+        self.spare.clear();
+        let dst = self.live.get_or_insert_with(Vec::new);
+        dst.clear();
+        dst.extend_from_slice(value);
     }
 }

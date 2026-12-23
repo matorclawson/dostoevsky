@@ -96,8 +96,16 @@ contracts: conformance-rust rust-build ## Run wire and server contracts against 
 	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) contracts/v1/gateway/run.py --gateway rust=.dev/bin/dostoevsky-gateway-rust --lacks rust=inherit
 
 .PHONY: python-binding-test
-python-binding-test: ## Build and test the plain and seam Python bindings
+python-binding-test: ## Build and test the plain, seam and sdk18 Python bindings
 	@PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" scripts/python_binding_test.py --cargo "$(CARGO)"
+
+.PHONY: sdk18-test
+sdk18-test: python-binding-test ## Engine tests with the compartment features, then the Python and Node compartment calls
+	@cd rust && "$(CARGO)" clippy -p dostoevsky-memory --features experimental-v42,native-live,codec-probe --all-targets -- -D warnings
+	@# The engine tests hold more files open than the 256 a macOS shell allows by default.
+	@cd rust && ulimit -n 4096 && "$(CARGO)" test -p dostoevsky-memory --features experimental-v42,native-live,codec-probe --lib
+	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) scripts/node_addon_built.py --cargo "$(CARGO)" --features sdk18 --into .dev/node-sdk18
+	@DOSTOEVSKY_NODE_SDK18_ADDON="$(CURDIR)/.dev/node-sdk18/dostoevsky.node" node --test rust/crates/dostoevsky-node/test/sdk18.test.js
 
 # The package of that module (install name pydostoevsky): nothing here uploads anything.
 .PHONY: python-wheel python-wheel-test

@@ -364,7 +364,7 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&base).unwrap();
+        dostoevsky_core::goos::mkdir_all(&base).unwrap();
         base
     }
 
@@ -451,6 +451,6 @@ mod tests {
         assert_eq!(bin_slice[0].sha256, sha256::hex(&sha256::digest(raw_bin)));
 
         node.close().unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 }

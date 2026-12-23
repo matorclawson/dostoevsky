@@ -721,7 +721,7 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&base).unwrap();
+        dostoevsky_core::goos::mkdir_all(&base).unwrap();
         base
     }
 
@@ -789,12 +789,12 @@ mod tests {
         assert_eq!(as_of_1.results[0].summary, "role=editor");
 
         // Deleting rebuildable .dostoevsky-memory/ yields identical answers.
-        std::fs::remove_dir_all(dir.join(".dostoevsky-memory")).unwrap();
+        dostoevsky_core::goos::remove_all(&dir.join(".dostoevsky-memory")).unwrap();
         let rebuilt = live_head(&node, &dir, &["entity:user_123"], Some("entity:user_123:"), None, 20).unwrap();
         assert_eq!(rebuilt, head);
 
         node.close().unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 
     #[test]
@@ -938,7 +938,7 @@ mod tests {
         assert!(start.elapsed().as_millis() < 5_000);
 
         reopened.close().unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 
     #[test]
@@ -972,7 +972,7 @@ mod tests {
         assert!(full.packet_bytes <= 16_384);
 
         node.close().unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
 
         // 60 frontier records + 3-line intent_hint with tight --max-bytes: never returns Ok over budget.
         let dir2 = temp_store_dir("manifest-tight");
@@ -1003,6 +1003,6 @@ mod tests {
         }
 
         node2.close().unwrap();
-        let _ = std::fs::remove_dir_all(&dir2);
+        let _ = dostoevsky_core::goos::remove_all(&dir2);
     }
 }

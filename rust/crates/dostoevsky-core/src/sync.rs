@@ -37,11 +37,28 @@ fn step(operation: &str, path: &Path, gave: io::Result<()>) -> io::Result<()> {
     gave.map_err(|e| named(operation, path, e))
 }
 
+#[cfg(feature = "codec-probe")]
+thread_local! {static SYNC:std::cell::Cell<(u64,u64)>=const{std::cell::Cell::new((0,0))};}
+#[cfg(feature = "codec-probe")]
+pub fn journal_probe() -> (u64, u64) {
+    SYNC.get()
+}
 /// A sync of the file's data, for a journal whose size and metadata an earlier full sync has already made
 /// durable. Go's `syncJournalData`: `fdatasync` on Linux, repeated when a signal interrupts it, and a full sync
 /// where the system does not have it; a full sync everywhere else. The error of `fdatasync` is the system's alone,
 /// as Go returns it from the system call; a full sync's names the operation and the path.
 pub fn sync_journal_data(file: &File, path: &Path) -> io::Result<()> {
+    #[cfg(feature = "codec-probe")]
+    let start = std::time::Instant::now();
+    let result = sync_data_inner(file, path);
+    #[cfg(feature = "codec-probe")]
+    {
+        let (n, t) = SYNC.get();
+        SYNC.set((n + 1, t + start.elapsed().as_nanos() as u64));
+    }
+    result
+}
+fn sync_data_inner(file: &File, path: &Path) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     {
         const ENOSYS: i32 = 38;
@@ -163,3 +180,6 @@ mod naming {
         std::fs::remove_file(&path).unwrap();
     }
 }
+
+#[cfg(feature = "codec-probe")]
+thread_local! {pub static ROUTE_NS:std::cell::Cell<(u64,u64,u64)>=const{std::cell::Cell::new((0,0,0))};}

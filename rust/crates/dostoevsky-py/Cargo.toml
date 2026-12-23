@@ -18,6 +18,8 @@ test = false
 doctest = false
 
 [features]
+sdk18 = ["dostoevsky-memory/codec-probe","dep:dostoevsky-memory","dostoevsky-memory/native-live","dostoevsky-memory/experimental-v42"]
+bundle = ["dep:dostoevsky-memory"]
 # The engine's fixed clock and random source, as the module `pydostoevsky._seam`. For tests that compare bytes.
 seam = []
 
@@ -27,3 +29,6 @@ pyo3 = { version = "=0.30.1", default-features = false, features = ["macros", "a
 
 [build-dependencies]
 pyo3-build-config = "=0.30.1"
+
+[target.'cfg(any(target_os = "linux",target_os = "macos"))'.dependencies]
+dostoevsky-memory = { path = "../dostoevsky-memory", optional = true, features = ["bundle","live-flat","live-three-readers","no-fold-trace"] }

@@ -8,8 +8,11 @@ pub mod catalog;
 pub mod document;
 pub mod handles;
 pub mod index;
+pub mod provenance;
 pub mod reconcile;
 pub mod state;
+#[cfg(all(feature = "experimental-v42", feature = "native-live"))]
+pub mod vault18;
 
 const TOPIC: &str = "memory";
 const MAX_FILE_BYTES: usize = 1_000_000;
@@ -90,7 +93,10 @@ pub fn put(node: &Arc<Node>, id: &str, digest: &str, path: &Path, order: u64, re
 }
 
 /// A validated revision whose file contents are ready to publish.
-pub struct PreparedPut(Message);
+pub struct PreparedPut(
+    Message,
+    #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))] Option<(u64, [u8; 32], [u8; 32])>,
+);
 
 enum PreparationError {
     Invalid(Error),
@@ -133,6 +139,19 @@ impl PreparedPut {
     }
 
     /// A revision whose contents are already in memory.
+    /// Derive the content-addressed identity from the same immutable bytes used
+    /// for publication. No caller-supplied digest can bypass validation.
+    #[cfg(feature = "experimental-v42")]
+    pub fn from_content(key: &str, bytes: &[u8], order: u64, path: &str) -> Result<Self> {
+        if bytes.len() > MAX_FILE_BYTES {
+            return Err(invalid("file exceeds 1000000 bytes"));
+        }
+        let digest = sha256::hex(&sha256::digest(bytes));
+        let id = format!("{key}/r/{digest}");
+        let checked = validate_put(&id, &digest, order, path)?;
+        Self::assemble(checked, &id, bytes, order, path).map_err(PreparationError::into_error)
+    }
+
     pub fn from_bytes(id: &str, digest: &str, bytes: &[u8], order: u64, repo_path: &str) -> Result<Self> {
         let key = validate_put(id, digest, order, repo_path)?;
         if bytes.len() > MAX_FILE_BYTES {
@@ -179,6 +198,21 @@ impl PreparedPut {
         if sha256::hex(&sha256::digest(bytes)) != digest {
             return Err(PreparationError::DigestMismatch);
         }
+        Self::assemble(key, id, bytes, order, repo_path)
+    }
+
+    fn assemble(
+        key: &str,
+        id: &str,
+        bytes: &[u8],
+        order: u64,
+        repo_path: &str,
+    ) -> std::result::Result<Self, PreparationError> {
+        if repo_path.len() >= MAX_VALUE - bytes.len() {
+            return Err(PreparationError::Invalid(invalid(
+                "repository path exceeds the remaining node value capacity",
+            )));
+        }
         let mut value = Vec::with_capacity(repo_path.len() + 1 + bytes.len());
         value.extend_from_slice(repo_path.as_bytes());
         value.push(0);
@@ -188,7 +222,11 @@ impl PreparedPut {
             id: format!("{id}/{order}"),
             value: Some(value),
         };
-        Ok(Self(message))
+        Ok(Self(
+            message,
+            #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+            None,
+        ))
     }
 
     pub fn publish(self, node: &Arc<Node>) -> Result<()> {
@@ -477,3 +515,53 @@ pub fn current<'a>(versions: &'a [Version], key: &str) -> Current<'a> {
         Current::Ambiguous(tied)
     }
 }
+
+#[cfg(feature = "experimental-v42")]
+impl PreparedPut {
+    /// Predict a fresh, contiguous cut. Callers must compare it with actual
+    /// admitted offsets before trusting a projection.
+    pub fn fresh_cut(items: &[Self], count: u64, chain: [u8; 32]) -> Result<[u8; 32]> {
+        count
+            .checked_add(items.len() as u64)
+            .ok_or_else(|| invalid("cut overflow"))?;
+        let mut s = Snapshot { count, chain };
+        for item in items {
+            let msg = &item.0;
+            s.apply(
+                s.count,
+                &msg.key,
+                &msg.id,
+                msg.value.as_deref().ok_or_else(|| invalid("empty document"))?,
+            );
+        }
+        Ok(s.chain)
+    }
+}
+
+#[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+impl PreparedPut {
+    /// Fresh, unique lab admissions only. A transition stays attached to the
+    /// immutable validated input it was calculated from until it is consumed.
+    pub fn bind429(items: &mut [Self], count: u64, chain: [u8; 32]) -> Result<[u8; 32]> {
+        count
+            .checked_add(items.len() as u64)
+            .ok_or_else(|| invalid("cut overflow"))?;
+        let mut s = Snapshot { count, chain };
+        for item in items {
+            let prev = s.chain;
+            let at = s.count;
+            let m = &item.0;
+            s.apply(
+                at,
+                &m.key,
+                &m.id,
+                m.value.as_deref().ok_or_else(|| invalid("empty record"))?,
+            );
+            item.1 = Some((at, prev, s.chain));
+        }
+        Ok(s.chain)
+    }
+}
+
+#[cfg(feature = "lab-heap")]
+pub mod heap4213;

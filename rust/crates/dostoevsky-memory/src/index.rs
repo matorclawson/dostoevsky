@@ -2,6 +2,10 @@
 //!
 //! Both are rebuildable hints derived from the authoritative event log.
 //! Deleting them never changes any answer.
+mod live_page;
+pub mod segments;
+pub use live_page::{LivePage, LiveReader};
+
 use crate::handles::{extract_meta, format_handle, parse_query_tags, HandleRow};
 use crate::state::{decode_state, encode_state, StateEntry, StateIndex};
 use crate::{
@@ -72,6 +76,8 @@ pub struct SearchOptions {
 /// One matching document returned by `mem search`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchHit {
+    /// Stable partition offset for checked materialization, never a dense posting ID.
+    pub offset: i64,
     pub key: String,
     pub revision_id: String,
     pub order: u64,
@@ -90,13 +96,61 @@ pub struct SearchResult {
     pub warnings: Vec<&'static str>,
 }
 
-/// Opt-in RRF diagnostics. Phrase lists are ranked in input order and use the same
-/// snapshot and candidate depth as `fused`; they do not contain document payloads.
-#[derive(Clone, Debug, PartialEq)]
-pub struct RrfDiagnostics {
-    pub fused: SearchResult,
-    pub phrase_results: Vec<SearchResult>,
-    pub candidate_depth: usize,
+impl SearchResult {
+    /// Fetch in rank order from the same memory store that produced this result.
+    /// The snapshot count bounds visibility. Expired history or a mismatched
+    /// identity fails the batch instead of doing a lookup against a later head.
+    pub fn fetch_checked(&self, node: &Node, ctx: &Context) -> Result<Vec<Vec<u8>>> {
+        fetch_hits(&self.snapshot, &self.results, node, ctx)
+    }
+}
+
+fn fetch_hits(snapshot: &str, hits: &[SearchHit], node: &Node, ctx: &Context) -> Result<Vec<Vec<u8>>> {
+    fetch_recent(snapshot, hits, node, ctx, &[])
+}
+
+fn fetch_recent(
+    snapshot: &str,
+    hits: &[SearchHit],
+    node: &Node,
+    ctx: &Context,
+    windows: &[std::sync::Arc<dostoevsky_core::segmented_node::CheckedWindow>],
+) -> Result<Vec<Vec<u8>>> {
+    use dostoevsky_core::segmented_node::DocumentLocator;
+    let cut = SnapshotPin::parse(snapshot)?;
+    let upper = i64::try_from(cut.count).map_err(|_| invalid("snapshot count out of range"))?;
+    let ids: Vec<_> = hits.iter().map(|h| format!("{}/{}", h.revision_id, h.order)).collect();
+    let items: Vec<_> = hits
+        .iter()
+        .zip(&ids)
+        .map(|(h, id)| DocumentLocator {
+            offset: h.offset,
+            expected_id: id,
+        })
+        .collect();
+    let mut pinned = None;
+    for window in windows {
+        pinned = window.read_checked(ctx, upper, &items)?;
+        if pinned.is_some() {
+            break;
+        }
+    }
+    let rows = match pinned {
+        Some(rows) => rows,
+        None => node.read_at_checked(ctx, &Partition::new(TOPIC, 0), upper, &items)?,
+    };
+    let mut output = Vec::with_capacity(rows.len());
+    for (record, hit) in rows.into_iter().zip(hits) {
+        ctx.err()?;
+        let (_, key, hash, order) = producer_parts(&record.id).ok_or_else(|| corrupt(&record))?;
+        let (path, bytes) = checked_content(&record, hash)?;
+        if key != record.key || key != hit.key || hash != hit.sha256 || order != hit.order || path != hit.path {
+            return Err(corrupt(&record));
+        }
+        output.push(bytes.to_vec());
+    }
+    ctx.err()?;
+    Ok(output)
 }
 
 /// Summary printed by `mem reindex`.
@@ -466,6 +520,7 @@ struct CatalogEntry {
 impl CatalogEntry {
     fn to_hit(&self, score: Option<f64>) -> SearchHit {
         SearchHit {
+            offset: self.offset,
             key: self.key.clone(),
             revision_id: self.revision_id.clone(),
             order: self.order,
@@ -677,8 +732,7 @@ fn encode_catalog(cat: &CatalogData) -> Vec<u8> {
     out
 }
 
-fn decode_catalog(bytes: &[u8]) -> Option<CatalogData> {
-    let mut c = Cursor::new(bytes);
+fn catalog_header(c: &mut Cursor<'_>) -> Option<(CatalogData, usize)> {
     if c.take(8)? != CATALOG_MAGIC {
         return None;
     }
@@ -703,59 +757,70 @@ fn decode_catalog(bytes: &[u8]) -> Option<CatalogData> {
         });
     }
     let count = c.u32()? as usize;
-    let mut entries = Vec::with_capacity(count.min(4096));
-    for _ in 0..count {
-        let offset = c.i64()?;
-        let order = c.u64()?;
-        let key = c.str()?;
-        let revision_id = c.str()?;
-        let sha256 = c.str()?;
-        let repo_path = c.str()?;
-        let doc_len = c.u32()?;
-        let parent_offset = match c.u8()? {
-            0 => None,
-            1 => Some(c.u64()?),
-            _ => return None,
-        };
-        let state_key = match c.u8()? {
-            0 => None,
-            1 => Some(c.str()?),
-            _ => return None,
-        };
-        let supersedes_offset = match c.u8()? {
-            0 => None,
-            1 => Some(c.u64()?),
-            _ => return None,
-        };
-        let tag_count = c.u32()? as usize;
-        let mut tags = Vec::with_capacity(tag_count.min(64));
-        for _ in 0..tag_count {
-            tags.push(c.str()?);
-        }
-        let summary = c.str()?;
-        entries.push(CatalogEntry {
-            offset,
-            order,
-            key,
-            revision_id,
-            sha256,
-            repo_path,
-            doc_len,
-            parent_offset,
-            state_key,
-            supersedes_offset,
-            tags,
-            summary,
-        });
+    Some((
+        CatalogData {
+            snapshot_count,
+            snapshot_chain,
+            first_anchor,
+            last_anchor,
+            segments,
+            entries: Vec::new(),
+        },
+        count,
+    ))
+}
+fn catalog_row(c: &mut Cursor<'_>) -> Option<CatalogEntry> {
+    let offset = c.i64()?;
+    let order = c.u64()?;
+    let key = c.str()?;
+    let revision_id = c.str()?;
+    let sha256 = c.str()?;
+    let repo_path = c.str()?;
+    let doc_len = c.u32()?;
+    let parent_offset = match c.u8()? {
+        0 => None,
+        1 => Some(c.u64()?),
+        _ => return None,
+    };
+    let state_key = match c.u8()? {
+        0 => None,
+        1 => Some(c.str()?),
+        _ => return None,
+    };
+    let supersedes_offset = match c.u8()? {
+        0 => None,
+        1 => Some(c.u64()?),
+        _ => return None,
+    };
+    let tag_count = c.u32()? as usize;
+    let mut tags = Vec::with_capacity(tag_count.min(64));
+    for _ in 0..tag_count {
+        tags.push(c.str()?);
     }
-    c.finished().then_some(CatalogData {
-        snapshot_count,
-        snapshot_chain,
-        first_anchor,
-        last_anchor,
-        segments,
-        entries,
+    let summary = c.str()?;
+    Some(CatalogEntry {
+        offset,
+        order,
+        key,
+        revision_id,
+        sha256,
+        repo_path,
+        doc_len,
+        parent_offset,
+        state_key,
+        supersedes_offset,
+        tags,
+        summary,
     })
+}
+fn decode_catalog(bytes: &[u8]) -> Option<CatalogData> {
+    let mut c = Cursor::new(bytes);
+    let (mut catalog, count) = catalog_header(&mut c)?;
+    catalog.entries.reserve(count.min(4096));
+    for _ in 0..count {
+        catalog.entries.push(catalog_row(&mut c)?);
+    }
+    c.finished().then_some(catalog)
 }
 
 fn encode_dict_and_postings(postings: &PostingsMap) -> (Vec<u8>, Vec<u8>) {
@@ -1115,33 +1180,25 @@ enum LoadedState {
     Invalid,
 }
 
-/// Verify `MANIFEST` and every file's SHA-256, then check anchors against `node`.
-fn load_verified_index(node: &Node, store_dir: &Path) -> Result<LoadedState> {
+/// Verify the complete file set in bounded chunks before using any hints.
+fn verified_manifest(store_dir: &Path) -> Option<String> {
     let dir = index_dir_path(store_dir);
     let manifest_raw = match fs::read_to_string(dir.join(MANIFEST_FILE)) {
         Ok(s) => s,
-        Err(_) => return Ok(LoadedState::Invalid),
+        Err(_) => return None,
     };
     let mut lines = manifest_raw.lines();
     if lines.next() != Some("format 1") {
-        return Ok(LoadedState::Invalid);
+        return None;
     }
-    let Some(snap_line) = lines.next() else {
-        return Ok(LoadedState::Invalid);
-    };
-    let Some(manifest_token) = snap_line.strip_prefix("snapshot ") else {
-        return Ok(LoadedState::Invalid);
-    };
+    let snap_line = lines.next()?;
+    let manifest_token = snap_line.strip_prefix("snapshot ")?;
     let mut expected = BTreeMap::<String, String>::new();
     for line in lines {
-        let Some(rest) = line.strip_prefix("sha256 ") else {
-            return Ok(LoadedState::Invalid);
-        };
-        let Some((hex, name)) = rest.split_once(' ') else {
-            return Ok(LoadedState::Invalid);
-        };
+        let rest = line.strip_prefix("sha256 ")?;
+        let (hex, name) = rest.split_once(' ')?;
         if hex.len() != 64 || expected.insert(name.to_owned(), hex.to_owned()).is_some() {
-            return Ok(LoadedState::Invalid);
+            return None;
         }
     }
 
@@ -1149,32 +1206,40 @@ fn load_verified_index(node: &Node, store_dir: &Path) -> Result<LoadedState> {
     let mut actual_names = BTreeSet::new();
     let entries = match goos::read_dir(&dir) {
         Ok(list) => list,
-        Err(_) => return Ok(LoadedState::Invalid),
+        Err(_) => return None,
     };
     for entry in entries {
-        let Some(name) = entry.name.to_str().map(str::to_owned) else {
-            return Ok(LoadedState::Invalid);
-        };
+        let name = entry.name.to_str().map(str::to_owned)?;
         if name == MANIFEST_FILE {
             continue;
         }
         if dir.join(&entry.name).is_dir() {
-            return Ok(LoadedState::Invalid);
+            return None;
         }
         actual_names.insert(name);
     }
     if actual_names.len() != expected.len() || !expected.keys().all(|k| actual_names.contains(k)) {
-        return Ok(LoadedState::Invalid);
+        return None;
     }
     for (name, want_hex) in &expected {
-        let Ok(bytes) = fs::read(dir.join(name)) else {
-            return Ok(LoadedState::Invalid);
+        let path = dir.join(name);
+        let Ok(digest) = sha256_prefix(&path, fs::metadata(&path).ok()?.len()) else {
+            return None;
         };
-        if sha256::hex(&sha256::digest(&bytes)) != *want_hex {
-            return Ok(LoadedState::Invalid);
+        if sha256::hex(&digest) != *want_hex {
+            return None;
         }
     }
 
+    Some(manifest_token.to_owned())
+}
+
+/// Verify `MANIFEST` and every file's SHA-256, then check anchors against `node`.
+fn load_verified_index(node: &Node, store_dir: &Path) -> Result<LoadedState> {
+    let dir = index_dir_path(store_dir);
+    let Some(manifest_token) = verified_manifest(store_dir) else {
+        return Ok(LoadedState::Invalid);
+    };
     let Some(catalog) = fs::read(dir.join(CATALOG_FILE)).ok().and_then(|b| decode_catalog(&b)) else {
         return Ok(LoadedState::Invalid);
     };
@@ -2736,43 +2801,6 @@ impl IndexReader {
         limit: usize,
         opts: SearchOptions,
     ) -> Result<SearchResult> {
-        Ok(self
-            .search_multi_query_rrf_inner(node, queries, pin, key_prefix, limit, opts, false)?
-            .fused)
-    }
-
-    /// Return the fused result and the snapshot-pinned candidate list for each phrase.
-    /// This opt-in in-process diagnostic inherits the caller's store access; it does
-    /// not perform authorization, persist inputs, or read relevance judgments.
-    /// A hit may be absent because it did not match, was filtered out, or ranked
-    /// outside the returned candidate depth; absence alone does not distinguish these.
-    pub fn search_multi_query_rrf_diagnostics(
-        &mut self,
-        node: &Node,
-        queries: &[&str],
-        pin: Option<&SnapshotPin<'_>>,
-        key_prefix: &str,
-        limit: usize,
-        opts: SearchOptions,
-    ) -> Result<RrfDiagnostics> {
-        if limit > 10_000 {
-            return Err(invalid("diagnostic limit exceeds 10000"));
-        }
-        self.search_multi_query_rrf_inner(node, queries, pin, key_prefix, limit, opts, true)
-    }
-
-    // Mirrors the public search arguments and adds the opt-in retention flag.
-    #[allow(clippy::too_many_arguments)]
-    fn search_multi_query_rrf_inner(
-        &mut self,
-        node: &Node,
-        queries: &[&str],
-        pin: Option<&SnapshotPin<'_>>,
-        key_prefix: &str,
-        limit: usize,
-        opts: SearchOptions,
-        retain_phrases: bool,
-    ) -> Result<RrfDiagnostics> {
         if queries.is_empty() || queries.len() > MAX_MULTI_QUERIES {
             return Err(invalid("queries count must be in 1..=8"));
         }
@@ -2797,7 +2825,6 @@ impl IndexReader {
         let mut fused = BTreeMap::<(String, String), RrfAccum>::new();
         let mut warnings = Vec::<&'static str>::new();
         let mut snapshot = String::new();
-        let mut phrase_results = Vec::new();
 
         for (idx, &q) in queries.iter().enumerate() {
             let res = if idx == 0 {
@@ -2810,10 +2837,7 @@ impl IndexReader {
             };
 
             if idx == 0 {
-                snapshot = res.snapshot.clone();
-            }
-            if retain_phrases {
-                phrase_results.push(res.clone());
+                snapshot = res.snapshot;
             }
             for w in res.warnings {
                 if !warnings.contains(&w) {
@@ -2859,16 +2883,12 @@ impl IndexReader {
             })
             .collect();
 
-        Ok(RrfDiagnostics {
-            fused: SearchResult {
-                snapshot,
-                terms: all_terms.into_iter().collect(),
-                total,
-                results,
-                warnings,
-            },
-            phrase_results,
-            candidate_depth: per_query_limit,
+        Ok(SearchResult {
+            snapshot,
+            terms: all_terms.into_iter().collect(),
+            total,
+            results,
+            warnings,
         })
     }
 
@@ -3351,17 +3371,16 @@ mod tests {
         assert!(parse_query_terms(&["---"]).is_err());
     }
 
-    fn put_doc(node: &std::sync::Arc<Node>, key: &str, body: &[u8]) -> String {
+    fn put_doc(node: &std::sync::Arc<Node>, key: &str, body: &[u8]) {
         let digest = sha256::hex(&sha256::digest(body));
         let id = format!("{key}/a/{digest}");
         crate::PreparedPut::from_bytes(&id, &digest, body, 1, "doc.md")
             .unwrap()
             .publish(node)
             .unwrap();
-        id
     }
 
-    fn temp_store_dir(tag: &str) -> PathBuf {
+    pub(super) fn temp_store_dir(tag: &str) -> PathBuf {
         let base = std::env::temp_dir().join(format!(
             "dostoevsky-memory-index-{tag}-{}-{}",
             std::process::id(),
@@ -3370,7 +3389,7 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        fs::create_dir_all(&base).unwrap();
+        dostoevsky_core::goos::mkdir_all(&base).unwrap();
         base
     }
 
@@ -3396,7 +3415,7 @@ mod tests {
         // Copy store A's index directory into store B.
         let idx_a = index_dir_path(&dir_a);
         let idx_b = index_dir_path(&dir_b);
-        fs::create_dir_all(&idx_b).unwrap();
+        dostoevsky_core::goos::mkdir_all(&idx_b).unwrap();
         for entry in fs::read_dir(&idx_a).unwrap() {
             let entry = entry.unwrap();
             fs::copy(entry.path(), idx_b.join(entry.file_name())).unwrap();
@@ -3412,8 +3431,8 @@ mod tests {
         assert_eq!(res_alpha.total, 0);
 
         node_b.close().unwrap();
-        let _ = fs::remove_dir_all(&dir_a);
-        let _ = fs::remove_dir_all(&dir_b);
+        let _ = dostoevsky_core::goos::remove_all(&dir_a);
+        let _ = dostoevsky_core::goos::remove_all(&dir_b);
     }
 
     #[test]
@@ -3442,7 +3461,7 @@ mod tests {
         assert_eq!(rebuilt.results[0].key, "p/s/one");
 
         node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 
     #[test]
@@ -3493,7 +3512,7 @@ mod tests {
         assert_eq!(i2.results[1].offset, 2);
 
         node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 
     #[test]
@@ -3714,7 +3733,7 @@ mod tests {
             RankMode::Bm25,
         )
         .unwrap();
-        fs::remove_dir_all(dir.join(".dostoevsky-memory")).unwrap();
+        dostoevsky_core::goos::remove_all(&dir.join(".dostoevsky-memory")).unwrap();
         let after_wipe = search_ranked(
             &node,
             &dir,
@@ -3728,7 +3747,7 @@ mod tests {
         assert_eq!(before_wipe, after_wipe);
 
         node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 
     #[test]
@@ -3789,7 +3808,7 @@ mod tests {
         assert!(r7.warnings.contains(&"full-scan"));
 
         node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 
     #[test]
@@ -3868,7 +3887,7 @@ mod tests {
         assert_eq!(steady, baseline);
 
         node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 
     #[test]
@@ -3948,7 +3967,7 @@ mod tests {
             },
         )
         .unwrap();
-        fs::remove_dir_all(index_dir_path(&dir)).unwrap();
+        dostoevsky_core::goos::remove_all(&index_dir_path(&dir)).unwrap();
         let rebuilt_bm25 = search_with_options(
             &node,
             &dir,
@@ -3992,9 +4011,9 @@ mod tests {
         assert_eq!(expected_bm25.results[0].score, clean_bm25.results[0].score);
 
         clean_node.close().unwrap();
-        let _ = fs::remove_dir_all(&clean_dir);
+        let _ = dostoevsky_core::goos::remove_all(&clean_dir);
         node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 
     #[test]
@@ -4066,7 +4085,7 @@ mod tests {
         assert_eq!(after_tamper.results[0].key, "policy/chunk/v2");
 
         node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 
     #[test]
@@ -4171,7 +4190,7 @@ mod tests {
         assert_eq!(after_catchup.results[0].key, "eng/catchup/d04");
 
         node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 
     #[test]
@@ -4213,7 +4232,7 @@ mod tests {
         assert_eq!(one_shot.results, pinned.results);
 
         node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 
     #[test]
@@ -4271,279 +4290,9 @@ mod tests {
         assert!(res.results[0].score.unwrap() > (1.0 / 61.0));
         // All phrasings reused the single verified snapshot.
         assert_eq!(reader.verification_count(), 1);
-        let phrases = [
-            "database wait deadline",
-            "postgresql connection pool timeout",
-            "acquire timeout sockets",
-        ];
-        let diag = reader
-            .search_multi_query_rrf_diagnostics(&node, &phrases, None, "", 10, opts)
-            .unwrap();
-        assert_eq!(diag.fused, res);
-        assert_eq!(diag.candidate_depth, RRF_CANDIDATE_DEPTH);
-        assert_eq!(diag.phrase_results.len(), phrases.len());
-        for phrase in &diag.phrase_results {
-            assert_eq!(phrase.snapshot, diag.fused.snapshot);
-            assert!(phrase.results.iter().all(|h| h.key != "ops/db/pool_v1"));
-        }
-        // A phrase may return no candidates while another phrase retrieves the target.
-        assert!(diag.phrase_results[0].results.is_empty());
-        let target = "ops/db/pool_v2";
-        let expected_score: f64 = diag
-            .phrase_results
-            .iter()
-            .filter_map(|phrase| {
-                phrase
-                    .results
-                    .iter()
-                    .position(|hit| hit.key == target)
-                    .map(|rank| 1.0 / (60.0 + (rank + 1) as f64))
-            })
-            .sum();
-        assert!(expected_score > 0.0);
-        let rounded_score = (expected_score * 1_000_000.0).round() / 1_000_000.0;
-        assert_eq!(diag.fused.results[0].score.unwrap(), rounded_score);
-        assert!(reader
-            .search_multi_query_rrf_diagnostics(&node, &phrases, None, "", 10_001, opts)
-            .is_err());
 
         node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn multi_query_rrf_synthetic_attribution_controls() {
-        let dir = temp_store_dir("multi_query_rrf_attribution_controls");
-        let node = crate::open(&dir).unwrap();
-        let old_id = put_doc(
-            &node,
-            "fixture/state/old",
-            b"---\nstate_key: fixture/state\n---\nquartz predecessor\n",
-        );
-        let new_id = put_doc(
-            &node,
-            "fixture/state/new",
-            b"---\nstate_key: fixture/state\nsupersedes_offset: 0\n---\ncobalt successor\n",
-        );
-        let miss_id = put_doc(&node, "fixture/state/miss", b"unrelated zircon\n");
-        let shared_id = put_doc(&node, "fixture/shared/both", b"quartz cobalt shared\n");
-        for i in 0..205 {
-            put_doc(&node, &format!("fixture/depth/{i:03}"), b"quartz common\n");
-        }
-        let snapshot = crate::snapshot(&node).unwrap();
-        let pin = SnapshotPin::parse(&snapshot).unwrap();
-        let mut reader = IndexReader::new(&dir);
-        let all = SearchOptions {
-            rank: RankMode::Bm25,
-            live_only: false,
-        };
-        let live = SearchOptions {
-            rank: RankMode::Bm25,
-            live_only: true,
-        };
-        let phrases = ["quartz", "cobalt"];
-        let wide = reader
-            .search_multi_query_rrf_diagnostics(&node, &phrases, Some(&pin), "fixture/", 250, all)
-            .unwrap();
-        let narrow = reader
-            .search_multi_query_rrf_diagnostics(&node, &phrases, Some(&pin), "fixture/", 3, all)
-            .unwrap();
-        let display_long = reader
-            .search_multi_query_rrf_diagnostics(&node, &phrases, Some(&pin), "fixture/", 200, all)
-            .unwrap();
-        let filtered = reader
-            .search_multi_query_rrf_diagnostics(&node, &phrases, Some(&pin), "fixture/", 250, live)
-            .unwrap();
-        assert_eq!(wide.fused.snapshot, snapshot);
-        assert_eq!(narrow.fused.snapshot, snapshot);
-        assert_eq!(filtered.fused.snapshot, snapshot);
-        // A revision returned by both phrases must retain the same identity and
-        // metadata in each list and in the fused result at this snapshot.
-        let shared_hits: Vec<_> = wide
-            .phrase_results
-            .iter()
-            .map(|phrase| {
-                phrase
-                    .results
-                    .iter()
-                    .find(|hit| hit.key == "fixture/shared/both" && hit.revision_id == shared_id)
-                    .expect("shared revision must appear in each phrase")
-            })
-            .collect();
-        let shared_fused = wide
-            .fused
-            .results
-            .iter()
-            .find(|hit| hit.key == "fixture/shared/both" && hit.revision_id == shared_id)
-            .expect("shared revision must appear in fused output");
-        for hit in shared_hits {
-            assert_eq!(
-                (&hit.key, &hit.revision_id, hit.order, &hit.path, &hit.sha256),
-                (
-                    &shared_fused.key,
-                    &shared_fused.revision_id,
-                    shared_fused.order,
-                    &shared_fused.path,
-                    &shared_fused.sha256
-                )
-            );
-        }
-        // The unmatched document has no query tokens; the second phrase is a positive control.
-        assert!(wide.phrase_results.iter().all(|p| p
-            .results
-            .iter()
-            .all(|h| h.key != "fixture/state/miss" || h.revision_id != miss_id)));
-        let bridge_rank = wide.phrase_results[1]
-            .results
-            .iter()
-            .position(|h| h.key == "fixture/state/new")
-            .expect("bridge target must match");
-        let bridge = &wide.phrase_results[1].results[bridge_rank];
-        assert!(wide.phrase_results[0]
-            .results
-            .iter()
-            .all(|h| h.key != bridge.key || h.revision_id != bridge.revision_id));
-        let fused_bridge = wide
-            .fused
-            .results
-            .iter()
-            .find(|h| h.key == bridge.key && h.revision_id == bridge.revision_id)
-            .expect("bridge target must enter union");
-        let contribution = 1.0 / (60.0 + (bridge_rank + 1) as f64);
-        assert_eq!(
-            fused_bridge.score,
-            Some((contribution * 1_000_000.0).round() / 1_000_000.0)
-        );
-        for result in &wide.phrase_results {
-            assert_eq!(result.snapshot, snapshot);
-        }
-        assert!(wide.phrase_results[0]
-            .results
-            .iter()
-            .any(|h| h.key == "fixture/state/old" && h.revision_id == old_id));
-        assert!(filtered.phrase_results[0]
-            .results
-            .iter()
-            .all(|h| h.key != "fixture/state/old" || h.revision_id != old_id));
-        assert!(filtered.phrase_results[1]
-            .results
-            .iter()
-            .any(|h| h.key == "fixture/state/new" && h.revision_id == new_id));
-        // Predeclared equal-text target: verify its exact revision lies between the
-        // display cutoffs while both requests use the same candidate depth.
-        let cutoff_key = "fixture/depth/010";
-        assert_eq!(narrow.candidate_depth, 200);
-        assert_eq!(display_long.candidate_depth, narrow.candidate_depth);
-        assert_eq!(display_long.fused.snapshot, snapshot);
-        assert_eq!(display_long.fused.total, narrow.fused.total);
-        let cutoff_target = display_long
-            .fused
-            .results
-            .iter()
-            .find(|h| h.key == cutoff_key)
-            .expect("predeclared cutoff target must be in longer display");
-        assert!(narrow.phrase_results.iter().any(|p| p
-            .results
-            .iter()
-            .any(|h| h.key == cutoff_target.key && h.revision_id == cutoff_target.revision_id)));
-        assert!(narrow.fused.total > narrow.fused.results.len());
-        assert!(narrow
-            .fused
-            .results
-            .iter()
-            .all(|h| h.key != cutoff_target.key || h.revision_id != cutoff_target.revision_id));
-        // The target is fixed by the fixture, before observing either ranking.
-        // Equal-text depth records tie on score and sort by key, putting 204 after 200 peers.
-        let depth_key = "fixture/depth/204";
-        assert_eq!(narrow.candidate_depth, 200);
-        let depth_rank = wide.phrase_results[0]
-            .results
-            .iter()
-            .position(|h| h.key == depth_key)
-            .expect("predeclared target must match");
-        assert!(depth_rank >= 200, "fixture setup did not put target beyond depth");
-        let depth_target = &wide.phrase_results[0].results[depth_rank];
-        assert!(narrow.phrase_results[0].total > narrow.phrase_results[0].results.len());
-        assert!(narrow.phrase_results[0]
-            .results
-            .iter()
-            .all(|h| h.key != depth_target.key || h.revision_id != depth_target.revision_id));
-        node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn multi_query_rrf_duplicate_phrase_weights_existing_candidates() {
-        let dir = temp_store_dir("multi_query_rrf_duplicate_phrase");
-        let node = crate::open(&dir).unwrap();
-        let target_id = put_doc(&node, "fixture/duplicate/target", b"quartz target\n");
-        let control_id = put_doc(&node, "fixture/duplicate/control", b"cobalt control\n");
-        let snapshot = crate::snapshot(&node).unwrap();
-        let pin = SnapshotPin::parse(&snapshot).unwrap();
-        let opts = SearchOptions {
-            rank: RankMode::Bm25,
-            live_only: false,
-        };
-        let mut reader = IndexReader::new(&dir);
-        let once = reader
-            .search_multi_query_rrf_diagnostics(&node, &["quartz", "cobalt"], Some(&pin), "fixture/", 10, opts)
-            .unwrap();
-        let twice = reader
-            .search_multi_query_rrf_diagnostics(
-                &node,
-                &["quartz", "cobalt", "quartz"],
-                Some(&pin),
-                "fixture/",
-                10,
-                opts,
-            )
-            .unwrap();
-        assert_eq!(once.phrase_results[0], twice.phrase_results[0]);
-        assert_eq!(once.phrase_results[0], twice.phrase_results[2]);
-        assert_eq!(once.phrase_results[1], twice.phrase_results[1]);
-        assert!(once.phrase_results[1]
-            .results
-            .iter()
-            .any(|h| h.key == "fixture/duplicate/control" && h.revision_id == control_id));
-        let rank = once.phrase_results[0]
-            .results
-            .iter()
-            .position(|h| h.key == "fixture/duplicate/target" && h.revision_id == target_id)
-            .expect("target must match A")
-            + 1;
-        for (receipt, expected_count) in [(&once, 1), (&twice, 2)] {
-            assert_eq!(receipt.fused.snapshot, snapshot);
-            assert!(receipt.phrase_results.iter().all(|p| p.snapshot == snapshot));
-            let union: std::collections::BTreeSet<_> = receipt
-                .phrase_results
-                .iter()
-                .flat_map(|p| p.results.iter().map(|h| (&h.key, &h.revision_id)))
-                .collect();
-            assert_eq!(receipt.fused.total, union.len());
-            let contributions: Vec<f64> = receipt
-                .phrase_results
-                .iter()
-                .filter_map(|p| {
-                    p.results
-                        .iter()
-                        .position(|h| h.key == "fixture/duplicate/target" && h.revision_id == target_id)
-                        .map(|i| 1.0 / (60.0 + (i + 1) as f64))
-                })
-                .collect();
-            assert_eq!(contributions.len(), expected_count);
-            let sum: f64 = contributions.iter().sum();
-            assert_eq!(sum, expected_count as f64 / (60.0 + rank as f64));
-            let target = receipt
-                .fused
-                .results
-                .iter()
-                .find(|h| h.key == "fixture/duplicate/target" && h.revision_id == target_id)
-                .expect("target must be displayed");
-            assert_eq!(target.score, Some((sum * 1_000_000.0).round() / 1_000_000.0));
-        }
-        assert_eq!(once.fused.total, twice.fused.total);
-        node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 
     #[test]
@@ -4569,7 +4318,7 @@ mod tests {
             .is_err());
 
         node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 
     #[test]
@@ -4605,7 +4354,7 @@ mod tests {
         assert_eq!(small.results[0].key, "test/rrf/item_042");
 
         node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 
     #[test]
@@ -4635,6 +4384,6 @@ mod tests {
         assert!(res.results.iter().all(|h| h.key != "test/hist/v2"));
 
         node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 }

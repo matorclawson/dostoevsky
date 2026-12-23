@@ -171,3 +171,13 @@ In the tables below, Dostoevsky separates log ingest (`Ingest (s)`) from inverte
 | `dostoevsky` `IndexReader` (`bm25`) | 484.1783 | 2.549 | 84.07 MiB | 933.75 MiB | 0.1458 | 0.7224 | 0.8362 | 0.7429 | 0.7286 | 1.00 | 1.00 | 0.10 | 1.00 | 0.00 |
 | `dostoevsky` `IndexReader` (`exact`) | 484.1783 | 2.549 | 84.07 MiB | 933.75 MiB | 0.1129 | 0.1354 | 0.1468 | 0.4857 | 0.4857 | 1.00 | 0.20 | 0.00 | 1.00 | 0.00 |
 | `ripgrep 15.2.0` | — | — | — | — | 993.0945 | 1004.4042 | 1004.7119 | 0.7143 | 0.4838 | 1.00 | 1.00 | 0.10 | 0.80 | 0.2267 |
+
+### Experimental ordered runs
+
+With `ordered-runs`, future consolidations produce one sorted catalogue per run. Existing runs remain readable. An unmasked, fully sealed single-term lookup uses a heap when all runs have one sorted group. The remap can spill to temporary disk. Plan for final drain time and scratch space. The default merge still concatenates groups. Independent L0 and deeper compaction slots share a single manifest publisher.
+
+### Experimental native current projection
+
+Enable `native-live` and call `SegmentWriter::current_index()`. Small sets use memory. Large masked, sealed stores share retained catalogues and persist live postings by source run. An explicit flush or first query can pay for rebuilding affected shards. Small extensions can reuse unaffected shards. A new layout or wide change can still require a full visibility sweep. With an active suffix the exact historical path remains available. `disk-live` selects the SQLite baseline if both features are enabled.
+
+The native files are derived. If a projection is damaged, stop the writer and move the native manifest `native-current.v2` and its `current-<16 hex digits>.live` shards out of `.dostoevsky-memory/segments-v1` before reopening. The prior `native-current.v1` is ignored and can be retained for rollback. Preserve the journal and lexical run files.

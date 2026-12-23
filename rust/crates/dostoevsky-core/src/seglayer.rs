@@ -14,6 +14,27 @@
 //! - Go writes a sealed segment's index file in the background when the engine asks for that (`sealAsync`) and
 //!   waits for it on close. Here it is written before `roll` returns, as Go does with `sealAsync` off.
 
+mod directory;
+mod packed;
+#[cfg(all(feature = "sealed-zstd", feature = "sealed-lz4"))]
+#[doc(hidden)]
+pub fn encode_index_page(lz4: bool, src: &[u8; 4096], out: &mut [u8; 8192]) -> io::Result<usize> {
+    let n = packed::codec::encode(lz4, src, out)?;
+    if n == 0 || n > out.len() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(n)
+}
+#[cfg(all(feature = "sealed-zstd", feature = "sealed-lz4"))]
+#[doc(hidden)]
+pub fn decode_index_page(lz4: bool, src: &[u8], out: &mut [u8; 4096]) -> io::Result<()> {
+    if packed::codec::inflate(lz4, src, out)? != out.len() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(())
+}
+#[cfg(all(feature = "codec-probe", any(feature = "sealed-zstd", feature = "sealed-lz4")))]
+pub mod probe;
 use crate::admission::IndexFrequency;
 use crate::errors::{named, renamed};
 use crate::journal::join;
@@ -30,7 +51,10 @@ use dostoevsky_format::frame3::{
 use dostoevsky_format::idfilter::{
     filter_name, make_id_filter, mix_filter_hash, IdFilter, FILTER_CACHE_BYTES, MAX_FILTER_BYTES,
 };
-use dostoevsky_format::segindex::{decode_seg_index, encode_seg_index, id_hash, idx_name, IdxFooterInfo, SegIndex};
+use dostoevsky_format::segindex::{
+    decode_seg_index, decode_sparse_part, encode_seg_index, id_hash, idx_name, IdxFooterInfo, IdxPart, SegIndex,
+};
+pub(crate) use packed::{Sealed, Source};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -462,6 +486,8 @@ pub(crate) enum StoreFormat {
     Full,
     /// A migration from version 3 to version 4 was begun and has not finished. Only the migration opens it.
     Migrating,
+    Packed,
+    Lz4,
 }
 
 const FORMAT_SIGNATURE: &[u8; 8] = b"DOSTFMT\n";
@@ -472,7 +498,16 @@ pub(crate) const FORMAT_SIZE: usize = 16;
 pub(crate) fn format_bytes(format: StoreFormat) -> [u8; FORMAT_SIZE] {
     let mut b = [0u8; FORMAT_SIZE];
     b[..8].copy_from_slice(FORMAT_SIGNATURE);
-    b[8..10].copy_from_slice(&SEG_VERSION_FULL.to_le_bytes());
+    b[8..10].copy_from_slice(
+        &(if format == StoreFormat::Packed {
+            5u16
+        } else if format == StoreFormat::Lz4 {
+            6u16
+        } else {
+            SEG_VERSION_FULL
+        })
+        .to_le_bytes(),
+    );
     b[10..12].copy_from_slice(&u16::from(format == StoreFormat::Migrating).to_le_bytes());
     let check = crc32c::checksum(&b[..12]);
     b[12..].copy_from_slice(&check.to_le_bytes());
@@ -480,7 +515,7 @@ pub(crate) fn format_bytes(format: StoreFormat) -> [u8; FORMAT_SIZE] {
 }
 
 /// Reads `FORMAT` in the segment directory `dir`. No file is no error: the store is version 3. A file that is
-/// not one of the two this writes is refused, because nothing else says which way the active segment's end is
+/// not one of the supported formats is refused, because nothing else says which way the active segment's end is
 /// found.
 pub(crate) fn read_format(dir: &Path) -> Result<Option<StoreFormat>> {
     let path = join(dir, "FORMAT");
@@ -491,7 +526,30 @@ pub(crate) fn read_format(dir: &Path) -> Result<Option<StoreFormat>> {
     };
     let mut b = [0u8; FORMAT_SIZE + 1];
     let n = read_full_at(&file, &mut b, 0).map_err(|e| named("read", &path, e))?;
-    for format in [StoreFormat::Full, StoreFormat::Migrating] {
+    #[cfg(not(feature = "sealed-zstd"))]
+    if b[..n] == format_bytes(StoreFormat::Packed) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "packed store requires the sealed-zstd feature",
+        )
+        .into());
+    }
+    #[cfg(not(feature = "sealed-lz4"))]
+    if b[..n] == format_bytes(StoreFormat::Lz4) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "packed store requires the sealed-lz4 feature",
+        )
+        .into());
+    }
+    for format in [
+        #[cfg(feature = "sealed-lz4")]
+        StoreFormat::Lz4,
+        StoreFormat::Full,
+        StoreFormat::Migrating,
+        #[cfg(feature = "sealed-zstd")]
+        StoreFormat::Packed,
+    ] {
         if b[..n] == format_bytes(format) {
             return Ok(Some(format));
         }
@@ -567,6 +625,7 @@ fn cut_migration_zeros(file: &File, path: &Path) -> Result<()> {
 pub(crate) fn undo_migration(dir: &Path) -> Result<bool> {
     match read_format(dir)? {
         None => return Ok(false),
+        Some(StoreFormat::Packed | StoreFormat::Lz4) => return Err(corrupt_log("compressed log cannot be migrated")),
         Some(StoreFormat::Full) => {
             let why = "FORMAT says version 4: a finished migration is not taken back; the way back is a backup";
             return Err(corrupt_log(why));
@@ -610,6 +669,9 @@ pub(crate) fn undo_migration(dir: &Path) -> Result<bool> {
 /// lay after the frames before step 1 was cut by the scan that precedes it, so zeros there are this function's.
 pub(crate) fn migrate_to_full(dir: &Path, stop_after: Option<MigrationStep>) -> Result<bool> {
     let format = read_format(dir)?;
+    if matches!(format, Some(StoreFormat::Packed | StoreFormat::Lz4)) {
+        return Err(corrupt_log("compressed log cannot be migrated"));
+    }
     if format == Some(StoreFormat::Full) {
         return Ok(false);
     }
@@ -984,22 +1046,24 @@ impl std::fmt::Display for NextError {
 
 /// Reads frames through a buffer. Go's `frameReader`.
 pub(crate) struct FrameReader<'f> {
-    file: &'f File,
+    file: &'f dyn Source,
     size: i64,
     pub(crate) buf: Vec<u8>,
     buf_at: i64,
     /// Zero for [`REPLAY_CHUNK`].
     chunk: usize,
+    point: bool,
 }
 
 impl<'f> FrameReader<'f> {
-    pub(crate) fn new(file: &'f File, size: i64, chunk: usize) -> FrameReader<'f> {
+    pub(crate) fn new(file: &'f dyn Source, size: i64, chunk: usize) -> FrameReader<'f> {
         FrameReader {
             file,
             size,
             buf: Vec::new(),
             buf_at: 0,
             chunk,
+            point: false,
         }
     }
 
@@ -1014,7 +1078,7 @@ impl<'f> FrameReader<'f> {
         let want = (want as i64).min(self.size - off).max(0) as usize;
         self.buf.resize(want, 0);
         self.buf_at = off;
-        match read_full_at(self.file, &mut self.buf, off as u64) {
+        match self.file.read_logical(&mut self.buf, off as u64) {
             Ok(n) if n == want => Ok(()),
             Ok(_) => {
                 self.buf.clear();
@@ -1030,7 +1094,14 @@ impl<'f> FrameReader<'f> {
     /// The frame at `off`: its type, where its body lies in the buffer, and its whole length.
     pub(crate) fn next(&mut self, off: i64) -> std::result::Result<(u8, Range<usize>, usize), NextError> {
         if off < self.buf_at || off >= self.buf_at + self.buf.len() as i64 {
-            self.fill(off, self.chunk())?;
+            self.fill(
+                off,
+                if self.point {
+                    self.file.first_chunk(off as u64, self.chunk())
+                } else {
+                    self.chunk()
+                },
+            )?;
         }
         let from = (off - self.buf_at) as usize;
         let mut read = read_frame3(&self.buf[from..]).map(|(typ, _, n)| (typ, n));
@@ -1098,26 +1169,35 @@ pub(crate) fn scan_segment_core(
     mut on_start: Option<&mut OnStart<'_>>,
 ) -> Result<(Segment, LogState)> {
     let path = join(dir, seg_name(id));
-    let file = OpenOptions::new().read(true).write(may_truncate).open(&path)?;
-    let size = file.metadata()?.len() as i64;
+    let sealed = if may_truncate {
+        let f = OpenOptions::new().read(true).write(true).open(&path)?;
+        let len = f.metadata()?.len() as i64;
+        Sealed::raw(f, len)
+    } else {
+        Sealed::open(&path, id)?
+    };
+    let file = &sealed.file;
+    let size = sealed.len;
     if size < SEG_HEADER_SIZE as i64 {
         return corrupt(id, 0, format!("{size} bytes, shorter than the header"));
     }
-    let mut header = [0u8; SEG_HEADER_SIZE];
-    file.read_exact_at(&mut header, 0)?;
+    let mut header = [0; SEG_HEADER_SIZE];
+    if sealed.read_logical(&mut header, 0)? != SEG_HEADER_SIZE {
+        return corrupt(id, 0, "short segment header");
+    }
     let version = match seg_header_version(&header) {
         Ok(version) => version,
         Err(why) => return corrupt(id, 0, why),
     };
     let marks = match version {
-        SEG_VERSION_FULL => read_marks(&file, size)?,
+        SEG_VERSION_FULL => read_marks(file, size)?,
         _ => None,
     };
     let mut mark_holds = false;
     let mut st = LogState::new();
     let mut replayer = Replayer::new();
     replayer.want_segment = Some(id);
-    let mut reader = FrameReader::new(&file, size, 0);
+    let mut reader = FrameReader::new(&sealed, size, 0);
     let (mut at, mut cp_start, mut torn) = (SEG_HEADER_SIZE as i64, -1i64, false);
     let (mut last_pos, mut before_cp_pos) = (0i64, 0i64);
     let (mut last_crc, mut before_cp_crc) = (0u32, 0u32);
@@ -1200,7 +1280,7 @@ pub(crate) fn scan_segment_core(
                     ),
                 );
             }
-            let remains = end_of_remains(&file, at, limit)? - at;
+            let remains = end_of_remains(file, at, limit)? - at;
             let mut full = Full {
                 limit,
                 seq: mark.seq,
@@ -1224,9 +1304,9 @@ pub(crate) fn scan_segment_core(
                     };
                     file.write_all_at(&moved.encode(), Mark::slot(moved.seq, limit))
                         .map_err(|e| named("write", &path, e))?;
-                    sync_file(&file, &path)?;
+                    sync_file(file, &path)?;
                     (full.seq, full.marked) = (moved.seq, moved.end);
-                    write_zeros(&file, at, at + remains).map_err(|e| named("write", &path, e))?;
+                    write_zeros(file, at, at + remains).map_err(|e| named("write", &path, e))?;
                 }
             }
             Some((full, remains))
@@ -1243,7 +1323,7 @@ pub(crate) fn scan_segment_core(
         file.set_len(at as u64).map_err(|e| named("truncate", &path, e))?;
     }
     if may_truncate {
-        sync_file(&file, &path)?;
+        sync_file(file, &path)?;
     }
     let cut_off = match full {
         Some((_, remains)) => remains,
@@ -1255,7 +1335,7 @@ pub(crate) fn scan_segment_core(
             full: full.map(|(full, _)| full),
             data_start,
             torn: Truncation { at, bytes: cut_off },
-            file,
+            file: sealed.file,
             path,
             id,
             end: at,
@@ -1314,8 +1394,10 @@ impl SegPins {
 #[derive(Debug, Default)]
 pub struct IdFilterCache {
     /// Every sealed segment's filter in log order, when all of them are resident.
-    ordered: Option<Vec<IdFilter>>,
-    entries: HashMap<u64, IdFilter>,
+    // Share the filter bytes. Rebuilding this order on every seal used to
+    // duplicate up to FILTER_CACHE_BYTES and copy all prior payloads.
+    ordered: Option<Vec<Arc<IdFilter>>>,
+    entries: HashMap<u64, Arc<IdFilter>>,
     order: Vec<u64>,
     bytes: usize,
 }
@@ -1341,12 +1423,12 @@ impl IdFilterCache {
             }
         }
         self.bytes += f.0.len();
-        self.entries.insert(id, f);
+        self.entries.insert(id, Arc::new(f));
         self.order.push(id);
     }
 
     pub fn get(&self, id: u64) -> Option<&IdFilter> {
-        self.entries.get(&id)
+        self.entries.get(&id).map(Arc::as_ref)
     }
 
     pub fn len(&self) -> usize {
@@ -1377,6 +1459,26 @@ impl IdFilterCache {
     }
 }
 
+#[test]
+fn ordered_filter_views_share_bytes_and_invalidate_on_change() {
+    let mut cache = IdFilterCache::default();
+    for id in [1, 2] {
+        cache.put(id, IdFilter(vec![id as u8; 4096]));
+    }
+    assert!(cache.ordered_filters(&[1, 2]));
+    let ordered = cache.ordered.as_ref().unwrap();
+    for (i, id) in [1, 2].into_iter().enumerate() {
+        assert!(std::ptr::eq(ordered[i].as_ref(), cache.get(id).unwrap()));
+    }
+    cache.remove(1);
+    assert!(cache.ordered.is_none());
+    assert!(!cache.ordered_filters(&[1, 2]));
+    cache.put(3, IdFilter(vec![3; 4096]));
+    assert!(cache.ordered_filters(&[2, 3]));
+    assert_eq!(cache.bytes, 8192);
+    assert_eq!(cache.ordered.as_ref().unwrap()[0].0[0], 2);
+}
+
 /// A record read from a segment, with its own copies of the bytes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OwnedRecord {
@@ -1391,6 +1493,13 @@ pub struct OwnedRecord {
 /// A directory of segments. Go's `segLog`.
 #[derive(Debug)]
 pub struct SegLog {
+    directory: directory::Directory,
+    route_filters: bool,
+    pub(crate) packed: bool,
+    #[cfg(any(feature = "sealed-lz4", feature = "sealed-zstd"))]
+    pub(crate) lz4: bool,
+    #[cfg(any(feature = "sealed-lz4", feature = "sealed-zstd"))]
+    packing: Option<std::thread::JoinHandle<io::Result<()>>>,
     /// The node's scratch for encoding the frames of a publication. Go's `publishBuf`.
     pub(crate) publish_buf: Vec<u8>,
     /// The size of every segment file together, which the node keeps for its cap. Go's `bytes`.
@@ -1414,6 +1523,7 @@ pub struct SegLog {
     pub(crate) idx: Option<SegIndex>,
     /// Set by a failed write or roll: the log refuses further writes until it is opened again.
     failed: Option<Arc<SegError>>,
+    locations: LocationCache,
     cache: HashMap<u64, Arc<SegIndex>>,
     /// For each sealed segment whose index this process has had in hand, the first offset of every partition
     /// in it ([`first_offsets`]). The search for the segment that holds an offset reads these and no index. They
@@ -1440,6 +1550,7 @@ pub struct SegLog {
 
 impl Drop for SegLog {
     fn drop(&mut self) {
+        let _ = self.finish_packing();
         self.end_ahead();
     }
 }
@@ -1494,7 +1605,8 @@ pub(crate) fn open_seg_log_as(dir: &Path, new_full: bool, when: MarkWhen) -> Res
     }
     // An identity hint whose segment is gone (Go's retention removes a segment's files without it) is removed. It
     // could match nothing anyway: segment IDs are not used again.
-    for id in idents.into_iter().filter(|id| !ids.contains(id)) {
+    ids.sort_unstable();
+    for id in idents.into_iter().filter(|id| ids.binary_search(id).is_err()) {
         let _ = crate::journal::remove(&join(dir, ident_name(id)));
     }
     // The store's own word on its format goes before the caller's, which counts only for a log with no file
@@ -1504,8 +1616,8 @@ pub(crate) fn open_seg_log_as(dir: &Path, new_full: bool, when: MarkWhen) -> Res
         let why = "FORMAT says a migration to version 4 was begun and not finished: run the migration again";
         return Err(corrupt_log(why));
     }
-    let new_full = new_full || format == Some(StoreFormat::Full);
-    ids.sort_unstable();
+    let new_full = (new_full && !matches!(format, Some(StoreFormat::Packed | StoreFormat::Lz4)))
+        || format == Some(StoreFormat::Full);
     for pair in ids.windows(2) {
         if pair[1] != pair[0] + 1 {
             return corrupt(
@@ -1522,6 +1634,13 @@ pub(crate) fn open_seg_log_as(dir: &Path, new_full: bool, when: MarkWhen) -> Res
         publish_buf: Vec::new(),
         bytes: 0,
         filters: None,
+        directory: Default::default(),
+        route_filters: false,
+        #[cfg(any(feature = "sealed-lz4", feature = "sealed-zstd"))]
+        lz4: format == Some(StoreFormat::Lz4),
+        #[cfg(any(feature = "sealed-lz4", feature = "sealed-zstd"))]
+        packing: None,
+        packed: matches!(format, Some(StoreFormat::Packed | StoreFormat::Lz4)),
         id_probes: 0,
         index_loads: 0,
         filters_read_at_once: 0,
@@ -1531,6 +1650,7 @@ pub(crate) fn open_seg_log_as(dir: &Path, new_full: bool, when: MarkWhen) -> Res
         state: LogState::new(),
         idx: None,
         failed: None,
+        locations: LocationCache::default(),
         cache: HashMap::new(),
         firsts: HashMap::new(),
         frequency: None,
@@ -1810,6 +1930,7 @@ impl SegLog {
     /// index goes into the cache and into its index file; a failure to write that file is recorded and is not an
     /// error, because the file is a hint.
     pub(crate) fn roll(&mut self, cp: &Checkpoint3) -> Result<()> {
+        self.finish_packing()?;
         self.check_failed()?;
         let Some(old_id) = self.active.as_ref().map(|s| s.id) else {
             return Err(SegError::NotStarted);
@@ -1827,6 +1948,19 @@ impl SegLog {
             if let Err(e) = cut {
                 return Err(self.fail(e));
             }
+        }
+        #[cfg(any(feature = "sealed-lz4", feature = "sealed-zstd"))]
+        if self.packed {
+            let dir = self.dir.clone();
+            let prefer_lz4 = self.lz4;
+            let file = old.file.try_clone().map_err(|e| self.fail(e.into()))?;
+            let len = old.end as u64;
+            self.packing = Some(
+                std::thread::Builder::new()
+                    .name("dost-pack".into())
+                    .spawn(move || packed::pack(&dir, old_id, &file, len, prefer_lz4))
+                    .map_err(|e| self.fail(e.into()))?,
+            );
         }
         let mut old_idx = self
             .idx
@@ -1846,7 +1980,14 @@ impl SegLog {
                     .expect("checked above")
                     .put(old.id, IdFilter::default());
             } else {
-                let _ = self.remember_filter(old.id, &old_idx); // a hint: its failure changes nothing
+                // A memory owner routes full-window lookups through its runs.
+                // Keep sparse positions and the exact collision table in .idx.
+                if !self.route_filters {
+                    let _ = self.remember_filter(old.id, &old_idx);
+                }
+                if self.ids.len() >= 16 {
+                    self.filters = Some(Default::default());
+                } // a hint: its failure changes nothing
             }
         }
         // The first offsets are in the segment's hint whatever the filters did, so that a start need not load the
@@ -1971,6 +2112,14 @@ impl SegLog {
 
     /// Reads a sealed segment's index file and checks it against the segment. Any failure means "rebuild".
     fn load_idx_file(&self, id: u64) -> Result<SegIndex> {
+        let b = self.index_bytes(id)?;
+        let (mut x, info) = decode_seg_index(&b).map_err(|(_, e)| SegError::IdxInvalid(e.0))?;
+        self.check_index_segment(id, info)?;
+        x.footer = info;
+        Ok(x)
+    }
+
+    fn index_bytes(&self, id: u64) -> Result<Vec<u8>> {
         let file = File::open(join(&self.dir, idx_name(id)))?;
         let size = file.metadata()?.len();
         if size > 32 << 20 {
@@ -1979,10 +2128,25 @@ impl SegLog {
         let mut b = vec![0u8; size as usize];
         let n = read_full_at(&file, &mut b, 0)?;
         b.truncate(n);
-        let (mut x, info) = decode_seg_index(&b).map_err(|(_, e)| SegError::IdxInvalid(e.0))?;
+        Ok(b)
+    }
+
+    pub(crate) fn cached_sparse(&self, id: u64, pid: u32) -> Option<&IdxPart> {
+        if self.active.as_ref().is_some_and(|a| a.id == id) {
+            return self.idx.as_ref()?.sparse(pid);
+        }
+        self.locations
+            .parts
+            .get(&(id, pid))
+            .map(|v| &v.1)
+            .or_else(|| self.cache.get(&id)?.sparse(pid))
+    }
+
+    fn sparse_part(&self, id: u64, pid: u32) -> Result<IdxPart> {
+        let b = self.index_bytes(id)?;
+        let (part, info) = decode_sparse_part(&b, pid).map_err(|(_, e)| SegError::IdxInvalid(e.0))?;
         self.check_index_segment(id, info)?;
-        x.footer = info;
-        Ok(x)
+        part.ok_or(SegError::NotFound)
     }
 
     /// Whether a hint's footer describes the segment as it is: its ID, its size, and its last frame.
@@ -2076,6 +2240,14 @@ impl SegLog {
                 None => Err(SegError::NotFound),
             };
         }
+        let id = self.sealed_for(pid, off)?;
+        match self.sealed_index(id)?.find(pid, off) {
+            Some(pos) => Ok((id, pos)),
+            None => Err(SegError::NotFound),
+        }
+    }
+
+    fn sealed_for(&mut self, pid: u32, off: u64) -> Result<u64> {
         // Go's sort.Search: the first sealed segment whose first offset for the partition is beyond `off`. Go asks
         // each segment's index for that offset, and so loads the indexes its search passes through; with more
         // sealed segments than the cache holds, a read of an offset far from the last one loaded several and
@@ -2094,9 +2266,36 @@ impl SegLog {
             return Err(SegError::NotFound);
         };
         let id = self.ids[i];
-        match self.sealed_index(id)?.find(pid, off) {
-            Some(pos) => Ok((id, pos)),
-            None => Err(SegError::NotFound),
+        Ok(id)
+    }
+
+    // Independent of producer-ID cache admission. Missing/bad hints use the
+    // normal one-segment repair path, never a producer-ID lookup.
+    pub(crate) fn locate_checked(&mut self, pid: u32, off: u64) -> Result<(u64, i64)> {
+        if self.idx.as_ref().is_some_and(|idx| off >= idx.first(pid)) {
+            return self.locate(pid, off);
+        }
+        let id = self.sealed_for(pid, off)?;
+        let key = (id, pid);
+        if let Some(entry) = self.locations.parts.get_mut(&key) {
+            self.locations.tick = self.locations.tick.wrapping_add(1);
+            entry.0 = self.locations.tick;
+            return entry.1.find(off).map(|pos| (id, pos)).ok_or(SegError::NotFound);
+        }
+        if let Some(x) = self.cache.get(&id) {
+            return x.find(pid, off).map(|pos| (id, pos)).ok_or(SegError::NotFound);
+        }
+        match self.sparse_part(id, pid) {
+            Ok(part) => {
+                let pos = part.find(off).ok_or(SegError::NotFound)?;
+                self.locations.insert(key, part);
+                Ok((id, pos))
+            }
+            Err(_) => self
+                .sealed_index(id)?
+                .find(pid, off)
+                .map(|pos| (id, pos))
+                .ok_or(SegError::NotFound),
         }
     }
 
@@ -2123,7 +2322,9 @@ impl SegLog {
         if let Some(filters) = self.filters.as_mut() {
             filters.remove(id);
         }
+        self.directory = Default::default();
         self.ids.retain(|k| *k != id);
+        self.locations.retire(id);
         self.firsts.remove(&id);
         if let Some(x) = self.cache.remove(&id) {
             self.cache_id_bytes -= id_table_bytes(&x);
@@ -2147,8 +2348,8 @@ impl SegLog {
         if !self.pin(id) {
             return Err(SegError::Gone);
         }
-        let found = File::open(join(&self.dir, seg_name(id)))
-            .and_then(|file| Ok((file.metadata()?.len() as i64, file)))
+        let found = Sealed::open(&join(&self.dir, seg_name(id)), id)
+            .map(|file| (file.len, file))
             .map_err(SegError::Io)
             .and_then(|(size, file)| read_record_in(&file, size, id, pos, pid, off));
         self.unpin(id);
@@ -2294,6 +2495,24 @@ impl SegLog {
                 return Ok(());
             }
         }
+        if self.filters.is_some() && (self.route_filters || self.ids.len() >= 16) && window == self.ids.len() {
+            for segment in self.candidates(mix_filter_hash(h))? {
+                self.id_probes += 1;
+                let x = self.sealed_index(segment)?;
+                let reader = SegReader {
+                    dir: &self.dir,
+                    active: self.active.as_ref(),
+                };
+                x.ids.lookup(h, |off| {
+                    stop = visit(segment, off, &x, &reader);
+                    stop
+                });
+                if stop {
+                    break;
+                }
+            }
+            return Ok(());
+        }
         let mixed = mix_filter_hash(h);
         let ids = self.ids.clone();
         let all_resident = self
@@ -2358,8 +2577,8 @@ impl SegReader<'_> {
         if let Some(active) = self.active.filter(|a| a.id == id) {
             return read_record_in(&active.file, active.end, id, pos, pid, off);
         }
-        let file = File::open(join(self.dir, seg_name(id)))?;
-        let size = file.metadata()?.len() as i64;
+        let file = Sealed::open(&join(self.dir, seg_name(id)), id)?;
+        let size = file.len;
         read_record_in(&file, size, id, pos, pid, off)
     }
 }
@@ -2370,10 +2589,30 @@ thread_local! {
     pub(crate) static RECORD_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-pub(crate) fn read_record_in(file: &File, size: i64, id: u64, pos: i64, pid: u32, off: u64) -> Result<OwnedRecord> {
+pub(crate) fn read_record_in(
+    file: &dyn Source,
+    size: i64,
+    id: u64,
+    pos: i64,
+    pid: u32,
+    off: u64,
+) -> Result<OwnedRecord> {
+    read_record_chunk(file, size, id, pos, pid, off, 16 << 10)
+}
+
+pub(crate) fn read_record_chunk(
+    file: &dyn Source,
+    size: i64,
+    id: u64,
+    pos: i64,
+    pid: u32,
+    off: u64,
+    chunk: usize,
+) -> Result<OwnedRecord> {
     #[cfg(test)]
     RECORD_READS.with(|reads| reads.set(reads.get() + 1));
-    let mut reader = FrameReader::new(file, size, 16 << 10);
+    let mut reader = FrameReader::new(file, size, chunk);
+    reader.point = true;
     let mut at = pos;
     while at < size {
         let (typ, body, n) = match reader.next(at) {
@@ -2419,8 +2658,8 @@ impl From<ReplayError> for SegError {
 /// Whether a hint's footer describes segment `id` in `dir` as it is: its ID, its size, and its last frame. A
 /// function of the directory alone, so that filters can be read on several threads (`read_filters_at_once`).
 fn check_index_segment_in(dir: &Path, id: u64, info: IdxFooterInfo) -> Result<()> {
-    let segment = File::open(join(dir, seg_name(id)))?;
-    let size = segment.metadata()?.len();
+    let segment = Sealed::open(&join(dir, seg_name(id)), id)?;
+    let size = segment.len as u64;
     if info.segment != id || info.size != size || info.last_pos < SEG_HEADER_SIZE as u64 || info.last_pos >= info.size {
         return Err(SegError::IdxInvalid(format!(
             "it describes segment {} of {} bytes, not segment {id} of {size}",
@@ -2610,4 +2849,57 @@ fn read_filter_in(dir: &Path, id: u64) -> Result<IdFilter> {
         let _ = write_ident(dir, id, u64::from(filter_check), kept.as_deref());
     }
     Ok(IdFilter(b[36..end].to_vec()))
+}
+
+// Sparse hints only. No IDs, payloads or live file descriptors survive here.
+// The byte ceiling covers array storage and the count bound limits map metadata.
+#[derive(Default, Debug)]
+struct LocationCache {
+    parts: HashMap<(u64, u32), (u64, IdxPart)>,
+    bytes: usize,
+    tick: u64,
+}
+impl LocationCache {
+    fn insert(&mut self, key: (u64, u32), part: IdxPart) {
+        const BUDGET: usize = 4 << 20;
+        let bytes = part.array_bytes();
+        if bytes > BUDGET {
+            return;
+        }
+        while self.bytes + bytes > BUDGET || self.parts.len() >= 256 {
+            let victim = *self.parts.iter().min_by_key(|(_, v)| v.0).expect("cache has entries").0;
+            self.bytes -= self.parts.remove(&victim).unwrap().1.array_bytes();
+        }
+        self.tick = self.tick.wrapping_add(1);
+        self.bytes += bytes;
+        self.parts.insert(key, (self.tick, part));
+    }
+    fn retire(&mut self, id: u64) {
+        self.parts.retain(|&(seg, _), (_, part)| {
+            if seg == id {
+                self.bytes -= part.array_bytes();
+                false
+            } else {
+                true
+            }
+        });
+    }
+}
+
+// Serialize route identity capture and retention with any replacement.
+// A pinned descriptor continues reading the old immutable inode.
+impl SegLog {
+    pub(crate) fn finish_packing(&mut self) -> Result<()> {
+        #[cfg(any(feature = "sealed-lz4", feature = "sealed-zstd"))]
+        if let Some(task) = self.packing.take() {
+            #[cfg(all(feature = "codec-probe", any(feature = "sealed-lz4", feature = "sealed-zstd")))]
+            let _wait = probe::timer(14);
+            #[cfg(all(feature = "codec-probe", any(feature = "sealed-lz4", feature = "sealed-zstd")))]
+            probe::add(15, 1);
+            task.join()
+                .unwrap_or_else(|_| Err(io::Error::other("pack worker panicked")))
+                .map_err(|e| self.fail(e.into()))?;
+        }
+        Ok(())
+    }
 }

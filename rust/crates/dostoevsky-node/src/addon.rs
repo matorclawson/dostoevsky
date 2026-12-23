@@ -557,6 +557,7 @@ unsafe fn vault18(env: Env, info: CallbackInfo) -> Call<Value> {
     // Group writers are shared by name across the process's workers, so that their calls can group.
     static WRITERS: std::sync::Mutex<std::collections::BTreeMap<String, GroupWriter>> =
         std::sync::Mutex::new(std::collections::BTreeMap::new());
+    static CLOSING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     thread_local! {static STREAM:std::cell::RefCell<Option<Stream>>=const{std::cell::RefCell::new(None)};}
     thread_local! {static LIVE:std::cell::RefCell<Option<Compartment>>=const{std::cell::RefCell::new(None)};}
     // A fault the engine names gets that name as `error.code`, and its fields in the message.
@@ -725,6 +726,9 @@ unsafe fn vault18(env: Env, info: CallbackInfo) -> Call<Value> {
             return unsafe { undefined(env) };
         }
         if op == "writerClose" {
+            // One close at a time: a second caller must not find the name gone and return while the first
+            // is still releasing the compartment.
+            let _closing = CLOSING.lock().unwrap_or_else(|e| e.into_inner());
             let writer = writers().remove(&name);
             if let Some(writer) = writer {
                 writer.close();

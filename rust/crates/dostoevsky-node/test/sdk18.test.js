@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { Worker } = require('node:worker_threads');
 
 const ADDON = process.env.DOSTOEVSKY_NODE_SDK18_ADDON;
 const KEY = Buffer.alloc(32, 4);
@@ -84,4 +85,44 @@ test('a compartment keeps its rows across processes and refuses what it should',
   const read = execFileSync(process.execPath, ['-e', READ, path.resolve(ADDON), dir], { encoding: 'utf8' });
   assert.deepEqual(JSON.parse(read), ['', 'lab/doc/k']);
   assert.throws(() => open(Buffer.alloc(32, 5)));
+});
+
+// Closes the shared writer at the same moment as the other worker, then opens the compartment in turn.
+const CLOSER = `
+const { parentPort, workerData } = require('node:worker_threads');
+const { addon: file, dir, gate } = workerData;
+const addon = require(file);
+const flags = new Int32Array(gate);
+if (Atomics.add(flags, 0, 1) === 0) Atomics.wait(flags, 0, 1); else Atomics.notify(flags, 0);
+addon.vault18('writerClose', 'raced', undefined, undefined, undefined);
+while (Atomics.compareExchange(flags, 1, 0, 1) !== 0) Atomics.wait(flags, 1, 1);
+let failure = null;
+try {
+  addon.vault18('openExisting', dir, 'c', Buffer.alloc(32, 4), false);
+  addon.vault18('close', undefined, undefined, undefined, undefined);
+} catch (e) {
+  failure = e.message;
+}
+Atomics.store(flags, 1, 0);
+Atomics.notify(flags, 1);
+parentPort.postMessage(failure);
+`;
+
+test('a writer closed by two workers at once is released when either call returns', { skip: ADDON ? false : 'no sdk18 addon' }, async (t) => {
+  const file = path.resolve(ADDON);
+  const addon = require(file);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dostoevsky-close-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (let trial = 0; trial < 20; trial += 1) {
+    addon.vault18(trial ? 'openExisting' : 'createNew', dir, 'c', KEY, false);
+    addon.vault18('writer', 'raced', undefined, undefined, undefined);
+    addon.vault18('writerPut', 'raced', Buffer.from(`lab/doc/k${trial}\t1\talpha\n`), undefined, undefined);
+    const gate = new SharedArrayBuffer(8);
+    const workers = [0, 1].map(() => new Promise((resolve, reject) => {
+      const worker = new Worker(CLOSER, { eval: true, workerData: { addon: file, dir, gate } });
+      worker.once('message', resolve);
+      worker.once('error', reject);
+    }));
+    assert.deepEqual(await Promise.all(workers), [null, null], `trial ${trial}`);
+  }
 });

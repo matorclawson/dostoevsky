@@ -34,6 +34,15 @@ class Compartments(unittest.TestCase):
         done = subprocess.run([sys.executable, "-c", READ, self.path], stdout=subprocess.PIPE, check=True, text=True)
         self.assertEqual(done.stdout.strip(), "[] ['lab/doc/k']")
 
+    def test_create_and_open_are_separate_calls(self):
+        with self.assertRaises(OSError):
+            self.vault.open_existing("a", KEY)
+        self.vault.create_new("a", KEY).close()
+        with self.assertRaises(OSError):
+            self.vault.create_new("a", KEY)
+        self.vault.open_existing("a", KEY).close()
+        self.assertIn(self.vault.durability_scope(), ("local_filesystem", "guest_os_only_virtiofs"))
+
     def test_refusals(self):
         c = self.vault.compartment("a", KEY)
         with self.assertRaises(OSError):

@@ -15,6 +15,9 @@ impl Vault {
     fn open(path: PathBuf) -> PyResult<Self> {
         Ok(Self(core18::Vault::open(&path)?))
     }
+    fn durability_scope(&self) -> PyResult<&'static str> {
+        Ok(self.0.info()?.durability_scope)
+    }
     fn create_new(&self, py: Python<'_>, id: &str, key: &[u8]) -> PyResult<Compartment> {
         Ok(Compartment(Mutex::new(Some(py.detach(|| self.0.create_new(id, key))?))))
     }

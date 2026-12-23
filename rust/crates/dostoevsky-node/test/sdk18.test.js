@@ -28,6 +28,15 @@ test('a compartment keeps its rows across processes and refuses what it should',
   // Every call of vault18 takes five arguments.
   const vault = (op, a, b) => addon.vault18(op, a, b, undefined, undefined);
 
+  const lineage = (op) => addon.vault18(op, dir, 'n', KEY, false);
+  assert.throws(() => lineage('openExisting'));
+  lineage('createNew');
+  vault('close');
+  assert.throws(() => lineage('createNew'));
+  lineage('openExisting');
+  vault('close');
+  assert.match(addon.vault18('durabilityScope', dir, undefined, undefined, undefined), /^(local_filesystem|guest_os_only_virtiofs)$/);
+
   open(KEY);
   t.after(() => vault('close'));
   assert.throws(() => vault('put', Buffer.from('lab/doc/k\t1\talpha\nbad\n')));

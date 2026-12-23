@@ -16,6 +16,47 @@ fn err(e: impl std::fmt::Debug) -> io::Error {
     io::Error::other(format!("{e:?}"))
 }
 pub struct Vault(PathBuf);
+
+/// What a vault can say about where it keeps its files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VaultInfo {
+    /// `guest_os_only_virtiofs` on a Linux VirtioFS or FUSE mount, where a sync reaches the guest's view only and
+    /// says nothing about the host's disk; `local_filesystem` everywhere else.
+    pub durability_scope: &'static str,
+}
+
+#[cfg(target_os = "linux")]
+fn durability_scope(path: &Path) -> io::Result<&'static str> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: `name` ends with a zero and `stat` is room for one `statfs`, read only after the call succeeded.
+    let kind = unsafe {
+        if libc::statfs(name.as_ptr(), stat.as_mut_ptr()) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        stat.assume_init().f_type
+    };
+    Ok(scope_of(kind as u64))
+}
+#[cfg(not(target_os = "linux"))]
+fn durability_scope(_: &Path) -> io::Result<&'static str> {
+    Ok("local_filesystem")
+}
+/// The scope of a Linux filesystem by its `statfs` type: FUSE's magic, which VirtioFS mounts report too.
+#[cfg(any(target_os = "linux", test))]
+fn scope_of(kind: u64) -> &'static str {
+    if kind == 0x6573_5546 {
+        "guest_os_only_virtiofs"
+    } else {
+        "local_filesystem"
+    }
+}
+#[test]
+fn a_fuse_mount_is_reported_as_the_guests_scope_only() {
+    assert_eq!(scope_of(0x6573_5546), "guest_os_only_virtiofs");
+    assert_eq!(scope_of(0xEF53), "local_filesystem");
+}
 mod durable30;
 mod lifecycle;
 pub use durable30::{GroupWriter, WalFault};
@@ -43,6 +84,11 @@ impl Vault {
     pub fn open(path: &Path) -> R<Self> {
         dostoevsky_core::goos::mkdir_all(path)?;
         Ok(Self(path.canonicalize()?))
+    }
+    pub fn info(&self) -> R<VaultInfo> {
+        Ok(VaultInfo {
+            durability_scope: durability_scope(&self.0)?,
+        })
     }
     pub fn compartment(&self, id: &str, master: &[u8]) -> R<Compartment> {
         self.compartment_with_persistence(id, master, None)

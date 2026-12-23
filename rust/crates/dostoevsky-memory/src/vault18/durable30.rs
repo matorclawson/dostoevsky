@@ -1,6 +1,9 @@
 //! Strict compartment protocol. Separate from stream20 and from legacy WAL-only vaults.
 use super::*;
 const STRIDE: u64 = 16384;
+/// The most batches one durability cycle takes (the Council's locked v42.30 parameter). A group holds only what
+/// is already queued: there is no linger.
+const MAX_GROUP: usize = 8;
 const LEN: usize = 128;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WalFault {
@@ -209,7 +212,7 @@ impl Compartment {
         if self.failed {
             return Err(WalFault::WriterFenced.error());
         }
-        if !(1..=4).contains(&batches.len()) || self.state.seq + batches.len() as u64 > u32::MAX as u64 {
+        if !(1..=MAX_GROUP).contains(&batches.len()) || self.state.seq + batches.len() as u64 > u32::MAX as u64 {
             return Err(bad());
         }
         let rows = batches
@@ -280,7 +283,7 @@ impl Compartment {
             .name("compartment30".into())
             .spawn(move || {
                 while let Ok(first) = rx.recv() {
-                    let mut writes = Vec::with_capacity(4);
+                    let mut writes = Vec::with_capacity(MAX_GROUP);
                     let mut barrier = None;
                     let mut next = Some(first);
                     while let Some(msg) = next {
@@ -291,7 +294,7 @@ impl Compartment {
                             }
                             Request::Write(data, done) => writes.push((data, done)),
                         }
-                        if writes.len() == 4 {
+                        if writes.len() == MAX_GROUP {
                             break;
                         }
                         next = rx.try_recv().ok();
@@ -467,7 +470,7 @@ mod tests {
             c.flush()?;
             panic!("missed hook")
         }
-        for g in [1, 2, 4] {
+        for g in [1, 2, 4, MAX_GROUP] {
             for at in [
                 "before",
                 "torn_wal",

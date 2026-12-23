@@ -535,6 +535,11 @@ unsafe fn vault18(env: Env, info: CallbackInfo) -> Call<Value> {
         STREAM.with(|l| l.replace(Some(stream)));
         return unsafe { undefined(env) };
     }
+    if op == "durabilityScope" {
+        let path = unsafe { string(env, a)? };
+        let info = Vault::open(Path::new(&path)).and_then(|v| v.info()).map_err(fail)?;
+        return unsafe { text(env, info.durability_scope) };
+    }
     if op == "release" {
         STREAM.with(|l| l.replace(None));
         return unsafe { undefined(env) };

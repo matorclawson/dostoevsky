@@ -1,0 +1,41 @@
+'use strict';
+
+// The compartment calls of an addon built with the sdk18 feature, loaded from DOSTOEVSKY_NODE_SDK18_ADDON.
+
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+
+const ADDON = process.env.DOSTOEVSKY_NODE_SDK18_ADDON;
+const KEY = Buffer.alloc(32, 4);
+
+// Reads the compartment in a process of its own, so what it finds came from disk.
+const READ = `
+const a = require(process.argv[1]);
+a.vault18('open', process.argv[2], 'a', Buffer.alloc(32, 4), false);
+process.stdout.write(JSON.stringify([a.vault18('search', 'alpha', 1), a.vault18('search', 'beta', 1)]));
+`;
+
+test('a compartment keeps its rows across processes and refuses what it should', { skip: ADDON ? false : 'no sdk18 addon' }, (t) => {
+  const addon = require(path.resolve(ADDON));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dostoevsky-sdk18-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const open = (key) => addon.vault18('persist', dir, 'a', key, false);
+
+  open(KEY);
+  t.after(() => addon.vault18('close'));
+  assert.throws(() => addon.vault18('put', Buffer.from('lab/doc/k\t1\talpha\nbad\n')));
+  assert.equal(addon.vault18('search', 'alpha', 1), '');
+  assert.equal(addon.vault18('put', Buffer.from('lab/doc/k\t1\talpha\n')), 1);
+  addon.vault18('put', Buffer.from('lab/doc/k\t2\tbeta\n'));
+  addon.vault18('flush');
+  addon.vault18('close');
+  assert.throws(() => addon.vault18('search', 'beta', 1));
+
+  const read = execFileSync(process.execPath, ['-e', READ, path.resolve(ADDON), dir], { encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(read), ['', 'lab/doc/k']);
+  assert.throws(() => open(Buffer.alloc(32, 5)));
+});

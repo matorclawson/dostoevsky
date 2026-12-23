@@ -160,7 +160,7 @@ fn checkpoint_gap_retries() -> R<()> {
         }
     }
     drop(w);
-    dostoevsky_core::goos::remove_all(path)
+    dostoevsky_core::goos::remove_all(&path)
 }
 
 // Single native WAL. A trusted caller must retain the latest receipt independently.
@@ -351,7 +351,7 @@ pub(in super::super) fn stream425() -> R<()> {
         }
         Ok(())
     })();
-    dostoevsky_core::goos::remove_all(root)?;
+    dostoevsky_core::goos::remove_all(&root)?;
     result
 }
 
@@ -376,7 +376,7 @@ fn native_cut_requires_correct_chain_and_length() -> R<()> {
     assert!(scrub(&path, &random()?, 4, &pins).is_err());
     pins[0][0] ^= 1;
     assert!(scrub(&path, &k, 4, &pins).is_err());
-    dostoevsky_core::goos::remove_all(path)
+    dostoevsky_core::goos::remove_all(&path)
 }
 
 #[cfg(feature = "codec-probe")]
@@ -782,7 +782,7 @@ pub(in super::super) fn profile426() -> R<()> {
         }
         Ok(())
     })();
-    dostoevsky_core::goos::remove_all(root)?;
+    dostoevsky_core::goos::remove_all(&root)?;
     result
 }
 
@@ -925,7 +925,7 @@ fn external428_cut_and_body_binding() -> R<()> {
         assert!(BufferedLive::check428(&path, &ctx, &cut, &q).is_err());
         Ok(())
     })();
-    dostoevsky_core::goos::remove_all(dir)?;
+    dostoevsky_core::goos::remove_all(&dir)?;
     result
 }
 #[cfg(feature = "codec-probe")]
@@ -1845,7 +1845,7 @@ fn early4210_preserves_cut() -> R<()> {
         });
         BufferedLive::check428(&path, &ctx, &format!("13312:{}", sha256::hex(&chain)), &q).map_err(err)
     })();
-    dostoevsky_core::goos::remove_all(path)?;
+    dostoevsky_core::goos::remove_all(&path)?;
     outcome
 }
 
@@ -1890,6 +1890,6 @@ fn carried_replacement4211() -> R<()> {
         BufferedLive::check428(&path, &ctx, &cut, &q).map_err(err)?;
         WaveLab::check(&path, &ctx, &cut, &[("00000000".into(), "lab/c0".into())]).map_err(err)
     })();
-    dostoevsky_core::goos::remove_all(path)?;
+    dostoevsky_core::goos::remove_all(&path)?;
     outcome
 }

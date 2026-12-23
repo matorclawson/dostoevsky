@@ -101,7 +101,7 @@ python-binding-test: ## Build and test the plain, seam and sdk18 Python bindings
 
 .PHONY: sdk18-test
 sdk18-test: python-binding-test ## Engine tests with the compartment features, then the Python and Node compartment calls
-	@cd rust && "$(CARGO)" clippy -p dostoevsky-memory --features experimental-v42,native-live,codec-probe --lib --tests -- -D warnings
+	@cd rust && "$(CARGO)" clippy -p dostoevsky-memory --features experimental-v42,native-live,codec-probe --all-targets -- -D warnings
 	@# The engine tests hold more files open than the 256 a macOS shell allows by default.
 	@cd rust && ulimit -n 4096 && "$(CARGO)" test -p dostoevsky-memory --features experimental-v42,native-live,codec-probe --lib
 	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) scripts/node_addon_built.py --cargo "$(CARGO)" --features sdk18 --into .dev/node-sdk18

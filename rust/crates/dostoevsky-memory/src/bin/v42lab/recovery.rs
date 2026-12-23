@@ -302,7 +302,7 @@ pub(super) fn reconciliation_demo() -> R<()> {
         let ctx = cipher(&k, &data[..16].try_into().unwrap(), b"q424")?;
         assert_eq!(open(&ctx, 0, &data[16..104], data[104..].to_vec())?, b[..60]);
     }
-    dostoevsky_core::goos::remove_all(dir)?;
+    dostoevsky_core::goos::remove_all(&dir)?;
     println!("stale refusal, interrupted evidence, authenticated quarantine and resumed append passed");
     Ok(())
 }

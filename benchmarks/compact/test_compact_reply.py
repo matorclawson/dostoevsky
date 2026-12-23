@@ -52,6 +52,14 @@ class CompactReply(unittest.TestCase):
         self.assertIn("note", s.compact(page(hit(start=1, end=9, text="x" * 8))))
         self.assertNotIn("note", s.compact(page(hit(start=8, end=11, text="x" * 3))))
 
+    def test_the_advice_of_an_empty_reply_is_kept_beside_ours(self):
+        s = Session(patience=1)
+        out = s.compact(dict(page(), zero_hit=True, note="Broaden the query."))
+        self.assertEqual(out["zero_hit"], True)
+        self.assertTrue(out["note"].startswith("Broaden the query. The last 1 calls"), out["note"])
+        fresh = Session().compact(dict(page(), zero_hit=True, note="Broaden the query."))
+        self.assertEqual(fresh["note"], "Broaden the query.")
+
     def test_a_range_read_is_taken_as_one_hit(self):
         out = Session().compact(dict(hit(), has_more=True))
         self.assertEqual((len(out["hits"]), out["hits"][0]["has_more"]), (1, True))

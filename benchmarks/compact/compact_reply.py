@@ -59,10 +59,12 @@ class Session:
         done = [self._hit(h) for h in ([reply] if single else reply["hits"])]
         self.stale = 0 if any(fresh for _, fresh in done) else self.stale + 1
         out = {"hits": [h for h, _ in done]}
-        if reply.get("next_cursor"):
-            out["next_cursor"] = reply["next_cursor"]
+        # What the reply says about itself stays: a cursor to go on, and the advice given with an empty result.
+        for key in ("next_cursor", "zero_hit", "note"):
+            if reply.get(key):
+                out[key] = reply[key]
         if self.stale >= self.patience:
-            out["note"] = NOTE.format(n=self.stale)
+            out["note"] = " ".join(filter(None, [out.get("note"), NOTE.format(n=self.stale)]))
         return out
 
 

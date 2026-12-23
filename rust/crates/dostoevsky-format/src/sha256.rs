@@ -47,6 +47,7 @@ const START: [u32; 8] = [
 /// was written so far without ending it.
 #[derive(Debug, Clone)]
 pub struct Hasher {
+    accelerated: bool,
     state: [u32; 8],
     /// The bytes written that do not yet fill a block.
     pending: Vec<u8>,
@@ -63,6 +64,7 @@ impl Hasher {
     pub fn new() -> Hasher {
         Hasher {
             state: START,
+            accelerated: false,
             pending: Vec::with_capacity(64),
             written: 0,
         }
@@ -78,12 +80,12 @@ impl Hasher {
                 return;
             }
             let block: [u8; 64] = self.pending[..].try_into().expect("a whole block");
-            compress(&mut self.state, &block);
+            dispatch(self.accelerated, &mut self.state, &block);
             self.pending.clear();
         }
         let (blocks, rest) = input.as_chunks::<64>();
         for block in blocks {
-            compress(&mut self.state, block);
+            dispatch(self.accelerated, &mut self.state, block);
         }
         self.pending.extend_from_slice(rest);
     }
@@ -97,7 +99,7 @@ impl Hasher {
         }
         tail.extend_from_slice(&(self.written * 8).to_be_bytes());
         for block in tail.as_chunks::<64>().0 {
-            compress(&mut state, block);
+            dispatch(self.accelerated, &mut state, block);
         }
         let mut out = [0u8; 32];
         for (o, s) in out.as_chunks_mut::<4>().0.iter_mut().zip(state) {
@@ -118,6 +120,83 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+impl Hasher {
+    /// Opt-in for the journal chain. The ordinary hasher remains the replay oracle.
+    pub fn accelerated() -> Self {
+        #[cfg(target_arch = "x86_64")]
+        return Self {
+            accelerated: is_x86_feature_detected!("sha")
+                && is_x86_feature_detected!("ssse3")
+                && is_x86_feature_detected!("sse4.1"),
+            ..Self::new()
+        };
+        #[cfg(not(target_arch = "x86_64"))]
+        Self::new()
+    }
+}
+fn dispatch(_fast: bool, state: &mut [u32; 8], block: &[u8; 64]) {
+    #[cfg(target_arch = "x86_64")]
+    if _fast {
+        // SAFETY: the only constructor setting the private flag checks all three features.
+        return unsafe { sha_block(state, block) };
+    }
+    compress(state, block)
+}
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sha,ssse3,sse4.1")]
+unsafe fn sha_block(s: &mut [u32; 8], block: &[u8; 64]) {
+    use std::arch::x86_64::*;
+    // SHA256RNDS2 uses high-to-low ABEF and CDGH, interchanged after two rounds.
+    let mut a = _mm_set_epi32(s[0] as i32, s[1] as i32, s[4] as i32, s[5] as i32);
+    let mut c = _mm_set_epi32(s[2] as i32, s[3] as i32, s[6] as i32, s[7] as i32);
+    let mut w = [_mm_setzero_si128(); 4];
+    for (dst, src) in w.iter_mut().zip(block.as_chunks::<16>().0) {
+        let v = src.as_chunks::<4>().0;
+        *dst = _mm_set_epi32(
+            i32::from_be_bytes(v[3]),
+            i32::from_be_bytes(v[2]),
+            i32::from_be_bytes(v[1]),
+            i32::from_be_bytes(v[0]),
+        );
+    }
+    for (g, k) in K.as_chunks::<4>().0.iter().enumerate() {
+        let i = g % 4;
+        if g >= 4 {
+            let x = _mm_sha256msg1_epu32(w[i], w[(i + 1) % 4]);
+            let last = w[(i + 3) % 4];
+            let y = _mm_alignr_epi8::<4>(last, w[(i + 2) % 4]);
+            w[i] = _mm_sha256msg2_epu32(_mm_add_epi32(x, y), last);
+        }
+        let t = _mm_add_epi32(w[i], _mm_set_epi32(k[3] as i32, k[2] as i32, k[1] as i32, k[0] as i32));
+        c = _mm_sha256rnds2_epu32(c, a, t);
+        a = _mm_sha256rnds2_epu32(a, c, _mm_shuffle_epi32::<14>(t));
+    }
+    for (dst, x) in s.iter_mut().zip([
+        _mm_extract_epi32::<3>(a),
+        _mm_extract_epi32::<2>(a),
+        _mm_extract_epi32::<3>(c),
+        _mm_extract_epi32::<2>(c),
+        _mm_extract_epi32::<1>(a),
+        _mm_extract_epi32::<0>(a),
+        _mm_extract_epi32::<1>(c),
+        _mm_extract_epi32::<0>(c),
+    ]) {
+        *dst = dst.wrapping_add(x as u32)
+    }
+}
+#[test]
+fn accelerated_matches_replay() {
+    let data: Vec<_> = (0..4097).map(|i| (i * 37) as u8).collect();
+    for n in (0..257).chain([511, 512, 4096, 4097]) {
+        for width in [1, 13, 64, 133, 4097] {
+            let mut h = Hasher::accelerated();
+            for chunk in data[..n].chunks(width) {
+                h.write(chunk)
+            }
+            assert_eq!(h.sum(), digest(&data[..n]));
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     #[test]

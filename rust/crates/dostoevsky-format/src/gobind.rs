@@ -370,3 +370,13 @@ pub fn members<'a>(v: &'a Value, what: &str) -> Decoded<Option<&'a [(String, Val
         _ => wrong(what, v, "struct"),
     }
 }
+
+impl Slice<u8> {
+    /// Replace a binary record while retaining its allocation for the next batch.
+    pub fn copy_bytes(&mut self, value: &[u8]) {
+        self.spare.clear();
+        let dst = self.live.get_or_insert_with(Vec::new);
+        dst.clear();
+        dst.extend_from_slice(value);
+    }
+}

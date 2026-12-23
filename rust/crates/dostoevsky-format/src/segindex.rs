@@ -125,6 +125,27 @@ pub struct IdxPart {
     poss: Vec<u32>,
 }
 
+impl IdxPart {
+    /// Position of the nearest sparse entry at or before this partition offset.
+    pub fn find(&self, off: u64) -> Option<i64> {
+        if off < self.first || off >= self.first.wrapping_add(self.count) {
+            return None;
+        }
+        let i = self.offs.partition_point(|&o| o <= off);
+        (i > 0).then(|| self.poss[i - 1] as i64)
+    }
+
+    /// Exclusive record limit and append-only sparse columns at this cut.
+    pub fn routing_columns(&self) -> (u64, &[u64], &[u32]) {
+        (self.first + self.count, &self.offs, &self.poss)
+    }
+
+    /// Heap bytes of the two sparse arrays. Excludes the fixed size header.
+    pub fn array_bytes(&self) -> usize {
+        self.offs.capacity() * 8 + self.poss.capacity() * 4
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SegIndex {
     /// Identity verified on load or captured on seal.
@@ -179,6 +200,11 @@ impl SegIndex {
         self.parts.keys().copied()
     }
 
+    /// Sparse routing for one partition, without the producer-ID table.
+    pub fn sparse(&self, pid: u32) -> Option<&IdxPart> {
+        self.parts.get(&pid)
+    }
+
     pub fn first(&self, pid: u32) -> u64 {
         match self.parts.get(&pid) {
             Some(p) => p.first,
@@ -193,11 +219,7 @@ impl SegIndex {
     /// The position of the sparse entry at or before `off`, from which a walk reaches it.
     pub fn find(&self, pid: u32, off: u64) -> Option<i64> {
         let p = self.parts.get(&pid)?;
-        if off < p.first || off >= p.first.wrapping_add(p.count) {
-            return None;
-        }
-        let i = p.offs.partition_point(|&o| o <= off);
-        (i > 0).then(|| p.poss[i - 1] as i64)
+        p.find(off)
     }
 
     /// Whether two indexes serialize identically (used by tests and by rebuild checks).
@@ -215,6 +237,10 @@ const IDX_HEAD: usize = 12;
 const IDX_SUMMARY: usize = 36;
 const IDX_PART_REC: usize = 28;
 const IDX_FOOTER: usize = 40;
+
+/// Byte offset of the sparse column for a single-partition index.
+/// Readers must independently verify the contents before using this hint.
+pub const SINGLE_PART_SPARSE_START: u64 = (IDX_HEAD + IDX_SUMMARY + IDX_PART_REC) as u64;
 
 pub fn idx_name(id: u64) -> String {
     format!("seg-{id:016x}.idx")
@@ -314,6 +340,17 @@ pub fn encode_seg_index(x: &SegIndex, f: IdxFooterInfo) -> Vec<u8> {
 ///
 /// As in Go, the footer is returned with an error once it has been read: `Err` carries it.
 pub fn decode_seg_index(b: &[u8]) -> Result<(SegIndex, IdxFooterInfo), (IdxFooterInfo, IdxInvalid)> {
+    decode_inner(b, None)
+}
+
+/// Validate the same file as the full decoder, retaining only one partition's
+/// sparse positions. This type cannot be used as an empty producer ID table.
+pub fn decode_sparse_part(b: &[u8], pid: u32) -> Result<(Option<IdxPart>, IdxFooterInfo), (IdxFooterInfo, IdxInvalid)> {
+    let (mut index, footer) = decode_inner(b, Some(pid))?;
+    Ok((index.parts.remove(&pid), footer))
+}
+
+fn decode_inner(b: &[u8], only: Option<u32>) -> Result<(SegIndex, IdxFooterInfo), (IdxFooterInfo, IdxInvalid)> {
     let mut f = IdxFooterInfo::default();
     macro_rules! bad {
         ($($arg:tt)*) => {
@@ -366,13 +403,16 @@ pub fn decode_seg_index(b: &[u8]) -> Result<(SegIndex, IdxFooterInfo), (IdxFoote
         }
         next = next.wrapping_add(n);
         total_count = total_count.wrapping_add(count);
-        x.start_next.insert(pid, first);
+        if only.is_none() {
+            x.start_next.insert(pid, first);
+        }
         if count > 0 {
+            let keep = only.is_none_or(|wanted| wanted == pid);
             let mut p = IdxPart {
                 first,
                 count,
-                offs: Vec::with_capacity(n as usize),
-                poss: Vec::with_capacity(n as usize),
+                offs: Vec::with_capacity(if keep { n as usize } else { 0 }),
+                poss: Vec::with_capacity(if keep { n as usize } else { 0 }),
             };
             let mut last = 0u64;
             for k in 0..n {
@@ -381,11 +421,15 @@ pub fn decode_seg_index(b: &[u8]) -> Result<(SegIndex, IdxFooterInfo), (IdxFoote
                 if off < first || off >= first.wrapping_add(count) || (k > 0 && off <= last) {
                     bad!("partition {pid} has a sparse entry out of order or range");
                 }
-                p.offs.push(off);
-                p.poss.push(pos);
+                if keep {
+                    p.offs.push(off);
+                    p.poss.push(pos);
+                }
                 last = off;
             }
-            x.parts.insert(pid, p);
+            if keep {
+                x.parts.insert(pid, p);
+            }
         }
     }
     if next as usize != sparse || total_count != x.records {
@@ -400,7 +444,9 @@ pub fn decode_seg_index(b: &[u8]) -> Result<(SegIndex, IdxFooterInfo), (IdxFoote
             bad!("ID entries are not sorted");
         }
         (ph, po) = (h, off);
-        x.ids.add(h, off);
+        if only.is_none() {
+            x.ids.add(h, off);
+        }
     }
     // Go's loader assigns the footer to the index right after this call; here the index carries it from the start,
     // so that a decoded index never holds an empty one.

@@ -34,9 +34,6 @@ use std::os::unix::fs::FileExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-mod checked_reads;
-pub use checked_reads::DocumentLocator;
-
 /// What the format marker of a segmented store holds. Go's `segmentMarker`.
 pub const SEGMENT_MARKER: &str = "DOSTOEVSKY-SEGMENTED-01\n";
 

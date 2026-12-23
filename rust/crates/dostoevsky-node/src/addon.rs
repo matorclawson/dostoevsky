@@ -17,6 +17,8 @@ use std::sync::Arc;
 struct Failure {
     code: String,
     message: String,
+    /// Properties of the error beyond its code and message, where no value is `undefined`.
+    numbers: Vec<(&'static std::ffi::CStr, Option<u64>)>,
 }
 
 impl Failure {
@@ -24,6 +26,7 @@ impl Failure {
         Failure {
             code: "other".into(),
             message: message.into(),
+            numbers: Vec::new(),
         }
     }
 }
@@ -33,6 +36,7 @@ impl From<Error> for Failure {
         Failure {
             code: e.code().into(),
             message: e.message().into(),
+            numbers: Vec::new(),
         }
     }
 }
@@ -431,6 +435,11 @@ unsafe fn throw(env: Env, f: &Failure) {
         };
         let mut error = null_mut();
         if napi::napi_create_error(env, code, message, &mut error) == napi::OK {
+            for (name, value) in &f.numbers {
+                if let Some(Ok(value)) = value.map(|n| number(env, n as i64)) {
+                    napi::napi_set_named_property(env, error, name.as_ptr(), value);
+                }
+            }
             napi::napi_throw(env, error);
         }
     }
@@ -512,6 +521,33 @@ pub unsafe extern "C" fn napi_register_module_v1(env: Env, exports: Value) -> Va
     exports
 }
 
+/// The positions two faults carry, under the names Python gives them.
+#[cfg(feature = "sdk18")]
+fn fault_numbers(fault: dostoevsky_memory::vault18::WalFault) -> Vec<(&'static std::ffi::CStr, Option<u64>)> {
+    use dostoevsky_memory::vault18::WalFault;
+    match fault {
+        WalFault::CorruptWalTail {
+            last_verified_seq,
+            byte_offset,
+        } => vec![
+            (c"last_verified_seq", Some(last_verified_seq)),
+            (c"byte_offset", Some(byte_offset)),
+        ],
+        WalFault::WalTruncatedBelowCheckpoint {
+            expected_seq,
+            observed_seq,
+            expected_end,
+            observed_bytes,
+        } => vec![
+            (c"expected_seq", Some(expected_seq)),
+            (c"observed_seq", observed_seq),
+            (c"expected_end", Some(expected_end)),
+            (c"observed_bytes", Some(observed_bytes)),
+        ],
+        _ => Vec::new(),
+    }
+}
+
 // A dedicated JS worker owns one compartment. No native addresses cross JS.
 #[cfg(feature = "sdk18")]
 entry!(vault_entry, vault18);
@@ -525,6 +561,7 @@ unsafe fn vault18(env: Env, info: CallbackInfo) -> Call<Value> {
         Some(fault) => Failure {
             code: fault.code().into(),
             message: format!("{fault:?}"),
+            numbers: fault_numbers(fault),
         },
         None => Failure::other(e.to_string()),
     };

@@ -50,6 +50,16 @@ test('a compartment keeps its rows across processes and refuses what it should',
 
   assert.match(addon.vault18('durabilityScope', dir, undefined, undefined, undefined), /^(local_filesystem|guest_os_only_virtiofs)$/);
 
+  addon.vault18('createNew', dir, 'w', KEY, false);
+  vault('put', Buffer.from('lab/doc/k\t1\talpha\n'));
+  vault('close');
+  const wal = path.join(dir, 'w.wal');
+  fs.truncateSync(wal, fs.statSync(wal).size - 1);
+  assert.throws(
+    () => addon.vault18('openExisting', dir, 'w', KEY, false),
+    (e) => e.code === 'WalTruncatedBelowCheckpoint' && e.expected_seq === 1 && e.observed_bytes === e.expected_end - 1,
+  );
+
   open(KEY);
   t.after(() => vault('close'));
   assert.throws(() => vault('put', Buffer.from('lab/doc/k\t1\talpha\nbad\n')));

@@ -918,6 +918,9 @@ impl View {
                     let mut rest: Vec<_> = fused.into_iter().collect();
                     rest.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
                     results.extend(rest);
+                    // A ranked call reaches 256 results at most, so a fused list ends there too.
+                    truncated |= results.len() > 256;
+                    results.truncate(256);
                     more = results.len() > skip + k as usize;
                     results = results.into_iter().skip(skip).take(k as usize).collect();
                 }
@@ -961,7 +964,9 @@ impl View {
             }
             hits.push(h)
         }
-        let next = if more && skip + hits.len() < 256 && !hits.is_empty() {
+        // `has_more` is true exactly when there is a cursor to ask with.
+        more &= skip + hits.len() < 256 && !hits.is_empty();
+        let next = if more {
             J::text(&self.token(&bound, skip + hits.len())?)
         } else {
             J::Null
@@ -1140,6 +1145,38 @@ mod tests {
             }
             c.d0(r#"{"op":"put","rows":[{"id":"lab/doc/9","order":1,"text":"tea","fact":true}]}"#)?;
             assert!(c.d0(&format!(r#"{{{op},"cursor":"{first}"}}"#)).is_err());
+        }
+        Ok(())
+    }
+    #[test]
+    fn d01_pages_end_at_256() -> R<()> {
+        let (_dir, v) = fixture()?;
+        let mut c = v.compartment("f", &[5; 32])?;
+        let rows: String = (0..270)
+            .map(|i| format!("lab/doc/{i:03}\t1\t{}\n", if i % 2 == 0 { "ginger" } else { "lemon" }))
+            .collect();
+        c.put_many(rows.as_bytes())?;
+        for op in [
+            r#""op":"rank","query":"ginger lemon""#,
+            r#""op":"many","queries":["ginger","lemon"],"depth":256"#,
+        ] {
+            let mut seen = BTreeSet::new();
+            let mut cursor = String::from("null");
+            loop {
+                let out = parse(c.d0(&format!(r#"{{{op},"limit":10,"cursor":{cursor}}}"#))?.as_bytes())?;
+                let Some(J::Array(hits)) = field(&out, "hits") else {
+                    panic!("no hits")
+                };
+                for h in hits {
+                    assert!(seen.insert(get(h, "id", "")?.to_owned()));
+                }
+                let next = field(&out, "next_cursor");
+                let more = matches!(field(&out, "has_more"), Some(J::Bool(true)));
+                assert_eq!(more, matches!(next, Some(J::String(_))), "{op} after {}", seen.len());
+                let Some(J::String(next)) = next else { break };
+                cursor = format!(r#""{next}""#);
+            }
+            assert_eq!(seen.len(), 256, "{op}");
         }
         Ok(())
     }

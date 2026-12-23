@@ -34,6 +34,22 @@ class Compartments(unittest.TestCase):
         done = subprocess.run([sys.executable, "-c", READ, self.path], stdout=subprocess.PIPE, check=True, text=True)
         self.assertEqual(done.stdout.strip(), "[] ['lab/doc/k']")
 
+    def test_a_fault_has_a_stable_code_and_its_position(self):
+        c = self.vault.create_new("a", KEY)
+        c.put_many(b"lab/doc/k\t1\talpha\n")
+        c.close()
+        wal = os.path.join(self.path, "a.wal")
+        with open(wal, "r+b") as f:
+            f.truncate(os.path.getsize(wal) - 1)
+        with self.assertRaises(pydostoevsky.WalError) as caught:
+            self.vault.open_existing("a", KEY)
+        e = caught.exception
+        self.assertEqual(e.code, "WalTruncatedBelowCheckpoint")
+        self.assertEqual(e.observed_bytes, e.expected_end - 1)
+        with self.assertRaises(pydostoevsky.WalError) as caught:
+            self.vault.open_existing("absent", KEY)
+        self.assertEqual(caught.exception.code, "MissingAnchor")
+
     def test_create_and_open_are_separate_calls(self):
         with self.assertRaises(OSError):
             self.vault.open_existing("a", KEY)

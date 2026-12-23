@@ -340,7 +340,7 @@ mod binding {
     use super::bundle::{open_readonly, Hit, PyLiveStore, PySnapshot};
     #[cfg(feature = "sdk18")]
     #[pymodule_export]
-    use super::sdk18::{Compartment, Stream, Vault};
+    use super::sdk18::{Compartment, Stream, Vault, WalError};
     #[pymodule_export]
     use super::{open, Error, PyNode, PyRecord};
 

@@ -29,7 +29,7 @@ test('a compartment keeps its rows across processes and refuses what it should',
   const vault = (op, a, b) => addon.vault18(op, a, b, undefined, undefined);
 
   const lineage = (op) => addon.vault18(op, dir, 'n', KEY, false);
-  assert.throws(() => lineage('openExisting'));
+  assert.throws(() => lineage('openExisting'), { code: 'MissingAnchor' });
   lineage('createNew');
   vault('close');
   assert.throws(() => lineage('createNew'));

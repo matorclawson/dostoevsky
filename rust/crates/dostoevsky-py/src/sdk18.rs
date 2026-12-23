@@ -1,6 +1,46 @@
 use super::*;
 use dostoevsky_memory::vault18 as core18;
 use std::sync::Mutex;
+pyo3::create_exception!(
+    pydostoevsky,
+    WalError,
+    pyo3::exceptions::PyOSError,
+    "A durability fault of a compartment. `code` is its stable name; the two faults with a position carry it too."
+);
+/// An I/O result of the engine as Python raises it: a `WalError` where the engine names the fault.
+fn raised(e: std::io::Error) -> PyErr {
+    use core18::WalFault;
+    let Some(fault) = WalFault::of(&e) else {
+        return e.into();
+    };
+    let err = WalError::new_err(e.to_string());
+    let set = Python::attach(|py| {
+        let v = err.value(py);
+        v.setattr("code", fault.code())?;
+        match fault {
+            WalFault::CorruptWalTail {
+                last_verified_seq,
+                byte_offset,
+            } => {
+                v.setattr("last_verified_seq", last_verified_seq)?;
+                v.setattr("byte_offset", byte_offset)
+            }
+            WalFault::WalTruncatedBelowCheckpoint {
+                expected_seq,
+                observed_seq,
+                expected_end,
+                observed_bytes,
+            } => {
+                v.setattr("expected_seq", expected_seq)?;
+                v.setattr("observed_seq", observed_seq)?;
+                v.setattr("expected_end", expected_end)?;
+                v.setattr("observed_bytes", observed_bytes)
+            }
+            _ => Ok(()),
+        }
+    });
+    set.err().unwrap_or(err)
+}
 #[pyclass(module = "pydostoevsky")]
 pub struct Vault(core18::Vault);
 #[pyclass(module = "pydostoevsky")]
@@ -13,24 +53,27 @@ impl Vault {
     }
     #[staticmethod]
     fn open(path: PathBuf) -> PyResult<Self> {
-        Ok(Self(core18::Vault::open(&path)?))
+        Ok(Self(core18::Vault::open(&path).map_err(raised)?))
     }
     fn durability_scope(&self) -> PyResult<&'static str> {
-        Ok(self.0.info()?.durability_scope)
+        Ok(self.0.info().map_err(raised)?.durability_scope)
     }
     fn create_new(&self, py: Python<'_>, id: &str, key: &[u8]) -> PyResult<Compartment> {
-        Ok(Compartment(Mutex::new(Some(py.detach(|| self.0.create_new(id, key))?))))
+        Ok(Compartment(Mutex::new(Some(
+            py.detach(|| self.0.create_new(id, key)).map_err(raised)?,
+        ))))
     }
     fn open_existing(&self, py: Python<'_>, id: &str, key: &[u8]) -> PyResult<Compartment> {
         Ok(Compartment(Mutex::new(Some(
-            py.detach(|| self.0.open_existing(id, key))?,
+            py.detach(|| self.0.open_existing(id, key)).map_err(raised)?,
         ))))
     }
     #[pyo3(signature=(id,key,*,persistent=None))]
     fn compartment(&self, py: Python<'_>, id: &str, key: &[u8], persistent: Option<bool>) -> PyResult<Compartment> {
-        Ok(Compartment(Mutex::new(Some(py.detach(|| {
-            self.0.compartment_with_persistence(id, key, persistent)
-        })?))))
+        Ok(Compartment(Mutex::new(Some(
+            py.detach(|| self.0.compartment_with_persistence(id, key, persistent))
+                .map_err(raised)?,
+        ))))
     }
 }
 impl Compartment {
@@ -53,11 +96,11 @@ impl Compartment {
             copy = batch.call_method0("tobytes")?;
             copy.cast::<PyBytes>()?.as_bytes()
         };
-        Ok(py.detach(|| self.with(|v| v.put_many(b)))?)
+        py.detach(|| self.with(|v| v.put_many(b))).map_err(raised)
     }
     #[pyo3(signature=(query,limit=10))]
     fn search(&self, py: Python<'_>, query: &str, limit: usize) -> PyResult<Vec<String>> {
-        Ok(py.detach(|| self.with(|v| v.search(query, limit)))?)
+        py.detach(|| self.with(|v| v.search(query, limit))).map_err(raised)
     }
     #[pyo3(signature=(rows,**options))]
     fn put_documents(
@@ -200,7 +243,7 @@ impl Compartment {
         self.ranked_json(py, &q)
     }
     fn flush(&self, py: Python<'_>) -> PyResult<()> {
-        Ok(py.detach(|| self.with(|v| v.flush()))?)
+        py.detach(|| self.with(|v| v.flush())).map_err(raised)
     }
     fn close(&self, py: Python<'_>) {
         py.detach(|| drop(self.0.lock().unwrap_or_else(|e| e.into_inner()).take()));
@@ -248,7 +291,7 @@ impl Compartment {
     fn ranked_json(&self, py: Python<'_>, q: &Bound<'_, pyo3::types::PyDict>) -> PyResult<Py<PyAny>> {
         let j = py.import("json")?;
         let raw: String = j.call_method1("dumps", (q,))?.extract()?;
-        let res = py.detach(|| self.with(|v| v.d0(&raw)))?;
+        let res = py.detach(|| self.with(|v| v.d0(&raw))).map_err(raised)?;
         Ok(j.call_method1("loads", (res,))?.unbind())
     }
 }

@@ -520,7 +520,14 @@ unsafe fn vault18(env: Env, info: CallbackInfo) -> Call<Value> {
     use dostoevsky_memory::vault18::{Compartment, Next, Stream, Vault};
     thread_local! {static STREAM:std::cell::RefCell<Option<Stream>>=const{std::cell::RefCell::new(None)};}
     thread_local! {static LIVE:std::cell::RefCell<Option<Compartment>>=const{std::cell::RefCell::new(None)};}
-    let fail = |e: std::io::Error| Failure::other(e.to_string());
+    // A fault the engine names gets that name as `error.code`, and its fields in the message.
+    let fail = |e: std::io::Error| match dostoevsky_memory::vault18::WalFault::of(&e) {
+        Some(fault) => Failure {
+            code: fault.code().into(),
+            message: format!("{fault:?}"),
+        },
+        None => Failure::other(e.to_string()),
+    };
     // SAFETY: arguments and values belong to this synchronous Node invocation.
     let [cmd, a, b, c, d] = unsafe { arguments(env, info)? };
     let op = unsafe { string(env, cmd)? };

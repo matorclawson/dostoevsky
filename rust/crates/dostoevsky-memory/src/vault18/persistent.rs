@@ -215,7 +215,13 @@ pub(super) fn check_floor(base: &Path, key: &Key, s: &State) -> R<()> {
             let seq = u(&p[8..]);
             let end = u(&p[16..]);
             if seq > s.seq || end > s.end {
-                return Err(WalFault::WalTruncatedBelowCheckpoint.error());
+                return Err(WalFault::WalTruncatedBelowCheckpoint {
+                    expected_seq: seq,
+                    observed_seq: Some(s.seq),
+                    expected_end: end,
+                    observed_bytes: s.end,
+                }
+                .error());
             }
             if seq == s.seq && (end != s.end || p[24..56] != s.head) {
                 return Err(WalFault::HistoryDiverged.error());

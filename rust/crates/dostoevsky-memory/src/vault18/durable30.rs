@@ -10,20 +10,55 @@ pub enum WalFault {
     MissingWal,
     MissingAnchor,
     AuthFailed,
-    CorruptWalTail,
-    WalTruncatedBelowCheckpoint,
+    /// A frame after the last authenticated anchor cut does not verify. The fields are that cut.
+    CorruptWalTail {
+        last_verified_seq: u64,
+        byte_offset: u64,
+    },
+    WalTruncatedBelowCheckpoint {
+        expected_seq: u64,
+        observed_seq: Option<u64>,
+        expected_end: u64,
+        observed_bytes: u64,
+    },
     HistoryDiverged,
+    /// A WAL from before anchors, which authenticates under the old key and is never adopted.
+    LegacyLineageUnverified,
+    Io,
     CommitUnknown,
     WriterFenced,
     AnchorDamaged,
 }
 impl std::fmt::Display for WalFault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{self:?}")
+        f.write_str(self.code())
     }
 }
 impl std::error::Error for WalFault {}
 impl WalFault {
+    /// The name that stays the same across releases, in Rust, Python and Node.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::MissingWal => "MissingWal",
+            Self::MissingAnchor => "MissingAnchor",
+            Self::AuthFailed => "AuthFailed",
+            Self::CorruptWalTail { .. } => "CorruptWalTail",
+            Self::WalTruncatedBelowCheckpoint { .. } => "WalTruncatedBelowCheckpoint",
+            Self::HistoryDiverged => "HistoryDiverged",
+            Self::LegacyLineageUnverified => "LegacyLineageUnverified",
+            Self::CommitUnknown => "CommitUnknown",
+            Self::WriterFenced => "WriterFenced",
+            Self::AnchorDamaged => "AnchorDamaged",
+            Self::Io => "Io",
+        }
+    }
+    /// The fault an error carries, `Io` for an error of the system, and nothing for a refused argument.
+    pub fn of(e: &io::Error) -> Option<Self> {
+        match e.get_ref().and_then(|x| x.downcast_ref::<Self>()) {
+            Some(f) => Some(*f),
+            None => e.raw_os_error().map(|_| Self::Io),
+        }
+    }
     pub(super) fn error(self) -> io::Error {
         io::Error::other(self)
     }
@@ -102,6 +137,12 @@ pub(super) fn acquire(
         return Err(io::ErrorKind::AlreadyExists.into());
     }
     if !fresh && !a {
+        if w {
+            let old = File::open(&wp)?;
+            if slot(&old, &master, 0).is_ok() || slot(&old, &master, 1).is_ok() {
+                return Err(LegacyLineageUnverified.error());
+            }
+        }
         return Err(MissingAnchor.error());
     }
     let lock = |p: &Path| {
@@ -137,6 +178,7 @@ pub(super) fn acquire(
     }
     let (mut lo, mut hi) = match (Anchor::load(&af, &master, 0), Anchor::load(&af, &master, 1)) {
         (Ok(x), Ok(y)) => (x, y),
+        (Err(x), Err(_)) if x.raw_os_error().is_some() => return Err(x),
         (Err(_), Err(_)) => return Err(AuthFailed.error()),
         _ => return Err(AnchorDamaged.error()),
     };
@@ -153,27 +195,37 @@ pub(super) fn acquire(
     let key = derive(&master, &hi.0, b"wal30")?;
     let size = file.metadata()?.len();
     if size < hi.3 {
-        return Err(WalTruncatedBelowCheckpoint.error());
+        let held = scan_to(false, |_, _| Ok(()), &file, &key, State::empty(), false, size);
+        return Err(WalTruncatedBelowCheckpoint {
+            expected_seq: hi.2,
+            observed_seq: held.ok().map(|r| r.state.seq),
+            expected_end: hi.3,
+            observed_bytes: size,
+        }
+        .error());
     }
     // Authenticate through both exact witness boundaries, even on a cache hit.
     let mut state = State::empty();
     for (_, _, seq, end, head) in [lo, hi] {
-        let r = scan_to(false, |_, _| Ok(()), &file, &key, state, false, end).map_err(|_| CorruptWalTail.error())?;
+        let tail = CorruptWalTail {
+            last_verified_seq: state.seq,
+            byte_offset: state.end,
+        };
+        let r = scan_to(false, |_, _| Ok(()), &file, &key, state, false, end).map_err(|_| tail.error())?;
         state = r.state;
         if r.incomplete != 0 || (state.seq, state.end, state.head) != (seq, end, head) {
             return Err(HistoryDiverged.error());
         }
     }
+    let tail = CorruptWalTail {
+        last_verified_seq: state.seq,
+        byte_offset: state.end,
+    };
     if size > state.end {
-        let r = scan_to(false, |_, _| Ok(()), &file, &key, state, false, size).map_err(|_| CorruptWalTail.error())?;
-        return Err(if r.incomplete != 0 {
-            CorruptWalTail
-        } else {
-            CommitUnknown
-        }
-        .error());
+        let r = scan_to(false, |_, _| Ok(()), &file, &key, state, false, size).map_err(|_| tail.error())?;
+        return Err(if r.incomplete != 0 { tail } else { CommitUnknown }.error());
     }
-    let current = recover(&file, &key).map_err(|_| CorruptWalTail.error())?;
+    let current = recover(&file, &key).map_err(|_| tail.error())?;
     if current.state != state || current.incomplete != 0 {
         return Err(HistoryDiverged.error());
     }
@@ -398,10 +450,12 @@ mod tests {
         for n in [prev, 0] {
             OpenOptions::new().write(true).open(&p)?.set_len(n)?;
             let before = snap(&t.0);
-            assert_eq!(
-                v.open_existing("a", K).err().unwrap().to_string(),
-                "WalTruncatedBelowCheckpoint"
-            );
+            let e = v.open_existing("a", K).err().unwrap();
+            assert!(matches!(
+                WalFault::of(&e),
+                Some(WalFault::WalTruncatedBelowCheckpoint { expected_seq: 35, observed_bytes, .. })
+                    if observed_bytes == n
+            ));
             assert_eq!(snap(&t.0), before);
         }
         fs::remove_file(p)?;
@@ -458,6 +512,24 @@ mod tests {
                 assert_eq!(snap(&t.0), before);
             }
         }
+        Ok(())
+    }
+    #[test]
+    fn a_wal_from_before_anchors_is_named_and_left_alone() -> R<()> {
+        let (t, v) = fixture()?;
+        let key = derive(&[9; 32], b"dost-v42.18-test", b"a")?;
+        let f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(t.0.join("a.wal"))?;
+        initialize(&f, &key)?;
+        drop(f);
+        let before = snap(&t.0);
+        for e in [v.open_existing("a", K).err(), v.compartment("a", K).err()] {
+            assert_eq!(WalFault::of(&e.unwrap()), Some(WalFault::LegacyLineageUnverified));
+        }
+        assert_eq!(snap(&t.0), before);
         Ok(())
     }
     #[test]

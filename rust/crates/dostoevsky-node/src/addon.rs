@@ -647,6 +647,17 @@ unsafe fn vault18(env: Env, info: CallbackInfo) -> Call<Value> {
             .map_err(fail)?;
         return unsafe { text(env, &keys.join("\n")) };
     }
+    if op == "degradedSlots" {
+        let n = LIVE
+            .with(|l| {
+                l.borrow()
+                    .as_ref()
+                    .map(|v| v.degraded_slots())
+                    .ok_or_else(|| std::io::Error::other("closed"))
+            })
+            .map_err(fail)?;
+        return unsafe { number(env, i64::from(n)) };
+    }
     if op == "flush" {
         LIVE.with(|l| {
             l.borrow_mut()

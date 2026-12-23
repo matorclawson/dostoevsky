@@ -40,6 +40,12 @@ test('a compartment keeps its rows across processes and refuses what it should',
   d0({ op: 'put', rows: [{ id: 'lab/doc/one', order: 1, text: 'ginger tea at noon' }] });
   assert.deepEqual(d0({ op: 'rank', query: 'ginger' }).hits.map((hit) => hit.id), ['lab/doc/one']);
   assert.throws(() => d0({ op: 'rank', query: 'tea', scope: 'other' }));
+  d0({ op: 'put', rows: [{ id: 'lab/doc/two', order: 1, text: 'ginger cake', date: '2026-03-02' }] });
+  const dated = d0({ op: 'rank', query: 'ginger', mode: 'and', dateFrom: '2026-03-01', maxSnippetBytes: 200 });
+  assert.deepEqual(dated.hits.map((hit) => hit.id), ['lab/doc/two']);
+  const page = d0({ op: 'rank', query: 'ginger', limit: 1 });
+  assert.equal(d0({ op: 'rank', query: 'ginger', limit: 1, cursor: page.next_cursor }).hits.length, 1);
+  assert.equal(vault('degradedSlots'), 0);
   vault('close');
 
   assert.match(addon.vault18('durabilityScope', dir, undefined, undefined, undefined), /^(local_filesystem|guest_os_only_virtiofs)$/);

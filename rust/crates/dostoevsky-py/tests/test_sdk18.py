@@ -72,6 +72,31 @@ class Compartments(unittest.TestCase):
         with self.assertRaises(OSError):
             c.read_body_range("lab/doc/one", "no-such-version", 0, 3)
 
+    def test_search_modes_dates_and_pages(self):
+        c = self.vault.create_new("a", KEY)
+        self.addCleanup(c.close)
+        self.assertEqual(c.degraded_slots(), 0)
+        c.put_documents(
+            [
+                {"id": f"lab/doc/{i}", "order": 1, "text": f"ginger {'honey' if i % 2 == 0 else 'lemon'}",
+                 "date": f"2026-03-0{i}"}
+                for i in range(1, 7)
+            ]
+        )
+        ids = lambda out: [hit["id"][-1] for hit in out["hits"]]
+        out = c.search_ranked("ginger honey", mode="and", date_from=None, date_to="2026-03-05")
+        self.assertEqual(ids(out), ["2", "4"])
+        hit = out["hits"][0]
+        self.assertEqual((hit["matched_terms"], hit["missing_terms"], hit["coverage_ratio"]),
+                         (["ginger", "honey"], [], 1))
+        self.assertEqual((hit["match_mode"], hit["fused_position"]), ("and", 1))
+        first = c.search_many(["ginger"], limit=4)
+        second = c.search_many(["ginger"], limit=4, cursor=first["next_cursor"])
+        self.assertEqual(len(set(ids(first) + ids(second))), 6)
+        self.assertEqual((second["has_more"], second["next_cursor"]), (False, None))
+        with self.assertRaises(OSError):
+            c.search_many(["honey"], limit=4, cursor=first["next_cursor"])
+
     def test_create_and_open_are_separate_calls(self):
         with self.assertRaises(OSError):
             self.vault.open_existing("a", KEY)

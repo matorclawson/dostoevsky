@@ -29,6 +29,45 @@ fn string(x: &J) -> R<&str> {
         Err(invalid("D0_STRING"))
     }
 }
+/// An option under its name or its camelCase name, where a null is an absent one.
+fn option<'a>(v: &'a J, name: &str, camel: &str) -> Option<&'a J> {
+    field(v, name)
+        .or_else(|| field(v, camel))
+        .filter(|x| !matches!(x, J::Null))
+}
+/// Whether the text is a day of the Gregorian calendar written YYYY-MM-DD.
+fn is_day(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    if !b
+        .iter()
+        .enumerate()
+        .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+    {
+        return false;
+    }
+    let number = |a: usize, z: usize| b[a..z].iter().fold(0u32, |n, c| n * 10 + u32::from(c - b'0'));
+    let (y, m, d) = (number(0, 4), number(5, 7), number(8, 10));
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => 0,
+    };
+    d >= 1 && d <= days
+}
+fn day<'a>(v: &'a J, name: &str, camel: &str) -> R<Option<&'a str>> {
+    let Some(x) = option(v, name, camel) else {
+        return Ok(None);
+    };
+    let s = string(x)?;
+    require(is_day(s), "D0_DATE")?;
+    Ok(Some(s))
+}
 fn get<'a>(v: &'a J, k: &str, def: &'a str) -> R<&'a str> {
     field(v, k).map(string).unwrap_or(Ok(def))
 }
@@ -283,6 +322,8 @@ pub(super) struct View {
     hidden: Vec<String>,
     cut: u64,
     avg: f64,
+    /// Seals page cursors. Derived from the compartment's key, so another compartment refuses them.
+    cursor: Key,
 }
 const STOP:&str=" a an and are as at be been before being but by can could did do does doing for from had has have having he her here hers herself him himself his how i if in into is it its itself just like make me more most my myself need no nor not now of off on once only or other our ours ourselves out over own please same she should so some such than that the their theirs them themselves then there these they this those through to too under until up very want was we were what when where which while who whom why will with would you your yours yourself yourselves about after again also because ";
 fn tokens(text: &str, unicode: bool, mut f: impl FnMut(String, usize, usize)) {
@@ -410,6 +451,7 @@ impl View {
             hidden,
             cut: seq,
             avg,
+            cursor: derive(&c.key, b"d01-cursor-salt!", b"d0.1/cursor")?,
         })
     }
 }
@@ -445,8 +487,10 @@ impl View {
         k: usize,
         demote: &[&str],
         exhaustive: bool,
+        allow: Option<&[bool]>,
         work: &mut Work,
     ) -> R<Vec<(usize, f64)>> {
+        let allowed = |i: usize| allow.is_none_or(|a| a[i]);
         if exhaustive {
             let mut scores = vec![0.; self.docs.len()];
             for (t, &w) in weights {
@@ -454,7 +498,9 @@ impl View {
                     work.visited += 1;
                     require(work.visited <= work.limit, "D0_WORK")?;
                     let i = id as usize;
-                    scores[i] += score(w, tf, self.docs[i].dl, self.avg);
+                    if allowed(i) {
+                        scores[i] += score(w, tf, self.docs[i].dl, self.avg);
+                    }
                 }
             }
             let mut all: Vec<_> = scores.into_iter().enumerate().filter(|(_, s)| *s > 0.).collect();
@@ -540,6 +586,9 @@ impl View {
                         return Err(invalid("D0_WORK"));
                     }
                 }
+            }
+            if !allowed(i) {
+                continue;
             }
             if demote.contains(&d.r.source.as_str()) {
                 sum *= 0.25
@@ -635,10 +684,43 @@ impl View {
             ("text", J::text(text)),
         ]))
     }
+    /// The cursor of the page that starts after `at` hits of the call described by `bound`.
+    fn token(&self, bound: &[u8], at: usize) -> R<String> {
+        let tag = derive(
+            &self.cursor,
+            b"d01-cursor-token",
+            &[bound, &(at as u64).to_be_bytes()].concat(),
+        )?;
+        let hex: String = tag[..16].iter().map(|b| format!("{b:02x}")).collect();
+        Ok(format!("{at}.{hex}"))
+    }
     fn query(&self, q: &J, op: &str) -> R<J> {
         let k = num(q, "limit", 10)?;
-        let each = num(q, "max_snippet_bytes", 384)?;
-        let total = num(q, "max_total_snippet_bytes", 2048)?;
+        let ranked = matches!(op, "rank" | "many");
+        let bytes = |name: &str, camel: &str, default: u64| match option(q, name, camel) {
+            None => Ok(default),
+            Some(J::Number(s)) => s.parse().map_err(|_| bad()),
+            _ => Err(invalid("D0_INTEGER")),
+        };
+        let each = bytes("max_snippet_bytes", "maxSnippetBytes", if ranked { 1600 } else { 384 })?;
+        let total = bytes(
+            "max_total_snippet_bytes",
+            "maxTotalSnippetBytes",
+            if ranked { 4800 } else { 2048 },
+        )?;
+        let mode = match option(q, "mode", "mode") {
+            None => "bm25_or",
+            Some(x) => string(x)?,
+        };
+        require(matches!(mode, "bm25_or" | "and"), "D0_MODE")?;
+        let from = day(q, "date_from", "dateFrom")?;
+        let to = day(q, "date_to", "dateTo")?;
+        // Page state of a ranked call: the hits before this page, and what a cursor is bound to.
+        let mut skip = 0usize;
+        let mut more = false;
+        let mut bound = Vec::new();
+        let mut terms = BTreeSet::<String>::new();
+        let mut best = BTreeMap::<usize, usize>::new();
         let budget = num(q, "max_work", 2_000_000)?;
         require(
             (1..=100).contains(&k) && each <= MAX as u64 && total <= MAX as u64 && budget <= 10_000_000,
@@ -712,7 +794,46 @@ impl View {
                 } else {
                     list(q, "queries")?
                 };
-                let depth = if op == "many" { num(q, "depth", 50)? } else { k };
+                let asked = num(q, "depth", 50)?;
+                let demote = list(q, "demote_sources")?;
+                require(demote.len() <= 64, "D0_SOURCES")?;
+                let text = |x: &str| J::text(x);
+                bound = gojson::encode_line(&obj([
+                    ("op", text(op)),
+                    ("generation", J::Number(self.cut.to_string())),
+                    ("analyzer", J::Bool(self.unicode)),
+                    ("mode", text(mode)),
+                    ("from", text(from.unwrap_or(""))),
+                    ("to", text(to.unwrap_or(""))),
+                    ("hidden", J::Array(self.hidden.iter().map(|x| text(x)).collect())),
+                    ("demote", J::Array(demote.iter().map(|x| text(x)).collect())),
+                    ("queries", J::Array(queries.iter().map(|x| text(x)).collect())),
+                    (
+                        "depth",
+                        J::Number(if op == "many" { asked.to_string() } else { "0".into() }),
+                    ),
+                ]));
+                if let Some(x) = option(q, "cursor", "cursor") {
+                    let (at, _) = string(x)?.split_once('.').ok_or_else(|| invalid("D0_CURSOR"))?;
+                    skip = at.parse().map_err(|_| invalid("D0_CURSOR"))?;
+                    require(skip < 256 && self.token(&bound, skip)? == string(x)?, "D0_CURSOR")?;
+                }
+                // A single query is ranked as deep as the page reaches.
+                let depth = if op == "many" {
+                    asked
+                } else {
+                    (skip as u64 + k).min(256)
+                };
+                let dated: Option<Vec<bool>> = (from.is_some() || to.is_some()).then(|| {
+                    self.docs
+                        .iter()
+                        .map(|d| {
+                            d.r.date
+                                .get(..10)
+                                .is_some_and(|x| is_day(x) && from.is_none_or(|f| x >= f) && to.is_none_or(|t| x < t))
+                        })
+                        .collect()
+                });
                 require(
                     depth >= k
                         && depth <= 256
@@ -720,8 +841,6 @@ impl View {
                         && queries.iter().map(|s| s.len()).sum::<usize>() <= 32768,
                     "D0_QUERY_BUDGET",
                 )?;
-                let demote = list(q, "demote_sources")?;
-                require(demote.len() <= 64, "D0_SOURCES")?;
                 let exhaustive = matches!(field(q, "exhaustive"), Some(J::Bool(true)));
                 let mut seen = BTreeSet::new();
                 let mut fused = BTreeMap::<usize, f64>::new();
@@ -734,6 +853,21 @@ impl View {
                         continue;
                     }
                     variants += 1;
+                    terms.extend(freq.keys().cloned());
+                    // Dates and a strict mode narrow the candidates before any of them is scored.
+                    let mut allow = dated.clone();
+                    if mode == "and" {
+                        let mut held = vec![0usize; self.docs.len()];
+                        for t in freq.keys() {
+                            for &(id, _) in self.post.get(t).iter().flat_map(|l| &l.p) {
+                                held[id as usize] += 1;
+                            }
+                        }
+                        let all = allow.get_or_insert_with(|| vec![true; self.docs.len()]);
+                        for (i, x) in all.iter_mut().enumerate() {
+                            *x &= held[i] == freq.len();
+                        }
+                    }
                     let mut weights = Weights::new();
                     for (t, c) in freq {
                         if let Some(l) = self.post.get(&t) {
@@ -750,11 +884,23 @@ impl View {
                             );
                         }
                     }
-                    let hits = self.ranking(&weights, depth as usize + 1, &demote, exhaustive, &mut work)?;
+                    let hits = self.ranking(
+                        &weights,
+                        depth as usize + 1,
+                        &demote,
+                        exhaustive,
+                        allow.as_deref(),
+                        &mut work,
+                    )?;
                     truncated |= hits.len() > depth as usize;
                     let top = &hits[..hits.len().min(depth as usize)];
+                    for (j, &(i, _)) in top.iter().enumerate() {
+                        let at = best.entry(i).or_insert(j + 1);
+                        *at = (*at).min(j + 1);
+                    }
                     if op == "rank" {
-                        results.extend_from_slice(top);
+                        more = hits.len() > depth as usize && depth < 256;
+                        results.extend(top.iter().skip(skip).copied());
                         break;
                     }
                     if let Some(&(i, _)) = top.iter().find(|(i, _)| !reserved.contains(i)) {
@@ -771,23 +917,58 @@ impl View {
                     }
                     let mut rest: Vec<_> = fused.into_iter().collect();
                     rest.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-                    results.extend(rest.into_iter().take(k as usize - results.len()));
+                    results.extend(rest);
+                    more = results.len() > skip + k as usize;
+                    results = results.into_iter().skip(skip).take(k as usize).collect();
                 }
             }
             _ => return Err(invalid("D0_OP")),
         }
         let mut hits = vec![];
-        for (i, s) in results {
+        for (position, (i, s)) in results.into_iter().enumerate() {
             let size = if op == "scroll" {
                 remaining
             } else {
                 remaining.min(each as usize)
             };
-            let h = self.hydrate(i, None, size, &combined, s)?;
+            let mut h = self.hydrate(i, None, size, &combined, s)?;
             remaining -= get(&h, "text", "")?.len();
+            if let (true, J::Object(fields)) = (ranked, &mut h) {
+                let (matched, missing): (Vec<&String>, Vec<&String>) = terms.iter().partition(|t| {
+                    self.post
+                        .get(*t)
+                        .is_some_and(|l| l.p.binary_search_by_key(&(i as u32), |x| x.0).is_ok())
+                });
+                let coverage = matched.len() as f64 / terms.len().max(1) as f64;
+                let names = |a: Vec<&String>| J::Array(a.into_iter().map(J::text).collect());
+                let span = J::Array(
+                    ["byte_start", "byte_end"]
+                        .iter()
+                        .filter_map(|k| fields.iter().find(|(n, _)| n == k).map(|x| x.1.clone()))
+                        .collect(),
+                );
+                for (name, value) in [
+                    ("matched_terms", names(matched)),
+                    ("missing_terms", names(missing)),
+                    ("coverage_ratio", J::Number(coverage.to_string())),
+                    ("match_mode", J::text(mode)),
+                    ("variant_rank", n(best.get(&i).copied().unwrap_or(0))),
+                    ("fused_position", n(skip + position + 1)),
+                    ("snippet_span", span),
+                ] {
+                    fields.push((name.into(), value));
+                }
+            }
             hits.push(h)
         }
+        let next = if more && skip + hits.len() < 256 && !hits.is_empty() {
+            J::text(&self.token(&bound, skip + hits.len())?)
+        } else {
+            J::Null
+        };
         Ok(obj([
+            ("has_more", J::Bool(more)),
+            ("next_cursor", next),
             ("generation", J::Number(self.cut.to_string())),
             ("analyzer", J::text(if self.unicode { "unicode1" } else { "ascii1" })),
             ("hits", J::Array(hits)),
@@ -894,6 +1075,71 @@ mod tests {
                 }
                 assert_eq!(a[0], a[1])
             }
+        }
+        Ok(())
+    }
+    #[test]
+    fn d01_modes_dates_and_cursor() -> R<()> {
+        let (_dir, v) = fixture()?;
+        let mut c = v.compartment("f", &[5; 32])?;
+        let rows: Vec<String> = (1..=6)
+            .map(|i| {
+                let extra = if i % 2 == 0 { "honey" } else { "lemon" };
+                format!(r#"{{"id":"lab/doc/{i}","order":1,"text":"ginger {extra}","date":"2026-03-0{i}"}}"#)
+            })
+            .collect();
+        c.d0(&format!(r#"{{"op":"put","rows":[{}]}}"#, rows.join(",")))?;
+        let run = |c: &mut Compartment, request: &str| -> R<J> { parse(c.d0(request)?.as_bytes()) };
+        let ids = |out: &J| -> Vec<String> {
+            let Some(J::Array(hits)) = field(out, "hits") else {
+                panic!("no hits")
+            };
+            hits.iter().map(|h| get(h, "id", "").unwrap().to_owned()).collect()
+        };
+        // Strict mode wants every term; an unknown one finds nothing and is never relaxed.
+        let out = run(&mut c, r#"{"op":"rank","query":"ginger honey","mode":"and"}"#)?;
+        assert_eq!(ids(&out), ["lab/doc/2", "lab/doc/4", "lab/doc/6"]);
+        assert!(ids(&run(&mut c, r#"{"op":"rank","query":"ginger saffron","mode":"and"}"#)?).is_empty());
+        assert_eq!(ids(&run(&mut c, r#"{"op":"rank","query":"ginger saffron"}"#)?).len(), 6);
+        // The range holds its first day and not its last.
+        let out = run(
+            &mut c,
+            r#"{"op":"rank","query":"ginger","date_from":"2026-03-02","dateTo":"2026-03-04","cursor":null}"#,
+        )?;
+        assert_eq!(ids(&out), ["lab/doc/2", "lab/doc/3"]);
+        assert!(c
+            .d0(r#"{"op":"rank","query":"ginger","date_from":"2026-02-29"}"#)
+            .is_err());
+        // Pages do not repeat, and a cursor answers only the call it came from.
+        for op in [
+            r#""op":"rank","query":"ginger""#,
+            r#""op":"many","queries":["ginger","honey"]"#,
+        ] {
+            let mut seen = vec![];
+            let mut cursor = String::from("null");
+            let mut first = None;
+            loop {
+                let out = run(&mut c, &format!(r#"{{{op},"limit":4,"cursor":{cursor}}}"#))?;
+                seen.extend(ids(&out));
+                let Some(J::String(next)) = field(&out, "next_cursor") else {
+                    break;
+                };
+                first.get_or_insert(next.clone());
+                cursor = format!(r#""{next}""#);
+            }
+            let mut unique = seen.clone();
+            unique.sort();
+            unique.dedup();
+            assert_eq!((seen.len(), unique.len()), (6, 6), "{op}");
+            let first = first.unwrap();
+            for other in [
+                format!(r#"{{{op},"mode":"and","cursor":"{first}"}}"#),
+                format!(r#"{{{op},"cursor":"5{first}"}}"#),
+            ] {
+                assert!(c.d0(&other).is_err(), "{other}");
+            }
+            c.d0(r#"{"op":"put","rows":[{"id":"lab/doc/9","order":1,"text":"tea","fact":true}]}"#)?;
+            assert!(c.d0(&format!(r#"{{{op},"cursor":"{first}"}}"#)).is_err());
         }
         Ok(())
     }

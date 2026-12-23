@@ -79,6 +79,7 @@ pub struct Compartment {
     key: Key,
     state: State,
     failed: bool,
+    degraded_slots: u8,
 }
 impl Vault {
     pub fn open(path: &Path) -> R<Self> {
@@ -114,7 +115,7 @@ impl Vault {
         }
         let key = derive(&master.try_into().map_err(err)?, b"dost-v42.18-test", id.as_bytes())?;
         let derived = clock.elapsed();
-        let (anchor, file, key, state, fresh) = durable30::acquire(&self.0, id, key, create)?;
+        let (anchor, file, key, state, fresh, degraded_slots) = durable30::acquire(&self.0, id, key, create)?;
         let recovered = clock.elapsed();
         let dir = lifecycle::prepare(&self.0, &key, !fresh)?;
         let enabled = persistent.unwrap_or(true);
@@ -162,6 +163,7 @@ impl Vault {
                             key,
                             state,
                             failed: false,
+                            degraded_slots,
                         });
                     }
                     Err(e) => {
@@ -211,6 +213,7 @@ impl Vault {
             key,
             state,
             failed: false,
+            degraded_slots,
         })
     }
 }
@@ -242,6 +245,11 @@ fn decode(batch: &[u8]) -> R<Vec<PreparedPut>> {
     Ok(rows)
 }
 impl Compartment {
+    /// How many WAL checkpoint slots did not authenticate when this compartment was opened. The other one
+    /// carried the recovery; a number above zero is worth looking into.
+    pub fn degraded_slots(&self) -> u8 {
+        self.degraded_slots
+    }
     pub fn put_many(&mut self, batch: &[u8]) -> R<u64> {
         if self.failed {
             return Err(WalFault::WriterFenced.error());

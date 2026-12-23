@@ -120,7 +120,7 @@ pub(super) fn acquire(
     id: &str,
     master: Key,
     create: Option<bool>,
-) -> R<(Anchor, lifecycle::WalGuard, Key, State, bool)> {
+) -> R<(Anchor, lifecycle::WalGuard, Key, State, bool, u8)> {
     use WalFault::*;
     let ap = base.join(format!("{id}.anchor"));
     let wp = base.join(format!("{id}.wal"));
@@ -171,7 +171,7 @@ pub(super) fn acquire(
         anchor.publish(&state)?;
         anchor.publish(&state)?;
         File::open(base)?.sync_all()?;
-        return Ok((anchor, file, key, state, true));
+        return Ok((anchor, file, key, state, true, 0));
     }
     if af.metadata()?.len() != STRIDE * 2 {
         return Err(AnchorDamaged.error());
@@ -230,6 +230,12 @@ pub(super) fn acquire(
         return Err(HistoryDiverged.error());
     }
     persistent::check_floor(base, &key, &state)?;
+    // The second checkpoint slot is blank until the first checkpoint: only a slot that should hold one counts.
+    let degraded = [0, 1]
+        .into_iter()
+        .filter(|&n| n == 0 || state.seq >= W as u64)
+        .filter(|&n| slot(&file, &key, n).is_err())
+        .count() as u8;
     Ok((
         Anchor {
             file: af,
@@ -241,6 +247,7 @@ pub(super) fn acquire(
         key,
         state,
         false,
+        degraded,
     ))
 }
 #[cfg(test)]
@@ -529,6 +536,34 @@ mod tests {
         for e in [v.open_existing("a", K).err(), v.compartment("a", K).err()] {
             assert_eq!(WalFault::of(&e.unwrap()), Some(WalFault::LegacyLineageUnverified));
         }
+        assert_eq!(snap(&t.0), before);
+        Ok(())
+    }
+    /// One bad checkpoint slot opens with a warning count; both bad are refused.
+    #[test]
+    fn one_damaged_slot_is_counted_and_two_are_refused() -> R<()> {
+        let (t, v) = fixture()?;
+        let mut c = v.create_new("a", K)?;
+        for _ in 0..70 {
+            c.put_many(B)?;
+        }
+        assert_eq!(c.degraded_slots(), 0);
+        drop(c);
+        let wal = t.0.join("a.wal");
+        let whole = fs::read(&wal)?;
+        for n in [0, 1] {
+            let mut one = whole.clone();
+            one[n * PAGE as usize] ^= 1;
+            fs::write(&wal, &one)?;
+            let c = v.open_existing("a", K)?;
+            assert_eq!((c.degraded_slots(), c.state.seq), (1, 70));
+        }
+        let mut both = whole.clone();
+        both[0] ^= 1;
+        both[PAGE as usize] ^= 1;
+        fs::write(&wal, &both)?;
+        let before = snap(&t.0);
+        assert!(v.open_existing("a", K).is_err());
         assert_eq!(snap(&t.0), before);
         Ok(())
     }

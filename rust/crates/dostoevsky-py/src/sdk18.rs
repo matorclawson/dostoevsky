@@ -242,6 +242,10 @@ impl Compartment {
         q.set_item("rows", vec![r])?;
         self.ranked_json(py, &q)
     }
+    /// The WAL checkpoint slots that did not authenticate at open.
+    fn degraded_slots(&self, py: Python<'_>) -> PyResult<u8> {
+        py.detach(|| self.with(|v| Ok(v.degraded_slots()))).map_err(raised)
+    }
     fn flush(&self, py: Python<'_>) -> PyResult<()> {
         py.detach(|| self.with(|v| v.flush())).map_err(raised)
     }

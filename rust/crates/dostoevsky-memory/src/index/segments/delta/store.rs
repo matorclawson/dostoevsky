@@ -1585,7 +1585,7 @@ fn delta_filter_control() -> Result<()> {
         return Ok(());
     }
     let root = super::super::super::tests::temp_store_dir("filter-control");
-    fs::create_dir_all(&root).map_err(from_io)?;
+    dostoevsky_core::goos::mkdir_all(&root).map_err(from_io)?;
     let mut cut = LiveCut::default();
     const N: u64 = 800_000;
     for j in 0..9u64 {
@@ -1627,7 +1627,7 @@ fn delta_filter_control() -> Result<()> {
         }
     }
     drop(cut);
-    fs::remove_dir_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(root).map_err(from_io)
 }
 
 #[cfg(test)]
@@ -1694,7 +1694,7 @@ fn quantile_bimodal_counterexample() {
 #[test]
 fn ordered_and_clock_match_with_gaps() -> Result<()> {
     let root = super::super::super::tests::temp_store_dir("clock-ordered");
-    fs::create_dir_all(&root).map_err(from_io)?;
+    dostoevsky_core::goos::mkdir_all(&root).map_err(from_io)?;
     let mut cut = LiveCut::default();
     let mut rows = Rows::new();
     for i in 0..3000u32 {
@@ -1714,7 +1714,7 @@ fn ordered_and_clock_match_with_gaps() -> Result<()> {
         }
     }
     drop(cut);
-    fs::remove_dir_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(root).map_err(from_io)
 }
 
 #[test]
@@ -1722,7 +1722,7 @@ fn legacy_and_restart_pages_share_one_root() -> Result<()> {
     let dir = super::super::super::tests::temp_store_dir("mixed9");
     let w = SegmentWriter::open(&dir, &Context::background())?;
     let root = &w.root;
-    fs::create_dir_all(root).map_err(from_io)?;
+    dostoevsky_core::goos::mkdir_all(root).map_err(from_io)?;
     let mut data = vec![];
     emit(&mut data, b"k1");
     emit(&mut data, b"one");
@@ -1758,7 +1758,7 @@ fn legacy_and_restart_pages_share_one_root() -> Result<()> {
     assert_eq!(mixed.get(b"k2")?.unwrap(), b"two");
     assert_eq!(old.get(b"k2")?, None);
     drop(w);
-    fs::remove_dir_all(dir).map_err(from_io)
+    dostoevsky_core::goos::remove_all(dir).map_err(from_io)
 }
 
 #[cfg(test)]

@@ -297,12 +297,12 @@ pub(super) fn reconciliation_demo() -> R<()> {
     assert_eq!(append(&f, &k, &mut next, 2, 2, b"replacement")?, 2);
     assert!(reconcile_tail(&f, &k, &dir, a, false).is_err());
     assert_eq!(recover(&f, &k)?.state, next);
-    for file in std::fs::read_dir(&dir)? {
-        let data = std::fs::read(file?.path())?;
+    for file in dostoevsky_core::goos::read_dir(&dir).map_err(std::io::Error::from)? {
+        let data = std::fs::read(dir.join(&file.name))?;
         let ctx = cipher(&k, &data[..16].try_into().unwrap(), b"q424")?;
         assert_eq!(open(&ctx, 0, &data[16..104], data[104..].to_vec())?, b[..60]);
     }
-    std::fs::remove_dir_all(dir)?;
+    dostoevsky_core::goos::remove_all(dir)?;
     println!("stale refusal, interrupted evidence, authenticated quarantine and resumed append passed");
     Ok(())
 }

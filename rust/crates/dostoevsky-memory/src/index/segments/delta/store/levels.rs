@@ -93,7 +93,7 @@ impl Levels {
         let mut output = vec![];
         let mut row = input()?;
         let dir = root.join("key-levels");
-        fs::create_dir_all(&dir).map_err(from_io)?;
+        dostoevsky_core::goos::mkdir_all(&dir).map_err(from_io)?;
         while row.is_some() {
             // A process kill after output installation can leave newer IDs
             // outside the durable version. Never overwrite those inodes.
@@ -344,7 +344,7 @@ fn deferred_key_compaction_preserves_pinned_and_reopened_views() -> Result<()> {
     let mut after = FoldMap::new();
     recovered.resolve(&keys, &mut after)?;
     assert_eq!(new, after);
-    fs::remove_dir_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(root).map_err(from_io)
 }
 
 #[test]
@@ -365,7 +365,7 @@ fn sparse_output_cuts_before_crossing_grandparent_budget() -> Result<()> {
     for t in &two {
         assert!(total(&l.tiers[2][overlaps(&l.tiers[2], &t.low, &t.high)]) <= 10 * l.target)
     }
-    fs::remove_dir_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(root).map_err(from_io)
 }
 
 // The buffered writer is the only committer. A worker owns a private
@@ -479,7 +479,7 @@ fn staged_edit_checks_base_and_preserves_newer_l0() -> Result<()> {
     }
     let stale = base.schedule(&root, cache.clone())?.unwrap().join().unwrap()?;
     assert!(stale.apply(&root, &after).is_err());
-    fs::remove_dir_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(root).map_err(from_io)
 }
 
 pub(in super::super) fn sweep_stage(root: &Path) -> Result<()> {
@@ -487,9 +487,8 @@ pub(in super::super) fn sweep_stage(root: &Path) -> Result<()> {
     if !dir.try_exists().map_err(from_io)? {
         return Ok(());
     }
-    for entry in fs::read_dir(&dir).map_err(from_io)? {
-        let entry = entry.map_err(from_io)?;
-        let name = entry.file_name();
+    for entry in dostoevsky_core::goos::read_dir(&dir).map_err(|e| from_io(std::io::Error::from(e)))? {
+        let name = entry.name.clone();
         let Some(s) = name
             .to_str()
             .and_then(|n| n.strip_prefix("view-"))
@@ -497,8 +496,8 @@ pub(in super::super) fn sweep_stage(root: &Path) -> Result<()> {
         else {
             continue;
         };
-        if s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()) && entry.file_type().map_err(from_io)?.is_file() {
-            fs::remove_file(entry.path()).map_err(from_io)?;
+        if s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()) && entry.is_regular(&dir).map_err(from_io)? {
+            fs::remove_file(dir.join(&entry.name)).map_err(from_io)?;
         }
     }
     Ok(())
@@ -536,7 +535,7 @@ fn exclusive_stage_sweep_and_l0_collision() -> Result<()> {
     let dir = root.join("key-levels");
     let stage = root.join("key-stage").join("key-levels");
     for d in [&dir, &stage] {
-        fs::create_dir_all(d).map_err(from_io)?;
+        dostoevsky_core::goos::mkdir_all(d).map_err(from_io)?;
         fs::write(path(d, 1), b"orphan").unwrap();
     }
     fs::write(stage.join("keep"), b"keep").unwrap();
@@ -548,7 +547,7 @@ fn exclusive_stage_sweep_and_l0_collision() -> Result<()> {
     levels.append(&root, &Arc::default(), || Ok(row.take()))?;
     assert_eq!(levels.serial, 2);
     assert_eq!(fs::read(path(&dir, 1)).unwrap(), b"orphan");
-    fs::remove_dir_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(root).map_err(from_io)
 }
 
 #[test]
@@ -579,7 +578,7 @@ fn independently_verified_key_leaves_reject_damage() -> Result<()> {
     file.write_all_at(&[0xff], at).map_err(from_io)?;
     assert!(levels.resolve(&keys[2..3], &mut FoldMap::new()).is_err());
     levels.resolve(&keys[3..4], &mut FoldMap::new())?;
-    fs::remove_dir_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(root).map_err(from_io)
 }
 
 #[cfg(all(feature = "bundle", any(target_os = "linux", target_os = "macos")))]

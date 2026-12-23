@@ -509,8 +509,8 @@ impl Native {
             }
             finish(&mut manifest);
             publish(root, &path, |w| w.write_all(&manifest))?;
-            for entry in fs::read_dir(root).map_err(from_io)? {
-                let file = entry.map_err(from_io)?.path();
+            for entry in dostoevsky_core::goos::read_dir(root).map_err(|e| from_io(std::io::Error::from(e)))? {
+                let file = root.join(&entry.name);
                 if file
                     .file_name()
                     .and_then(|s| s.to_str())

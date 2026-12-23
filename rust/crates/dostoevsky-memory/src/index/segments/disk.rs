@@ -1096,7 +1096,7 @@ mod wide_tests {
         f.write_all_at(&footer, ((i + 1) * PAGE) as u64).unwrap();
         let run = Run::open(&root, 0, footer, Default::default()).unwrap();
         assert_eq!(run.entry(0).unwrap(), b"abc");
-        fs::remove_dir_all(root).unwrap()
+        dostoevsky_core::goos::remove_all(root).unwrap()
     }
     #[test]
     #[cfg(feature = "index-codecs")]
@@ -1111,7 +1111,7 @@ mod wide_tests {
         f.write_all_at(&footer, at).unwrap();
         let run = Run::open(&root, 0, footer, Default::default()).unwrap();
         assert_eq!(run.read(0, 3).unwrap(), b"abc");
-        fs::remove_dir_all(root).unwrap()
+        dostoevsky_core::goos::remove_all(root).unwrap()
     }
 }
 

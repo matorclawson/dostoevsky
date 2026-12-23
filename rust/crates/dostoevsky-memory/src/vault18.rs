@@ -21,7 +21,7 @@ mod persistent;
 struct Temp(PathBuf);
 impl Drop for Temp {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = dostoevsky_core::goos::remove_all(&self.0);
     }
 }
 pub struct Compartment {

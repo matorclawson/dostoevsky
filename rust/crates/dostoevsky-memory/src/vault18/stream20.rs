@@ -229,8 +229,8 @@ impl Stream {
         if self.uncertain {
             return Ok(());
         }
-        for entry in fs::read_dir(&self.dir)? {
-            let p = entry?.path();
+        for entry in dostoevsky_core::goos::read_dir(&self.dir).map_err(std::io::Error::from)? {
+            let p = self.dir.join(&entry.name);
             if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
                 if let Ok(n) = u64::from_str_radix(stem, 16) {
                     if self.name(n) == p && !self.segs.iter().any(|s| s.first == n) {
@@ -429,7 +429,7 @@ mod tests {
         assert!(prefix.append_many(b"stop").is_err());
         assert!(prefix.poll(99).is_err());
         drop(prefix);
-        fs::remove_dir_all(path).unwrap();
+        dostoevsky_core::goos::remove_all(path).unwrap();
     }
     #[test]
     fn stream22_torn_head() {
@@ -467,7 +467,7 @@ mod tests {
         drop(s);
         fs::write(&file, old).unwrap();
         assert!(open().is_err());
-        fs::remove_dir_all(path).unwrap();
+        dostoevsky_core::goos::remove_all(path).unwrap();
     }
     #[test]
     fn stream20_retention() {
@@ -507,7 +507,7 @@ mod tests {
         assert!(v.stream("events", &k, false, 80).is_err());
         assert!(matches!(other.poll(2).unwrap(), Next::Batch(_)));
         drop(other);
-        fs::remove_dir_all(path).unwrap()
+        dostoevsky_core::goos::remove_all(path).unwrap()
     }
 }
 

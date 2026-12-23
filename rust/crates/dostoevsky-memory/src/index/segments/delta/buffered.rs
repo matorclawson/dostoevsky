@@ -841,7 +841,7 @@ fn delta_frozen_and_active_visibility() -> Result<()> {
         Counts { physical: 3, live: 1 }
     );
     drop(b);
-    fs::remove_dir_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(root).map_err(from_io)
 }
 #[test]
 fn delta_packed_boundary_and_pinned_reader() -> Result<()> {
@@ -877,7 +877,7 @@ fn delta_packed_boundary_and_pinned_reader() -> Result<()> {
         Counts { physical: 70, live: 1 }
     );
     drop(b);
-    fs::remove_dir_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(root).map_err(from_io)
 }
 #[test]
 fn exact_replay_buckets_purge_and_pin() -> Result<()> {
@@ -942,7 +942,7 @@ fn exercise_replay(mode: u8) -> Result<()> {
     assert_eq!(now.term_counts(b"same")?, Counts { physical: 1, live: 1 });
     assert_eq!(now.search(&c, &["same"], "", 1)?.results[0].order, 34);
     assert_eq!(old.search(&c, &["same"], "", 1)?.results[0].order, 34);
-    fs::remove_dir_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(root).map_err(from_io)
 }
 
 #[test]
@@ -994,7 +994,7 @@ fn operand_cluster_merge_ties_and_losing_effects() -> Result<()> {
         assert_eq!(w.drain_delta(&c)?.term_counts(b"common")?, Counts::default());
         assert_eq!(old.term_counts(b"common")?.physical, 128);
         assert_eq!(cut.search(&c, &["common"], "", 200)?.results.len(), 113);
-        fs::remove_dir_all(dir).map_err(from_io)?;
+        dostoevsky_core::goos::remove_all(dir).map_err(from_io)?;
     }
     Ok(())
 }
@@ -1296,7 +1296,7 @@ fn background_keys_pinned_cut_and_reopen() -> Result<()> {
     assert_eq!(disk.search(&c, &["shared"], "", 1)?.results[0].order, 20);
     assert!(disk.levels.as_ref().unwrap().stats()[0].0 < 8);
     drop(pin);
-    fs::remove_dir_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(root).map_err(from_io)
 }
 
 #[test]
@@ -1336,7 +1336,7 @@ fn vertical_ties_and_retractions_match_full_search() -> Result<()> {
     assert_eq!(disk.search(&c, &["shared"], "", 200)?.results.len(), 102);
     assert_eq!(new.search(&c, &["changed"], "", 1)?.results[0].order, 2);
     drop(w);
-    fs::remove_dir_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(root).map_err(from_io)
 }
 
 impl BufferedLive {
@@ -1545,7 +1545,7 @@ fn accounted_gc_and_posting_barrier_preserve_pins() -> Result<()> {
     drop(pin);
     drop(before);
     drop(reopened);
-    fs::remove_dir_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(root).map_err(from_io)
 }
 
 #[cfg(test)]
@@ -1837,7 +1837,7 @@ fn fanout_reopens_both_indexes_and_rejects_duplicate() -> Result<()> {
         reopened.view.read().unwrap().head.token()
     );
     drop(reopened);
-    fs::remove_dir_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(root).map_err(from_io)
 }
 
 #[cfg(all(feature = "bundle", any(target_os = "linux", target_os = "macos")))]
@@ -2111,16 +2111,17 @@ impl WaveLab {
         let _pin = self.census_pin18()?;
         fn census(path: &Path) -> Result<u64> {
             let mut n = 0u64;
-            for entry in fs::read_dir(path).map_err(from_io)? {
-                let e = entry.map_err(from_io)?;
-                if e.file_type().map_err(from_io)?.is_dir() {
-                    n += census(&e.path())?;
+            for e in dostoevsky_core::goos::read_dir(path).map_err(|e| from_io(std::io::Error::from(e)))? {
+                let entry_path = path.join(&e.name);
+                if fs::symlink_metadata(&entry_path).map_err(from_io)?.file_type().is_dir() {
+                    n += census(&entry_path)?;
                     continue;
                 }
-                let name = e.file_name();
-                let x = name.to_string_lossy();
+                let x = e.name.to_string_lossy();
                 if !(x.ends_with(".run") || x == "MANIFEST" || x.starts_with("live-") && x.ends_with(".bin")) {
-                    n = n.checked_add(e.metadata().map_err(from_io)?.len()).ok_or_else(limit)?;
+                    n = n
+                        .checked_add(fs::symlink_metadata(&entry_path).map_err(from_io)?.len())
+                        .ok_or_else(limit)?;
                 }
             }
             Ok(n)
@@ -2359,7 +2360,7 @@ fn settled_elision_preserves_old_cut_and_term_reuse() -> Result<()> {
     assert_eq!(view.term_counts(b"oldterm")?.live, 1);
     assert_eq!(view.term_counts(b"newterm")?.live, 1);
     drop(lab);
-    fs::remove_dir_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(root).map_err(from_io)
 }
 #[cfg(all(test, feature = "experimental-v42", feature = "codec-probe"))]
 #[test]
@@ -2389,7 +2390,7 @@ fn prefix15_pinned_tie_and_suffix() -> Result<()> {
     assert_eq!(view.term_counts(b"tied")?.live, 1);
     assert_eq!(view.term_counts(b"newterm")?.live, 1);
     drop(lab);
-    fs::remove_dir_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(root).map_err(from_io)
 }
 
 #[cfg(all(test, feature = "experimental-v42", feature = "codec-probe"))]
@@ -2420,7 +2421,7 @@ fn fused16_preserves_pinned_and_latest() -> Result<()> {
     assert_eq!(view.term_counts(b"another")?.live, 1);
     assert_eq!(view.term_counts(b"newterm")?.live, 1);
     drop(lab);
-    fs::remove_dir_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(root).map_err(from_io)
 }
 #[cfg(all(test, feature = "experimental-v42", feature = "codec-probe"))]
 #[test]
@@ -2450,5 +2451,5 @@ fn pair17_preserves_pinned_and_latest() -> Result<()> {
     assert_eq!(view.term_counts(b"another")?.live, 1);
     assert_eq!(view.term_counts(b"newterm")?.live, 1);
     drop(lab);
-    fs::remove_dir_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(root).map_err(from_io)
 }

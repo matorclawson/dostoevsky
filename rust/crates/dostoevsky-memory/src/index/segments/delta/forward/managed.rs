@@ -568,7 +568,7 @@ fn managed_retirement_and_delta_recovery() -> Result<()> {
     assert!(pin.get(61000)?.is_some());
     drop(pin);
     assert!(!path(&root, 1).exists());
-    fs::remove_dir_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(root).map_err(from_io)
 }
 #[test]
 fn descriptor_cap_survives_pinned_evictions() -> Result<()> {
@@ -593,7 +593,7 @@ fn descriptor_cap_survives_pinned_evictions() -> Result<()> {
     }
     fs::copy(path(&root, 2), path(&root, 1)).map_err(from_io)?;
     assert!(f.get(0).is_err());
-    fs::remove_dir_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(root).map_err(from_io)
 }
 
 #[test]
@@ -637,7 +637,7 @@ fn all_cached_descriptors_leased_allow_nested_read() -> Result<()> {
     assert_eq!(f.get(slots as u64)?, Some((slots as u64).to_le_bytes().to_vec()));
     assert!(registry().lock().unwrap().lru.len() <= slots);
     drop(leases);
-    fs::remove_dir_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(root).map_err(from_io)
 }
 
 #[test]
@@ -655,7 +655,7 @@ fn forward_directory_can_exceed_root_manifest_limit() -> Result<()> {
     assert!(fs::metadata(meta(&root, 1200)).map_err(from_io)?.len() > 65536);
     let reopened = Forward::load_with(&root, 1200, crc, true)?;
     assert_eq!(reopened.get(1199)?, Some(1199u64.to_le_bytes().to_vec()));
-    fs::remove_dir_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(root).map_err(from_io)
 }
 
 #[test]
@@ -680,7 +680,7 @@ fn weighted_gc_skew_and_pins() -> Result<()> {
     assert_eq!(pin.get(0)?.unwrap().len(), 4096);
     assert_eq!(f.get(0)?, None);
     assert_eq!(f.get(1)?, Some(vec![1; 8]));
-    fs::remove_dir_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(root).map_err(from_io)
 }
 
 impl Forward {
@@ -782,7 +782,7 @@ impl Forward {
 #[test]
 fn packed_victims_preserve_pinned_forward() -> Result<()> {
     let root = std::env::temp_dir().join(format!("d-packed-{}", std::process::id()));
-    std::fs::create_dir_all(&root).map_err(from_io)?;
+    dostoevsky_core::goos::mkdir_all(&root).map_err(from_io)?;
     let mut f = Forward {
         managed: true,
         hinted: true,
@@ -807,5 +807,5 @@ fn packed_victims_preserve_pinned_forward() -> Result<()> {
     for i in 0..4 {
         assert_eq!(f.get(5 * i)?, Some(vec![7; 32]));
     }
-    std::fs::remove_dir_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(root).map_err(from_io)
 }

@@ -524,7 +524,7 @@ pub struct LiveStore {
 }
 impl LiveStore {
     pub fn open(dir: &Path) -> Result<Self> {
-        fs::create_dir_all(dir).map_err(from_io)?;
+        dostoevsky_core::goos::mkdir_all(dir).map_err(from_io)?;
         let dir = dir.canonicalize().map_err(from_io)?;
         let ctx = Context::background();
         let root = dir.join(".dostoevsky-memory/segments-v1/DELTA");
@@ -672,7 +672,7 @@ fn native_roundtrip_without_source() -> Result<()> {
     drop(w);
     let pin = export(&src, &out, "tiny", 1)?;
     assert!(export(&src, &out, "tiny", 2).is_err());
-    fs::remove_dir_all(src).map_err(from_io)?;
+    dostoevsky_core::goos::remove_all(src).map_err(from_io)?;
     let wal = dir.join("roundtrip.dost-wal");
     fs::write(&wal, b"pending").map_err(from_io)?;
     assert!(SnapshotFile::open_readonly(&out, Some(&pin)).is_err());
@@ -693,7 +693,7 @@ fn native_roundtrip_without_source() -> Result<()> {
         assert_eq!(page.results.len(), 1);
         assert_eq!(m.body(&page.results[0])?, b"first rust rust");
     }
-    fs::remove_dir_all(dir).map_err(from_io)
+    dostoevsky_core::goos::remove_all(dir).map_err(from_io)
 }
 
 #[test]
@@ -730,7 +730,7 @@ fn empty_auto_and_exclusive_history() -> Result<()> {
         assert_eq!(m.live(&q, 1)?.results[0].order, 10);
     }
     drop(w);
-    fs::remove_dir_all(dir).map_err(from_io)
+    dostoevsky_core::goos::remove_all(dir).map_err(from_io)
 }
 
 /// Independent export for a raw append-only store. Reconstruct both indexes
@@ -753,7 +753,7 @@ impl ExportCut {
         struct Stage(PathBuf);
         impl Drop for Stage {
             fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
+                let _ = dostoevsky_core::goos::remove_all(&self.0);
             }
         }
         let path = parent.join(format!(
@@ -783,7 +783,7 @@ fn captured_export_excludes_later_writes() -> Result<()> {
     assert!(!dir.join("native/.dostoevsky-memory/segments-v1/DELTA").exists());
     w.flush()?;
     drop(w);
-    fs::remove_dir_all(dir).map_err(from_io)
+    dostoevsky_core::goos::remove_all(dir).map_err(from_io)
 }
 
 #[test]
@@ -816,5 +816,5 @@ fn evidence_uri_and_settled_mask_are_cut_bound() -> Result<()> {
     assert!(m.deref_uri(&uri.replace("/0#", "/1#")).is_err());
     assert!(m.deref_uri(&uri[..uri.len() - 1]).is_err());
     drop(w);
-    fs::remove_dir_all(dir).map_err(from_io)
+    dostoevsky_core::goos::remove_all(dir).map_err(from_io)
 }

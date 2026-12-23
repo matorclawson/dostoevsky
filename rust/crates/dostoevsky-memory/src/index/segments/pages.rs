@@ -346,7 +346,7 @@ fn encrypted_page_roundtrip_and_rejection() -> R<()> {
     assert!(read_disk(&p).is_err());
     f.raw.set_len(30)?;
     assert!(read_disk(&p).is_err());
-    std::fs::remove_dir_all(d)
+    dostoevsky_core::goos::remove_all(d)
 }
 
 // The caller encrypts this inventory. Each immutable file has its own original
@@ -402,7 +402,7 @@ pub(crate) fn thaw26(dir: &Path, src: &Path, b: &[u8]) -> R<()> {
             return Err(bad());
         }
         let p = dir.join(name);
-        std::fs::create_dir_all(p.parent().ok_or_else(bad)?)?;
+        dostoevsky_core::goos::mkdir_all(p.parent().ok_or_else(bad)?)?;
         std::fs::hard_link(f, &p)?;
         files.insert(
             p,

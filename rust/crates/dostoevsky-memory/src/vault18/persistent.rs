@@ -130,7 +130,7 @@ impl Root {
             if !fs::symlink_metadata(&folder)?.is_dir() {
                 return Err(bad());
             }
-            fs::remove_dir_all(&folder)?;
+            dostoevsky_core::goos::remove_all(&folder)?;
         }
         fs::DirBuilder::new().mode(0o700).create(&folder)?;
         let b = pages::freeze26(dir, &folder)?;

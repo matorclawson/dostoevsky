@@ -37,9 +37,8 @@ fn label(key: &Key, salt: &Salt) -> R<String> {
 }
 pub(super) fn prepare(root: &Path, key: &Key, existing: bool) -> R<PathBuf> {
     if existing {
-        for item in fs::read_dir(root)? {
-            let item = item?;
-            let name = item.file_name();
+        for item in dostoevsky_core::goos::read_dir(root).map_err(std::io::Error::from)? {
+            let name = item.name.clone();
             let Some(name) = name.to_str() else { continue };
             let Some(rest) = name.strip_prefix(PREFIX) else {
                 continue;
@@ -51,8 +50,9 @@ pub(super) fn prepare(root: &Path, key: &Key, existing: bool) -> R<PathBuf> {
             for (i, b) in salt.iter_mut().enumerate() {
                 *b = u8::from_str_radix(&rest[2 * i..2 * i + 2], 16).map_err(err)?;
             }
-            if label(key, &salt)? == name && item.file_type()?.is_dir() {
-                fs::remove_dir_all(item.path())?;
+            let path = root.join(&item.name);
+            if label(key, &salt)? == name && fs::symlink_metadata(&path)?.file_type().is_dir() {
+                dostoevsky_core::goos::remove_all(&path)?;
             }
         }
     }

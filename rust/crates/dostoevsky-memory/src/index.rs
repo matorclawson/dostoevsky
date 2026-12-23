@@ -3389,7 +3389,7 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        fs::create_dir_all(&base).unwrap();
+        dostoevsky_core::goos::mkdir_all(&base).unwrap();
         base
     }
 
@@ -3415,7 +3415,7 @@ mod tests {
         // Copy store A's index directory into store B.
         let idx_a = index_dir_path(&dir_a);
         let idx_b = index_dir_path(&dir_b);
-        fs::create_dir_all(&idx_b).unwrap();
+        dostoevsky_core::goos::mkdir_all(&idx_b).unwrap();
         for entry in fs::read_dir(&idx_a).unwrap() {
             let entry = entry.unwrap();
             fs::copy(entry.path(), idx_b.join(entry.file_name())).unwrap();
@@ -3431,8 +3431,8 @@ mod tests {
         assert_eq!(res_alpha.total, 0);
 
         node_b.close().unwrap();
-        let _ = fs::remove_dir_all(&dir_a);
-        let _ = fs::remove_dir_all(&dir_b);
+        let _ = dostoevsky_core::goos::remove_all(&dir_a);
+        let _ = dostoevsky_core::goos::remove_all(&dir_b);
     }
 
     #[test]
@@ -3461,7 +3461,7 @@ mod tests {
         assert_eq!(rebuilt.results[0].key, "p/s/one");
 
         node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 
     #[test]
@@ -3512,7 +3512,7 @@ mod tests {
         assert_eq!(i2.results[1].offset, 2);
 
         node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 
     #[test]
@@ -3733,7 +3733,7 @@ mod tests {
             RankMode::Bm25,
         )
         .unwrap();
-        fs::remove_dir_all(dir.join(".dostoevsky-memory")).unwrap();
+        dostoevsky_core::goos::remove_all(dir.join(".dostoevsky-memory")).unwrap();
         let after_wipe = search_ranked(
             &node,
             &dir,
@@ -3747,7 +3747,7 @@ mod tests {
         assert_eq!(before_wipe, after_wipe);
 
         node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 
     #[test]
@@ -3808,7 +3808,7 @@ mod tests {
         assert!(r7.warnings.contains(&"full-scan"));
 
         node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 
     #[test]
@@ -3887,7 +3887,7 @@ mod tests {
         assert_eq!(steady, baseline);
 
         node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 
     #[test]
@@ -3967,7 +3967,7 @@ mod tests {
             },
         )
         .unwrap();
-        fs::remove_dir_all(index_dir_path(&dir)).unwrap();
+        dostoevsky_core::goos::remove_all(index_dir_path(&dir)).unwrap();
         let rebuilt_bm25 = search_with_options(
             &node,
             &dir,
@@ -4011,9 +4011,9 @@ mod tests {
         assert_eq!(expected_bm25.results[0].score, clean_bm25.results[0].score);
 
         clean_node.close().unwrap();
-        let _ = fs::remove_dir_all(&clean_dir);
+        let _ = dostoevsky_core::goos::remove_all(&clean_dir);
         node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 
     #[test]
@@ -4085,7 +4085,7 @@ mod tests {
         assert_eq!(after_tamper.results[0].key, "policy/chunk/v2");
 
         node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 
     #[test]
@@ -4190,7 +4190,7 @@ mod tests {
         assert_eq!(after_catchup.results[0].key, "eng/catchup/d04");
 
         node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 
     #[test]
@@ -4232,7 +4232,7 @@ mod tests {
         assert_eq!(one_shot.results, pinned.results);
 
         node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 
     #[test]
@@ -4292,7 +4292,7 @@ mod tests {
         assert_eq!(reader.verification_count(), 1);
 
         node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 
     #[test]
@@ -4318,7 +4318,7 @@ mod tests {
             .is_err());
 
         node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 
     #[test]
@@ -4354,7 +4354,7 @@ mod tests {
         assert_eq!(small.results[0].key, "test/rrf/item_042");
 
         node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 
     #[test]
@@ -4384,6 +4384,6 @@ mod tests {
         assert!(res.results.iter().all(|h| h.key != "test/hist/v2"));
 
         node.close().unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = dostoevsky_core::goos::remove_all(&dir);
     }
 }

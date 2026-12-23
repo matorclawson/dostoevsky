@@ -1004,7 +1004,7 @@ fn bounded_debt_cursor_survives_restart_and_clean_ticks() -> Result<()> {
         let clean = LiveCut::load(&w.root)?;
         assert!(plan(&clean, &ctx)?.is_none());
     }
-    fs::remove_dir_all(dir).map_err(from_io)
+    dostoevsky_core::goos::remove_all(dir).map_err(from_io)
 }
 
 #[test]
@@ -1078,7 +1078,7 @@ fn sorted_hint_matches_unsorted_token_and_posting_output() -> Result<()> {
     assert!(write(&cut, &mut c, Changes::new(), 1, vec![(&r, None, Some(&damaged))], None).is_err());
     cut.runs.clear();
     drop(w);
-    fs::remove_dir_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(root).map_err(from_io)
 }
 
 #[cfg(all(test, feature = "experimental-v42", feature = "codec-probe"))]

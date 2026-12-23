@@ -319,8 +319,8 @@ mod tests {
         assert!(LiveReader::open(&first, &a).is_err());
         first.close().unwrap();
         second.close().unwrap();
-        fs::remove_dir_all(a).unwrap();
-        fs::remove_dir_all(b).unwrap();
+        dostoevsky_core::goos::remove_all(a).unwrap();
+        dostoevsky_core::goos::remove_all(b).unwrap();
     }
     #[test]
     fn live_page_matches_rebuild_after_prefix_and_tail_invalidation() {
@@ -381,7 +381,7 @@ mod tests {
             assert_eq!(rebuilt.snapshot, page.snapshot);
         }
         n.close().unwrap();
-        fs::remove_dir_all(dir).unwrap();
+        dostoevsky_core::goos::remove_all(dir).unwrap();
     }
     #[test]
     fn live_page_refuses_overflow_and_crosses_posting_blocks() {
@@ -410,6 +410,6 @@ mod tests {
         }
         assert!(live.search(&ctx, &["keep"], "", 1).unwrap_err().is(Kind::Limit));
         n.close().unwrap();
-        fs::remove_dir_all(dir).unwrap();
+        dostoevsky_core::goos::remove_all(dir).unwrap();
     }
 }

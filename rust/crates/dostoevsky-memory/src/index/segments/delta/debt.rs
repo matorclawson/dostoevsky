@@ -235,7 +235,7 @@ mod tests {
         assert_eq!(rounds, 157);
         assert_eq!(seen.len(), 10000);
         drop(w);
-        fs::remove_dir_all(root).map_err(from_io)
+        dostoevsky_core::goos::remove_all(root).map_err(from_io)
     }
     #[test]
     fn delta_overflow_under_full_queue() -> Result<()> {
@@ -263,6 +263,6 @@ mod tests {
         d.defer(5);
         assert!(d.select(&cut, &ctx)?.contains_key(&4_000_000));
         drop(w);
-        fs::remove_dir_all(root).map_err(from_io)
+        dostoevsky_core::goos::remove_all(root).map_err(from_io)
     }
 }

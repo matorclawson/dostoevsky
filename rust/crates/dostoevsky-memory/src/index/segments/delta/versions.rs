@@ -130,7 +130,7 @@ pub(super) fn publish(root: &Path, name: Name, id: u64, prev: u64, new: &[u8]) -
 fn version_edit_chain_rebase_and_corruption() -> Result<()> {
     use super::super::super::tests::temp_store_dir;
     let root = temp_store_dir("version18");
-    fs::create_dir_all(&root).map_err(from_io)?;
+    dostoevsky_core::goos::mkdir_all(&root).map_err(from_io)?;
     let mut bytes = vec![1; 131072];
     let name = forward::meta;
     publish(&root, name, 1, 0, &bytes)?;
@@ -143,5 +143,5 @@ fn version_edit_chain_rebase_and_corruption() -> Result<()> {
     fs::write(name(&root, 1), b"torn").unwrap();
     assert!(load(&root, name, 2).is_err());
     assert_eq!(load(&root, name, 3)?, bytes);
-    fs::remove_dir_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(root).map_err(from_io)
 }

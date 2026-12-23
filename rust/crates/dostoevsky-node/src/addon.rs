@@ -553,7 +553,11 @@ fn fault_numbers(fault: dostoevsky_memory::vault18::WalFault) -> Vec<(&'static s
 entry!(vault_entry, vault18);
 #[cfg(feature = "sdk18")]
 unsafe fn vault18(env: Env, info: CallbackInfo) -> Call<Value> {
-    use dostoevsky_memory::vault18::{Compartment, Next, Stream, Vault};
+    use dostoevsky_memory::vault18::{Compartment, GroupWriter, Next, Stream, Vault};
+    // Group writers are shared by name across the process's workers, so that their calls can group.
+    static WRITERS: std::sync::Mutex<std::collections::BTreeMap<String, GroupWriter>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    static CLOSING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     thread_local! {static STREAM:std::cell::RefCell<Option<Stream>>=const{std::cell::RefCell::new(None)};}
     thread_local! {static LIVE:std::cell::RefCell<Option<Compartment>>=const{std::cell::RefCell::new(None)};}
     // A fault the engine names gets that name as `error.code`, and its fields in the message.
@@ -704,6 +708,42 @@ unsafe fn vault18(env: Env, info: CallbackInfo) -> Call<Value> {
         })
         .map_err(fail)?;
         return unsafe { undefined(env) };
+    }
+    if matches!(op.as_str(), "writer" | "writerPut" | "writerFlush" | "writerClose") {
+        let name = unsafe { string(env, a)? };
+        let writers = || WRITERS.lock().unwrap_or_else(|e| e.into_inner());
+        if op == "writer" {
+            let mut all = writers();
+            if all.contains_key(&name) {
+                return Err(Failure::other("writer name in use"));
+            }
+            let writer = LIVE
+                .with(|l| l.borrow_mut().take())
+                .ok_or_else(|| std::io::Error::other("closed"))
+                .and_then(Compartment::into_writer)
+                .map_err(fail)?;
+            all.insert(name, writer);
+            return unsafe { undefined(env) };
+        }
+        if op == "writerClose" {
+            // One close at a time: a second caller must not find the name gone and return while the first
+            // is still releasing the compartment.
+            let _closing = CLOSING.lock().unwrap_or_else(|e| e.into_inner());
+            let writer = writers().remove(&name);
+            if let Some(writer) = writer {
+                writer.close();
+            }
+            return unsafe { undefined(env) };
+        }
+        // The map is not held over the call, which would keep other workers out of its group.
+        let writer = writers().get(&name).cloned().ok_or_else(|| Failure::other("closed"))?;
+        if op == "writerFlush" {
+            writer.flush().map_err(fail)?;
+            return unsafe { undefined(env) };
+        }
+        let data = unsafe { bytes(env, b)? }.ok_or_else(|| Failure::other("batch"))?;
+        let n = writer.put_many(&data).map_err(fail)?;
+        return unsafe { number(env, n as i64) };
     }
     Err(Failure::other("unknown operation"))
 }

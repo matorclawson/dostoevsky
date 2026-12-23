@@ -3,6 +3,10 @@ const W: usize = 32;
 const PAGE: u64 = 4096;
 const BASE: u64 = 2 * PAGE;
 const HEADER: usize = 48;
+/// The bytes at the start of each checkpoint page that no slot covers. A compartment keeps its immutable file
+/// header in the first page's.
+const HEAD: u64 = 64;
+const SLOT: u64 = PAGE - HEAD;
 const MAX: usize = 300000;
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Receipt {
@@ -75,14 +79,18 @@ fn stage_checkpoint(f: &File, k: &Key, s: &State) -> R<()> {
         b.extend(r.id.to_be_bytes());
         b.extend(r.digest);
     }
-    b.resize(PAGE as usize - 32, 0);
+    b.resize(SLOT as usize - 32, 0);
     b[2048..2088].copy_from_slice(&s.suffix);
     let enc = seal(&cipher(k, &salt, b"r423.slot")?, 0, &slot.to_be_bytes(), b)?;
-    f.write_all_at(&[&salt[..], &enc].concat(), slot * PAGE)
+    f.write_all_at(&[&salt[..], &enc].concat(), slot * PAGE + HEAD)
 }
-#[allow(clippy::manual_is_multiple_of)] // carried v42.28 code, kept as delivered
 fn slot(f: &File, k: &Key, n: u64) -> R<State> {
-    let b = read(f, n * PAGE, PAGE as usize)?;
+    slot_at(f, k, n, HEAD)
+}
+/// `skip` is `HEAD`, or zero for a WAL written before the file header, whose slots filled their pages.
+#[allow(clippy::manual_is_multiple_of)] // carried v42.28 code, kept as delivered
+fn slot_at(f: &File, k: &Key, n: u64, skip: u64) -> R<State> {
+    let b = read(f, n * PAGE + skip, (PAGE - skip) as usize)?;
     let p = open(
         &cipher(k, &b[..16].try_into().unwrap(), b"r423.slot")?,
         0,

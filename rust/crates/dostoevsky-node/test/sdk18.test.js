@@ -35,6 +35,13 @@ test('a compartment keeps its rows across processes and refuses what it should',
   assert.throws(() => lineage('createNew'));
   lineage('openExisting');
   vault('close');
+  addon.vault18('createNew', dir, 'r', KEY, false);
+  const d0 = (request) => JSON.parse(vault('d0', JSON.stringify(request)));
+  d0({ op: 'put', rows: [{ id: 'lab/doc/one', order: 1, text: 'ginger tea at noon' }] });
+  assert.deepEqual(d0({ op: 'rank', query: 'ginger' }).hits.map((hit) => hit.id), ['lab/doc/one']);
+  assert.throws(() => d0({ op: 'rank', query: 'tea', scope: 'other' }));
+  vault('close');
+
   assert.match(addon.vault18('durabilityScope', dir, undefined, undefined, undefined), /^(local_filesystem|guest_os_only_virtiofs)$/);
 
   open(KEY);

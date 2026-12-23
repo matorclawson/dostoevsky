@@ -50,6 +50,28 @@ class Compartments(unittest.TestCase):
             self.vault.open_existing("absent", KEY)
         self.assertEqual(caught.exception.code, "MissingAnchor")
 
+    def test_ranked_retrieval_calls(self):
+        c = self.vault.create_new("a", KEY)
+        self.addCleanup(c.close)
+        c.put_documents(
+            [
+                {"id": "lab/doc/one", "order": 1, "text": "ginger tea at noon", "session": "s", "turn": 1},
+                {"id": "lab/doc/two", "order": 1, "text": "black coffee", "session": "s", "turn": 2},
+            ]
+        )
+        ids = lambda out: [hit["id"] for hit in out["hits"]]
+        ranked = c.search_ranked("ginger")
+        self.assertEqual(ids(ranked), ["lab/doc/one"])
+        self.assertEqual(sorted(ids(c.search_many(["ginger", "coffee"]))), ["lab/doc/one", "lab/doc/two"])
+        version = ranked["hits"][0]["version"]
+        part = c.read_body_range("lab/doc/one", version, 7, 3)
+        self.assertEqual((part["text"], part["byte_start"], part["has_more"]), ("tea", 7, True))
+        self.assertEqual(ids(c.scroll_around("s", 1, 0, 1, 100)), ["lab/doc/one", "lab/doc/two"])
+        c.put_fact("lab/doc/drink", 1, "tea")
+        self.assertEqual([hit["text"] for hit in c.get_current_facts("lab/doc/drink")["hits"]], ["tea"])
+        with self.assertRaises(OSError):
+            c.read_body_range("lab/doc/one", "no-such-version", 0, 3)
+
     def test_create_and_open_are_separate_calls(self):
         with self.assertRaises(OSError):
             self.vault.open_existing("a", KEY)

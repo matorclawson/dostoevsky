@@ -36,7 +36,7 @@ pub struct Compartment {
 }
 impl Vault {
     pub fn open(path: &Path) -> R<Self> {
-        fs::DirBuilder::new().mode(0o700).recursive(true).create(path)?;
+        dostoevsky_core::goos::mkdir_all(path)?;
         Ok(Self(path.canonicalize()?))
     }
     pub fn compartment(&self, id: &str, master: &[u8]) -> R<Compartment> {
@@ -397,7 +397,12 @@ fn sdk19_barriers_and_wal_only() -> R<()> {
     a.flush()?;
     a.put_many(b"lab/doc/k\t17\tfinal\n")?;
     drop(a);
-    assert_eq!(fs::read_dir(&v.0)?.count(), 1);
+    assert_eq!(
+        dostoevsky_core::goos::read_dir(&v.0)
+            .map_err(std::io::Error::from)?
+            .len(),
+        1
+    );
     let a = v.compartment_with_persistence("x", &[3; 32], Some(false))?;
     assert_eq!(a.search("final", 1)?, ["lab/doc/k"]);
     assert!(a.search("value16", 1)?.is_empty());

@@ -1,6 +1,6 @@
 """The workload, histogram and receipt line shared by every engine adapter of the Python worker.
 
-It follows benchmarks/embedded/internal/run: 512-byte records whose first eight bytes are the
+It follows the retired Go harness: 512-byte records whose first eight bytes are the
 big-endian message index, synchronous publishes acknowledged only after the engine's durable
 acknowledgment, no retries, every acknowledged record read back, and the stop reasons of the
 sustained mode (reached, window, failed, verification-failed). Standard library only, so it can

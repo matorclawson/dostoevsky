@@ -1,5 +1,7 @@
 # Concurrent durable publishing
 
+> The harness this page describes (`benchmarks/embedded`, a Go module) has been removed. The results here were measured with it; to run it, check out a commit that still has it.
+
 At 32 synchronous producers, Dostoevsky sustained 44,096 records/s with 11.3 MiB peak resident memory. Embedded JetStream reached 4,013 records/s with 44.2 MiB on the same host. At eight producers, the throughput advantage was 3.55×. Dostoevsky won all six paired concurrent comparisons in the longer runs.
 
 | Producers | Engine | Records/s | Publish p99 (ms) | Peak RSS (MiB) |

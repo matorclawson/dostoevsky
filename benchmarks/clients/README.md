@@ -1,6 +1,6 @@
 # Language client benchmarks
 
-Dostoevsky through its gateway, from each language's client, against that language's standard clients for Kafka, NATS JetStream and Redis Streams, on the workload of the Go comparison (512-byte records, 1, 8 and 32 producers, acknowledged only after the engine's durable acknowledgment, no retries, every acknowledged record read back). The plan and its rulings: `PLAN-language-benchmarks-v1.md` in the evidence record. Dostoevsky crosses HTTP/1.1 on loopback; the others use their native protocols, and every chart says so. Historical Go embedded and Go gateway control rows were produced from the pre-retirement source; current gateway runs use the Rust binary and must be labeled accordingly.
+Dostoevsky through its gateway, from each language's client, against that language's standard clients for Kafka, NATS JetStream and Redis Streams, on the workload of the retired Go comparison (512-byte records, 1, 8 and 32 producers, acknowledged only after the engine's durable acknowledgment, no retries, every acknowledged record read back). The plan and its rulings: `PLAN-language-benchmarks-v1.md` in the evidence record. Dostoevsky crosses HTTP/1.1 on loopback; the others use their native protocols, and every chart says so. Historical Go embedded and Go gateway control rows were produced from the pre-retirement source; current gateway runs use the Rust binary and must be labeled accordingly.
 
 ### Native and batched comparisons
 
@@ -12,17 +12,18 @@ The driver records elapsed milliseconds until each newly provisioned engine pass
 
 | piece | where |
 |---|---|
-| the server driver, one implementation for the Go comparison and these runs | `benchmarks/embedded/cmd/serve` |
+| the server driver, one implementation for all these runs | `rust/serve` |
 | a worker per language, same line format, same stop reasons | `python/`, `javascript/`, `java/` (Rust: not yet) |
-| the shared latency histogram and its vector | `benchmarks/embedded/internal/hist`, `hist_vector.json` |
+| the shared latency histogram's vector | `hist_vector.json` |
 | the receipt lines every worker writes | `receipt_examples*.txt` |
 | the trial driver | `run.sh` (self-test: `sh benchmarks/clients/run_test.sh`) |
 
 ## Build, once per host (from the repository root)
 
 ```sh
-(cd benchmarks/embedded && CGO_ENABLED=0 go build -mod=readonly -o ../../.dev/clients/serve ./cmd/serve)
-(cd benchmarks/embedded && go build -mod=readonly -o <path>/nats-server github.com/nats-io/nats-server/v2)   # v2.15.3, the pinned module
+CARGO_TARGET_DIR="$PWD/.dev/clients/serve-target" cargo build --release --offline --manifest-path benchmarks/clients/rust/Cargo.toml --bin serve
+mkdir -p .dev/clients && cp .dev/clients/serve-target/release/serve .dev/clients/serve
+# nats-server: the v2.15.3 release binary from the NATS project
 python3 -m venv .dev/bench-venv && .dev/bench-venv/bin/pip install --require-hashes -r benchmarks/clients/python/requirements.txt
 (cd benchmarks/clients/javascript && npm ci --ignore-scripts)
 sh benchmarks/clients/java/build.sh
@@ -41,7 +42,7 @@ A smoke pass (one 200-message trial per cell and producer count) runs first and 
 
 Each receipt line is the worker's line (`result=`, `acked=`, `verified=`, `records/s`, `p50_us` to `p99_99_us`, `quantiles=bin-upper-1pct`, client memory with its source, the exact client and its build) plus `server_rss_KiB`, `server_rss_source` and `total_rss_KiB` (client plus server peak, a sum of sampled or kernel peaks that can occur at different times). `server_steady_rss_KiB` and `server_steady_samples` end the line: the median of the server tree's current resident size over the driver's samples (every 50 ms on Linux) from the moment the server was ready until it was told to stop, which covers the publishing and the read-back, and the number of samples. The peak says the most each process ever held; the steady figure says what the server held while it worked. `VmHWM` and `ps-sampled` memory are different measurements and are never compared.
 
-The server's token is read from serve's READY line into a shell variable, handed to the worker through `BENCH_TOKEN`, and never printed, logged or put on a command line. Not measured here: reopen (the Go comparison covers it) and publish-to-consume latency (a later open-loop mode).
+The server's token is read from serve's READY line into a shell variable, handed to the worker through `BENCH_TOKEN`, and never printed, logged or put on a command line. Not measured here: reopen and publish-to-consume latency (a later open-loop mode).
 
 ## The ENG-UK rehearsal, exactly
 

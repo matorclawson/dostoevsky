@@ -3,7 +3,7 @@
 # the wire, by the rules in benchmarks/cutover/RULES.md. Linux only. Run from the repository root with TMPDIR on
 # the disk to measure:
 #   sh benchmarks/cutover/run.sh GO_SERVER RUST_SERVER SERVE_BIN > cutover.log
-# SERVE_BIN is benchmarks/embedded/cmd/serve, built. One line per trial and point on stdout, labeled engine=go or
+# SERVE_BIN is benchmarks/clients/rust/serve, built. One line per trial and point on stdout, labeled engine=go or
 # engine=rust; the control rounds (Go against itself) are labeled engine=go-a and engine=go-b. A failed trial is
 # printed as a FAILED line and never run again. Exit 0: every trial ran. 1: a trial failed. 3: the short trial
 # before the rounds failed and no round was run.

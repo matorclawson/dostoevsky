@@ -2,6 +2,6 @@
 # SEPARATE workspace (worker/Cargo.toml) because cargo resolves every member of a workspace before it builds any of
 # them, and the worker's dependencies need a lockfile that exists only after the dependency check.
 [workspace]
-members = ["core"]
+members = ["core", "serve"]
 exclude = ["worker"]
 resolver = "2"

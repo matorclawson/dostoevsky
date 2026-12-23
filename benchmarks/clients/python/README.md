@@ -1,6 +1,6 @@
 # Python worker for the language client benchmarks
 
-One trial of the publisher workload from Python against one engine: 512-byte records, N synchronous producers, acknowledged only after the engine's durable acknowledgment, no retries, every acknowledged record read back, one receipt line. The server is started by `benchmarks/embedded/cmd/serve` (shared with the Go comparison); this worker never starts one.
+One trial of the publisher workload from Python against one engine: 512-byte records, N synchronous producers, acknowledged only after the engine's durable acknowledgment, no retries, every acknowledged record read back, one receipt line. The server is started by `benchmarks/clients/rust/serve`; this worker never starts one.
 
 ```sh
 python3 -m venv .dev/bench-venv && .dev/bench-venv/bin/pip install --require-hashes -r benchmarks/clients/python/requirements.txt

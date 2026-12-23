@@ -2,7 +2,7 @@
 // One trial of the publisher workload from JavaScript against one engine; prints one receipt line.
 //   BENCH_TOKEN=... node worker.mjs --engine kafka --addr 127.0.0.1:PORT --workers 8 --target 16000 [--window 600]
 // The token comes from the environment, never from the command line. The server is started and
-// stopped by the driver (benchmarks/embedded/cmd/serve). A publish failure is a result
+// stopped by the driver (benchmarks/clients/rust/serve). A publish failure is a result
 // (stop=failed), never an exit code, and is never retried; internal errors exit 1.
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";

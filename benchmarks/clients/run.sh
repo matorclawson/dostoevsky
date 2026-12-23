@@ -1,5 +1,5 @@
 #!/bin/sh
-# The language client benchmarks, one trial at a time, in the same shape as benchmarks/comparison/run.sh:
+# The language client benchmarks, one trial at a time, in the same shape as the retired Go comparison:
 # a smoke pass first (one short trial per cell and producer count, stopping the run with exit 3 if anything
 # fails), then five rounds with the starting cell rotated each round, at 1, 8 and 32 producers. A cell is one
 # language against one engine. Every trial prints one receipt line; a trial that fails is printed as a FAILED
@@ -10,7 +10,7 @@
 #   BENCH_NATS_SERVER=... BENCH_REDIS_SERVER=... BENCH_GATEWAY_SERVER=... BENCH_KAFKA_HOME=... BENCH_JAVA_HOME=... \
 #   BENCH_TARGET=16000 BENCH_WINDOW=0 sh benchmarks/clients/run.sh > receipt.log
 #
-# The server for each trial is started by benchmarks/embedded/cmd/serve (the same code the Go comparison uses),
+# The server for each trial is started by benchmarks/clients/rust/serve,
 # which prints "READY addr= pid= token=". This script reads addr and token into variables, hands the token to the
 # worker through the environment (BENCH_TOKEN), and never prints, logs or passes it on a command line; no
 # `set -x`, and the serve output file lives in a private directory and is removed after the trial.

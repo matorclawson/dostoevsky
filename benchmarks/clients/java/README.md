@@ -1,6 +1,6 @@
 # Java worker for the language client benchmarks
 
-One trial of the publisher workload from Java against one engine: 512-byte records, N synchronous producer threads, acknowledged only after the engine's durable acknowledgment, no retries, every acknowledged record read back, one receipt line. Same contract, stop reasons and line format as the Python and JavaScript workers; the server is started by `benchmarks/embedded/cmd/serve`.
+One trial of the publisher workload from Java against one engine: 512-byte records, N synchronous producer threads, acknowledged only after the engine's durable acknowledgment, no retries, every acknowledged record read back, one receipt line. Same contract, stop reasons and line format as the Python and JavaScript workers; the server is started by `benchmarks/clients/rust/serve`.
 
 ```sh
 sh benchmarks/clients/java/build.sh                    # verified jars (deps.lock) + javac; from the repository root

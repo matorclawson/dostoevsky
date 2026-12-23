@@ -1,5 +1,5 @@
 // The workload, histogram and receipt line shared by every engine adapter of the JavaScript worker.
-// It follows benchmarks/embedded/internal/run and the Python worker: 512-byte records whose first
+// It follows the retired Go harness and the Python worker: 512-byte records whose first
 // eight bytes are the big-endian message index, concurrent synchronous publishes acknowledged only
 // after the engine's durable acknowledgment, no retries, every acknowledged record read back, and
 // the stop reasons reached / window / failed / verification-failed. Offsets are BigInt (a Redis

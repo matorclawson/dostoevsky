@@ -61,7 +61,9 @@ because both are written into the index.
 * [per-query-evidence.tsv](per-query-evidence.tsv) and [per-query-golds.tsv](per-query-golds.tsv): every query, measure and system.
 * [intervals.txt](intervals.txt): means, 95% bootstrap intervals and paired differences. Recompute it with
   `python3 intervals.py out.txt per-query-evidence.tsv per-query-golds.tsv`.
-* [run-files.sha256](run-files.sha256): digests of the six run files, which are too large to keep here.
+* [run-files.sha256](run-files.sha256): digests of the six run files, which are too large to keep here. Its four
+  dostoevsky-mem files were written with scores rounded to six decimals. Ordering their tied scores by rank, or any other
+  way, changes no per-query value. `make_run.py` now writes full precision, so a new run's digests will differ.
 
 Turning suffix folding off lowered dostoevsky-mem's nDCG@10 and recall@100, by less than its lead over Lucene; turning
 compound splitting off changed its means by 0.003 or less. The rest of the difference has not been isolated.

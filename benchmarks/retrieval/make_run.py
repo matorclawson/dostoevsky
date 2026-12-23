@@ -63,7 +63,7 @@ def main():
             if done % 50 == 0:
                 print(f"{done} queries, {time.monotonic() - started:.0f} s", file=sys.stderr, flush=True)
             for rank, h in enumerate(rows, 1):
-                out.write(f"{qid} Q0 {h['key'].rsplit('/', 1)[1]} {rank} {float(h['score']):.6f} {a.tag}\n")
+                out.write(f"{qid} Q0 {h['key'].rsplit('/', 1)[1]} {rank} {float(h['score'])!r} {a.tag}\n")
     print(f"done; queries with fewer than {a.limit} hits: {short}", file=sys.stderr)
 
 

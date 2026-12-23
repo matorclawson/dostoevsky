@@ -72,6 +72,7 @@ mod tests {
 
     #[test]
     fn accepts_browser_form_encoding() {
+        crate::testing::limit();
         assert_eq!(
             parse_upgrade_post(b"csrf=abc_1&version=v0.6.0&confirm=yes"),
             Some(UpgradePost {
@@ -95,6 +96,7 @@ mod tests {
 
     #[test]
     fn rejects_ambiguous_or_malformed_forms() {
+        crate::testing::limit();
         for body in [
             b"csrf=a&csrf=b&version=v1&confirm=yes".as_slice(),
             b"csrf=a&version=v1&confirm=yes&extra=x",

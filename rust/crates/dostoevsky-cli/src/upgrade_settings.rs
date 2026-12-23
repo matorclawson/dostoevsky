@@ -76,6 +76,7 @@ mod tests {
 
     #[test]
     fn renders_post_confirmation_and_base64url_token() {
+        crate::testing::limit();
         let token = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopA";
         let html = confirmation_form("v0.5.0", "v0.6.0", token).unwrap();
         assert!(html.contains("method=\"post\" action=\"/settings/upgrade\""));
@@ -92,6 +93,7 @@ mod tests {
 
     #[test]
     fn refuses_unsafe_or_unavailable_offers() {
+        crate::testing::limit();
         let token = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopA";
         for (current, offered, csrf) in [
             ("v0.6.0", "v0.6.0", token),

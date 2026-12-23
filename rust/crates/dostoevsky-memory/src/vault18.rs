@@ -16,8 +16,11 @@ fn err(e: impl std::fmt::Debug) -> io::Error {
     io::Error::other(format!("{e:?}"))
 }
 pub struct Vault(PathBuf);
+mod durable30;
 mod lifecycle;
+pub use durable30::{GroupWriter, WalFault};
 mod persistent;
+mod ranked;
 struct Temp(PathBuf);
 impl Drop for Temp {
     fn drop(&mut self) {
@@ -25,11 +28,13 @@ impl Drop for Temp {
     }
 }
 pub struct Compartment {
+    ranked: Option<ranked::View>,
     root26: Option<persistent::Root>,
     live: Projection,
     _mount: crate::index::segments::pages::Mount,
     scratch: Temp,
     file: lifecycle::WalGuard,
+    anchor: durable30::Anchor,
     key: Key,
     state: State,
     failed: bool,
@@ -43,6 +48,15 @@ impl Vault {
         self.compartment_with_persistence(id, master, None)
     }
     pub fn compartment_with_persistence(&self, id: &str, master: &[u8], persistent: Option<bool>) -> R<Compartment> {
+        self.access(id, master, persistent, None)
+    }
+    pub fn create_new(&self, id: &str, master: &[u8]) -> R<Compartment> {
+        self.access(id, master, None, Some(true))
+    }
+    pub fn open_existing(&self, id: &str, master: &[u8]) -> R<Compartment> {
+        self.access(id, master, None, Some(false))
+    }
+    fn access(&self, id: &str, master: &[u8], persistent: Option<bool>, create: Option<bool>) -> R<Compartment> {
         let clock = Instant::now();
         if id.is_empty()
             || id.len() > 64
@@ -54,27 +68,7 @@ impl Vault {
         }
         let key = derive(&master.try_into().map_err(err)?, b"dost-v42.18-test", id.as_bytes())?;
         let derived = clock.elapsed();
-        let path = self.0.join(format!("{id}.wal"));
-        let file = OpenOptions::new()
-            .mode(0o600)
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)?;
-        let file = lifecycle::WalGuard::acquire(file)?;
-        let fresh = file.metadata()?.len() == 0;
-        let state = if fresh {
-            let s = initialize(&file, &key)?;
-            File::open(&self.0)?.sync_all()?;
-            s
-        } else {
-            let r = recover(&file, &key)?;
-            if r.incomplete != 0 {
-                return Err(bad());
-            }
-            r.state
-        };
+        let (anchor, file, key, state, fresh) = durable30::acquire(&self.0, id, key, create)?;
         let recovered = clock.elapsed();
         let dir = lifecycle::prepare(&self.0, &key, !fresh)?;
         let enabled = persistent.unwrap_or(true);
@@ -112,6 +106,8 @@ impl Vault {
                             eprintln!("restore26 {} {}", root.through, state.seq - root.through);
                         }
                         return Ok(Compartment {
+                            ranked: None,
+                            anchor,
                             root26,
                             live,
                             _mount,
@@ -159,6 +155,8 @@ impl Vault {
             live.cut()?;
         }
         Ok(Compartment {
+            ranked: None,
+            anchor,
             root26,
             live,
             _mount,
@@ -172,6 +170,9 @@ impl Vault {
 }
 // UTF-8 key TAB positive order TAB text LF, up to 1,024 rows.
 fn decode(batch: &[u8]) -> R<Vec<PreparedPut>> {
+    if batch.starts_with(ranked::MAGIC) {
+        return ranked::legacy(batch);
+    }
     if batch.len() > MAX || !batch.ends_with(b"\n") {
         return Err(bad());
     }
@@ -197,31 +198,21 @@ fn decode(batch: &[u8]) -> R<Vec<PreparedPut>> {
 impl Compartment {
     pub fn put_many(&mut self, batch: &[u8]) -> R<u64> {
         if self.failed {
+            return Err(WalFault::WriterFenced.error());
+        }
+        if batch.starts_with(ranked::MAGIC) {
             return Err(bad());
         }
-        let rows = decode(batch)?;
-        if self.live.reader.is_some() {
-            self.live = Projection::new(self.scratch.0.clone(), true)?;
-        }
-        let g = self.state.seq;
-        if g >= u32::MAX as u64 {
-            return Err(bad());
-        }
-        self.failed = true;
-        let seq = append(
-            &self.file,
-            &self.key,
-            &mut self.state,
-            0,
-            ((g / W as u64) << 32) | g,
-            batch,
-        )?;
-        self.live.push(rows)?;
-        self.failed = false;
-        Ok(seq)
+        self.commit_rows(batch)
+    }
+    fn commit_rows(&mut self, batch: &[u8]) -> R<u64> {
+        Ok(self.strict(&[batch])?[0])
     }
     pub fn search(&self, q: &str, limit: usize) -> R<Vec<String>> {
-        if self.failed || q.trim().is_empty() || !(1..=100).contains(&limit) {
+        if self.failed {
+            return Err(WalFault::WriterFenced.error());
+        }
+        if q.trim().is_empty() || !(1..=100).contains(&limit) {
             return Err(bad());
         }
         let terms = q.split_whitespace().collect::<Vec<_>>();
@@ -234,7 +225,7 @@ impl Compartment {
     }
     pub fn flush(&mut self) -> R<()> {
         if self.failed {
-            return Err(bad());
+            return Err(WalFault::WriterFenced.error());
         }
         self.failed = true;
         self.live.cut()?;
@@ -355,6 +346,9 @@ impl Projection {
         })
     }
     fn push(&self, rows: Vec<PreparedPut>) -> R<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
         self.tx
             .as_ref()
             .ok_or_else(bad)?
@@ -401,7 +395,7 @@ fn sdk19_barriers_and_wal_only() -> R<()> {
         dostoevsky_core::goos::read_dir(&v.0)
             .map_err(std::io::Error::from)?
             .len(),
-        1
+        2
     );
     let a = v.compartment_with_persistence("x", &[3; 32], Some(false))?;
     assert_eq!(a.search("final", 1)?, ["lab/doc/k"]);

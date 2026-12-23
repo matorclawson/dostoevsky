@@ -1,0 +1,529 @@
+//! Strict compartment protocol. Separate from stream20 and from legacy WAL-only vaults.
+use super::*;
+const STRIDE: u64 = 16384;
+const LEN: usize = 128;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WalFault {
+    MissingWal,
+    MissingAnchor,
+    AuthFailed,
+    CorruptWalTail,
+    WalTruncatedBelowCheckpoint,
+    HistoryDiverged,
+    CommitUnknown,
+    WriterFenced,
+    AnchorDamaged,
+}
+impl std::fmt::Display for WalFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for WalFault {}
+impl WalFault {
+    pub(super) fn error(self) -> io::Error {
+        io::Error::other(self)
+    }
+}
+pub(super) struct Anchor {
+    file: lifecycle::WalGuard,
+    master: Key,
+    inc: Salt,
+    gen: u64,
+}
+impl Anchor {
+    fn publish(&mut self, s: &State) -> R<()> {
+        let gen = self.gen.checked_add(1).ok_or_else(bad)?;
+        let i = gen % 2;
+        let mut p = self.inc.to_vec();
+        p.extend(gen.to_be_bytes());
+        p.extend(s.seq.to_be_bytes());
+        p.extend(s.end.to_be_bytes());
+        p.extend(s.head);
+        p.resize(LEN - 32, 0);
+        let salt = random()?;
+        let enc = seal(&cipher(&self.master, &salt, b"anchor30")?, 0, &i.to_be_bytes(), p)?;
+        let b = [&salt[..], &enc].concat();
+        #[cfg(test)]
+        if INJECT.get() == "torn_anchor" {
+            self.file.write_all_at(&b[..64], i * STRIDE)?;
+            hook("torn_anchor")?;
+        }
+        self.file.write_all_at(&b, i * STRIDE)?;
+        hook("anchor_write")?;
+        self.file.sync_all()?;
+        hook("anchor_sync")?;
+        self.gen = gen;
+        Ok(())
+    }
+    fn load(f: &File, k: &Key, i: u64) -> R<(Salt, u64, u64, u64, Key)> {
+        let raw = read(f, i * STRIDE, LEN)?;
+        let p = open(
+            &cipher(k, raw[..16].try_into().unwrap(), b"anchor30")?,
+            0,
+            &i.to_be_bytes(),
+            raw[16..].to_vec(),
+        )?;
+        let g = u(&p[16..]);
+        if g == 0 || g % 2 != i {
+            return Err(bad());
+        }
+        Ok((
+            p[..16].try_into().unwrap(),
+            g,
+            u(&p[24..]),
+            u(&p[32..]),
+            p[40..72].try_into().unwrap(),
+        ))
+    }
+}
+pub(super) fn acquire(
+    base: &Path,
+    id: &str,
+    master: Key,
+    create: Option<bool>,
+) -> R<(Anchor, lifecycle::WalGuard, Key, State, bool)> {
+    use WalFault::*;
+    let ap = base.join(format!("{id}.anchor"));
+    let wp = base.join(format!("{id}.wal"));
+    let exists = |p: &Path| match fs::symlink_metadata(p) {
+        Ok(m) if m.is_file() => Ok(true),
+        Ok(_) => Err(bad()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    };
+    let a = exists(&ap)?;
+    let w = exists(&wp)?;
+    let fresh = create.unwrap_or(!a && !w);
+    if fresh && (a || w) {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    if !fresh && !a {
+        return Err(MissingAnchor.error());
+    }
+    let lock = |p: &Path| {
+        lifecycle::WalGuard::acquire(
+            OpenOptions::new()
+                .mode(0o600)
+                .create_new(fresh)
+                .read(true)
+                .write(true)
+                .open(p)?,
+        )
+    };
+    let af = lock(&ap)?;
+    if fresh {
+        let inc = random()?;
+        let key = derive(&master, &inc, b"wal30")?;
+        let file = lock(&wp)?;
+        let state = initialize(&file, &key)?;
+        af.set_len(STRIDE * 2)?;
+        let mut anchor = Anchor {
+            file: af,
+            master,
+            inc,
+            gen: 0,
+        };
+        anchor.publish(&state)?;
+        anchor.publish(&state)?;
+        File::open(base)?.sync_all()?;
+        return Ok((anchor, file, key, state, true));
+    }
+    if af.metadata()?.len() != STRIDE * 2 {
+        return Err(AnchorDamaged.error());
+    }
+    let (mut lo, mut hi) = match (Anchor::load(&af, &master, 0), Anchor::load(&af, &master, 1)) {
+        (Ok(x), Ok(y)) => (x, y),
+        (Err(_), Err(_)) => return Err(AuthFailed.error()),
+        _ => return Err(AnchorDamaged.error()),
+    };
+    if lo.1 > hi.1 {
+        std::mem::swap(&mut lo, &mut hi)
+    }
+    if lo.0 != hi.0 || hi.1 - lo.1 != 1 || lo.2 > hi.2 || lo.3 > hi.3 {
+        return Err(HistoryDiverged.error());
+    }
+    if !w {
+        return Err(MissingWal.error());
+    }
+    let file = lock(&wp)?;
+    let key = derive(&master, &hi.0, b"wal30")?;
+    let size = file.metadata()?.len();
+    if size < hi.3 {
+        return Err(WalTruncatedBelowCheckpoint.error());
+    }
+    // Authenticate through both exact witness boundaries, even on a cache hit.
+    let mut state = State::empty();
+    for (_, _, seq, end, head) in [lo, hi] {
+        let r = scan_to(false, |_, _| Ok(()), &file, &key, state, false, end).map_err(|_| CorruptWalTail.error())?;
+        state = r.state;
+        if r.incomplete != 0 || (state.seq, state.end, state.head) != (seq, end, head) {
+            return Err(HistoryDiverged.error());
+        }
+    }
+    if size > state.end {
+        let r = scan_to(false, |_, _| Ok(()), &file, &key, state, false, size).map_err(|_| CorruptWalTail.error())?;
+        return Err(if r.incomplete != 0 {
+            CorruptWalTail
+        } else {
+            CommitUnknown
+        }
+        .error());
+    }
+    let current = recover(&file, &key).map_err(|_| CorruptWalTail.error())?;
+    if current.state != state || current.incomplete != 0 {
+        return Err(HistoryDiverged.error());
+    }
+    persistent::check_floor(base, &key, &state)?;
+    Ok((
+        Anchor {
+            file: af,
+            master,
+            inc: hi.0,
+            gen: hi.1,
+        },
+        file,
+        key,
+        state,
+        false,
+    ))
+}
+#[cfg(test)]
+thread_local! {static INJECT:std::cell::Cell<&'static str>=const{std::cell::Cell::new("")};}
+pub(super) fn hook(_at: &str) -> R<()> {
+    #[cfg(test)]
+    if INJECT.get() == _at && std::env::var_os("DOST30_CHILD").is_some() {
+        std::process::Command::new("kill")
+            .args(["-9", &std::process::id().to_string()])
+            .status()?;
+        panic!("kill failed")
+    }
+    #[cfg(test)]
+    if INJECT.get() == _at {
+        return Err(bad());
+    }
+    Ok(())
+}
+impl Compartment {
+    pub(super) fn strict(&mut self, batches: &[&[u8]]) -> R<Vec<u64>> {
+        if self.failed {
+            return Err(WalFault::WriterFenced.error());
+        }
+        if !(1..=4).contains(&batches.len()) || self.state.seq + batches.len() as u64 > u32::MAX as u64 {
+            return Err(bad());
+        }
+        let rows = batches
+            .iter()
+            .map(|b| if b.len() > MAX { Err(bad()) } else { decode(b) })
+            .collect::<R<Vec<_>>>()?;
+        self.ranked = None;
+        if self.live.reader.is_some() {
+            self.live = Projection::new(self.scratch.0.clone(), true)?;
+        }
+        self.failed = true;
+        let run = || -> R<Vec<u64>> {
+            let mut ids = Vec::new();
+            for body in batches {
+                let g = self.state.seq;
+                let id = ((g / W as u64) << 32) | g;
+                let b = frame_mode(false, &self.key, &self.state, 0, id, body)?;
+                #[cfg(test)]
+                if INJECT.get() == "torn_wal" {
+                    self.file.write_all_at(&b[..b.len() / 2], self.state.end)?;
+                    hook("torn_wal")?;
+                }
+                self.file.write_all_at(&b, self.state.end)?;
+                hook("wal_write")?;
+                self.state.suffix = suffix(body);
+                self.state.accept(
+                    Receipt {
+                        scope: 0,
+                        id,
+                        seq: g + 1,
+                        digest: hash(body),
+                    },
+                    b.len(),
+                    hash(&b),
+                );
+                if self.state.seq % W as u64 == 0 {
+                    stage_checkpoint(&self.file, &self.key, &self.state)?
+                }
+                ids.push(g + 1);
+            }
+            hook("group_written")?;
+            self.file.sync_data()?;
+            hook("wal_sync")?;
+            self.anchor.publish(&self.state)?;
+            for r in rows {
+                self.live.push(r)?;
+            }
+            Ok(ids)
+        };
+        let result = run().map_err(|_| WalFault::CommitUnknown.error())?;
+        self.failed = false;
+        Ok(result)
+    }
+}
+
+use std::sync::mpsc::{sync_channel, SyncSender};
+enum Request {
+    Write(Vec<u8>, SyncSender<R<u64>>),
+    Flush(SyncSender<R<()>>),
+}
+/// Blocking callers share one owner. Each group closes before its first WAL write.
+#[derive(Clone)]
+pub struct GroupWriter(SyncSender<Request>);
+impl Compartment {
+    pub fn into_writer(mut self) -> R<GroupWriter> {
+        let (tx, rx) = sync_channel(16);
+        std::thread::Builder::new()
+            .name("compartment30".into())
+            .spawn(move || {
+                while let Ok(first) = rx.recv() {
+                    let mut writes = Vec::with_capacity(4);
+                    let mut barrier = None;
+                    let mut next = Some(first);
+                    while let Some(msg) = next {
+                        match msg {
+                            Request::Flush(done) => {
+                                barrier = Some(done);
+                                break;
+                            }
+                            Request::Write(data, done) => writes.push((data, done)),
+                        }
+                        if writes.len() == 4 {
+                            break;
+                        }
+                        next = rx.try_recv().ok();
+                    }
+                    if !writes.is_empty() {
+                        let inputs = writes.iter().map(|(d, _)| d.as_slice()).collect::<Vec<_>>();
+                        let result = self.strict(&inputs);
+                        for (i, (_, done)) in writes.into_iter().enumerate() {
+                            let _ = done.send(match &result {
+                                Ok(ids) => Ok(ids[i]),
+                                Err(e) => Err(match e.get_ref().and_then(|x| x.downcast_ref::<WalFault>()) {
+                                    Some(f) => f.error(),
+                                    None => io::Error::new(e.kind(), e.to_string()),
+                                }),
+                            });
+                        }
+                    }
+                    if let Some(done) = barrier {
+                        let _ = done.send(self.flush());
+                    }
+                }
+            })?;
+        Ok(GroupWriter(tx))
+    }
+}
+impl GroupWriter {
+    pub fn put_many(&self, data: &[u8]) -> R<u64> {
+        if data.starts_with(ranked::MAGIC) {
+            return Err(bad());
+        }
+        decode(data)?;
+        let (tx, rx) = sync_channel(1);
+        self.0
+            .send(Request::Write(data.to_vec(), tx))
+            .map_err(|_| WalFault::WriterFenced.error())?;
+        rx.recv().map_err(|_| WalFault::CommitUnknown.error())?
+    }
+    pub fn flush(&self) -> R<()> {
+        let (tx, rx) = sync_channel(1);
+        self.0
+            .send(Request::Flush(tx))
+            .map_err(|_| WalFault::WriterFenced.error())?;
+        rx.recv().map_err(|_| WalFault::WriterFenced.error())?
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const B: &[u8] = b"lab/doc/k\t1\talpha\n";
+    const K: &[u8] = &[9; 32];
+    fn fixture() -> R<(Temp, Vault)> {
+        let t = Temp(std::env::temp_dir().join(format!("w30-{}", u(&random::<8>()?))));
+        let v = Vault::open(&t.0)?;
+        Ok((t, v))
+    }
+    fn snap(path: &Path) -> Vec<(PathBuf, Key)> {
+        let mut v = vec![];
+        for e in dostoevsky_core::goos::read_dir(path).ok().unwrap() {
+            let p = path.join(&e.name);
+            if p.is_dir() {
+                v.extend(snap(&p));
+                v.push((p, [0; 32]))
+            } else {
+                v.push((p.clone(), hash(&fs::read(p).unwrap())))
+            }
+        }
+        v.sort();
+        v
+    }
+    #[test]
+    fn fence30() -> R<()> {
+        for at in ["wal_write", "wal_sync", "anchor_write", "anchor_sync"] {
+            let (_t, v) = fixture()?;
+            let mut c = v.create_new("a", K)?;
+            INJECT.set(at);
+            let r = c.put_many(B);
+            INJECT.set("");
+            assert_eq!(r.unwrap_err().to_string(), "CommitUnknown");
+            assert_eq!(c.put_many(B).unwrap_err().to_string(), "WriterFenced");
+            assert_eq!(c.flush().unwrap_err().to_string(), "WriterFenced");
+            assert_eq!(c.search("alpha", 1).unwrap_err().to_string(), "WriterFenced");
+        }
+        Ok(())
+    }
+    #[test]
+    fn truncation30() -> R<()> {
+        let (t, v) = fixture()?;
+        assert!(v.open_existing("a", K).is_err());
+        assert!(snap(&t.0).is_empty());
+        let mut c = v.create_new("a", K)?;
+        for _ in 0..31 {
+            c.put_many(B)?;
+        }
+        let prev = c.state.end;
+        assert_eq!(c.strict(&[B; 4])?, [32, 33, 34, 35]);
+        c.flush()?;
+        drop(c);
+        assert_eq!(v.open_existing("a", K)?.state.seq, 35);
+        let p = t.0.join("a.wal");
+        for n in [prev, 0] {
+            OpenOptions::new().write(true).open(&p)?.set_len(n)?;
+            let before = snap(&t.0);
+            assert_eq!(
+                v.open_existing("a", K).err().unwrap().to_string(),
+                "WalTruncatedBelowCheckpoint"
+            );
+            assert_eq!(snap(&t.0), before);
+        }
+        fs::remove_file(p)?;
+        let before = snap(&t.0);
+        assert!(v.compartment("a", K).is_err());
+        assert!(v.create_new("a", K).is_err());
+        assert_eq!(snap(&t.0), before);
+        Ok(())
+    }
+    #[test]
+    fn queue30() -> R<()> {
+        let (_t, v) = fixture()?;
+        let w = v.create_new("a", K)?.into_writer()?;
+        assert_eq!(w.put_many(B)?, 1);
+        let hs = (0..16)
+            .map(|_| {
+                let x = w.clone();
+                std::thread::spawn(move || x.put_many(B).unwrap())
+            })
+            .collect::<Vec<_>>();
+        let mut ids = hs.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>();
+        ids.sort();
+        assert_eq!(ids, (2..=17).collect::<Vec<_>>());
+        w.flush()
+    }
+    #[test]
+    fn pinned30() -> R<()> {
+        use std::os::unix::fs::MetadataExt;
+        let (_t, v) = fixture()?;
+        let mut c = v.create_new("a", K)?;
+        c.put_many(B)?;
+        c.flush()?;
+        let pin = c.live.cut()?;
+        let fd = File::open(c.root26.as_ref().unwrap().path.join("1/inventory"))?;
+        let (tx, rx) = sync_channel(1);
+        let h = std::thread::spawn(move || {
+            rx.recv().unwrap();
+            assert_eq!(fd.metadata().unwrap().nlink(), 0);
+            assert_eq!(
+                pin.search(&Context::background(), &["alpha"], "", 5)
+                    .unwrap()
+                    .results
+                    .len(),
+                1
+            );
+        });
+        for n in 2..=3 {
+            c.put_many(format!("lab/doc/k\t{n}\tbeta\n").as_bytes())?;
+            c.flush()?;
+        }
+        tx.send(()).unwrap();
+        h.join().unwrap();
+        assert!(c.search("alpha", 5)?.is_empty());
+        Ok(())
+    }
+    #[test]
+    fn process30() -> R<()> {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(d) = std::env::var_os("DOST30_CHILD") {
+            let mut c = Vault::open(Path::new(&d))?.open_existing("a", K)?;
+            let at = std::env::var("AT30").unwrap();
+            let g = std::env::var("G30").unwrap().parse::<usize>().unwrap();
+            INJECT.set(Box::leak(at.into_boxed_str()));
+            hook("before")?;
+            let _pin = c.live.cut()?;
+            c.strict(&vec![B; g])?;
+            c.flush()?;
+            panic!("missed hook")
+        }
+        for g in [1, 2, 4] {
+            for at in [
+                "before",
+                "torn_wal",
+                "wal_write",
+                "group_written",
+                "wal_sync",
+                "torn_anchor",
+                "anchor_write",
+                "anchor_sync",
+                "retired",
+            ] {
+                let (t, v) = fixture()?;
+                let mut c = v.create_new("a", K)?;
+                for _ in 0..2 {
+                    c.put_many(B)?;
+                    c.flush()?;
+                }
+                drop(c);
+                let s = std::process::Command::new(std::env::current_exe()?)
+                    .args(["--exact", std::thread::current().name().unwrap()])
+                    .env("DOST30_CHILD", &t.0)
+                    .env("AT30", at)
+                    .env("G30", g.to_string())
+                    .status()?;
+                assert_eq!(s.signal(), Some(9));
+                let before = snap(&t.0);
+                let result = v.open_existing("a", K);
+                let observed = match at {
+                    "torn_wal" | "torn_anchor" => {
+                        let e = result.err().unwrap().to_string();
+                        assert_eq!(
+                            e,
+                            if at == "torn_wal" {
+                                "CorruptWalTail"
+                            } else {
+                                "AnchorDamaged"
+                            }
+                        );
+                        assert_eq!(snap(&t.0), before);
+                        e
+                    }
+                    "wal_write" | "group_written" | "wal_sync" => {
+                        let e = result.err().unwrap().to_string();
+                        assert_eq!(e, "CommitUnknown");
+                        assert_eq!(snap(&t.0), before);
+                        e
+                    }
+                    _ => {
+                        let c = result?;
+                        assert_eq!(c.state.seq, if at == "before" { 2 } else { 2 + g });
+                        format!("Opened({})", c.state.seq)
+                    }
+                };
+                println!("NATIVE30,{at},{g},{observed},9");
+            }
+        }
+        Ok(())
+    }
+}

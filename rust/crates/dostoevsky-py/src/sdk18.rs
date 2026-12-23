@@ -15,6 +15,14 @@ impl Vault {
     fn open(path: PathBuf) -> PyResult<Self> {
         Ok(Self(core18::Vault::open(&path)?))
     }
+    fn create_new(&self, py: Python<'_>, id: &str, key: &[u8]) -> PyResult<Compartment> {
+        Ok(Compartment(Mutex::new(Some(py.detach(|| self.0.create_new(id, key))?))))
+    }
+    fn open_existing(&self, py: Python<'_>, id: &str, key: &[u8]) -> PyResult<Compartment> {
+        Ok(Compartment(Mutex::new(Some(
+            py.detach(|| self.0.open_existing(id, key))?,
+        ))))
+    }
     #[pyo3(signature=(id,key,*,persistent=None))]
     fn compartment(&self, py: Python<'_>, id: &str, key: &[u8], persistent: Option<bool>) -> PyResult<Compartment> {
         Ok(Compartment(Mutex::new(Some(py.detach(|| {
@@ -47,6 +55,146 @@ impl Compartment {
     #[pyo3(signature=(query,limit=10))]
     fn search(&self, py: Python<'_>, query: &str, limit: usize) -> PyResult<Vec<String>> {
         Ok(py.detach(|| self.with(|v| v.search(query, limit)))?)
+    }
+    #[pyo3(signature=(rows,**options))]
+    fn put_documents(
+        &self,
+        py: Python<'_>,
+        rows: &Bound<'_, PyAny>,
+        options: Option<&Bound<'_, pyo3::types::PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        let q = pyo3::types::PyDict::new(py);
+        if let Some(opts) = options {
+            for (k, v) in opts.iter() {
+                q.set_item(k, v)?;
+            }
+        }
+        q.set_item("op", "put")?;
+        q.set_item("rows", rows)?;
+        self.ranked_json(py, &q)
+    }
+    #[pyo3(signature=(query,**options))]
+    fn search_ranked(
+        &self,
+        py: Python<'_>,
+        query: &Bound<'_, PyAny>,
+        options: Option<&Bound<'_, pyo3::types::PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        let q = pyo3::types::PyDict::new(py);
+        if let Some(opts) = options {
+            for (k, v) in opts.iter() {
+                q.set_item(k, v)?;
+            }
+        }
+        q.set_item("op", "rank")?;
+        q.set_item("query", query)?;
+        self.ranked_json(py, &q)
+    }
+    #[pyo3(signature=(queries,**options))]
+    fn search_many(
+        &self,
+        py: Python<'_>,
+        queries: &Bound<'_, PyAny>,
+        options: Option<&Bound<'_, pyo3::types::PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        let q = pyo3::types::PyDict::new(py);
+        if let Some(opts) = options {
+            for (k, v) in opts.iter() {
+                q.set_item(k, v)?;
+            }
+        }
+        q.set_item("op", "many")?;
+        q.set_item("queries", queries)?;
+        self.ranked_json(py, &q)
+    }
+    #[pyo3(signature=(id,version,start,max_bytes,**options))]
+    fn read_body_range(
+        &self,
+        py: Python<'_>,
+        id: &Bound<'_, PyAny>,
+        version: &Bound<'_, PyAny>,
+        start: &Bound<'_, PyAny>,
+        max_bytes: &Bound<'_, PyAny>,
+        options: Option<&Bound<'_, pyo3::types::PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        let q = pyo3::types::PyDict::new(py);
+        if let Some(opts) = options {
+            for (k, v) in opts.iter() {
+                q.set_item(k, v)?;
+            }
+        }
+        q.set_item("op", "range")?;
+        q.set_item("id", id)?;
+        q.set_item("version", version)?;
+        q.set_item("start", start)?;
+        q.set_item("max_bytes", max_bytes)?;
+        self.ranked_json(py, &q)
+    }
+    #[pyo3(signature=(session,anchor_turn,before,after,max_bytes,**options))]
+    fn scroll_around(
+        &self,
+        py: Python<'_>,
+        session: &Bound<'_, PyAny>,
+        anchor_turn: &Bound<'_, PyAny>,
+        before: &Bound<'_, PyAny>,
+        after: &Bound<'_, PyAny>,
+        max_bytes: &Bound<'_, PyAny>,
+        options: Option<&Bound<'_, pyo3::types::PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        let q = pyo3::types::PyDict::new(py);
+        if let Some(opts) = options {
+            for (k, v) in opts.iter() {
+                q.set_item(k, v)?;
+            }
+        }
+        q.set_item("op", "scroll")?;
+        q.set_item("session", session)?;
+        q.set_item("anchor_turn", anchor_turn)?;
+        q.set_item("before", before)?;
+        q.set_item("after", after)?;
+        q.set_item("max_bytes", max_bytes)?;
+        self.ranked_json(py, &q)
+    }
+    #[pyo3(signature=(id,**options))]
+    fn get_current_facts(
+        &self,
+        py: Python<'_>,
+        id: &Bound<'_, PyAny>,
+        options: Option<&Bound<'_, pyo3::types::PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        let q = pyo3::types::PyDict::new(py);
+        if let Some(opts) = options {
+            for (k, v) in opts.iter() {
+                q.set_item(k, v)?;
+            }
+        }
+        q.set_item("op", "facts")?;
+        q.set_item("id", id)?;
+        self.ranked_json(py, &q)
+    }
+    #[pyo3(signature=(id,order,text="",*,retract=None,source="user"))]
+    fn put_fact(
+        &self,
+        py: Python<'_>,
+        id: &str,
+        order: u64,
+        text: &str,
+        retract: Option<&str>,
+        source: &str,
+    ) -> PyResult<Py<PyAny>> {
+        let r = pyo3::types::PyDict::new(py);
+        r.set_item("id", id)?;
+        r.set_item("order", order)?;
+        r.set_item("text", text)?;
+        r.set_item("source", source)?;
+        r.set_item("fact", true)?;
+        if let Some(t) = retract {
+            r.set_item("retract", t)?;
+        }
+        let q = pyo3::types::PyDict::new(py);
+        q.set_item("op", "put")?;
+        q.set_item("rows", vec![r])?;
+        self.ranked_json(py, &q)
     }
     fn flush(&self, py: Python<'_>) -> PyResult<()> {
         Ok(py.detach(|| self.with(|v| v.flush()))?)
@@ -90,5 +238,14 @@ impl Stream {
     }
     fn close(&self) {
         drop(self.0.lock().unwrap_or_else(|e| e.into_inner()).take())
+    }
+}
+
+impl Compartment {
+    fn ranked_json(&self, py: Python<'_>, q: &Bound<'_, pyo3::types::PyDict>) -> PyResult<Py<PyAny>> {
+        let j = py.import("json")?;
+        let raw: String = j.call_method1("dumps", (q,))?.extract()?;
+        let res = py.detach(|| self.with(|v| v.d0(&raw)))?;
+        Ok(j.call_method1("loads", (res,))?.unbind())
     }
 }

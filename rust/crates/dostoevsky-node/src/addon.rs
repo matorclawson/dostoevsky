@@ -566,7 +566,10 @@ unsafe fn vault18(env: Env, info: CallbackInfo) -> Call<Value> {
             }
         });
     }
-    if matches!(op.as_str(), "open" | "persist" | "volatile") {
+    if matches!(
+        op.as_str(),
+        "createNew" | "openExisting" | "open" | "persist" | "volatile"
+    ) {
         let path = unsafe { string(env, a)? };
         let id = unsafe { string(env, b)? };
         let key = unsafe { bytes(env, c)? }.ok_or_else(|| Failure::other("key"))?;
@@ -574,8 +577,10 @@ unsafe fn vault18(env: Env, info: CallbackInfo) -> Call<Value> {
             return Err(Failure::other("plaintext disabled"));
         }
         let live = Vault::open(Path::new(&path))
-            .and_then(|v| {
-                v.compartment_with_persistence(
+            .and_then(|v| match op.as_str() {
+                "createNew" => v.create_new(&id, &key),
+                "openExisting" => v.open_existing(&id, &key),
+                _ => v.compartment_with_persistence(
                     &id,
                     &key,
                     match op.as_str() {
@@ -583,7 +588,7 @@ unsafe fn vault18(env: Env, info: CallbackInfo) -> Call<Value> {
                         "volatile" => Some(false),
                         _ => None,
                     },
-                )
+                ),
             })
             .map_err(fail)?;
         LIVE.with(|l| l.replace(Some(live)));
@@ -604,6 +609,18 @@ unsafe fn vault18(env: Env, info: CallbackInfo) -> Call<Value> {
             })
             .map_err(fail)?;
         return unsafe { number(env, n as i64) };
+    }
+    if op == "d0" {
+        let q = unsafe { string(env, a)? };
+        let response = LIVE
+            .with(|l| {
+                l.borrow_mut()
+                    .as_mut()
+                    .ok_or_else(|| std::io::Error::other("closed"))?
+                    .d0(&q)
+            })
+            .map_err(fail)?;
+        return unsafe { text(env, &response) };
     }
     if op == "search" {
         let q = unsafe { string(env, a)? };

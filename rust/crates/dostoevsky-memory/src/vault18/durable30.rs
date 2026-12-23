@@ -28,6 +28,8 @@ pub enum WalFault {
     CommitUnknown,
     WriterFenced,
     AnchorDamaged,
+    /// The immutable header at byte 0 of the WAL is not the one written for this incarnation.
+    CorruptWalHeader,
 }
 impl std::fmt::Display for WalFault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -49,6 +51,7 @@ impl WalFault {
             Self::CommitUnknown => "CommitUnknown",
             Self::WriterFenced => "WriterFenced",
             Self::AnchorDamaged => "AnchorDamaged",
+            Self::CorruptWalHeader => "CorruptWalHeader",
             Self::Io => "Io",
         }
     }
@@ -62,6 +65,14 @@ impl WalFault {
     pub(super) fn error(self) -> io::Error {
         io::Error::other(self)
     }
+}
+/// Magic, incarnation and a tag over it under the incarnation's WAL key, written once when the WAL is created.
+fn header(key: &Key, inc: &Salt) -> R<[u8; HEAD as usize]> {
+    let mut h = [0; HEAD as usize];
+    h[..8].copy_from_slice(b"DOSTWH30");
+    h[8..24].copy_from_slice(inc);
+    h[24..56].copy_from_slice(&derive(key, inc, b"walhdr30")?);
+    Ok(h)
 }
 pub(super) struct Anchor {
     file: lifecycle::WalGuard,
@@ -139,7 +150,7 @@ pub(super) fn acquire(
     if !fresh && !a {
         if w {
             let old = File::open(&wp)?;
-            if slot(&old, &master, 0).is_ok() || slot(&old, &master, 1).is_ok() {
+            if slot_at(&old, &master, 0, 0).is_ok() || slot_at(&old, &master, 1, 0).is_ok() {
                 return Err(LegacyLineageUnverified.error());
             }
         }
@@ -161,6 +172,8 @@ pub(super) fn acquire(
         let key = derive(&master, &inc, b"wal30")?;
         let file = lock(&wp)?;
         let state = initialize(&file, &key)?;
+        file.write_all_at(&header(&key, &inc)?, 0)?;
+        file.sync_data()?;
         af.set_len(STRIDE * 2)?;
         let mut anchor = Anchor {
             file: af,
@@ -203,6 +216,9 @@ pub(super) fn acquire(
             observed_bytes: size,
         }
         .error());
+    }
+    if read(&file, 0, HEAD as usize)? != header(&key, &hi.0)? {
+        return Err(CorruptWalHeader.error());
     }
     // Authenticate through both exact witness boundaries, even on a cache hit.
     let mut state = State::empty();
@@ -332,6 +348,7 @@ use std::sync::mpsc::{sync_channel, SyncSender};
 enum Request {
     Write(Vec<u8>, SyncSender<R<u64>>),
     Flush(SyncSender<R<()>>),
+    Close(SyncSender<()>),
 }
 /// Blocking callers share one owner. Each group closes before its first WAL write.
 #[derive(Clone)]
@@ -342,6 +359,7 @@ impl Compartment {
         std::thread::Builder::new()
             .name("compartment30".into())
             .spawn(move || {
+                let mut closing = None;
                 while let Ok(first) = rx.recv() {
                     let mut writes = Vec::with_capacity(MAX_GROUP);
                     let mut barrier = None;
@@ -353,6 +371,10 @@ impl Compartment {
                                 break;
                             }
                             Request::Write(data, done) => writes.push((data, done)),
+                            Request::Close(done) => {
+                                closing = Some(done);
+                                break;
+                            }
                         }
                         if writes.len() == MAX_GROUP {
                             break;
@@ -375,6 +397,14 @@ impl Compartment {
                     if let Some(done) = barrier {
                         let _ = done.send(self.flush());
                     }
+                    if closing.is_some() {
+                        break;
+                    }
+                }
+                // The compartment's locks are released before `close` returns.
+                drop(self);
+                if let Some(done) = closing {
+                    let _ = done.send(());
                 }
             })?;
         Ok(GroupWriter(tx))
@@ -398,6 +428,13 @@ impl GroupWriter {
             .send(Request::Flush(tx))
             .map_err(|_| WalFault::WriterFenced.error())?;
         rx.recv().map_err(|_| WalFault::WriterFenced.error())?
+    }
+    /// Writes what was queued first, then releases the compartment. Every clone is fenced afterwards.
+    pub fn close(&self) {
+        let (tx, rx) = sync_channel(1);
+        if self.0.send(Request::Close(tx)).is_ok() {
+            let _ = rx.recv();
+        }
     }
 }
 #[cfg(test)]
@@ -531,6 +568,13 @@ mod tests {
             .create_new(true)
             .open(t.0.join("a.wal"))?;
         initialize(&f, &key)?;
+        // Such a WAL had no file header: its slot started at byte 0.
+        let salt = [7; 16];
+        let mut p = 0u64.to_be_bytes().to_vec();
+        p.extend(BASE.to_be_bytes());
+        p.resize(PAGE as usize - 32, 0);
+        let enc = seal(&cipher(&key, &salt, b"r423.slot")?, 0, &0u64.to_be_bytes(), p)?;
+        f.write_all_at(&[&salt[..], &enc].concat(), 0)?;
         drop(f);
         let before = snap(&t.0);
         for e in [v.open_existing("a", K).err(), v.compartment("a", K).err()] {
@@ -553,18 +597,46 @@ mod tests {
         let whole = fs::read(&wal)?;
         for n in [0, 1] {
             let mut one = whole.clone();
-            one[n * PAGE as usize] ^= 1;
+            one[n * PAGE as usize + HEAD as usize] ^= 1;
             fs::write(&wal, &one)?;
             let c = v.open_existing("a", K)?;
             assert_eq!((c.degraded_slots(), c.state.seq), (1, 70));
         }
         let mut both = whole.clone();
-        both[0] ^= 1;
-        both[PAGE as usize] ^= 1;
+        both[HEAD as usize] ^= 1;
+        both[(PAGE + HEAD) as usize] ^= 1;
         fs::write(&wal, &both)?;
         let before = snap(&t.0);
         assert!(v.open_existing("a", K).is_err());
         assert_eq!(snap(&t.0), before);
+        Ok(())
+    }
+    /// A damaged file header is refused at every count, checkpointed or not, and no file changes.
+    #[test]
+    fn a_damaged_file_header_is_refused_at_every_count() -> R<()> {
+        for count in [1u64, 31, 32, 40, 70] {
+            let (t, v) = fixture()?;
+            let mut c = v.create_new("a", K)?;
+            for _ in 0..count {
+                c.put_many(B)?;
+            }
+            drop(c);
+            let wal = t.0.join("a.wal");
+            let whole = fs::read(&wal)?;
+            for at in [0, 8, 24, HEAD as usize - 1] {
+                let mut bad = whole.clone();
+                bad[at] ^= 1;
+                fs::write(&wal, &bad)?;
+                let before = snap(&t.0);
+                let e = v.open_existing("a", K).err().unwrap();
+                assert_eq!(
+                    WalFault::of(&e),
+                    Some(WalFault::CorruptWalHeader),
+                    "count {count} at {at}"
+                );
+                assert_eq!(snap(&t.0), before, "count {count} at {at}");
+            }
+        }
         Ok(())
     }
     #[test]
@@ -581,7 +653,12 @@ mod tests {
         let mut ids = hs.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>();
         ids.sort();
         assert_eq!(ids, (2..=17).collect::<Vec<_>>());
-        w.flush()
+        w.flush()?;
+        let other = w.clone();
+        w.close();
+        assert_eq!(other.put_many(B).unwrap_err().to_string(), "WriterFenced");
+        assert_eq!(v.open_existing("a", K)?.state.seq, 17);
+        Ok(())
     }
     #[test]
     fn pinned30() -> R<()> {

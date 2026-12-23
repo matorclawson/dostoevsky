@@ -60,6 +60,17 @@ test('a compartment keeps its rows across processes and refuses what it should',
     (e) => e.code === 'WalTruncatedBelowCheckpoint' && e.expected_seq === 1 && e.observed_bytes === e.expected_end - 1,
   );
 
+  addon.vault18('createNew', dir, 'g', KEY, false);
+  vault('writer', 'shared');
+  assert.throws(() => vault('search', 'alpha', 1));
+  assert.equal(vault('writerPut', 'shared', Buffer.from('lab/doc/k\t1\talpha\n')), 1);
+  vault('writerFlush', 'shared');
+  vault('writerClose', 'shared');
+  assert.throws(() => vault('writerPut', 'shared', Buffer.from('lab/doc/k\t1\talpha\n')), /closed/);
+  addon.vault18('openExisting', dir, 'g', KEY, false);
+  assert.equal(vault('search', 'alpha', 1), 'lab/doc/k');
+  vault('close');
+
   open(KEY);
   t.after(() => vault('close'));
   assert.throws(() => vault('put', Buffer.from('lab/doc/k\t1\talpha\nbad\n')));

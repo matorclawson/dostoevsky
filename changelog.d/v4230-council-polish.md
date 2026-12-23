@@ -1,0 +1,2 @@
+bump: patch
+Experimental compartments: an immutable WAL file header, so damage at byte 0 is refused (`CorruptWalHeader`) at every record count. This changes the on-disk format: a compartment created by an earlier build is refused and is not migrated. Ranked calls default to a 6400-byte snippet budget that reaches every hit; cursors from another compartment or an older generation are refused as `D0_SCOPE` and `D0_CURSOR_STALE`; the Python and Node bindings expose the group writer.

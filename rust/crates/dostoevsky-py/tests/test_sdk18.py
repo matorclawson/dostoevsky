@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 import pydostoevsky
@@ -94,8 +95,54 @@ class Compartments(unittest.TestCase):
         second = c.search_many(["ginger"], limit=4, cursor=first["next_cursor"])
         self.assertEqual(len(set(ids(first) + ids(second))), 6)
         self.assertEqual((second["has_more"], second["next_cursor"]), (False, None))
-        with self.assertRaises(OSError):
+        with self.assertRaisesRegex(OSError, "D0_CURSOR$"):
             c.search_many(["honey"], limit=4, cursor=first["next_cursor"])
+        other = self.vault.create_new("b", KEY)
+        self.addCleanup(other.close)
+        other.put_documents([{"id": "lab/doc/1", "order": 1, "text": "ginger"}])
+        with self.assertRaisesRegex(OSError, "D0_SCOPE"):
+            other.search_many(["ginger"], limit=4, cursor=first["next_cursor"])
+        c.put_documents([{"id": "lab/doc/7", "order": 1, "text": "ginger"}])
+        with self.assertRaisesRegex(OSError, "D0_CURSOR_STALE"):
+            c.search_many(["ginger"], limit=4, cursor=first["next_cursor"])
+
+    def test_the_snippet_budget_reaches_every_hit(self):
+        c = self.vault.create_new("a", KEY)
+        self.addCleanup(c.close)
+        c.put_documents(
+            [{"id": f"lab/doc/{i}", "order": 1, "text": "ginger " * (5 if i < 3 else 1) + "filler " * 300}
+             for i in range(10)]
+        )
+        lengths = lambda out: [len(hit["text"].encode()) for hit in out["hits"]]
+        got = lengths(c.search_ranked("ginger", limit=10))
+        self.assertEqual((got[:2], min(got) > 200, sum(got) <= 6400), ([1600, 1600], True, True))
+        self.assertLessEqual(max(got[3:]), 640)
+        small = lengths(c.search_ranked("ginger", limit=10, max_total_snippet_bytes=1000))
+        self.assertEqual((min(small) > 0, sum(small) <= 1000), (True, True))
+
+    def test_threads_share_a_group_writer(self):
+        c = self.vault.create_new("a", KEY)
+        w = c.into_writer()
+        with self.assertRaises(OSError):
+            c.search("alpha", 1)
+        ids = []
+        threads = [
+            threading.Thread(target=lambda n=n: ids.append(w.put_many(b"lab/doc/k%d\t1\talpha\n" % n)))
+            for n in range(16)
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(sorted(ids), list(range(1, 17)))
+        w.flush()
+        w.close()
+        with self.assertRaises(pydostoevsky.WalError) as caught:
+            w.put_many(b"lab/doc/k\t1\talpha\n")
+        self.assertEqual(caught.exception.code, "WriterFenced")
+        c = self.vault.open_existing("a", KEY)
+        self.addCleanup(c.close)
+        self.assertEqual(len(c.search("alpha", 100)), 16)
 
     def test_create_and_open_are_separate_calls(self):
         with self.assertRaises(OSError):

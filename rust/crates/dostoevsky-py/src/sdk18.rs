@@ -252,6 +252,33 @@ impl Compartment {
     fn close(&self, py: Python<'_>) {
         py.detach(|| drop(self.0.lock().unwrap_or_else(|e| e.into_inner()).take()));
     }
+    /// Hands the compartment to a group writer that threads share; this object is closed.
+    fn into_writer(&self, py: Python<'_>) -> PyResult<GroupWriter> {
+        let writer = py.detach(|| {
+            self.0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+                .ok_or_else(|| std::io::Error::other("closed"))?
+                .into_writer()
+        });
+        Ok(GroupWriter(writer.map_err(raised)?))
+    }
+}
+/// Concurrent callers share one writer: batches that are waiting together share a sync.
+#[pyclass(module = "pydostoevsky")]
+pub struct GroupWriter(core18::GroupWriter);
+#[pymethods]
+impl GroupWriter {
+    fn put_many(&self, py: Python<'_>, batch: &[u8]) -> PyResult<u64> {
+        py.detach(|| self.0.put_many(batch)).map_err(raised)
+    }
+    fn flush(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| self.0.flush()).map_err(raised)
+    }
+    fn close(&self, py: Python<'_>) {
+        py.detach(|| self.0.close());
+    }
 }
 #[pyclass(module = "pydostoevsky")]
 pub struct Stream(Mutex<Option<core18::Stream>>);

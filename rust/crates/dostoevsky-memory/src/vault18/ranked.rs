@@ -343,6 +343,27 @@ fn tokens(text: &str, unicode: bool, mut f: impl FnMut(String, usize, usize)) {
         }
     }
 }
+/// The first bytes every ranked hit is assured, and the most a hit below the third may take.
+const FLOOR: usize = 240;
+const TAIL: usize = 640;
+/// Splits a ranked reply's snippet budget. Every hit first gets up to `FLOOR` bytes, or an equal part of a budget
+/// too small for that; the rest goes in rank order, up to `each` for the first three and `TAIL` for the others.
+fn shares(lengths: &[usize], each: usize, total: usize) -> Vec<usize> {
+    let floor = FLOOR.min(total / lengths.len().max(1));
+    let want: Vec<usize> = lengths
+        .iter()
+        .enumerate()
+        .map(|(rank, &n)| n.min(each).min(if rank < 3 { each } else { TAIL }))
+        .collect();
+    let mut got: Vec<usize> = want.iter().map(|&w| w.min(floor)).collect();
+    let mut spare = total - got.iter().sum::<usize>();
+    for (g, w) in got.iter_mut().zip(want) {
+        let more = spare.min(w - *g);
+        *g += more;
+        spare -= more;
+    }
+    got
+}
 impl View {
     #[allow(clippy::manual_is_multiple_of, clippy::unnecessary_sort_by)] // v42.30 code, kept as delivered
     fn build(c: &Compartment, unicode: bool, hidden: Vec<String>) -> R<Self> {
@@ -685,6 +706,11 @@ impl View {
         ]))
     }
     /// The cursor of the page that starts after `at` hits of the call described by `bound`.
+    /// The part of a cursor that names its compartment, so that another compartment's cursor is told apart.
+    fn scope(&self) -> R<String> {
+        let tag = derive(&self.cursor, b"d01-cursor-scope", b"scope")?;
+        Ok(tag[..8].iter().map(|b| format!("{b:02x}")).collect())
+    }
     fn token(&self, bound: &[u8], at: usize) -> R<String> {
         let tag = derive(
             &self.cursor,
@@ -692,7 +718,7 @@ impl View {
             &[bound, &(at as u64).to_be_bytes()].concat(),
         )?;
         let hex: String = tag[..16].iter().map(|b| format!("{b:02x}")).collect();
-        Ok(format!("{at}.{hex}"))
+        Ok(format!("{at}.{}.{}.{hex}", self.cut, self.scope()?))
     }
     fn query(&self, q: &J, op: &str) -> R<J> {
         let k = num(q, "limit", 10)?;
@@ -706,7 +732,7 @@ impl View {
         let total = bytes(
             "max_total_snippet_bytes",
             "maxTotalSnippetBytes",
-            if ranked { 4800 } else { 2048 },
+            if ranked { 6400 } else { 2048 },
         )?;
         let mode = match option(q, "mode", "mode") {
             None => "bm25_or",
@@ -814,9 +840,15 @@ impl View {
                     ),
                 ]));
                 if let Some(x) = option(q, "cursor", "cursor") {
-                    let (at, _) = string(x)?.split_once('.').ok_or_else(|| invalid("D0_CURSOR"))?;
+                    let token = string(x)?;
+                    let mut parts = token.split('.');
+                    let (Some(at), Some(generation), Some(scope)) = (parts.next(), parts.next(), parts.next()) else {
+                        return Err(invalid("D0_CURSOR"));
+                    };
                     skip = at.parse().map_err(|_| invalid("D0_CURSOR"))?;
-                    require(skip < 256 && self.token(&bound, skip)? == string(x)?, "D0_CURSOR")?;
+                    require(scope == self.scope()?, "D0_SCOPE")?;
+                    require(generation == self.cut.to_string(), "D0_CURSOR_STALE")?;
+                    require(skip < 256 && self.token(&bound, skip)? == token, "D0_CURSOR")?;
                 }
                 // A single query is ranked as deep as the page reaches.
                 let depth = if op == "many" {
@@ -927,12 +959,16 @@ impl View {
             }
             _ => return Err(invalid("D0_OP")),
         }
+        let shares = ranked.then(|| {
+            let lengths: Vec<usize> = results.iter().map(|&(i, _)| self.docs[i].len).collect();
+            shares(&lengths, each as usize, total as usize)
+        });
         let mut hits = vec![];
         for (position, (i, s)) in results.into_iter().enumerate() {
-            let size = if op == "scroll" {
-                remaining
-            } else {
-                remaining.min(each as usize)
+            let size = match &shares {
+                Some(a) => a[position],
+                None if op == "scroll" => remaining,
+                None => remaining.min(each as usize),
             };
             let mut h = self.hydrate(i, None, size, &combined, s)?;
             remaining -= get(&h, "text", "")?.len();

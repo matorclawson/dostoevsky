@@ -34,36 +34,62 @@ macro_rules! io_class {
         let _scope = IoScope(IO_CLASS.replace($id));
     };
 }
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))]
+#[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
 thread_local! {
     static CLOCK_ROWS: std::cell::Cell<bool> = const {std::cell::Cell::new(true)};
     static PARTS: std::cell::Cell<[u64;5]> = const {std::cell::Cell::new([0;5])};
     static DETAIL: std::cell::Cell<[u64;3]> = const {std::cell::Cell::new([0;3])};
     static LAB_TIMES: std::cell::Cell<[u64;4]> = const {std::cell::Cell::new([0;4])};
 }
-#[cfg(feature="experimental-v42")]
+#[cfg(feature = "experimental-v42")]
 pub(crate) mod pages;
-#[cfg(not(feature="experimental-v42"))]
+#[cfg(not(feature = "experimental-v42"))]
 mod pages {
- use super::*;
- pub type PageFile=File;
- pub fn protected(_: &Path)->bool{false}
- pub fn aligned27(_: &Path)->bool{false}
- pub fn input(p:impl AsRef<Path>)->std::io::Result<Input>{File::open(p).map(Input::Native)}
- pub use std::fs::{read as read_disk,rename as relocate};
+    use super::*;
+    pub type PageFile = File;
+    pub fn protected(_: &Path) -> bool {
+        false
+    }
+    pub fn aligned27(_: &Path) -> bool {
+        false
+    }
+    pub fn input(p: impl AsRef<Path>) -> std::io::Result<Input> {
+        File::open(p).map(Input::Native)
+    }
+    pub use std::fs::{read as read_disk, rename as relocate};
 }
 use pages::PageFile;
-fn staged(p:&Path,dst:&Path)->std::io::Result<PageFile>{
- #[cfg(feature="experimental-v42")] {PageFile::create(p,dst)}
- #[cfg(not(feature="experimental-v42"))] {let _=dst;File::create(p)}
+fn staged(p: &Path, dst: &Path) -> std::io::Result<PageFile> {
+    #[cfg(feature = "experimental-v42")]
+    {
+        PageFile::create(p, dst)
+    }
+    #[cfg(not(feature = "experimental-v42"))]
+    {
+        let _ = dst;
+        File::create(p)
+    }
 }
-fn ephemeral(f:File,p:&Path)->std::io::Result<PageFile>{
- #[cfg(feature="experimental-v42")] {PageFile::scratch(f,p)}
- #[cfg(not(feature="experimental-v42"))] {let _=p;Ok(f)}
+fn ephemeral(f: File, p: &Path) -> std::io::Result<PageFile> {
+    #[cfg(feature = "experimental-v42")]
+    {
+        PageFile::scratch(f, p)
+    }
+    #[cfg(not(feature = "experimental-v42"))]
+    {
+        let _ = p;
+        Ok(f)
+    }
 }
-fn logical(f:&PageFile)->std::io::Result<u64>{
- #[cfg(feature="experimental-v42")] {f.len()}
- #[cfg(not(feature="experimental-v42"))] {f.metadata().map(|m|m.len())}
+fn logical(f: &PageFile) -> std::io::Result<u64> {
+    #[cfg(feature = "experimental-v42")]
+    {
+        f.len()
+    }
+    #[cfg(not(feature = "experimental-v42"))]
+    {
+        f.metadata().map(|m| m.len())
+    }
 }
 mod current;
 #[cfg(feature = "native-live")]
@@ -135,11 +161,15 @@ impl Mem {
         prepared: bool,
         #[cfg(feature = "native-live")] shape: &mut delta::hints::Shape,
         #[cfg(feature = "native-live")] mut hints: Option<&mut delta::hints::Hints>,
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))] transition:Option<(u64,[u8;32],[u8;32])>,
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))] transition: Option<(
+            u64,
+            [u8; 32],
+            [u8; 32],
+        )>,
         #[cfg(test)] precomputed: Option<PrecomputedTerms<'_>>,
     ) -> Result<()> {
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-        let tick=CLOCK_ROWS.get().then(Instant::now);
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        let tick = CLOCK_ROWS.get().then(Instant::now);
         if r.offset != s.count as i64 {
             return Err(invalid("noncontiguous memory log"));
         }
@@ -153,15 +183,23 @@ impl Mem {
         } else {
             checked_content(r, hash)?
         };
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-        if let Some(tick)=tick {let mut v=PARTS.get();v[0]+=tick.elapsed().as_nanos() as u64;PARTS.set(v);}
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-        let tick=CLOCK_ROWS.get().then(Instant::now);
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        if let Some(tick) = tick {
+            let mut v = PARTS.get();
+            v[0] += tick.elapsed().as_nanos() as u64;
+            PARTS.set(v);
+        }
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        let tick = CLOCK_ROWS.get().then(Instant::now);
         let meta = extract_meta(body);
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-        if let Some(tick)=tick {let mut v=PARTS.get();v[1]+=tick.elapsed().as_nanos() as u64;PARTS.set(v);}
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-        let detail_start=CLOCK_ROWS.get().then(Instant::now);
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        if let Some(tick) = tick {
+            let mut v = PARTS.get();
+            v[1] += tick.elapsed().as_nanos() as u64;
+            PARTS.set(v);
+        }
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        let detail_start = CLOCK_ROWS.get().then(Instant::now);
         #[cfg(feature = "native-live")]
         let mut tokens = hints.as_ref().map(|_| vec![0; 4]);
         let local = self.docs.len() as u32;
@@ -198,10 +236,14 @@ impl Mem {
         }
         #[cfg(not(test))]
         tokenize_raw(body, &mut add_term);
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-        if let Some(detail_start)=detail_start {let mut v=DETAIL.get();v[0]+=detail_start.elapsed().as_nanos() as u64; DETAIL.set(v);}
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-        let tick=CLOCK_ROWS.get().then(Instant::now);
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        if let Some(detail_start) = detail_start {
+            let mut v = DETAIL.get();
+            v[0] += detail_start.elapsed().as_nanos() as u64;
+            DETAIL.set(v);
+        }
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        let tick = CLOCK_ROWS.get().then(Instant::now);
         let mut update = |key: Vec<u8>, value: u64| {
             self.charge += 96 + key.len();
             let old = self.masks.entry(key).or_default();
@@ -225,47 +267,61 @@ impl Mem {
             order,
             meta.state_key.is_some() || meta.supersedes_offset.is_some(),
         );
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-        if let Some(tick)=tick {let mut v=PARTS.get();v[2]+=tick.elapsed().as_nanos() as u64;PARTS.set(v);}
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-        let tick=CLOCK_ROWS.get().then(Instant::now);
-        #[allow(unused_mut)]
-        let mut advanced=false;
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-        if let Some((at,prev,next))=transition {
-            if at!=s.count || prev!=s.chain {return Err(corrupt(r))}
-            s.chain=next;
-            s.count+=1;
-            advanced=true;
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        if let Some(tick) = tick {
+            let mut v = PARTS.get();
+            v[2] += tick.elapsed().as_nanos() as u64;
+            PARTS.set(v);
         }
-        if !advanced {
-        #[cfg(test)]
-        if let Some((_, previous, next)) = precomputed {
-            if s.chain != previous {
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        let tick = CLOCK_ROWS.get().then(Instant::now);
+        #[allow(unused_mut)]
+        let mut advanced = false;
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        if let Some((at, prev, next)) = transition {
+            if at != s.count || prev != s.chain {
                 return Err(corrupt(r));
             }
-            s.count += 1;
             s.chain = next;
-        } else {
+            s.count += 1;
+            advanced = true;
+        }
+        if !advanced {
+            #[cfg(test)]
+            if let Some((_, previous, next)) = precomputed {
+                if s.chain != previous {
+                    return Err(corrupt(r));
+                }
+                s.count += 1;
+                s.chain = next;
+            } else {
+                s.apply(s.count, key, &r.id, r.value.get().ok_or_else(|| corrupt(r))?);
+            }
+            #[cfg(not(test))]
             s.apply(s.count, key, &r.id, r.value.get().ok_or_else(|| corrupt(r))?);
         }
-        #[cfg(not(test))]
-        s.apply(s.count, key, &r.id, r.value.get().ok_or_else(|| corrupt(r))?);
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        if let Some(tick) = tick {
+            let mut v = PARTS.get();
+            v[3] += tick.elapsed().as_nanos() as u64;
+            PARTS.set(v);
         }
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-        if let Some(tick)=tick {let mut v=PARTS.get();v[3]+=tick.elapsed().as_nanos() as u64;PARTS.set(v);}
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-        let detail_start=CLOCK_ROWS.get().then(Instant::now);
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        let detail_start = CLOCK_ROWS.get().then(Instant::now);
         #[cfg(feature = "native-live")]
         if let (Some(h), Some(mut b)) = (hints.take(), tokens) {
             let n = (b.len() - 4) as u32;
             b[..4].copy_from_slice(&n.to_le_bytes());
             h.add(r, prev, s.chain, &meta, b);
         }
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-        if let Some(detail_start)=detail_start {let mut v=DETAIL.get();v[1]+=detail_start.elapsed().as_nanos() as u64; DETAIL.set(v);}
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-        let tick=CLOCK_ROWS.get().then(Instant::now);
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        if let Some(detail_start) = detail_start {
+            let mut v = DETAIL.get();
+            v[1] += detail_start.elapsed().as_nanos() as u64;
+            DETAIL.set(v);
+        }
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        let tick = CLOCK_ROWS.get().then(Instant::now);
         self.docs.push((
             SearchHit {
                 offset: r.offset,
@@ -279,8 +335,12 @@ impl Mem {
             meta.state_key,
         ));
 
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-        if let Some(tick)=tick {let mut v=PARTS.get();v[4]+=tick.elapsed().as_nanos() as u64;PARTS.set(v);}
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        if let Some(tick) = tick {
+            let mut v = PARTS.get();
+            v[4] += tick.elapsed().as_nanos() as u64;
+            PARTS.set(v);
+        }
         Ok(())
     }
 }
@@ -831,7 +891,11 @@ impl SegmentWriter {
                 let stats = self.stats.clone();
                 let handle = std::thread::Builder::new()
                     .name(if deep { "dost-deep" } else { "dost-l0" }.into())
-                    .spawn(move || { #[cfg(feature="lab-heap")] let _tag=crate::heap4213::enter(4); disk::merge::merge(&root, &parts, &stats) })
+                    .spawn(move || {
+                        #[cfg(feature = "lab-heap")]
+                        let _tag = crate::heap4213::enter(4);
+                        disk::merge::merge(&root, &parts, &stats)
+                    })
                     .map_err(from_io)?;
                 let slot = if deep { &mut job.deep } else { &mut job.merge };
                 *slot = Some(Compaction { inputs, handle });
@@ -968,7 +1032,8 @@ impl SegmentWriter {
             std::thread::Builder::new()
                 .name("dost-flush".into())
                 .spawn(move || {
-                    #[cfg(feature="lab-heap")] let _tag=crate::heap4213::enter(3);
+                    #[cfg(feature = "lab-heap")]
+                    let _tag = crate::heap4213::enter(3);
                     let run = disk::seal(&root, &m, chain, cache, &stats)?;
                     #[cfg(all(test, feature = "native-live"))]
                     if let Some(cp) = checkpoint {
@@ -981,10 +1046,25 @@ impl SegmentWriter {
         Ok(())
     }
     fn apply(&self, records: &[Record], job: &mut Job, prepared: bool) -> Result<()> {
-        self.apply_bound429(records,job,prepared,#[cfg(all(feature="experimental-v42",feature="codec-probe"))] &[])
+        self.apply_bound429(
+            records,
+            job,
+            prepared,
+            #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+            &[],
+        )
     }
-    fn apply_bound429(&self,records:&[Record],job:&mut Job,prepared:bool,
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))] links:&[Option<(u64,[u8;32],[u8;32])>])->Result<()> {
+    fn apply_bound429(
+        &self,
+        records: &[Record],
+        job: &mut Job,
+        prepared: bool,
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))] links: &[Option<(
+            u64,
+            [u8; 32],
+            [u8; 32],
+        )>],
+    ) -> Result<()> {
         // The publisher mutex serializes all builders. Construct an immutable
         // mini-index on a private snapshot, then publish both in one critical section.
         let (mut head, mut charge) = {
@@ -1002,7 +1082,7 @@ impl SegmentWriter {
         #[cfg(feature = "native-live")]
         let mut hints = self.hints.lock().unwrap();
         let mut batch = Mem::default();
-        for (_index,r) in records.iter().enumerate() {
+        for (_index, r) in records.iter().enumerate() {
             if r.offset < head.count as i64 {
                 continue;
             }
@@ -1015,8 +1095,8 @@ impl SegmentWriter {
                 self.freeze(job)?;
                 charge = 0;
             }
-            #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-            let add_start=CLOCK_ROWS.get().then(Instant::now);
+            #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+            let add_start = CLOCK_ROWS.get().then(Instant::now);
             batch.add(
                 &mut head,
                 r,
@@ -1025,12 +1105,17 @@ impl SegmentWriter {
                 &mut shape,
                 #[cfg(feature = "native-live")]
                 if prepared { hints.as_mut() } else { None },
-                #[cfg(all(feature="experimental-v42",feature="codec-probe"))] links.get(_index).copied().flatten(),
+                #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+                links.get(_index).copied().flatten(),
                 #[cfg(test)]
                 None,
             )?;
-            #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-            if let Some(add_start)=add_start {let mut v=DETAIL.get();v[2]+=add_start.elapsed().as_nanos() as u64; DETAIL.set(v);}
+            #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+            if let Some(add_start) = add_start {
+                let mut v = DETAIL.get();
+                v[2] += add_start.elapsed().as_nanos() as u64;
+                DETAIL.set(v);
+            }
         }
         self.publish_table(batch, &head);
         if self.view.read().unwrap().charge >= TARGET {
@@ -1121,14 +1206,19 @@ impl SegmentWriter {
             .collect();
         #[cfg(all(feature = "codec-probe", feature = "index-codecs"))]
         let core = dostoevsky_core::seglayer::probe::timer(16);
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
         let probe_before = dostoevsky_core::sync::journal_probe();
         let wal_started = Instant::now();
         let records = stage!(0, self.node.publish_batch(ctx, &batch)?);
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
         {
-            let (n,dt)=dostoevsky_core::sync::journal_probe();
-            LAB_TIMES.set([wal_started.elapsed().as_nanos() as u64,n-probe_before.0,dt-probe_before.1,0]);
+            let (n, dt) = dostoevsky_core::sync::journal_probe();
+            LAB_TIMES.set([
+                wal_started.elapsed().as_nanos() as u64,
+                n - probe_before.0,
+                dt - probe_before.1,
+                0,
+            ]);
         }
         if std::env::var_os("DOST_PROFILE").is_some() {
             eprintln!("wal_commit_ms={:.3}", wal_started.elapsed().as_secs_f64() * 1000.);
@@ -1145,13 +1235,16 @@ impl SegmentWriter {
                 recent.truncate(2);
             }
         }
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-        let apply_clock = {DETAIL.set([0;3]);Instant::now()};
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        let apply_clock = {
+            DETAIL.set([0; 3]);
+            Instant::now()
+        };
         stage!(1, self.apply(&records, &mut job, true)?);
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
         {
-            let mut parts=LAB_TIMES.get();
-            parts[3]=apply_clock.elapsed().as_nanos() as u64;
+            let mut parts = LAB_TIMES.get();
+            parts[3] = apply_clock.elapsed().as_nanos() as u64;
             LAB_TIMES.set(parts);
         }
         // Background seals may advance only the lexical cut. Force a common
@@ -1591,20 +1684,22 @@ mod tests {
     }
     #[test]
     fn timed_rotation18() {
-        for page in [4096,16384] {
-            let dir=temp_store_dir("slow18");
-            let c=Context::background();
-            let w=SegmentWriter::open(&dir,&c).unwrap();
-            assert!(!checkpoint_due(page,std::time::Duration::ZERO));
-            assert!(checkpoint_due(page,std::time::Duration::from_secs(11)));
-            *w.clock.lock().unwrap()=Instant::now()-std::time::Duration::from_secs(11);
-            w.publish_batch(&c,vec![put("k","former",1)]).unwrap();
+        for page in [4096, 16384] {
+            let dir = temp_store_dir("slow18");
+            let c = Context::background();
+            let w = SegmentWriter::open(&dir, &c).unwrap();
+            assert!(!checkpoint_due(page, std::time::Duration::ZERO));
+            assert!(checkpoint_due(page, std::time::Duration::from_secs(11)));
+            *w.clock.lock().unwrap() = Instant::now() - std::time::Duration::from_secs(11);
+            w.publish_batch(&c, vec![put("k", "former", 1)]).unwrap();
             assert!(w.view.read().unwrap().active.is_empty());
-            w.publish_batch(&c,vec![put("k","latest",2)]).unwrap();
-            w.flush().unwrap();drop(w);
-            let w=SegmentWriter::open(&dir,&c).unwrap();
-            assert_eq!(w.search(&c,&["latest"],"",1).unwrap().results.len(),1);
-            drop(w);fs::remove_dir_all(dir).unwrap();
+            w.publish_batch(&c, vec![put("k", "latest", 2)]).unwrap();
+            w.flush().unwrap();
+            drop(w);
+            let w = SegmentWriter::open(&dir, &c).unwrap();
+            assert_eq!(w.search(&c, &["latest"], "", 1).unwrap().results.len(), 1);
+            drop(w);
+            fs::remove_dir_all(dir).unwrap();
         }
     }
     #[test]
@@ -1616,13 +1711,13 @@ mod tests {
         // Isolate coalescing from the real time checkpoint. Slow fsync on
         // Darwin can legitimately rotate this table before the 513th put.
         for i in 0..513 {
-            *w.clock.lock().unwrap()=Instant::now()+std::time::Duration::from_secs(60);
+            *w.clock.lock().unwrap() = Instant::now() + std::time::Duration::from_secs(60);
             w.publish_batch(&c, vec![put("k", &format!("item token{i}"), i + 1)])
                 .unwrap();
         }
-        *w.clock.lock().unwrap()=Instant::now();
-        let lengths:Vec<_>=w.view.read().unwrap().active.iter().map(|m|m.docs.len()).collect();
-        assert_eq!(lengths,[256,256,1]);
+        *w.clock.lock().unwrap() = Instant::now();
+        let lengths: Vec<_> = w.view.read().unwrap().active.iter().map(|m| m.docs.len()).collect();
+        assert_eq!(lengths, [256, 256, 1]);
         assert_eq!(live.refresh(&c).unwrap(), 1);
         let pinned = live.search(&c, &["token512"], "", 2).unwrap();
         assert_eq!(pinned.results.len(), 1);
@@ -2066,7 +2161,7 @@ impl Source<'_> {
         self.resolve.is_none() && enabled("DOST_LAZY_FILES")
     }
     fn table(&self, path: &Path, footer: &[u8]) -> Result<Input> {
-        if pages::protected(path)|| !self.lazy_native() {
+        if pages::protected(path) || !self.lazy_native() {
             return self.open(path);
         }
         let md = fs::symlink_metadata(path).map_err(from_io)?;

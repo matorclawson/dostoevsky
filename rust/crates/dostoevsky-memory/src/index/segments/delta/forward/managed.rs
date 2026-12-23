@@ -91,8 +91,12 @@ impl Handle {
     fn open_checked(p: &Pin) -> std::io::Result<PageFile> {
         let f = PageFile::open(&p.path)?;
         #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-        {#[cfg(feature="experimental-v42")]super::super::pipeline::random_advice(&f.raw)?;
- #[cfg(not(feature="experimental-v42"))]super::super::pipeline::random_advice(&f)?;}
+        {
+            #[cfg(feature = "experimental-v42")]
+            super::super::pipeline::random_advice(&f.raw)?;
+            #[cfg(not(feature = "experimental-v42"))]
+            super::super::pipeline::random_advice(&f)?;
+        }
         let mut tag = [0; 16];
         let end = logical(&f)?
             .checked_sub(16)

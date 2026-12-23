@@ -2,7 +2,10 @@
 fn main() {}
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--version")){dostoevsky_memory::provenance::print(env!("CARGO_BIN_NAME"));return Ok(())}
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
+        dostoevsky_memory::provenance::print(env!("CARGO_BIN_NAME"));
+        return Ok(());
+    }
     use dostoevsky_memory::index::segments::bundle::*;
     use std::{env, path::Path};
     let args = env::args().collect::<Vec<_>>();

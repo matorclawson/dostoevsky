@@ -84,7 +84,7 @@ impl Filter {
         key.hash(&mut h);
         self.hash_positions(h.finish())
     }
-    fn hash_positions(&self,x:u64)->impl Iterator<Item=usize> + use<> {
+    fn hash_positions(&self, x: u64) -> impl Iterator<Item = usize> + use<> {
         let len = self.lines.len().max(1);
         let base = if self.classic {
             0
@@ -104,12 +104,14 @@ impl Filter {
         if self.is_empty() {
             return;
         }
-        let mut h=DefaultHasher::new();
+        let mut h = DefaultHasher::new();
         k.hash(&mut h);
         self.add_hash(h.finish());
     }
-    fn add_hash(&mut self,x:u64){
-        if self.is_empty(){return}
+    fn add_hash(&mut self, x: u64) {
+        if self.is_empty() {
+            return;
+        }
         for p in self.hash_positions(x) {
             self.lines[p / 512].0[(p / 8) % 64] |= 1 << (p % 8)
         }
@@ -194,12 +196,14 @@ impl Restarts {
     fn parse(bytes: &[u8]) -> Result<(Self, usize)> {
         let len = bytes.len().checked_sub(2).ok_or_else(bad)?;
         let mut n = u16::from_le_bytes(bytes[len..].try_into().unwrap()) as usize;
-        let mut len=len;
-        if n==65535 && bytes.len()==4068 {
-            len=u16::from_le_bytes(bytes[4064..4066].try_into().unwrap()) as usize;
-            if !(2..=4064).contains(&len) || bytes[len..4064].iter().any(|&x|x!=0){return Err(bad())}
-            len-=2;
-            n=u16::from_le_bytes(bytes[len..len+2].try_into().unwrap()) as usize;
+        let mut len = len;
+        if n == 65535 && bytes.len() == 4068 {
+            len = u16::from_le_bytes(bytes[4064..4066].try_into().unwrap()) as usize;
+            if !(2..=4064).contains(&len) || bytes[len..4064].iter().any(|&x| x != 0) {
+                return Err(bad());
+            }
+            len -= 2;
+            n = u16::from_le_bytes(bytes[len..len + 2].try_into().unwrap()) as usize;
         }
         if !(1..=32).contains(&n) {
             return Err(bad());
@@ -1117,14 +1121,14 @@ impl LiveCut {
         n: u64,
         next: impl FnMut() -> Result<Option<Pair>>,
     ) -> Result<()> {
-        self.emit_run(root,level,n,false,next)
+        self.emit_run(root, level, n, false, next)
     }
     fn emit_run(
         &mut self,
         root: &Path,
         level: u8,
         n: u64,
-        resize_filter:bool,
+        resize_filter: bool,
         mut next: impl FnMut() -> Result<Option<Pair>>,
     ) -> Result<()> {
         self.serial = self.serial.checked_add(1).ok_or_else(limit)?;
@@ -1145,8 +1149,9 @@ impl LiveCut {
         let size = if key_only { 0 } else { size };
         // Bound hash scratch independently of estimated input rows. If it
         // fills, replay it into the original filter and continue streaming.
-        const MAX_HASHES:usize=1<<20;
-        let mut hashes=(resize_filter && size>0).then(||Vec::<u64>::with_capacity(n.min(MAX_HASHES as u64) as usize));
+        const MAX_HASHES: usize = 1 << 20;
+        let mut hashes =
+            (resize_filter && size > 0).then(|| Vec::<u64>::with_capacity(n.min(MAX_HASHES as u64) as usize));
         let mut filter = Filter::new(size);
         let mut left = cap - filter.len();
         for r in self.runs.iter().rev() {
@@ -1158,12 +1163,16 @@ impl LiveCut {
         }
 
         let mut footer = std::io::BufWriter::with_capacity(16384, backlog::scratch(root)?);
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-        static SCRATCH:Mutex<Vec<(Vec<u8>,Vec<u8>)>>=Mutex::new(Vec::new());
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-        let (mut meta,mut page)=SCRATCH.lock().unwrap().pop().unwrap_or_else(||(Vec::with_capacity(512),Vec::with_capacity(PAGE)));
-        #[cfg(not(all(feature="experimental-v42",feature="codec-probe")))]
-        let (mut meta,mut page)=(Vec::new(),Vec::new());
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        static SCRATCH: Mutex<Vec<(Vec<u8>, Vec<u8>)>> = Mutex::new(Vec::new());
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        let (mut meta, mut page) = SCRATCH
+            .lock()
+            .unwrap()
+            .pop()
+            .unwrap_or_else(|| (Vec::with_capacity(512), Vec::with_capacity(PAGE)));
+        #[cfg(not(all(feature = "experimental-v42", feature = "codec-probe")))]
+        let (mut meta, mut page) = (Vec::new(), Vec::new());
         let mut directory = None;
         let mut first = Vec::new();
         let keys = root.ends_with("key-levels");
@@ -1185,7 +1194,7 @@ impl LiveCut {
         let mut rows = 0;
         let mut meta_len = 0;
         let mut meta_crc = 0;
-        let aligned26=pages::aligned27(root);
+        let aligned26 = pages::aligned27(root);
         let framed = !aligned26 && cfg!(feature = "live-lz4") && level > 0 && self.blind && !self.clustered;
         disk::publish(root, &p, |w| {
             let mut flush = |b: &mut Vec<u8>, k: &mut Vec<u8>| -> std::io::Result<()> {
@@ -1193,9 +1202,11 @@ impl LiveCut {
                     if framed {
                         *b = encode_frame(b)
                     }
-                    if aligned26 && b.len()<=4064 && at%4068==0 {
-                        let used=b.len() as u16;
-                        b.resize(4064,0);b.extend(used.to_le_bytes());b.extend(u16::MAX.to_le_bytes());
+                    if aligned26 && b.len() <= 4064 && at % 4068 == 0 {
+                        let used = b.len() as u16;
+                        b.resize(4064, 0);
+                        b.extend(used.to_le_bytes());
+                        b.extend(u16::MAX.to_le_bytes());
                     }
                     w.write_all(b)?;
                     meta.clear();
@@ -1215,7 +1226,13 @@ impl LiveCut {
                 if len > MAX_ROW {
                     return Err(std::io::Error::other("delta row exceeds cap"));
                 }
-                let target = if aligned26 {4064} else if k.first() == Some(&b'k') { state_page } else { PAGE };
+                let target = if aligned26 {
+                    4064
+                } else if k.first() == Some(&b'k') {
+                    state_page
+                } else {
+                    PAGE
+                };
                 if page.len() + len + 2 + 2 * (entries / 16 + 1) > target && !page.is_empty() {
                     index.write(&mut page);
                     flush(&mut page, &mut first)?;
@@ -1244,14 +1261,18 @@ impl LiveCut {
                 if let Some(f) = &mut fixed {
                     f.0.add(&k)
                 }
-                if hashes.as_ref().is_some_and(|h|h.len()==MAX_HASHES) {
-                    for x in hashes.take().unwrap(){filter.add_hash(x);}
+                if hashes.as_ref().is_some_and(|h| h.len() == MAX_HASHES) {
+                    for x in hashes.take().unwrap() {
+                        filter.add_hash(x);
+                    }
                 }
-                if let Some(hashes)=hashes.as_mut(){
-                    let mut h=DefaultHasher::new();
+                if let Some(hashes) = hashes.as_mut() {
+                    let mut h = DefaultHasher::new();
                     k.hash(&mut h);
                     hashes.push(h.finish());
-                } else {filter.add(&k);}
+                } else {
+                    filter.add(&k);
+                }
                 emit(&mut page, &k);
                 emit(&mut page, &v);
                 if keys {
@@ -1271,11 +1292,14 @@ impl LiveCut {
             );
             Ok(())
         })?;
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-        if meta.capacity()<=4096 && page.capacity()<=65536 {
-            meta.clear();page.clear();
-            let mut pool=SCRATCH.lock().unwrap();
-            if pool.len()<4{pool.push((meta,page));}
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        if meta.capacity() <= 4096 && page.capacity() <= 65536 {
+            meta.clear();
+            page.clear();
+            let mut pool = SCRATCH.lock().unwrap();
+            if pool.len() < 4 {
+                pool.push((meta, page));
+            }
         }
         let file = Arc::new(pages::input(&p).map_err(from_io)?);
         #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1284,11 +1308,15 @@ impl LiveCut {
                 pipeline::random_advice(f).map_err(from_io)?;
             }
         }
-        if let Some(hashes)=hashes {
-            if hashes.len() as u64!=rows{return Err(bad())}
+        if let Some(hashes) = hashes {
+            if hashes.len() as u64 != rows {
+                return Err(bad());
+            }
             drop(filter);
-            filter=Filter::new(rows.saturating_mul(10).div_ceil(8).min(size as u64) as usize);
-            for x in hashes {filter.add_hash(x);}
+            filter = Filter::new(rows.saturating_mul(10).div_ceil(8).min(size as u64) as usize);
+            for x in hashes {
+                filter.add_hash(x);
+            }
         }
         let fences = directory.ok_or_else(bad)?;
         self.runs.push(Arc::new(Run {
@@ -1323,10 +1351,13 @@ impl SegmentWriter {
                 if !drain && !job.is_finished() && cut.runs.len() < 32 {
                     return Ok(());
                 }
-                #[cfg(all(feature="experimental-v42",feature="codec-probe"))] let wait=Instant::now();
+                #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+                let wait = Instant::now();
                 let (inputs, mut output) = pending.take().unwrap().join().map_err(|_| bad())??;
-                #[cfg(all(feature="experimental-v42",feature="codec-probe"))] mark429(0,wait);
-                #[cfg(all(feature="experimental-v42",feature="codec-probe"))] let install=Instant::now();
+                #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+                mark429(0, wait);
+                #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+                let install = Instant::now();
                 let Some(i) = cut
                     .runs
                     .windows(inputs.len())
@@ -1346,14 +1377,17 @@ impl SegmentWriter {
                 #[cfg(test)]
                 WRITTEN.fetch_add(output.size(), Ordering::Relaxed);
                 next.runs.splice(i..i + inputs.len(), [output]);
-                #[cfg(all(feature="experimental-v42",feature="codec-probe"))] mark429(1,install);
-                #[cfg(all(feature="experimental-v42",feature="codec-probe"))] let saving=Instant::now();
+                #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+                mark429(1, install);
+                #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+                let saving = Instant::now();
                 if let Err(e) = next.save(&self.root, cut) {
                     *slot = None;
                     return Err(e);
                 }
                 *slot = Some(Arc::new(next));
-                #[cfg(all(feature="experimental-v42",feature="codec-probe"))] mark429(2,saving);
+                #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+                mark429(2, saving);
                 continue;
             }
             let Some(group) = cut.runs.windows(FAN).find(|w| w.iter().all(|r| r.level == w[0].level)) else {
@@ -1361,15 +1395,22 @@ impl SegmentWriter {
             };
             // A newer withdrawal in a suffix would otherwise be charged twice.
             // Enlarge the input only at an ordinary bottommost trigger.
-            #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-            let fused=MODE4212.get()>=16 && cut.exact && cut.blind && !cut.clustered &&
-                cut.mem.is_empty() && Arc::ptr_eq(&group[0],&cut.runs[0]) &&
-                cut.forward.as_ref().is_some_and(|f|f.accounted);
-            #[cfg(not(all(feature="experimental-v42",feature="codec-probe")))]
-            let fused=false;
-            let inputs = if fused{cut.runs.clone()}else{group.to_vec()};
-            let image=fused.then(||cut.fork());
-            #[cfg(all(feature="experimental-v42",feature="codec-probe"))] if fused{FUSED16.set(FUSED16.get()+1);}
+            #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+            let fused = MODE4212.get() >= 16
+                && cut.exact
+                && cut.blind
+                && !cut.clustered
+                && cut.mem.is_empty()
+                && Arc::ptr_eq(&group[0], &cut.runs[0])
+                && cut.forward.as_ref().is_some_and(|f| f.accounted);
+            #[cfg(not(all(feature = "experimental-v42", feature = "codec-probe")))]
+            let fused = false;
+            let inputs = if fused { cut.runs.clone() } else { group.to_vec() };
+            let image = fused.then(|| cut.fork());
+            #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+            if fused {
+                FUSED16.set(FUSED16.get() + 1);
+            }
 
             let cache = cut.cache.clone();
             let blind = cut.blind && !cut.clustered;
@@ -1381,13 +1422,13 @@ impl SegmentWriter {
                     .spawn(move || {
                         let n = inputs.iter().map(|r| r.rows).sum();
                         let level = inputs[0].level.checked_add(1).ok_or_else(limit)?;
-                        if let Some(mut image)=image{
-                            image.serial=u64::MAX-1;
-                            image.settle_filtered(&root,true)?;
-                            let mut out=image.runs.pop().ok_or_else(bad)?;
+                        if let Some(mut image) = image {
+                            image.serial = u64::MAX - 1;
+                            image.settle_filtered(&root, true)?;
+                            let mut out = image.runs.pop().ok_or_else(bad)?;
                             // The manifest owns the level. Keep the ordinary promotion.
-                            Arc::get_mut(&mut out).ok_or_else(bad)?.level=level;
-                            return Ok((inputs,out))
+                            Arc::get_mut(&mut out).ok_or_else(bad)?.level = level;
+                            return Ok((inputs, out));
                         }
                         let mut scratch = LiveCut {
                             blind,
@@ -1833,9 +1874,9 @@ pub(super) fn scan_debt(c: &LiveCut, selected: &mut BTreeMap<Vec<u8>, Counts>) -
 // Every counter is checked against the posting stream and the same live cut.
 impl LiveCut {
     pub(super) fn settle_stream(&mut self, root: &Path) -> Result<()> {
-        self.settle_filtered(root,false)
+        self.settle_filtered(root, false)
     }
-    pub(super) fn settle_filtered(&mut self, root:&Path, elide:bool)->Result<()> {
+    pub(super) fn settle_filtered(&mut self, root: &Path, elide: bool) -> Result<()> {
         let f = self.forward.clone().filter(|f| f.accounted).ok_or_else(bad)?;
         if !self.mem.is_empty() || !self.blind || !self.exact {
             return Err(bad());
@@ -1881,7 +1922,9 @@ impl LiveCut {
                     let mut n = counter::absolute(&val)?;
                     // The independent checks stream still validates every physical posting,
                     // including terms omitted from this complete replacement image.
-                    if elide && n.live==0{continue}
+                    if elide && n.live == 0 {
+                        continue;
+                    }
                     n.physical = n.live;
                     return Ok(Some((key, n.encode())));
                 }
@@ -1985,30 +2028,42 @@ pub(super) fn slack_plan(c: &LiveCut, selected: &mut BTreeMap<Vec<u8>, Counts>) 
     Ok(true)
 }
 
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))]
+#[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
 thread_local! {pub(super) static SERVICE429:std::cell::Cell<[u64;4]>=const{std::cell::Cell::new([0;4])};}
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-fn mark429(index:usize,at:Instant){
-    let mut m=SERVICE429.get();
-    m[index]+=at.elapsed().as_nanos() as u64;
-    if index==0{m[3]+=1;}
+#[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+fn mark429(index: usize, at: Instant) {
+    let mut m = SERVICE429.get();
+    m[index] += at.elapsed().as_nanos() as u64;
+    if index == 0 {
+        m[3] += 1;
+    }
     SERVICE429.set(m);
 }
 
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))]
+#[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
 impl LiveCut {
- pub(super) fn quantities(&self)->[u64;2] {
-   [self.runs.iter().map(|r|r.rows).sum(),self.runs.iter().map(|r|r.filter.lock().unwrap().len() as u64).sum()]
- }
- pub(super) fn recount_filter(&self)->Result<()>{
-   if self.runs.len()!=1{return Err(bad())}
-   let r=&self.runs[0];
-   let mut scan=r.scan(b"");
-   let mut filter=Filter::new(r.rows.saturating_mul(10).div_ceil(8).min((FILTER_CAP*3/4) as u64) as usize);
-   let mut n=0;
-   while let Some((key,_))=scan.read()?{filter.add(&key);n+=1;}
-   if n!=r.rows{return Err(bad())}
-   *r.filter.lock().unwrap()=filter;
-   Ok(())
- }
+    pub(super) fn quantities(&self) -> [u64; 2] {
+        [
+            self.runs.iter().map(|r| r.rows).sum(),
+            self.runs.iter().map(|r| r.filter.lock().unwrap().len() as u64).sum(),
+        ]
+    }
+    pub(super) fn recount_filter(&self) -> Result<()> {
+        if self.runs.len() != 1 {
+            return Err(bad());
+        }
+        let r = &self.runs[0];
+        let mut scan = r.scan(b"");
+        let mut filter = Filter::new(r.rows.saturating_mul(10).div_ceil(8).min((FILTER_CAP * 3 / 4) as u64) as usize);
+        let mut n = 0;
+        while let Some((key, _)) = scan.read()? {
+            filter.add(&key);
+            n += 1;
+        }
+        if n != r.rows {
+            return Err(bad());
+        }
+        *r.filter.lock().unwrap() = filter;
+        Ok(())
+    }
 }

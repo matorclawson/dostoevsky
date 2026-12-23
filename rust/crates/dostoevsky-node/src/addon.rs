@@ -479,7 +479,8 @@ entry!(advance_entry, seam::advance);
 pub unsafe extern "C" fn napi_register_module_v1(env: Env, exports: Value) -> Value {
     let functions: &[(&CStr, napi::Callback)] = &[
         (c"open", open_entry),
-        #[cfg(feature="sdk18")] (c"vault18",vault_entry),
+        #[cfg(feature = "sdk18")]
+        (c"vault18", vault_entry),
         (c"close", close_entry),
         (c"publish", publish_entry),
         (c"read", read_entry),
@@ -512,71 +513,120 @@ pub unsafe extern "C" fn napi_register_module_v1(env: Env, exports: Value) -> Va
 }
 
 // A dedicated JS worker owns one compartment. No native addresses cross JS.
-#[cfg(feature="sdk18")]
-entry!(vault_entry,vault18);
-#[cfg(feature="sdk18")]
-unsafe fn vault18(env:Env,info:CallbackInfo)->Call<Value>{
-    use dostoevsky_memory::vault18::{Vault,Compartment,Stream,Next};
-    thread_local!{static STREAM:std::cell::RefCell<Option<Stream>>=const{std::cell::RefCell::new(None)};}
-    thread_local!{static LIVE:std::cell::RefCell<Option<Compartment>>=const{std::cell::RefCell::new(None)};}
-    let fail=|e:std::io::Error|Failure::other(e.to_string());
+#[cfg(feature = "sdk18")]
+entry!(vault_entry, vault18);
+#[cfg(feature = "sdk18")]
+unsafe fn vault18(env: Env, info: CallbackInfo) -> Call<Value> {
+    use dostoevsky_memory::vault18::{Compartment, Next, Stream, Vault};
+    thread_local! {static STREAM:std::cell::RefCell<Option<Stream>>=const{std::cell::RefCell::new(None)};}
+    thread_local! {static LIVE:std::cell::RefCell<Option<Compartment>>=const{std::cell::RefCell::new(None)};}
+    let fail = |e: std::io::Error| Failure::other(e.to_string());
     // SAFETY: arguments and values belong to this synchronous Node invocation.
-    let [cmd,a,b,c,d]=unsafe{arguments(env,info)?};
-    let op=unsafe{string(env,cmd)?};
-    if op=="stream"{
-        let path=unsafe{string(env,a)?};
-        let id=unsafe{string(env,b)?};
-        let key=unsafe{bytes(env,c)?}.ok_or_else(||Failure::other("key"))?;
-        let n=unsafe{integer(env,d)?};
-        let stream=Vault::open(Path::new(&path)).and_then(|v|v.stream(&id,&key,n<0,n.unsigned_abs())).map_err(fail)?;
-        STREAM.with(|l|l.replace(Some(stream)));
-        return unsafe{undefined(env)}
+    let [cmd, a, b, c, d] = unsafe { arguments(env, info)? };
+    let op = unsafe { string(env, cmd)? };
+    if op == "stream" {
+        let path = unsafe { string(env, a)? };
+        let id = unsafe { string(env, b)? };
+        let key = unsafe { bytes(env, c)? }.ok_or_else(|| Failure::other("key"))?;
+        let n = unsafe { integer(env, d)? };
+        let stream = Vault::open(Path::new(&path))
+            .and_then(|v| v.stream(&id, &key, n < 0, n.unsigned_abs()))
+            .map_err(fail)?;
+        STREAM.with(|l| l.replace(Some(stream)));
+        return unsafe { undefined(env) };
     }
-    if op=="release"{STREAM.with(|l|l.replace(None));return unsafe{undefined(env)}}
-    if matches!(op.as_str(),"append"|"ack"|"cursor"|"poll"|"uncertain"){
-        return STREAM.with(|cell|{
-            let mut lock=cell.borrow_mut();
-            let s=lock.as_mut().ok_or_else(||Failure::other("stream closed"))?;
-            if op=="uncertain"{return unsafe{number(env,s.needs_reconciliation() as i64)}}
-            if op=="cursor"{return unsafe{number(env,s.acknowledged() as i64)}}
-            if op=="append"{
-                let bytes=unsafe{bytes(env,a)?}.ok_or_else(||Failure::other("batch"))?;
-                let seq=s.append_many(&bytes).map_err(fail)?;
-                return unsafe{number(env,seq as i64)}
+    if op == "release" {
+        STREAM.with(|l| l.replace(None));
+        return unsafe { undefined(env) };
+    }
+    if matches!(op.as_str(), "append" | "ack" | "cursor" | "poll" | "uncertain") {
+        return STREAM.with(|cell| {
+            let mut lock = cell.borrow_mut();
+            let s = lock.as_mut().ok_or_else(|| Failure::other("stream closed"))?;
+            if op == "uncertain" {
+                return unsafe { number(env, s.needs_reconciliation() as i64) };
             }
-            let seq=unsafe{integer(env,a)?} as u64;
-            if op=="ack"{s.ack(seq).map_err(fail)?;return unsafe{undefined(env)}}
-            match s.poll(seq).map_err(fail)?{
-                Next::Empty=>unsafe{undefined(env)},
-                Next::Gap(_,end)=>unsafe{number(env,end as i64)},
-                Next::Batch(b)=>unsafe{buffer(env,Some(&b))}
+            if op == "cursor" {
+                return unsafe { number(env, s.acknowledged() as i64) };
             }
+            if op == "append" {
+                let bytes = unsafe { bytes(env, a)? }.ok_or_else(|| Failure::other("batch"))?;
+                let seq = s.append_many(&bytes).map_err(fail)?;
+                return unsafe { number(env, seq as i64) };
+            }
+            let seq = unsafe { integer(env, a)? } as u64;
+            if op == "ack" {
+                s.ack(seq).map_err(fail)?;
+                return unsafe { undefined(env) };
+            }
+            match s.poll(seq).map_err(fail)? {
+                Next::Empty => unsafe { undefined(env) },
+                Next::Gap(_, end) => unsafe { number(env, end as i64) },
+                Next::Batch(b) => unsafe { buffer(env, Some(&b)) },
+            }
+        });
+    }
+    if matches!(op.as_str(), "open" | "persist" | "volatile") {
+        let path = unsafe { string(env, a)? };
+        let id = unsafe { string(env, b)? };
+        let key = unsafe { bytes(env, c)? }.ok_or_else(|| Failure::other("key"))?;
+        if unsafe { boolean(env, d)? } {
+            return Err(Failure::other("plaintext disabled"));
+        }
+        let live = Vault::open(Path::new(&path))
+            .and_then(|v| {
+                v.compartment_with_persistence(
+                    &id,
+                    &key,
+                    match op.as_str() {
+                        "persist" => Some(true),
+                        "volatile" => Some(false),
+                        _ => None,
+                    },
+                )
+            })
+            .map_err(fail)?;
+        LIVE.with(|l| l.replace(Some(live)));
+        return unsafe { undefined(env) };
+    }
+    if op == "close" {
+        LIVE.with(|l| l.replace(None));
+        return unsafe { undefined(env) };
+    }
+    if op == "put" {
+        let data = unsafe { bytes(env, a)? }.ok_or_else(|| Failure::other("batch"))?;
+        let n = LIVE
+            .with(|l| {
+                l.borrow_mut()
+                    .as_mut()
+                    .ok_or_else(|| std::io::Error::other("closed"))?
+                    .put_many(&data)
+            })
+            .map_err(fail)?;
+        return unsafe { number(env, n as i64) };
+    }
+    if op == "search" {
+        let q = unsafe { string(env, a)? };
+        let k = unsafe { integer(env, b)? };
+        let keys = LIVE
+            .with(|l| {
+                l.borrow()
+                    .as_ref()
+                    .ok_or_else(|| std::io::Error::other("closed"))?
+                    .search(&q, k as usize)
+            })
+            .map_err(fail)?;
+        return unsafe { text(env, &keys.join("\n")) };
+    }
+    if op == "flush" {
+        LIVE.with(|l| {
+            l.borrow_mut()
+                .as_mut()
+                .ok_or_else(|| std::io::Error::other("closed"))?
+                .flush()
         })
-    }
-    if matches!(op.as_str(),"open"|"persist"|"volatile"){
-        let path=unsafe{string(env,a)?};
-        let id=unsafe{string(env,b)?};
-        let key=unsafe{bytes(env,c)?}.ok_or_else(||Failure::other("key"))?;
-        if unsafe{boolean(env,d)?}{return Err(Failure::other("plaintext disabled"))}
-        let live=Vault::open(Path::new(&path)).and_then(|v|v.compartment_with_persistence(&id,&key,match op.as_str(){"persist"=>Some(true),"volatile"=>Some(false),_=>None})).map_err(fail)?;
-        LIVE.with(|l|l.replace(Some(live)));
-        return unsafe{undefined(env)}
-    }
-    if op=="close"{LIVE.with(|l|l.replace(None));return unsafe{undefined(env)}}
-    if op=="put"{
-        let data=unsafe{bytes(env,a)?}.ok_or_else(||Failure::other("batch"))?;
-        let n=LIVE.with(|l|l.borrow_mut().as_mut().ok_or_else(||std::io::Error::other("closed"))?.put_many(&data)).map_err(fail)?;
-        return unsafe{number(env,n as i64)}
-    }
-    if op=="search"{
-        let q=unsafe{string(env,a)?};
-        let k=unsafe{integer(env,b)?};
-        let keys=LIVE.with(|l|l.borrow().as_ref().ok_or_else(||std::io::Error::other("closed"))?.search(&q,k as usize)).map_err(fail)?;
-        return unsafe{text(env,&keys.join("\n"))}
-    }
-    if op=="flush"{
-        LIVE.with(|l|l.borrow_mut().as_mut().ok_or_else(||std::io::Error::other("closed"))?.flush()).map_err(fail)?;
-        return unsafe{undefined(env)}
+        .map_err(fail)?;
+        return unsafe { undefined(env) };
     }
     Err(Failure::other("unknown operation"))
 }

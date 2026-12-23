@@ -335,12 +335,12 @@ mod seam {
 /// The Rust engine of Dostoevsky: open a store, publish, read, commit.
 #[pymodule(name = "pydostoevsky")]
 mod binding {
-    #[cfg(feature="sdk18")]
-    #[pymodule_export]
-    use super::sdk18::{Vault,Compartment,Stream};
     #[cfg(all(feature = "bundle", any(target_os = "linux", target_os = "macos")))]
     #[pymodule_export]
     use super::bundle::{open_readonly, Hit, PyLiveStore, PySnapshot};
+    #[cfg(feature = "sdk18")]
+    #[pymodule_export]
+    use super::sdk18::{Compartment, Stream, Vault};
     #[pymodule_export]
     use super::{open, Error, PyNode, PyRecord};
 
@@ -352,5 +352,5 @@ mod binding {
 #[cfg(all(feature = "bundle", any(target_os = "linux", target_os = "macos")))]
 mod bundle;
 
-#[cfg(feature="sdk18")]
+#[cfg(feature = "sdk18")]
 mod sdk18;

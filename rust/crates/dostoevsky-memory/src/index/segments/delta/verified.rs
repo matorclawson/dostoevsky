@@ -189,11 +189,15 @@ impl VerifiedBatch {
             let hex = sha256::hex(&hash);
             let id = format!("p/s/k{i}/r/{hex}");
             let key = crate::validate_put(&id, &hex, order, "doc")?;
-            docs.push(PreparedPut(crate::Message {
-                key: key.into(),
-                id: format!("{id}/{order}"),
-                value: Some(format!("doc\0{body}").into_bytes()),
-            }, #[cfg(all(feature="experimental-v42",feature="codec-probe"))] None));
+            docs.push(PreparedPut(
+                crate::Message {
+                    key: key.into(),
+                    id: format!("{id}/{order}"),
+                    value: Some(format!("doc\0{body}").into_bytes()),
+                },
+                #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+                None,
+            ));
             hashes.push(hash);
         }
         let batch = Self::prepare_inner(
@@ -619,7 +623,8 @@ impl VerifiedBatch {
                 true,
                 &mut shape,
                 None,
-                #[cfg(all(feature="experimental-v42",feature="codec-probe"))] None,
+                #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+                None,
                 Some((&terms, item.previous_chain, item.next_chain)),
             )?;
         }

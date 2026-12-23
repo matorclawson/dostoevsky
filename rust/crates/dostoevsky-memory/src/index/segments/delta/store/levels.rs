@@ -393,7 +393,8 @@ impl Levels {
             std::thread::Builder::new()
                 .name("live-key-merge".into())
                 .spawn(move || {
-                    #[cfg(feature="lab-heap")] let _tag=crate::heap4213::enter(6);
+                    #[cfg(feature = "lab-heap")]
+                    let _tag = crate::heap4213::enter(6);
                     let mut output = (*base).clone();
                     output.compact(&stage, &cache, base.serial)?;
                     Ok(KeyEdit { base, output })
@@ -504,7 +505,9 @@ pub(in super::super) fn sweep_stage(root: &Path) -> Result<()> {
 }
 fn install(src: &Path, dst: &Path) -> std::io::Result<()> {
     #[cfg(feature = "experimental-v42")]
-    if pages::protected(src) {return pages::install26(src,dst)}
+    if pages::protected(src) {
+        return pages::install26(src, dst);
+    }
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         use std::{ffi::CString, os::unix::ffi::OsStrExt};

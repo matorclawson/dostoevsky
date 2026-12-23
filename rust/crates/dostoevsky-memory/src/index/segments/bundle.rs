@@ -479,7 +479,9 @@ fn finish_export(out: &Path, id: &str, g: u64, head: &Snapshot, parts: BTreeMap<
         // SAFETY: both strings remain valid until renameat2 returns.
         if unsafe {
             #[cfg(target_os = "macos")]
-            { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_EXCL) }
+            {
+                libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_EXCL)
+            }
             #[cfg(target_os = "linux")]
             libc::renameat2(
                 libc::AT_FDCWD,

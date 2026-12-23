@@ -82,8 +82,10 @@ fn bucket(k: &[u8], n: usize) -> usize {
     ((checksum(k) as u64 * n as u64) >> 32) as usize
 }
 pub(super) fn identity(root: &Path) -> Result<Vec<u8>> {
-    #[cfg(feature="experimental-v42")]
-    if pages::protected(root){return Ok([MAGIC,&pages::sdk_identity26(root).map_err(from_io)?].concat())}
+    #[cfg(feature = "experimental-v42")]
+    if pages::protected(root) {
+        return Ok([MAGIC, &pages::sdk_identity26(root).map_err(from_io)?].concat());
+    }
     let m = fs::metadata(root.join("../../journal.v1")).map_err(from_io)?;
     let mut b = MAGIC.to_vec();
     write_u64(&mut b, m.dev());
@@ -106,14 +108,18 @@ pub(super) fn publish(
     write: impl FnOnce(&mut BufWriter<PageFile>) -> std::io::Result<()>,
 ) -> Result<()> {
     let temp = path.with_extension("staging");
-    let mut out = BufWriter::with_capacity(128 << 10, staged(&temp,path).map_err(from_io)?);
+    let mut out = BufWriter::with_capacity(128 << 10, staged(&temp, path).map_err(from_io)?);
     write(&mut out).map_err(from_io)?;
     out.flush().map_err(from_io)?;
-    #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-    let tick=std::time::Instant::now();
+    #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+    let tick = std::time::Instant::now();
     out.get_ref().sync_all().map_err(from_io)?;
-    #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-    LIVE_SYNC.with(|c|if let Some(v)=c.get(){c.set(Some(v+tick.elapsed().as_nanos() as u64))});
+    #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+    LIVE_SYNC.with(|c| {
+        if let Some(v) = c.get() {
+            c.set(Some(v + tick.elapsed().as_nanos() as u64))
+        }
+    });
     fs::rename(temp, path).map_err(from_io)?;
     File::open(root).and_then(|f| f.sync_all()).map_err(from_io)
 }
@@ -1109,5 +1115,5 @@ mod wide_tests {
     }
 }
 
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))]
+#[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
 thread_local! {pub(super) static LIVE_SYNC:std::cell::Cell<Option<u64>>=const{std::cell::Cell::new(None)};}

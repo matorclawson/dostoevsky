@@ -1,35 +1,43 @@
 //! Opt-in incremental current-state projection. The journal remains authoritative.
 //! Eight-way streaming consolidation retains complete key-state images.
 use super::*;
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))] mod lab14;
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))] mod lab16;
 mod backlog;
 mod buffered;
 mod cluster;
 mod counter;
 mod debt;
 mod exact;
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))] mod inversion;
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))] thread_local! {
+#[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+mod inversion;
+#[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+mod lab14;
+#[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+mod lab16;
+#[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+thread_local! {
  static FUSED16:std::cell::Cell<u64>=const{std::cell::Cell::new(0)};
  static MODE4212:std::cell::Cell<u8>=const{std::cell::Cell::new(0)};
  static SUB4212:std::cell::Cell<[u64;6]>=const{std::cell::Cell::new([0;6])};
 }
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))] fn split4212(at:&mut Option<std::time::Instant>,i:usize){
- if let Some(before)=at{
- let now=std::time::Instant::now();let mut v=SUB4212.get();
- v[i]+=(now-*before).as_nanos() as u64;SUB4212.set(v);*before=now;
- }
+#[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+fn split4212(at: &mut Option<std::time::Instant>, i: usize) {
+    if let Some(before) = at {
+        let now = std::time::Instant::now();
+        let mut v = SUB4212.get();
+        v[i] += (now - *before).as_nanos() as u64;
+        SUB4212.set(v);
+        *before = now;
+    }
 }
 pub use buffered::BufferedLive;
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))]
+#[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
 pub use buffered::WaveLab;
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))]
+#[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
 thread_local! {static TIMES4211:std::cell::Cell<[u64;5]>=const{std::cell::Cell::new([0;5])};}
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-fn add4211(k:usize,t:std::time::Instant){
-    let mut a=TIMES4211.get();
-    a[k]+=t.elapsed().as_nanos() as u64;
+#[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+fn add4211(k: usize, t: std::time::Instant) {
+    let mut a = TIMES4211.get();
+    a[k] += t.elapsed().as_nanos() as u64;
     TIMES4211.set(a);
 }
 mod directory;
@@ -490,8 +498,10 @@ struct Stream {
     cause: Option<Option<u64>>,
     death: Option<(u64, bool)>,
     high: u64,
-    #[cfg(all(feature="experimental-v42",feature="codec-probe"))] ids:lab14::Winners,
-    #[cfg(not(all(feature="experimental-v42",feature="codec-probe")))] ids: BTreeSet<u64>,
+    #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+    ids: lab14::Winners,
+    #[cfg(not(all(feature = "experimental-v42", feature = "codec-probe")))]
+    ids: BTreeSet<u64>,
 }
 impl Stream {
     fn note_death(
@@ -614,7 +624,8 @@ impl LiveCut {
         let _ = parallel;
         #[cfg(test)]
         PROBES.with(|p| *p.borrow_mut() = [0; 3]);
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))] let visibility4211=std::time::Instant::now();
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        let visibility4211 = std::time::Instant::now();
         let mut f = Fold::default();
         let mut metadata = Vec::with_capacity(records.len());
         #[cfg(all(test, not(feature = "no-fold-trace")))]
@@ -663,9 +674,11 @@ impl LiveCut {
         let mut cluster = cluster::Images::default();
         let mut direct = HashMap::new();
         let mut streams = FoldMap::new();
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))] let hashed=MODE4212.get()>=8 && !self.clustered;
-        #[cfg(not(all(feature="experimental-v42",feature="codec-probe")))] let hashed=false;
-        let mut buckets=HashMap::<String,Stream>::new();
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        let hashed = MODE4212.get() >= 8 && !self.clustered;
+        #[cfg(not(all(feature = "experimental-v42", feature = "codec-probe")))]
+        let hashed = false;
+        let mut buckets = HashMap::<String, Stream>::new();
         let start_id = self.last_id;
         let mut counts: BTreeMap<u32, (u64, u64)> = BTreeMap::new();
         stage!(4, {
@@ -718,11 +731,17 @@ impl LiveCut {
                     s.high = high;
                     f.removed.extend(std::mem::take(&mut s.ids))
                 }
-                if hashed{buckets.insert(key,s);}else{streams.insert(key,s);}
+                if hashed {
+                    buckets.insert(key, s);
+                } else {
+                    streams.insert(key, s);
+                }
             }
         });
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))] add4211(0,visibility4211);
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))] let membership4211=std::time::Instant::now();
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        add4211(0, visibility4211);
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        let membership4211 = std::time::Instant::now();
         let start = self.head.count - records.len() as u64;
         #[cfg(test)]
         let mut wide_changes = wide::Changes::new();
@@ -733,40 +752,59 @@ impl LiveCut {
             .first()
             .zip(f.removed.last())
             .is_some_and(|(a, b)| b - a < 2 * f.removed.len() as u64);
-        #[cfg(not(all(feature="experimental-v42",feature="codec-probe")))]
-        let partitioned=false;
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))] #[allow(unused_mut)] let mut partitioned;
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-        let (mut displaced,retirements)={
-            let p=lab16::width();
-            partitioned=p>1 && self.exact && self.blind && !self.clustered &&
-                records.len()<=postings::PER_BLOCK as usize && f.removed.len()<=1024;
+        #[cfg(not(all(feature = "experimental-v42", feature = "codec-probe")))]
+        let partitioned = false;
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        #[allow(unused_mut)]
+        let mut partitioned;
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        let (mut displaced, retirements) = {
+            let p = lab16::width();
+            partitioned = p > 1
+                && self.exact
+                && self.blind
+                && !self.clustered
+                && records.len() <= postings::PER_BLOCK as usize
+                && f.removed.len() <= 1024;
             #[cfg(test)]
-            if verified_input.is_some() {partitioned=false}
-            if partitioned{lab16::removed(self,&f.removed,start,&direct,dense,p)?}
-            else{(vec![],vec![])}
+            if verified_input.is_some() {
+                partitioned = false
+            }
+            if partitioned {
+                lab16::removed(self, &f.removed, start, &direct, dense, p)?
+            } else {
+                (vec![], vec![])
+            }
         };
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))] let mut deaths16=displaced.drain(..);
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-        let read_pair=MODE4212.get()==20 && self.exact && self.blind && !self.clustered
-            && (2..=512).contains(&f.removed.len());
-        #[cfg(not(all(feature="experimental-v42",feature="codec-probe")))]
-        let read_pair=false;
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        let mut deaths16 = displaced.drain(..);
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        let read_pair =
+            MODE4212.get() == 20 && self.exact && self.blind && !self.clustered && (2..=512).contains(&f.removed.len());
+        #[cfg(not(all(feature = "experimental-v42", feature = "codec-probe")))]
+        let read_pair = false;
         let mut ready = if read_pair {
-            #[cfg(all(feature="experimental-v42",feature="codec-probe"))] {
-                let ids:Vec<_>=f.removed.range(..start).copied().collect();
-                let (left,right)=ids.split_at(ids.len()/2);
-                let parts=stage!(5,lab16::map(2,vec![left,right],|part|{
-                    let mut reader=store::Membership::new(self);
-                    part.iter().map(|&o|{
-                        let hint=if dense {None}else{direct.get(&o).copied()};
-                        Ok((o,reader.hinted(o,hint)?))
-                    }).collect::<Result<Vec<_>>>()
-                })?);
+            #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+            {
+                let ids: Vec<_> = f.removed.range(..start).copied().collect();
+                let (left, right) = ids.split_at(ids.len() / 2);
+                let parts = stage!(
+                    5,
+                    lab16::map(2, vec![left, right], |part| {
+                        let mut reader = store::Membership::new(self);
+                        part.iter()
+                            .map(|&o| {
+                                let hint = if dense { None } else { direct.get(&o).copied() };
+                                Ok((o, reader.hinted(o, hint)?))
+                            })
+                            .collect::<Result<Vec<_>>>()
+                    })?
+                );
                 parts.into_iter().flatten().collect()
             }
-            #[cfg(not(all(feature="experimental-v42",feature="codec-probe")))] unreachable!()
-        }else if !partitioned && !dense && (256..=4096).contains(&direct.len()) && multiget::enabled() {
+            #[cfg(not(all(feature = "experimental-v42", feature = "codec-probe")))]
+            unreachable!()
+        } else if !partitioned && !dense && (256..=4096).contains(&direct.len()) && multiget::enabled() {
             let requests = f
                 .removed
                 .range(..start)
@@ -790,60 +828,76 @@ impl LiveCut {
         .peekable();
         for &off in f.removed.range(..start) {
             let k = doc_key(off);
-            let (row,framed_len)=if partitioned{
-                #[cfg(all(feature="experimental-v42",feature="codec-probe"))] {
-                    let (found,entry)=deaths16.next().ok_or_else(bad)?;
-                    if found!=off{return Err(bad())}
-                    let Some(info)=entry else {continue};
+            let (row, framed_len) = if partitioned {
+                #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+                {
+                    let (found, entry) = deaths16.next().ok_or_else(bad)?;
+                    if found != off {
+                        return Err(bad());
+                    }
+                    let Some(info) = entry else { continue };
                     info
                 }
-                #[cfg(not(all(feature="experimental-v42",feature="codec-probe")))] unreachable!()
-            }else{
-            let Some(v) = (if ready.peek().is_some_and(|(o, _)| *o == off) {
-                ready.next().ok_or_else(bad)?.1
-            } else if self.clustered {
-                stage!(5, cluster.removed(self, &mut membership, &mut streams, off)?)
+                #[cfg(not(all(feature = "experimental-v42", feature = "codec-probe")))]
+                unreachable!()
             } else {
-                stage!(
-                    5,
-                    membership.hinted(
-                        off,
-                        if dense && f.removed.len() > 1 {
-                            None
-                        } else {
-                            direct.get(&off).copied()
-                        }
-                    )?
-                )
-            }) else {
-                continue;
-            };
-            #[cfg(test)]
-            let row = if self.exact {
-                stage!(5, exact::remove(&v, &mut exact_changes)?)
-            } else if wide::enabled() {
-                stage!(5, wide::remove(&v, &mut wide_changes)?)
-            } else {
-                stage!(5, DocRow::decode(&v)?)
-            };
-            #[cfg(not(test))]
-            let row = if self.exact {
-                #[cfg(all(feature="experimental-v42",feature="codec-probe"))] let private=matches!(MODE4212.get(),5|7..=15|19|20);
-                #[cfg(not(all(feature="experimental-v42",feature="codec-probe")))] let private=false;
-                if private{exact::remove_impl(&v,&mut exact_changes,true)?}else{exact::remove(&v,&mut exact_changes)?}
-            } else {
-                DocRow::decode(&v)?
-            };
-                (row,v.len())
+                let Some(v) = (if ready.peek().is_some_and(|(o, _)| *o == off) {
+                    ready.next().ok_or_else(bad)?.1
+                } else if self.clustered {
+                    stage!(5, cluster.removed(self, &mut membership, &mut streams, off)?)
+                } else {
+                    stage!(
+                        5,
+                        membership.hinted(
+                            off,
+                            if dense && f.removed.len() > 1 {
+                                None
+                            } else {
+                                direct.get(&off).copied()
+                            }
+                        )?
+                    )
+                }) else {
+                    continue;
+                };
+                #[cfg(test)]
+                let row = if self.exact {
+                    stage!(5, exact::remove(&v, &mut exact_changes)?)
+                } else if wide::enabled() {
+                    stage!(5, wide::remove(&v, &mut wide_changes)?)
+                } else {
+                    stage!(5, DocRow::decode(&v)?)
+                };
+                #[cfg(not(test))]
+                let row = if self.exact {
+                    #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+                    let private = matches!(MODE4212.get(), 5 | 7..=15 | 19 | 20);
+                    #[cfg(not(all(feature = "experimental-v42", feature = "codec-probe")))]
+                    let private = false;
+                    if private {
+                        exact::remove_impl(&v, &mut exact_changes, true)?
+                    } else {
+                        exact::remove(&v, &mut exact_changes)?
+                    }
+                } else {
+                    DocRow::decode(&v)?
+                };
+                (row, v.len())
             };
             let key = if self.forward.as_ref().is_some_and(|f| f.vertical) && crate::valid_key(&row.producer) {
                 row.producer.as_str()
             } else {
                 producer_parts(&row.producer).ok_or_else(bad)?.1
             };
-            let stream = if hashed{
-                if let Some(s)=buckets.get_mut(key){s}else{buckets.entry(key.to_owned()).or_insert(self.stream(key)?)}
-            }else if let Some(s)=streams.get_mut(key){s}else{
+            let stream = if hashed {
+                if let Some(s) = buckets.get_mut(key) {
+                    s
+                } else {
+                    buckets.entry(key.to_owned()).or_insert(self.stream(key)?)
+                }
+            } else if let Some(s) = streams.get_mut(key) {
+                s
+            } else {
                 streams.entry(key.to_owned()).or_insert(self.stream(key)?)
             };
             if stream.ids.remove(&off) {
@@ -860,14 +914,19 @@ impl LiveCut {
             // Four bytes cannot encode an exact document. Preserve the verified
             // frame length until the flushing owner can test the durable bit.
             let debit = if self.forward.as_ref().is_some_and(|f| f.accounted) {
-                u32::try_from(framed_len + 16).map_err(|_| limit())?.to_le_bytes().to_vec()
+                u32::try_from(framed_len + 16)
+                    .map_err(|_| limit())?
+                    .to_le_bytes()
+                    .to_vec()
             } else {
                 vec![]
             };
             out.insert(k, debit);
         }
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))] add4211(1,membership4211);
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))] let mut sel= (MODE4212.get()!=0).then(std::time::Instant::now);
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        add4211(1, membership4211);
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        let mut sel = (MODE4212.get() != 0).then(std::time::Instant::now);
         // Retain positions, not a second copy of all documents and term strings.
         let mut winners = Vec::new();
         #[cfg(test)]
@@ -883,7 +942,12 @@ impl LiveCut {
         for (r, (state, hint)) in records.iter().zip(metadata) {
             let off = r.offset as u64;
             let (_, key, _, order) = producer_parts(&r.id).ok_or_else(bad)?;
-            let stream = if hashed{buckets.get_mut(key)}else{streams.get_mut(key)}.ok_or_else(bad)?;
+            let stream = if hashed {
+                buckets.get_mut(key)
+            } else {
+                streams.get_mut(key)
+            }
+            .ok_or_else(bad)?;
             if order == stream.high {
                 stream.note_death(key, off, records, &deaths)?;
             }
@@ -946,13 +1010,14 @@ impl LiveCut {
             stage!(8, wide::write(&mut out, wide_changes, serial, winners)?);
             return Ok(out);
         }
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))] split4212(&mut sel,0);
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        split4212(&mut sel, 0);
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
         if partitioned {
-            let begin=std::time::Instant::now();
-            exact::reduce16(self,&mut out,serial,winners,retirements,lab16::width())?;
-            split4212(&mut Some(begin),3);
-            return Ok(out)
+            let begin = std::time::Instant::now();
+            exact::reduce16(self, &mut out, serial, winners, retirements, lab16::width())?;
+            split4212(&mut Some(begin), 3);
+            return Ok(out);
         }
         if self.exact {
             stage!(

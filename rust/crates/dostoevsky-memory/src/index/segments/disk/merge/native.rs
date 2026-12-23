@@ -208,7 +208,7 @@ impl Writer {
 fn build(path: &Path, r: &Run, ctx: &Context, sig: &[u8; 32], keep: &mut Table, count: u64) -> Result<()> {
     let tmp = path.with_extension("building");
     let mut w = Writer {
-        file: BufWriter::with_capacity(128 << 10, staged(&tmp,path).map_err(from_io)?),
+        file: BufWriter::with_capacity(128 << 10, staged(&tmp, path).map_err(from_io)?),
         block: vec![],
         dir: vec![],
         pos: 0,

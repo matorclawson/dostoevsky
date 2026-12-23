@@ -25,20 +25,22 @@ fn encode<T: AsRef<[u8]>>(row: Vec<u8>, terms: &[T]) -> Result<Vec<u8>> {
 }
 // Encode directly into the destination for short rows. The existing raw
 // frame variant has the same checked offset trailer as the compressed one.
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-fn short_forward(mut row:Vec<u8>, terms:&[&[u8]])->Result<Vec<u8>>{
-    if terms.iter().map(|t|t.len()+2).sum::<usize>()>384 {return encode(row,terms)}
-    let pos=row.len();
-    row.reserve(392);
-    write_u32(&mut row,0);
-    let mut prev:&[u8]=&[];
-    for &term in terms{
-        let prefix=term.iter().zip(prev).take_while(|(a,b)|a==b).count();
-        row.extend([prefix as u8,(term.len()-prefix) as u8]);
-        row.extend_from_slice(&term[prefix..]);
-        prev=term;
+#[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+fn short_forward(mut row: Vec<u8>, terms: &[&[u8]]) -> Result<Vec<u8>> {
+    if terms.iter().map(|t| t.len() + 2).sum::<usize>() > 384 {
+        return encode(row, terms);
     }
-    write_u32(&mut row,pos.try_into().map_err(|_|limit())?);
+    let pos = row.len();
+    row.reserve(392);
+    write_u32(&mut row, 0);
+    let mut prev: &[u8] = &[];
+    for &term in terms {
+        let prefix = term.iter().zip(prev).take_while(|(a, b)| a == b).count();
+        row.extend([prefix as u8, (term.len() - prefix) as u8]);
+        row.extend_from_slice(&term[prefix..]);
+        prev = term;
+    }
+    write_u32(&mut row, pos.try_into().map_err(|_| limit())?);
     Ok(row)
 }
 fn encode_front(mut row: Vec<u8>, front: &[u8]) -> Result<Vec<u8>> {
@@ -94,10 +96,10 @@ pub(super) fn decode(v: &[u8]) -> Result<(DocRow, Vec<Vec<u8>>)> {
     Ok((row, terms))
 }
 pub(super) fn remove(v: &[u8], changes: &mut Changes) -> Result<DocRow> {
-    remove_impl(v,changes,false)
+    remove_impl(v, changes, false)
 }
 // Only used for a private fold whose entire delta is discarded on error.
-pub(super) fn remove_impl(v:&[u8],changes:&mut Changes,private:bool)->Result<DocRow>{
+pub(super) fn remove_impl(v: &[u8], changes: &mut Changes, private: bool) -> Result<DocRow> {
     #[cfg(test)]
     let start = Instant::now();
     let end = v.len().checked_sub(4).ok_or_else(bad)?;
@@ -265,8 +267,10 @@ fn emit_winners(
     winners: Vec<Winner<'_>>,
     #[cfg(test)] direct: Option<&verified::VerifiedBatch>,
 ) -> Result<()> {
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))] let mut timer=(MODE4212.get()!=0).then(std::time::Instant::now);
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))] let mut arena=(MODE4212.get()>=2).then(inversion::Arena::default);
+    #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+    let mut timer = (MODE4212.get() != 0).then(std::time::Instant::now);
+    #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+    let mut arena = (MODE4212.get() >= 2).then(inversion::Arena::default);
     for (r, state, hint) in winners {
         #[cfg(all(test, not(feature = "no-fold-trace")))]
         let start = Instant::now();
@@ -279,7 +283,8 @@ fn emit_winners(
             terms: vec![],
         }
         .encode();
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))] split4212(&mut timer,2);
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        split4212(&mut timer, 2);
         let mut owned = vec![];
         let mut terms: Vec<&[u8]> = vec![];
         let sorted_hint = hint.is_some_and(|h| matches!(h.first(), Some(0 | 255)));
@@ -347,9 +352,14 @@ fn emit_winners(
         pipeline::detail(3, start.elapsed());
         #[cfg(all(test, not(feature = "no-fold-trace")))]
         let start = Instant::now();
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))] split4212(&mut timer,1);
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        split4212(&mut timer, 1);
         for t in &terms {
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))] if let Some(a)=&mut arena{a.push(t,off)?;continue}
+            #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+            if let Some(a) = &mut arena {
+                a.push(t, off)?;
+                continue;
+            }
             let k = id(t)?;
             let mut key = mask(b'q', &k);
             let n = &mut changes.entry(k).or_default().1;
@@ -362,16 +372,21 @@ fn emit_winners(
         pipeline::detail(4, start.elapsed());
         #[cfg(all(test, not(feature = "no-fold-trace")))]
         let start = Instant::now();
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))] split4212(&mut timer,3);
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        split4212(&mut timer, 3);
         let encoded = if let Some(front) = front {
             encode_front(row, front)?
         } else {
-            #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-            let fast=matches!(MODE4212.get(),5|6|8..=15|19|20);
-            #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-            let encoded=if fast{short_forward(row,&terms)?}else{encode(row,&terms)?};
-            #[cfg(not(all(feature="experimental-v42",feature="codec-probe")))]
-            let encoded=encode(row,&terms)?;
+            #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+            let fast = matches!(MODE4212.get(), 5 | 6 | 8..=15 | 19 | 20);
+            #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+            let encoded = if fast {
+                short_forward(row, &terms)?
+            } else {
+                encode(row, &terms)?
+            };
+            #[cfg(not(all(feature = "experimental-v42", feature = "codec-probe")))]
+            let encoded = encode(row, &terms)?;
             encoded
         };
         #[cfg(all(test, not(feature = "no-fold-trace")))]
@@ -381,111 +396,195 @@ fn emit_winners(
         out.insert(doc_key(off), encoded);
         #[cfg(all(test, not(feature = "no-fold-trace")))]
         pipeline::detail(6, start.elapsed());
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))] {split4212(&mut timer,2);drop(terms);drop(owned);split4212(&mut timer,4);}
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        {
+            split4212(&mut timer, 2);
+            drop(terms);
+            drop(owned);
+            split4212(&mut timer, 4);
+        }
     }
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))] if let Some(a)=arena{a.finish(out,changes,serial)?;split4212(&mut timer,3);}
+    #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+    if let Some(a) = arena {
+        a.finish(out, changes, serial)?;
+        split4212(&mut timer, 3);
+    }
     Ok(())
 }
 
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-fn scatter15(out:&mut Writes, changes:&mut Changes, serial:u64, mut winners:Vec<Winner<'_>>, parts:usize)->Result<()> {
+#[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+fn scatter15(
+    out: &mut Writes,
+    changes: &mut Changes,
+    serial: u64,
+    mut winners: Vec<Winner<'_>>,
+    parts: usize,
+) -> Result<()> {
     // Each posting fits a single block. Contiguous ranges preserve offset order.
-    if winners.len()>postings::PER_BLOCK as usize || !(2..=4).contains(&parts){return Err(bad())}
-    let n=winners.len();
-    let mut ranges=Vec::with_capacity(parts);
-    for j in (1..parts).rev(){ranges.push(winners.split_off(n*j/parts));}
-    let mode=MODE4212.get();
-    std::thread::scope(|scope|->Result<()>{
-        let mut jobs=Vec::new();
-        for group in ranges.into_iter().rev(){
-            jobs.push(std::thread::Builder::new().stack_size(512<<10).spawn_scoped(scope,move ||->Result<_>{
-                MODE4212.set(mode);
-                let mut local=Writes::default();
-                let mut inc=Changes::default();
-                emit_winners(&mut local,&mut inc,serial,group,#[cfg(test)] None)?;
-                Ok((sorted(local),inc))
-            }).map_err(from_io)?);
+    if winners.len() > postings::PER_BLOCK as usize || !(2..=4).contains(&parts) {
+        return Err(bad());
+    }
+    let n = winners.len();
+    let mut ranges = Vec::with_capacity(parts);
+    for j in (1..parts).rev() {
+        ranges.push(winners.split_off(n * j / parts));
+    }
+    let mode = MODE4212.get();
+    std::thread::scope(|scope| -> Result<()> {
+        let mut jobs = Vec::new();
+        for group in ranges.into_iter().rev() {
+            jobs.push(
+                std::thread::Builder::new()
+                    .stack_size(512 << 10)
+                    .spawn_scoped(scope, move || -> Result<_> {
+                        MODE4212.set(mode);
+                        let mut local = Writes::default();
+                        let mut inc = Changes::default();
+                        emit_winners(
+                            &mut local,
+                            &mut inc,
+                            serial,
+                            group,
+                            #[cfg(test)]
+                            None,
+                        )?;
+                        Ok((sorted(local), inc))
+                    })
+                    .map_err(from_io)?,
+            );
         }
-        emit_winners(out,changes,serial,winners,#[cfg(test)] None)?;
-        for job in jobs{
-            let (local,inc)=job.join().map_err(|_|bad())??;
-            for (k,v) in local{
-                if k.first()==Some(&b'q'){
-                    #[cfg(any(feature="live-arena",not(feature="live-flat")))]
+        emit_winners(
+            out,
+            changes,
+            serial,
+            winners,
+            #[cfg(test)]
+            None,
+        )?;
+        for job in jobs {
+            let (local, inc) = job.join().map_err(|_| bad())??;
+            for (k, v) in local {
+                if k.first() == Some(&b'q') {
+                    #[cfg(any(feature = "live-arena", not(feature = "live-flat")))]
                     out.entry(k).or_default().extend(v);
-                    #[cfg(all(not(feature="live-arena"),feature="live-flat"))]
-                    for bytes in v.chunks_exact(8){post(out,k.clone(),number(bytes)?);}
-                }else{out.insert(k,v);}
+                    #[cfg(all(not(feature = "live-arena"), feature = "live-flat"))]
+                    for bytes in v.chunks_exact(8) {
+                        post(out, k.clone(), number(bytes)?);
+                    }
+                } else {
+                    out.insert(k, v);
+                }
             }
-            for (term,(_,count)) in inc{
-                let add=&mut changes.entry(term).or_default().1;
-                *add=add.checked_add(count).ok_or_else(limit)?;
+            for (term, (_, count)) in inc {
+                let add = &mut changes.entry(term).or_default().1;
+                *add = add.checked_add(count).ok_or_else(limit)?;
             }
         }
         Ok(())
     })
 }
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-pub(super) fn reduce16(cut:&LiveCut,out:&mut Writes,serial:u64,winners:Vec<Winner<'_>>,deaths:Vec<Changes>,p:usize)->Result<()>{
-    if !cut.blind || deaths.len()!=p || winners.len()>postings::PER_BLOCK as usize{return Err(bad())}
-    let mut groups:Vec<Vec<_>>=(0..p).map(|_|vec![]).collect();
-    for w in winners{groups[w.0.offset as usize%p].push(w)}
-    let inputs=groups.into_iter().zip(deaths).collect();
-    let mut outputs=lab16::map(p,inputs,|(group,mut changes)|{
+#[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+pub(super) fn reduce16(
+    cut: &LiveCut,
+    out: &mut Writes,
+    serial: u64,
+    winners: Vec<Winner<'_>>,
+    deaths: Vec<Changes>,
+    p: usize,
+) -> Result<()> {
+    if !cut.blind || deaths.len() != p || winners.len() > postings::PER_BLOCK as usize {
+        return Err(bad());
+    }
+    let mut groups: Vec<Vec<_>> = (0..p).map(|_| vec![]).collect();
+    for w in winners {
+        groups[w.0.offset as usize % p].push(w)
+    }
+    let inputs = groups.into_iter().zip(deaths).collect();
+    let mut outputs = lab16::map(p, inputs, |(group, mut changes)| {
         MODE4212.set(13);
-        let mut local=Writes::default();
-        let result=emit_winners(&mut local,&mut changes,serial,group,#[cfg(test)] None);
+        let mut local = Writes::default();
+        let result = emit_winners(
+            &mut local,
+            &mut changes,
+            serial,
+            group,
+            #[cfg(test)]
+            None,
+        );
         MODE4212.set(0);
         result?;
-        let mut docs=Rows::new();
-        let mut boxes=vec![Vec::new();p];
-        for (k,v) in sorted(local){
-            if k.first()==Some(&b'q'){
-                let term=k.get(1..k.len().checked_sub(16).ok_or_else(bad)?).ok_or_else(bad)?;
-                let (remove,add)=changes.remove(term).ok_or_else(bad)?;
-                if add*8!=v.len() as u64{return Err(bad())}
-                boxes[lab16::shard(term,p)].push((term.to_vec(),remove,v));
-            }else{docs.insert(k,v);}
-        }
-        for (k,(remove,add)) in changes {
-            if add!=0{return Err(bad())}
-            boxes[lab16::shard(&k,p)].push((k,remove,Vec::new()));
-        }
-        Ok((docs,boxes))
-    })?;
-    let mut inboxes:Vec<Vec<_>>=(0..p).map(|_|vec![]).collect();
-    for (docs,boxes) in outputs.drain(..){
-        for (key,val) in docs{out.insert(key,val);}
-        for (inbox,b) in inboxes.iter_mut().zip(boxes){inbox.push(b)}
-    }
-    let results=lab16::map(p,inboxes,|inbox|{
-        let mut terms=HashMap::<Vec<u8>,(u64,Vec<u64>)>::new();
-        for (k,remove,v) in inbox.into_iter().flatten(){
-            let entry=terms.entry(k).or_default();
-            entry.0=entry.0.checked_add(remove).ok_or_else(limit)?;
-            for b in v.chunks_exact(8){entry.1.push(number(b)?);}
-        }
-        let mut rows=Rows::new();
-        let mut debt=vec![];
-        for (k,(remove,mut ids)) in terms{
-            if !ids.is_empty(){
-                ids.sort_unstable();
-                if ids.windows(2).any(|w| w[0]>=w[1]){return Err(bad())}
-                let mut q=mask(b'q',&k);
-                q.extend(serial.to_be_bytes());q.extend(0u64.to_be_bytes());
-                let mut v=Vec::with_capacity(8*ids.len());
-                for &o in &ids{write_u64(&mut v,o)}
-                rows.insert(q,v);
+        let mut docs = Rows::new();
+        let mut boxes = vec![Vec::new(); p];
+        for (k, v) in sorted(local) {
+            if k.first() == Some(&b'q') {
+                let term = k.get(1..k.len().checked_sub(16).ok_or_else(bad)?).ok_or_else(bad)?;
+                let (remove, add) = changes.remove(term).ok_or_else(bad)?;
+                if add * 8 != v.len() as u64 {
+                    return Err(bad());
+                }
+                boxes[lab16::shard(term, p)].push((term.to_vec(), remove, v));
+            } else {
+                docs.insert(k, v);
             }
-            rows.insert(mask(b'c',&k),counter::delta(remove,ids.len() as u64));
-            if remove>0{debt.push(k)}
         }
-        Ok((rows,debt))
+        for (k, (remove, add)) in changes {
+            if add != 0 {
+                return Err(bad());
+            }
+            boxes[lab16::shard(&k, p)].push((k, remove, Vec::new()));
+        }
+        Ok((docs, boxes))
     })?;
-    for (rows,debt) in results{
-        for (key,val) in rows{out.insert(key,val);}
-        let mut ring=cut.candidates.lock().unwrap();
-        for term in debt{ring.push(term)}
+    let mut inboxes: Vec<Vec<_>> = (0..p).map(|_| vec![]).collect();
+    for (docs, boxes) in outputs.drain(..) {
+        for (key, val) in docs {
+            out.insert(key, val);
+        }
+        for (inbox, b) in inboxes.iter_mut().zip(boxes) {
+            inbox.push(b)
+        }
+    }
+    let results = lab16::map(p, inboxes, |inbox| {
+        let mut terms = HashMap::<Vec<u8>, (u64, Vec<u64>)>::new();
+        for (k, remove, v) in inbox.into_iter().flatten() {
+            let entry = terms.entry(k).or_default();
+            entry.0 = entry.0.checked_add(remove).ok_or_else(limit)?;
+            for b in v.chunks_exact(8) {
+                entry.1.push(number(b)?);
+            }
+        }
+        let mut rows = Rows::new();
+        let mut debt = vec![];
+        for (k, (remove, mut ids)) in terms {
+            if !ids.is_empty() {
+                ids.sort_unstable();
+                if ids.windows(2).any(|w| w[0] >= w[1]) {
+                    return Err(bad());
+                }
+                let mut q = mask(b'q', &k);
+                q.extend(serial.to_be_bytes());
+                q.extend(0u64.to_be_bytes());
+                let mut v = Vec::with_capacity(8 * ids.len());
+                for &o in &ids {
+                    write_u64(&mut v, o)
+                }
+                rows.insert(q, v);
+            }
+            rows.insert(mask(b'c', &k), counter::delta(remove, ids.len() as u64));
+            if remove > 0 {
+                debt.push(k)
+            }
+        }
+        Ok((rows, debt))
+    })?;
+    for (rows, debt) in results {
+        for (key, val) in rows {
+            out.insert(key, val);
+        }
+        let mut ring = cut.candidates.lock().unwrap();
+        for term in debt {
+            ring.push(term)
+        }
     }
     Ok(())
 }
@@ -498,26 +597,40 @@ pub(super) fn write(
     #[cfg(test)] direct: Option<&verified::VerifiedBatch>,
 ) -> Result<()> {
     #[allow(unused_mut)]
-    let mut parts=1;
-    #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-    if winners.len()>=4 && winners.len()<=postings::PER_BLOCK as usize{
-        parts=match MODE4212.get(){14=>2,15=>4,_=>1};
+    let mut parts = 1;
+    #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+    if winners.len() >= 4 && winners.len() <= postings::PER_BLOCK as usize {
+        parts = match MODE4212.get() {
+            14 => 2,
+            15 => 4,
+            _ => 1,
+        };
     }
     #[cfg(test)]
-    if direct.is_some(){parts=1;}
-    if parts==1{
-        emit_winners(out,&mut changes,serial,winners,#[cfg(test)] direct)?;
+    if direct.is_some() {
+        parts = 1;
+    }
+    if parts == 1 {
+        emit_winners(
+            out,
+            &mut changes,
+            serial,
+            winners,
+            #[cfg(test)]
+            direct,
+        )?;
     } else {
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
         {
-            let begin=std::time::Instant::now();
-            let before=SUB4212.get();
-            scatter15(out,&mut changes,serial,winners,parts)?;
+            let begin = std::time::Instant::now();
+            let before = SUB4212.get();
+            scatter15(out, &mut changes, serial, winners, parts)?;
             SUB4212.set(before);
-            split4212(&mut Some(begin),3);
+            split4212(&mut Some(begin), 3);
         }
     }
-    #[cfg(all(feature="experimental-v42",feature="codec-probe"))] let mut timer=(MODE4212.get()!=0).then(std::time::Instant::now);
+    #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+    let mut timer = (MODE4212.get() != 0).then(std::time::Instant::now);
     #[cfg(all(test, not(feature = "no-fold-trace")))]
     let start = Instant::now();
     if cut.blind {
@@ -530,7 +643,8 @@ pub(super) fn write(
         }
         #[cfg(all(test, not(feature = "no-fold-trace")))]
         pipeline::detail(7, start.elapsed());
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))] split4212(&mut timer,5);
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        split4212(&mut timer, 5);
         return Ok(());
     }
     let mut old = cut.resolve(changes.keys().map(|t| mask(b'c', t)))?;
@@ -563,7 +677,8 @@ pub(super) fn write(
     }
     #[cfg(all(test, not(feature = "no-fold-trace")))]
     pipeline::detail(7, start.elapsed());
-#[cfg(all(feature="experimental-v42",feature="codec-probe"))] split4212(&mut timer,5);
+    #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+    split4212(&mut timer, 5);
     Ok(())
 }
 // Only durable cuts enter purge. Resolve tombstones against the pinned cut.
@@ -966,80 +1081,109 @@ fn sorted_hint_matches_unsorted_token_and_posting_output() -> Result<()> {
     fs::remove_dir_all(root).map_err(from_io)
 }
 
-#[cfg(all(test,feature="experimental-v42",feature="codec-probe"))]
+#[cfg(all(test, feature = "experimental-v42", feature = "codec-probe"))]
 #[test]
-fn short_forward_and_private_removal_agree()->Result<()>{
-    for n in [0,1,20,90]{
-        let raw:Vec<_>=(0..n).map(|i|format!("prefix{i:04}")).collect();
-        let terms:Vec<_>=raw.iter().map(|s|s.as_bytes()).collect();
-        let row=DocRow{producer:"p".into(),state:Some("s".into()),path:"doc".into(),terms:vec![]}.encode();
-        let a=encode(row.clone(),&terms)?;
-        let b=short_forward(row,&terms)?;
-        let mut x=Changes::new();let mut y=Changes::new();
-        assert_eq!(remove(&a,&mut x)?.encode(),remove_impl(&b,&mut y,true)?.encode());
-        assert_eq!(x,y);
-        assert!(remove_impl(&b[..b.len()-1],&mut Changes::new(),true).is_err());
+fn short_forward_and_private_removal_agree() -> Result<()> {
+    for n in [0, 1, 20, 90] {
+        let raw: Vec<_> = (0..n).map(|i| format!("prefix{i:04}")).collect();
+        let terms: Vec<_> = raw.iter().map(|s| s.as_bytes()).collect();
+        let row = DocRow {
+            producer: "p".into(),
+            state: Some("s".into()),
+            path: "doc".into(),
+            terms: vec![],
+        }
+        .encode();
+        let a = encode(row.clone(), &terms)?;
+        let b = short_forward(row, &terms)?;
+        let mut x = Changes::new();
+        let mut y = Changes::new();
+        assert_eq!(remove(&a, &mut x)?.encode(), remove_impl(&b, &mut y, true)?.encode());
+        assert_eq!(x, y);
+        assert!(remove_impl(&b[..b.len() - 1], &mut Changes::new(), true).is_err());
     }
     Ok(())
 }
 
-#[cfg(all(test,feature="experimental-v42",feature="codec-probe",not(feature="live-flat")))]
+#[cfg(all(
+    test,
+    feature = "experimental-v42",
+    feature = "codec-probe",
+    not(feature = "live-flat")
+))]
 #[test]
-fn scatter15_matches_serial_bytes()->Result<()> {
+fn scatter15_matches_serial_bytes() -> Result<()> {
     use super::super::tests::put;
-    let mut rows=Vec::new();
+    let mut rows = Vec::new();
     for i in 0..513 {
-        let m=put("key",&format!("alpha a{} alpha shared",i%27),4).0;
-        let mut r=Record{id:m.id,key:m.key,offset:i,..Default::default()};
+        let m = put("key", &format!("alpha a{} alpha shared", i % 27), 4).0;
+        let mut r = Record {
+            id: m.id,
+            key: m.key,
+            offset: i,
+            ..Default::default()
+        };
         r.value.set(m.value.unwrap());
         rows.push(r);
     }
-    let group=||rows.iter().map(|r|(r,None,None)).collect::<Vec<_>>();
+    let group = || rows.iter().map(|r| (r, None, None)).collect::<Vec<_>>();
     MODE4212.set(13);
-    let mut wanted=Writes::default();
-    let mut counts=Changes::default();
-    counts.insert(id(b"shared")?,(22,0));
-    emit_winners(&mut wanted,&mut counts,71,group(),None)?;
+    let mut wanted = Writes::default();
+    let mut counts = Changes::default();
+    counts.insert(id(b"shared")?, (22, 0));
+    emit_winners(&mut wanted, &mut counts, 71, group(), None)?;
     for p in 2..=4 {
-        let mut out=Writes::default();
-        let mut changes=Changes::default();
-        changes.insert(id(b"shared")?,(22,0));
-        scatter15(&mut out,&mut changes,71,group(),p)?;
-        assert_eq!(changes,counts);
-        assert_eq!(out,wanted);
+        let mut out = Writes::default();
+        let mut changes = Changes::default();
+        changes.insert(id(b"shared")?, (22, 0));
+        scatter15(&mut out, &mut changes, 71, group(), p)?;
+        assert_eq!(changes, counts);
+        assert_eq!(out, wanted);
     }
     MODE4212.set(0);
     Ok(())
 }
 
-
-#[cfg(all(test,feature="experimental-v42",feature="codec-probe",not(feature="live-flat")))]
+#[cfg(all(
+    test,
+    feature = "experimental-v42",
+    feature = "codec-probe",
+    not(feature = "live-flat")
+))]
 #[test]
-fn partition16_matches_signed_deltas()->Result<()> {
+fn partition16_matches_signed_deltas() -> Result<()> {
     use super::super::tests::put;
-    let mut rows=Vec::new();
+    let mut rows = Vec::new();
     for i in 0..513 {
-        let m=put("key",&format!("alpha a{} alpha shared",i%27),4).0;
-        let mut r=Record{id:m.id,key:m.key,offset:i*3,..Default::default()};
+        let m = put("key", &format!("alpha a{} alpha shared", i % 27), 4).0;
+        let mut r = Record {
+            id: m.id,
+            key: m.key,
+            offset: i * 3,
+            ..Default::default()
+        };
         r.value.set(m.value.unwrap());
         rows.push(r);
     }
-    let group=||rows.iter().map(|r|(r,None,None)).collect::<Vec<_>>();
+    let group = || rows.iter().map(|r| (r, None, None)).collect::<Vec<_>>();
     MODE4212.set(13);
-    let cut=LiveCut{blind:true,..Default::default()};
-    let mut wanted=Writes::default();
-    let mut counts=Changes::default();
-    counts.insert(id(b"shared")?,(22,0));
-    counts.insert(id(b"gone")?,(1,0));
-    write(&cut,&mut wanted,counts,71,group(),None)?;
-    for p in [2,4] {
-        let mut out=Writes::default();
-        let mut changes=vec![Changes::default();p];
-        changes[0].insert(id(b"shared")?,(12,0));
-        changes[p-1].insert(id(b"shared")?,(10,0));
-        changes[1].insert(id(b"gone")?,(1,0));
-        reduce16(&cut,&mut out,71,group(),changes,p)?;
-        assert_eq!(out,wanted);
+    let cut = LiveCut {
+        blind: true,
+        ..Default::default()
+    };
+    let mut wanted = Writes::default();
+    let mut counts = Changes::default();
+    counts.insert(id(b"shared")?, (22, 0));
+    counts.insert(id(b"gone")?, (1, 0));
+    write(&cut, &mut wanted, counts, 71, group(), None)?;
+    for p in [2, 4] {
+        let mut out = Writes::default();
+        let mut changes = vec![Changes::default(); p];
+        changes[0].insert(id(b"shared")?, (12, 0));
+        changes[p - 1].insert(id(b"shared")?, (10, 0));
+        changes[1].insert(id(b"gone")?, (1, 0));
+        reduce16(&cut, &mut out, 71, group(), changes, p)?;
+        assert_eq!(out, wanted);
     }
     MODE4212.set(0);
     Ok(())

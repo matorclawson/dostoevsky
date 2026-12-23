@@ -438,7 +438,9 @@ fn delta_spilled_guides_check_boundaries_and_crc() -> Result<()> {
     f.write_all(&[0; 101])
         .and_then(|_| f.write_all(&bytes))
         .map_err(from_io)?;
-    #[cfg(feature="experimental-v42")]let f=f.raw;let file = Arc::new(Input::Native(f));
+    #[cfg(feature = "experimental-v42")]
+    let f = f.raw;
+    let file = Arc::new(Input::Native(f));
     let d = Directory::stream(
         &root,
         bytes.as_slice(),

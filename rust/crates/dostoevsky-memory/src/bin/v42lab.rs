@@ -1,11 +1,11 @@
 //! Isolated v42 storage experiment. Never opens a production store.
 #![forbid(unsafe_code)]
-#[cfg(all(feature="lab-jemalloc",not(feature="lab-heap")))]
+#[cfg(all(feature = "lab-jemalloc", not(feature = "lab-heap")))]
 #[global_allocator]
-static ALLOC15:tikv_jemallocator::Jemalloc=tikv_jemallocator::Jemalloc;
-#[cfg(feature="lab-heap")]
+static ALLOC15: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+#[cfg(feature = "lab-heap")]
 #[global_allocator]
-static HEAP:dostoevsky_memory::heap4213::Track=dostoevsky_memory::heap4213::Track;
+static HEAP: dostoevsky_memory::heap4213::Track = dostoevsky_memory::heap4213::Track;
 include!("../crypto18.inc");
 fn scratch() -> R<File> {
     let path = std::env::temp_dir().join(format!("d42-{:x}", u(&random::<8>()?)));
@@ -265,18 +265,53 @@ mod grouped;
 #[path = "v42lab/recovery.rs"]
 mod recovery;
 fn main() -> R<()> {
-    if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--version")){dostoevsky_memory::provenance::print(env!("CARGO_BIN_NAME"));return Ok(())}
-    #[cfg(all(feature="native-live",feature="codec-probe"))]
-    if matches!(std::env::args().nth(1).as_deref(),Some("profile4212"|"profile4213"|"profile4214"|"profile4215"|"profile4216"|"profile4217"|"profile4218"|"profile4219")){dostoevsky_memory::provenance::print(env!("CARGO_BIN_NAME"));return recovery::integrated::run4211();}
-    if std::env::args().nth(1).as_deref()==Some("profile4211"){return recovery::integrated::run4211();}
-    if std::env::args().nth(1).as_deref()==Some("profile429") || std::env::args().nth(1).as_deref()==Some("profile4210"){return recovery::integrated::run429();}
-    #[cfg(all(feature="native-live",feature="codec-probe"))]
-    if matches!(std::env::args().nth(1).as_deref(),Some("profile426"|"profile427"|"profile428")) {return recovery::profile426();}
-    #[cfg(feature="native-live")]
-    if std::env::args().nth(1).as_deref() == Some("stream425") { return recovery::stream425(); }
-    if std::env::args().nth(1).as_deref() == Some("reconcile-demo") { return recovery::reconciliation_demo(); }
-    #[cfg(feature="native-live")]
-    if std::env::args().nth(1).as_deref() == Some("indexed") { return recovery::bench(); }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
+        dostoevsky_memory::provenance::print(env!("CARGO_BIN_NAME"));
+        return Ok(());
+    }
+    #[cfg(all(feature = "native-live", feature = "codec-probe"))]
+    if matches!(
+        std::env::args().nth(1).as_deref(),
+        Some(
+            "profile4212"
+                | "profile4213"
+                | "profile4214"
+                | "profile4215"
+                | "profile4216"
+                | "profile4217"
+                | "profile4218"
+                | "profile4219"
+        )
+    ) {
+        dostoevsky_memory::provenance::print(env!("CARGO_BIN_NAME"));
+        return recovery::integrated::run4211();
+    }
+    if std::env::args().nth(1).as_deref() == Some("profile4211") {
+        return recovery::integrated::run4211();
+    }
+    if std::env::args().nth(1).as_deref() == Some("profile429")
+        || std::env::args().nth(1).as_deref() == Some("profile4210")
+    {
+        return recovery::integrated::run429();
+    }
+    #[cfg(all(feature = "native-live", feature = "codec-probe"))]
+    if matches!(
+        std::env::args().nth(1).as_deref(),
+        Some("profile426" | "profile427" | "profile428")
+    ) {
+        return recovery::profile426();
+    }
+    #[cfg(feature = "native-live")]
+    if std::env::args().nth(1).as_deref() == Some("stream425") {
+        return recovery::stream425();
+    }
+    if std::env::args().nth(1).as_deref() == Some("reconcile-demo") {
+        return recovery::reconciliation_demo();
+    }
+    #[cfg(feature = "native-live")]
+    if std::env::args().nth(1).as_deref() == Some("indexed") {
+        return recovery::bench();
+    }
     if std::env::args().nth(1).as_deref() == Some("recovery-wave") {
         return recovery::wave();
     }

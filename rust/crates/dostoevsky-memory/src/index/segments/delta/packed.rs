@@ -56,36 +56,40 @@ impl Batch {
         if bytes > u32::MAX as usize || bytes + 4 * (n + 1) + 8 * words > limit_bytes {
             return Err(limit());
         }
-        #[cfg(all(feature="experimental-v42",feature="codec-probe"))]
-        if lab16::width()>1 && rows.len()>=512 {
-            let p=lab16::width();
-            let mut iter16=rows.into_iter();
-            let groups=(0..p).map(|_|iter16.by_ref().take(n.div_ceil(p)).collect::<Vec<_>>()).collect();
-            let pieces=lab16::map(p,groups,|chunk|{
-                let capacity=chunk.iter().map(|(k,v)|4+k.len()+v.len()).sum();
-                let mut data=Vec::with_capacity(capacity);
-                let mut offsets=Vec::with_capacity(chunk.len());
-                let mut filter=vec![0;words];
-                for (k,v) in chunk{
-                    let (i,mask)=fingerprint(&k);
-                    filter[i%words]|=mask;
+        #[cfg(all(feature = "experimental-v42", feature = "codec-probe"))]
+        if lab16::width() > 1 && rows.len() >= 512 {
+            let p = lab16::width();
+            let mut iter16 = rows.into_iter();
+            let groups = (0..p)
+                .map(|_| iter16.by_ref().take(n.div_ceil(p)).collect::<Vec<_>>())
+                .collect();
+            let pieces = lab16::map(p, groups, |chunk| {
+                let capacity = chunk.iter().map(|(k, v)| 4 + k.len() + v.len()).sum();
+                let mut data = Vec::with_capacity(capacity);
+                let mut offsets = Vec::with_capacity(chunk.len());
+                let mut filter = vec![0; words];
+                for (k, v) in chunk {
+                    let (i, mask) = fingerprint(&k);
+                    filter[i % words] |= mask;
                     offsets.push(data.len() as u32);
-                    write_u32(&mut data,k.len() as u32);
+                    write_u32(&mut data, k.len() as u32);
                     data.extend_from_slice(&k);
                     data.extend_from_slice(&v);
                 }
-                Ok((data,offsets,filter))
+                Ok((data, offsets, filter))
             })?;
-            let mut data=Vec::with_capacity(bytes);
-            let mut offsets=Vec::with_capacity(n+1);
-            let mut filter=vec![0;words];
-            for (piece,local,bits) in pieces{
-                for (word,mask) in filter.iter_mut().zip(bits){*word|=mask}
-                offsets.extend(local.into_iter().map(|o|o+data.len() as u32));
+            let mut data = Vec::with_capacity(bytes);
+            let mut offsets = Vec::with_capacity(n + 1);
+            let mut filter = vec![0; words];
+            for (piece, local, bits) in pieces {
+                for (word, mask) in filter.iter_mut().zip(bits) {
+                    *word |= mask
+                }
+                offsets.extend(local.into_iter().map(|o| o + data.len() as u32));
                 data.extend_from_slice(&piece);
             }
             offsets.push(bytes as u32);
-            return Ok(Self{data,offsets,filter})
+            return Ok(Self { data, offsets, filter });
         }
         let mut batch = Self {
             data: Vec::with_capacity(bytes),
@@ -341,17 +345,19 @@ fn transposed_snapshot_and_slot_order() -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(test,feature="experimental-v42",feature="codec-probe"))]
+#[cfg(all(test, feature = "experimental-v42", feature = "codec-probe"))]
 #[test]
-fn pack16_matches_serial()->Result<()> {
-    let rows:Rows=(0u64..1031).map(|i|(i.to_be_bytes().to_vec(),vec![21;(i%67) as usize])).collect();
-    let reference=Batch::pack(rows.clone(),1<<20)?;
-    for mode in [17,18]{
+fn pack16_matches_serial() -> Result<()> {
+    let rows: Rows = (0u64..1031)
+        .map(|i| (i.to_be_bytes().to_vec(), vec![21; (i % 67) as usize]))
+        .collect();
+    let reference = Batch::pack(rows.clone(), 1 << 20)?;
+    for mode in [17, 18] {
         MODE4212.set(mode);
-        let actual=Batch::pack(rows.clone(),1<<20)?;
-        assert_eq!(actual.data,reference.data);
-        assert_eq!(actual.offsets,reference.offsets);
-        assert_eq!(actual.filter,reference.filter);
+        let actual = Batch::pack(rows.clone(), 1 << 20)?;
+        assert_eq!(actual.data, reference.data);
+        assert_eq!(actual.offsets, reference.offsets);
+        assert_eq!(actual.filter, reference.filter);
     }
     MODE4212.set(0);
     Ok(())

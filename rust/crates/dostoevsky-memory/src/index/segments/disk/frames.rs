@@ -27,7 +27,8 @@ impl Writer {
             .write(true)
             .open(&path)
             .map_err(from_io)?;
-        let table=ephemeral(table,&path).map_err(from_io)?;fs::remove_file(path).map_err(from_io)?;
+        let table = ephemeral(table, &path).map_err(from_io)?;
+        fs::remove_file(path).map_err(from_io)?;
         Ok(Self {
             lz4,
             pos: 0,

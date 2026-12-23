@@ -3,8 +3,8 @@
 include!("crypto18.inc");
 include!("wal18.inc");
 use crate::{
-    PreparedPut,
     index::segments::delta::{LiveCut, WaveLab},
+    PreparedPut,
 };
 use dostoevsky_core::node::Context;
 use std::{
@@ -95,7 +95,11 @@ impl Vault {
                 match root.restore(&file, &key, &state, &dir) {
                     Ok(live) => {
                         if std::env::var_os("DOST_PROFILE").is_some() {
-                            eprintln!("prepare_us={} checkpoint_us={}", (mount_start-recovered).as_micros(), (clock.elapsed()-mount_start).as_micros());
+                            eprintln!(
+                                "prepare_us={} checkpoint_us={}",
+                                (mount_start - recovered).as_micros(),
+                                (clock.elapsed() - mount_start).as_micros()
+                            );
                             eprintln!(
                                 "derive_us={} wal_us={} mount_us={} writer={}",
                                 derived.as_micros(),
@@ -263,8 +267,8 @@ fn isolation18() -> R<()> {
 }
 
 use std::sync::{
+    mpsc::{sync_channel, SyncSender},
     Arc,
-    mpsc::{SyncSender, sync_channel},
 };
 enum Request {
     Group(Vec<PreparedPut>),

@@ -4,7 +4,10 @@ fn main() {
 }
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--version")){dostoevsky_memory::provenance::print(env!("CARGO_BIN_NAME"));return Ok(())}
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
+        dostoevsky_memory::provenance::print(env!("CARGO_BIN_NAME"));
+        return Ok(());
+    }
     use dostoevsky_format::sha256;
     use dostoevsky_memory::index::segments::bundle::*;
     use std::{fs, path::Path, time::Instant};
@@ -28,7 +31,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .filter(|i| fs::read_link(format!("/proc/self/fd/{i}")).is_ok())
                 .count()
         } else {
-            fs::read_dir(if cfg!(target_os="macos"){"/dev/fd"}else{"/proc/self/fd"}).unwrap().count()
+            fs::read_dir(if cfg!(target_os = "macos") {
+                "/dev/fd"
+            } else {
+                "/proc/self/fd"
+            })
+            .unwrap()
+            .count()
         }
     };
     let before = fd();

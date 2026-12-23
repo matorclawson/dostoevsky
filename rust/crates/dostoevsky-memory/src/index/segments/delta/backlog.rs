@@ -16,7 +16,8 @@ pub(super) fn scratch(root: &Path) -> Result<PageFile> {
         ));
         match fs::OpenOptions::new().read(true).write(true).create_new(true).open(&p) {
             Ok(f) => {
-                let f=ephemeral(f,&p).map_err(from_io)?;fs::remove_file(p).map_err(from_io)?;
+                let f = ephemeral(f, &p).map_err(from_io)?;
+                fs::remove_file(p).map_err(from_io)?;
                 break f;
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,

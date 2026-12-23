@@ -16,10 +16,10 @@ impl Vault {
         Ok(Self(core18::Vault::open(&path)?))
     }
     #[pyo3(signature=(id,key,*,persistent=None))]
-    fn compartment(&self, py: Python<'_>, id: &str, key: &[u8],persistent:Option<bool>) -> PyResult<Compartment> {
-        Ok(Compartment(Mutex::new(Some(
-            py.detach(|| self.0.compartment_with_persistence(id, key,persistent))?,
-        ))))
+    fn compartment(&self, py: Python<'_>, id: &str, key: &[u8], persistent: Option<bool>) -> PyResult<Compartment> {
+        Ok(Compartment(Mutex::new(Some(py.detach(|| {
+            self.0.compartment_with_persistence(id, key, persistent)
+        })?))))
     }
 }
 impl Compartment {
@@ -75,7 +75,9 @@ impl Stream {
     fn ack(&self, py: Python<'_>, seq: u64) -> PyResult<()> {
         py.detach(|| self.with(|s| s.ack(seq)))
     }
-    fn needs_reconciliation(&self) -> PyResult<bool> { self.with(|s| Ok(s.needs_reconciliation())) }
+    fn needs_reconciliation(&self) -> PyResult<bool> {
+        self.with(|s| Ok(s.needs_reconciliation()))
+    }
     fn cursor(&self) -> PyResult<u64> {
         self.with(|s| Ok(s.acknowledged()))
     }

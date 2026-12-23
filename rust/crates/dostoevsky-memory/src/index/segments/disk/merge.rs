@@ -234,7 +234,7 @@ pub(in crate::index::segments) fn merge(root: &Path, parts: &[Arc<Run>], stats: 
         inputs.push(Source::new(r, (r.start - start) as u32)?)
     }
     let tmp = root.join(format!("merge-{start}-staging"));
-    let file = staged(&tmp,&path(root,start,end,level)).map_err(from_io)?;
+    let file = staged(&tmp, &path(root, start, end, level)).map_err(from_io)?;
     let mut pace = Pace {
         since: Instant::now(),
         bytes: 0,

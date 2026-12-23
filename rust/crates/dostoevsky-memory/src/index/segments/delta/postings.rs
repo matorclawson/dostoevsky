@@ -125,7 +125,8 @@ impl Output {
                 ));
                 match fs::OpenOptions::new().create_new(true).write(true).read(true).open(&p) {
                     Ok(f) => {
-                        let f=ephemeral(f,&p).map_err(from_io)?;fs::remove_file(p).map_err(from_io)?;
+                        let f = ephemeral(f, &p).map_err(from_io)?;
+                        fs::remove_file(p).map_err(from_io)?;
                         file = Some(f);
                         break;
                     }

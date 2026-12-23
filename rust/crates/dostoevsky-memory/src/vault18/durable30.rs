@@ -471,7 +471,7 @@ mod tests {
             c.flush()?;
             panic!("missed hook")
         }
-        for g in [1, 2, 4, MAX_GROUP] {
+        for g in [1, 2, 4, MAX_GROUP as u64] {
             for at in [
                 "before",
                 "torn_wal",
@@ -521,7 +521,7 @@ mod tests {
                     }
                     _ => {
                         let c = result?;
-                        assert_eq!(c.state.seq, &if at == "before" { 2 } else { 2 + g });
+                        assert_eq!(c.state.seq, if at == "before" { 2 } else { 2 + g });
                         format!("Opened({})", c.state.seq)
                     }
                 };

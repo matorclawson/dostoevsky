@@ -68,7 +68,7 @@ def main():
             match = " OR ".join('"' + t.replace('"', '""') + '"' for t in ts)
             rows = c.execute("SELECT docid, bm25(d) FROM d WHERE d MATCH ? ORDER BY bm25(d) LIMIT ?", (match, a.limit)).fetchall()
             for rank, (docid, score) in enumerate(rows, 1):
-                out.write(f"{qid} Q0 {docid} {rank} {-score:.6f} {a.tag}\n")
+                out.write(f"{qid} Q0 {docid} {rank} {-score!r} {a.tag}\n")  # full precision: rounding ties small scores
 
 
 if __name__ == "__main__":

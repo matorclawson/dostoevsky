@@ -10,7 +10,7 @@ fn main() {
         println!("cargo:rerun-if-env-changed={key}");
         println!(
             "cargo:rustc-env={key}={}",
-            std::env::var(&key).unwrap_or(fallback).trim()
+            std::env::var(key).unwrap_or(fallback).trim()
         );
     }
     println!("cargo:rustc-env=DOST_TARGET={}", std::env::var("TARGET").unwrap());

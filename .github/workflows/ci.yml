@@ -1,0 +1,82 @@
+name: ci
+
+# A pull request gets one quick job, `smoke`, that finishes in a few minutes:
+# formatting and syntax of what a change most often breaks. The full multi-language
+# verification runs after a merge to main and every night. There is no Go kit and no
+# Pandoc here: the engine is Rust, and the release tools are Python from the standard library.
+
+# A push to main is not a trigger here: publish.yml calls this workflow (workflow_call) as its
+# `verify` job, so the full verification is a gate of the tag and of every registry publication
+# and runs whether or not releases are switched on.
+on:
+  pull_request:
+  workflow_call:
+  schedule:
+    - cron: "41 3 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NO_COLOR: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  smoke:
+    name: smoke
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - name: Toolchain pinned in rust/rust-toolchain.toml
+        working-directory: rust
+        run: rustup toolchain install
+      - name: cargo fmt --check
+        working-directory: rust
+        run: cargo fmt --all --check
+      - name: ruff format --check (the release tools; the older scripts are not formatted with it yet)
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check 'ruff==0.15.5'
+          python3 -m ruff format --check .github/release
+      - name: JavaScript syntax (clients and the Node addon; no linter is configured in this repository)
+        run: |
+          set -euo pipefail
+          for f in clients/javascript/*.js rust/crates/dostoevsky-node/index.js; do node --check "$f"; done
+      - name: cargo check, the three small crates
+        working-directory: rust
+        run: cargo check --locked -p dostoevsky-format -p dostoevsky-wire -p dostoevsky-core
+      - name: Quick lane (public tree, retired terms, release tools)
+        run: make verify-fast
+
+  verify:
+    name: verify
+    if: ${{ github.event_name != 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Toolchain pinned in rust/rust-toolchain.toml
+        working-directory: rust
+        run: rustup toolchain install
+      - name: make verify (Rust engine, contracts, the Python gateway client)
+        run: make verify
+      - name: The Node addon, packed and installed offline from its tarball
+        run: make node-package-test
+      - name: The Python wheel, installed into fresh virtual environments
+        run: make python-wheel-test

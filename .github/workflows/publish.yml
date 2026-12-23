@@ -1,0 +1,700 @@
+name: Publish
+
+# Every merge to main is a release of that commit, in lockstep: one version X.Y.Z for the Rust
+# crates, the `pydostoevsky` Python package, the npm addon and the GitHub Release. Nobody bumps a
+# version, tags or approves in this workflow:
+#
+#   1. plan      the version, from the highest v tag and the changelog.d fragments added since it
+#                (.github/release/plan.py); a version that a registry already has stops the run;
+#   2. build     2a. the command-line tools on Linux x64, Linux arm64 and macOS arm64, after
+#                    `cargo test --locked` on each;
+#                2b. the `pydostoevsky` wheels (abi3, manylinux_2_28 x86_64 and aarch64,
+#                    macosx_11_0_arm64) and the source distribution, with maturin;
+#                2c. the Node addon libraries for linux-x64-gnu, linux-arm64-gnu and darwin-arm64,
+#                    and the npm package packed from them;
+#   3. tag       v<version> at this commit, only after every build and gate has passed;
+#   4. publish   4a. PyPI, 4b. npm, 4c. crates.io, each by trusted publishing (OIDC, no token),
+#                then a check that the registry serves this build and an install smoke test;
+#                4d. the GitHub Release with the command-line archives, SHA256SUMS and the
+#                release event;
+#   5. attest    GitHub's attestation of the uploaded release event and the archives.
+#
+# The tag comes before the publish, so a refused tag publishes nothing. A re-run on the same commit
+# reuses its tag, and no registry gets a version twice.
+#
+# Switch: nothing is released until the repository variable RELEASE_ENABLED is "true". Without it
+# every push to main ends green after a one-line summary. Turn it on when the engine to release is
+# the one on main.
+#
+# Trusted publishers (all four values are in the OIDC token and must match):
+#   PyPI       project pydostoevsky, repository rodriveracom/dostoevsky, workflow publish.yml, environment pypi
+#   npm        the package named by the variable NPM_PACKAGE_NAME, workflow publish.yml, environment npm
+#   crates.io  the six crates below, repository rodriveracom/dostoevsky, workflow publish.yml, environment crates-io
+#
+# crates.io, in dependency order: dostoevsky-format, dostoevsky-core, dostoevsky-memory,
+# dostoevsky-wire, dostoevsky-workflow, dostoevsky.
+
+on:
+  push:
+    branches: [main]
+  # Recovery for a run that never reached its tag (GitHub keeps one pending run per concurrency group, so
+  # a merge made while two others wait can be replaced). Run it on main: the plan counts every changelog
+  # fragment since the last tag, so the newest run releases what a dropped one would have.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-main
+  cancel-in-progress: false
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+  NO_COLOR: "1"
+
+jobs:
+  # ---------------------------------------------------------------------------------------------
+  # 1. plan
+  # ---------------------------------------------------------------------------------------------
+  plan:
+    name: 1. plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      enabled: ${{ steps.switch.outputs.enabled }}
+      version: ${{ steps.compute.outputs.version }}
+      tag: ${{ steps.compute.outputs.tag }}
+    steps:
+      - name: The release switch
+        id: switch
+        env:
+          RELEASE_ENABLED: ${{ vars.RELEASE_ENABLED }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::releases run on main only, not on ${GITHUB_REF}"
+            exit 1
+          fi
+          if [ "${RELEASE_ENABLED:-}" = true ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Releases are off: set the repository variable RELEASE_ENABLED to true to release on merge." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Check out the pushed commit, with every tag
+        if: steps.switch.outputs.enabled == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Everything a release needs is configured
+        if: steps.switch.outputs.enabled == 'true'
+        env:
+          NPM_PACKAGE_NAME: ${{ vars.NPM_PACKAGE_NAME }}
+        run: |
+          set -euo pipefail
+          [ -n "${NPM_PACKAGE_NAME:-}" ] || { echo "::error::set the repository variable NPM_PACKAGE_NAME (the npm package of the Node addon, e.g. @scope/name) before releasing"; exit 1; }
+          # The toolchain the container builds below name must be the one the repository pins.
+          grep -q '^channel = "1.97.0"$' rust/rust-toolchain.toml || { echo "::error::rust/rust-toolchain.toml no longer pins 1.97.0; change RUST_TOOLCHAIN in this workflow with it"; exit 1; }
+
+      - name: Compute the version from the tags and the fragments since the last tag
+        if: steps.switch.outputs.enabled == 'true'
+        id: compute
+        env:
+          NPM_PACKAGE: ${{ vars.NPM_PACKAGE_NAME }}
+        run: python3 .github/release/plan.py release-notes.md >> "$GITHUB_OUTPUT"
+
+      - name: Upload the release notes
+        if: steps.switch.outputs.enabled == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------------------------
+  # 1b. verify: the full verification of ci.yml gates the tag and so every publication
+  # ---------------------------------------------------------------------------------------------
+  verify:
+    name: 1b. verify
+    uses: ./.github/workflows/ci.yml
+
+  # ---------------------------------------------------------------------------------------------
+  # 2a. The command-line tools
+  # ---------------------------------------------------------------------------------------------
+  build-rust-cli:
+    name: 2a. build-rust-cli (${{ matrix.name }})
+    needs: plan
+    if: needs.plan.outputs.enabled == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: linux-x64
+            runner: ubuntu-24.04
+          - name: linux-arm64
+            runner: ubuntu-24.04-arm
+          - name: macos-arm64
+            runner: macos-14
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Stamp the computed version
+        run: python3 .github/release/stamp.py "$VERSION"
+      - name: Toolchain pinned in rust/rust-toolchain.toml
+        working-directory: rust
+        run: rustup toolchain install
+      - name: cargo test --locked
+        working-directory: rust
+        run: cargo test --locked
+      - name: Build the command-line tools and archive them
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd rust && cargo build --release --locked -p dostoevsky-cli --bins)
+          triple="$(rustc -vV | sed -n 's/^host: //p')"
+          stage="dostoevsky-${VERSION}-${triple}"
+          mkdir -p "dist-cli/${stage}"
+          names="$(cd rust && cargo metadata --format-version 1 --no-deps | python3 -c "
+          import json, sys
+          for package in json.load(sys.stdin)['packages']:
+              if package['name'] == 'dostoevsky-cli':
+                  print(*[t['name'] for t in package['targets'] if 'bin' in t['kind']])
+          ")"
+          for name in $names; do cp "rust/target/release/${name}" "dist-cli/${stage}/"; done
+          cp LICENSE README.md "dist-cli/${stage}/"
+          tar -C dist-cli -czf "dist-cli/${stage}.tar.gz" "${stage}"
+          rm -rf "dist-cli/${stage}"
+          (cd dist-cli && (sha256sum "${stage}.tar.gz" 2>/dev/null || shasum -a 256 "${stage}.tar.gz") | tee "${stage}.tar.gz.sha256")
+          # The archive must start: the first tool prints its version.
+          mkdir smoke && tar -C smoke -xzf "dist-cli/${stage}.tar.gz"
+          "smoke/${stage}/dostoevsky" --version
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cli-${{ matrix.name }}
+          path: dist-cli/*
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------------------------
+  # 2b. The Python wheels and the source distribution
+  # ---------------------------------------------------------------------------------------------
+  build-pypi-wheels:
+    name: 2b. build-pypi-wheels (${{ matrix.name }})
+    needs: plan
+    if: needs.plan.outputs.enabled == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: manylinux_2_28-x86_64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            manylinux: "2_28"
+          - name: manylinux_2_28-aarch64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            manylinux: "2_28"
+          - name: macosx_11_0-arm64
+            runner: macos-14
+            target: aarch64-apple-darwin
+            manylinux: "off"
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Stamp the computed version
+        run: python3 .github/release/stamp.py "$VERSION"
+      - name: Build the abi3 wheel
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        with:
+          command: build
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          rust-toolchain: "1.97.0" # the channel of rust/rust-toolchain.toml, checked by the plan job
+          working-directory: rust/crates/dostoevsky-py
+          args: --release --locked --out dist
+      - name: The wheel is this version, abi3, and for this platform
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -l rust/crates/dostoevsky-py/dist
+          python3 - <<'PY'
+          import glob, os, sys, zipfile
+          version = os.environ["VERSION"]
+          wheels = glob.glob("rust/crates/dostoevsky-py/dist/*.whl")
+          if len(wheels) != 1:
+              sys.exit(f"expected one wheel, found {wheels}")
+          name = os.path.basename(wheels[0])
+          if not name.startswith(f"pydostoevsky-{version}-cp310-abi3-"):
+              sys.exit(f"unexpected wheel name {name}")
+          with zipfile.ZipFile(wheels[0]) as wheel:
+              metadata = [n for n in wheel.namelist() if n.endswith(".dist-info/METADATA")]
+              text = wheel.read(metadata[0]).decode()
+          assert f"\nVersion: {version}\n" in text and "\nName: pydostoevsky\n" in text, text[:300]
+          print("wheel ok:", name)
+          PY
+      - name: Install the wheel on the floor and open a store
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/wheel-smoke"
+          "$RUNNER_TEMP/wheel-smoke/bin/python" -m pip install --quiet --no-index "$GITHUB_WORKSPACE"/rust/crates/dostoevsky-py/dist/*.whl
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/wheel-smoke/bin/python" -c "
+          import pydostoevsky, tempfile
+          with tempfile.TemporaryDirectory() as d:
+              with pydostoevsky.open(d, node='a', nodes=['a'], topics={'events': 1}) as n:
+                  pass
+          print('wheel smoke ok')
+          "
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: wheel-${{ matrix.name }}
+          path: rust/crates/dostoevsky-py/dist/*.whl
+          if-no-files-found: error
+
+  build-pypi-sdist:
+    name: 2b. build-pypi-sdist
+    needs: plan
+    if: needs.plan.outputs.enabled == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Stamp the computed version
+        run: python3 .github/release/stamp.py "$VERSION"
+      - name: Build the source distribution
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
+        with:
+          command: sdist
+          rust-toolchain: "1.97.0"
+          working-directory: rust/crates/dostoevsky-py
+          args: --out dist
+      - name: The source distribution is this version
+        run: |
+          set -euo pipefail
+          ls -l rust/crates/dostoevsky-py/dist
+          test -f "rust/crates/dostoevsky-py/dist/pydostoevsky-${VERSION}.tar.gz"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sdist
+          path: rust/crates/dostoevsky-py/dist/*.tar.gz
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------------------------
+  # 2c. The Node addon: the libraries, then the npm package packed from them
+  # ---------------------------------------------------------------------------------------------
+  build-npm-addons:
+    name: 2c. build-npm-addons (${{ matrix.system }})
+    needs: plan
+    if: needs.plan.outputs.enabled == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - system: linux-x64
+            runner: ubuntu-24.04
+          - system: linux-arm64
+            runner: ubuntu-24.04-arm
+          - system: darwin-arm64
+            runner: macos-14
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - name: Stamp the computed version
+        run: python3 .github/release/stamp.py "$VERSION"
+      - name: Toolchain pinned in rust/rust-toolchain.toml
+        working-directory: rust
+        run: rustup toolchain install
+      - name: Build the addon library (profile addon, no test seam)
+        run: |
+          set -euo pipefail
+          test "$(node -p 'process.platform + "-" + process.arch')" = "${{ matrix.system }}"
+          python3 scripts/node_addon_built.py --into "$RUNNER_TEMP/addon"
+          file "$RUNNER_TEMP/addon/dostoevsky.node"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: addon-${{ matrix.system }}
+          path: ${{ runner.temp }}/addon/dostoevsky.node
+          if-no-files-found: error
+
+  build-npm-package:
+    name: 2c. build-npm-package
+    needs: [plan, build-npm-addons]
+    if: needs.plan.outputs.enabled == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      NPM_PACKAGE_NAME: ${{ vars.NPM_PACKAGE_NAME }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: addon-*
+          path: addons
+      - name: Stamp the computed version
+        run: python3 .github/release/stamp.py "$VERSION"
+      - name: Toolchain pinned in rust/rust-toolchain.toml
+        working-directory: rust
+        run: rustup toolchain install && rustup target add wasm32-unknown-unknown
+      - name: Pack the package, install the tarball offline and use it once
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/wasm-target"
+          (cd rust && cargo build --release --locked --target wasm32-unknown-unknown --package dostoevsky-wasm)
+          # scripts/npm_tarballs_built.py packs both npm packages and needs a name for each. Only the
+          # addon is published; the WebAssembly tarball is built and checked, then left behind.
+          python3 scripts/npm_tarballs_built.py --into out --npm npm --node node \
+            --addon "linux-x64=addons/addon-linux-x64/dostoevsky.node" \
+            --addon "linux-arm64=addons/addon-linux-arm64/dostoevsky.node" \
+            --addon "darwin-arm64=addons/addon-darwin-arm64/dostoevsky.node" \
+            --module "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/dostoevsky_wasm.wasm" \
+            --addon-name "$NPM_PACKAGE_NAME" --wasm-name "${NPM_PACKAGE_NAME}-wasm"
+          cat out/TARBALLS.txt
+          file="${NPM_PACKAGE_NAME#@}"
+          file="out/${file//\//-}-${VERSION}.tgz"
+          test -f "$file"
+          mkdir npm-addon && cp "$file" npm-addon/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: npm-addon
+          path: npm-addon/*.tgz
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------------------------
+  # 3. tag
+  # ---------------------------------------------------------------------------------------------
+  tag:
+    name: 3. tag
+    needs: [plan, verify, build-rust-cli, build-pypi-wheels, build-pypi-sdist, build-npm-package]
+    if: needs.plan.outputs.enabled == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - name: Create the tag, or accept it at this same commit
+        run: |
+          at=$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/${TAG}" \
+            --jq ".[] | select(.ref == \"refs/tags/${TAG}\") | .object.sha")
+          if [ -z "$at" ]; then
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+              -f ref="refs/tags/${TAG}" -f sha="${GITHUB_SHA}" >/dev/null
+            echo "created ${TAG} at ${GITHUB_SHA}"
+          elif [ "$at" = "$GITHUB_SHA" ]; then
+            echo "${TAG} already at ${GITHUB_SHA}: a re-run"
+          else
+            echo "::error::${TAG} exists at ${at}, not ${GITHUB_SHA}"
+            exit 1
+          fi
+
+  # ---------------------------------------------------------------------------------------------
+  # 4a. PyPI
+  # ---------------------------------------------------------------------------------------------
+  publish-pypi:
+    name: 4a. publish-pypi
+    needs: [plan, tag]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment:
+      name: pypi
+      url: https://pypi.org/project/pydostoevsky/
+    permissions:
+      # id-token: write is what makes trusted publishing work: no PyPI token exists or is wanted.
+      id-token: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: "{wheel-*,sdist}"
+          path: dist
+          merge-multiple: true
+      - name: Record the built files' digests
+        run: |
+          set -euo pipefail
+          ls -l dist
+          test "$(ls dist/*.whl | wc -l)" -eq 3
+          test "$(ls dist/*.tar.gz | wc -l)" -eq 1
+          ( cd dist && sha256sum *.whl *.tar.gz ) | sort > built.sha256
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1
+        with:
+          verbose: true
+          print-hash: true
+          # Only a re-run of a release already uploaded meets an existing file: the plan refuses any new
+          # version the index already has.
+          skip-existing: true
+      - name: Check PyPI holds exactly this build's files for the version
+        run: |
+          for attempt in $(seq 1 20); do
+            if curl --silent --fail --max-time 30 "https://pypi.org/pypi/pydostoevsky/${VERSION}/json" -o release.json &&
+               python3 -c "
+          import json
+          files = json.load(open('release.json'))['urls']
+          for item in sorted(files, key=lambda f: f['filename']):
+              print(item['digests']['sha256'] + '  ' + item['filename'])
+          " | sort > pypi.sha256 && diff -u built.sha256 pypi.sha256 2>/dev/null; then
+              echo "PyPI serves exactly the built files"
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "::error::PyPI does not hold exactly this build's files for ${VERSION}"
+          diff -u built.sha256 pypi.sha256 || true
+          exit 1
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.10"
+      - name: Install from PyPI on the floor and open a store
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/pypi-smoke"
+          for attempt in $(seq 1 20); do
+            if "$RUNNER_TEMP/pypi-smoke/bin/python" -m pip install --quiet --no-cache-dir --only-binary=:all: "pydostoevsky==${VERSION}"; then break; fi
+            [ "$attempt" -lt 20 ] || { echo "::error::pydostoevsky==${VERSION} cannot be installed from PyPI"; exit 1; }
+            sleep 30
+          done
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/pypi-smoke/bin/python" -c "
+          import importlib.metadata, pydostoevsky, tempfile
+          assert importlib.metadata.version('pydostoevsky') == '${VERSION}'
+          with tempfile.TemporaryDirectory() as d:
+              with pydostoevsky.open(d, node='a', nodes=['a'], topics={'events': 1}) as n:
+                  pass
+          print('PyPI smoke ok')
+          "
+
+  # ---------------------------------------------------------------------------------------------
+  # 4b. npm
+  # ---------------------------------------------------------------------------------------------
+  publish-npm:
+    name: 4b. publish-npm
+    needs: [plan, tag]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment:
+      name: npm
+    permissions:
+      contents: read
+      # id-token: write is trusted publishing and the provenance statement; no npm token exists or is wanted.
+      id-token: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      NPM_PACKAGE_NAME: ${{ vars.NPM_PACKAGE_NAME }}
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: npm-addon
+          path: npm-addon
+      - name: Publish with provenance, unless a re-run finds the version there
+        run: |
+          set -euo pipefail
+          npm --version
+          file="${NPM_PACKAGE_NAME#@}"
+          file="npm-addon/${file//\//-}-${VERSION}.tgz"
+          test -f "$file"
+          if npm view "${NPM_PACKAGE_NAME}@${VERSION}" version >/dev/null 2>&1; then
+            echo "${NPM_PACKAGE_NAME}@${VERSION} is already on npm: a re-run"
+          else
+            npm publish "$file" --provenance --access public
+          fi
+      - name: Install from npm and open a store
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/npm-smoke" && cd "$RUNNER_TEMP/npm-smoke"
+          npm init -y >/dev/null
+          for attempt in $(seq 1 20); do
+            if npm install --no-audit --no-fund "${NPM_PACKAGE_NAME}@${VERSION}"; then break; fi
+            [ "$attempt" -lt 20 ] || { echo "::error::${NPM_PACKAGE_NAME}@${VERSION} cannot be installed from npm"; exit 1; }
+            sleep 30
+          done
+          NAME="$NPM_PACKAGE_NAME" node -e "
+          const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+          const d = require(process.env.NAME);
+          const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dostoevsky-npm-'));
+          const store = d.open(dir, { node: 'a', nodes: ['a'], topics: { events: 1 } });
+          const r = store.publish('events', { key: 'k', value: 'v', id: 'one' });
+          if (store.read('events', r.partition, r.offset).value.toString() !== 'v') process.exit(3);
+          store.close();
+          console.log('npm smoke ok');
+          "
+
+  # ---------------------------------------------------------------------------------------------
+  # 4c. crates.io
+  # ---------------------------------------------------------------------------------------------
+  publish-crates:
+    name: 4c. publish-crates
+    needs: [plan, tag]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment:
+      name: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Stamp the computed version
+        run: python3 .github/release/stamp.py "$VERSION"
+      - name: Toolchain pinned in rust/rust-toolchain.toml
+        working-directory: rust
+        run: rustup toolchain install
+      - name: Trade the OIDC token for a short-lived crates.io token
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
+      - name: cargo publish --locked, in dependency order
+        working-directory: rust
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          set -euo pipefail
+          for crate in dostoevsky-format dostoevsky-core dostoevsky-memory dostoevsky-wire dostoevsky-workflow dostoevsky; do
+            code="$(curl -sS -o /dev/null -w '%{http_code}' -A 'dostoevsky-publish (github-actions)' "https://crates.io/api/v1/crates/${crate}/${VERSION}")"
+            case "$code" in
+              200) echo "${crate} ${VERSION} is already on crates.io: a re-run"; continue ;;
+              404) ;;
+              *) echo "::error::crates.io answered ${code} for ${crate}"; exit 1 ;;
+            esac
+            echo "::group::cargo publish ${crate}"
+            # The stamped manifests are not committed, so the tree is dirty by design.
+            cargo publish --locked --allow-dirty -p "$crate"
+            echo "::endgroup::"
+          done
+
+  # ---------------------------------------------------------------------------------------------
+  # 4d. GitHub Release
+  # ---------------------------------------------------------------------------------------------
+  github-release:
+    name: 4d. github-release
+    needs: [plan, publish-pypi, publish-npm, publish-crates]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      # Checkout first: it cleans the tree, so it would delete a download.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-notes
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: "{cli-*,wheel-*,sdist,npm-addon}"
+          path: dist
+          merge-multiple: true
+      - name: SHA256SUMS and the release event
+        run: |
+          set -euo pipefail
+          git fetch --tags --force
+          # SHA256SUMS lies outside dist/, so that the release event of attest-event, written from dist/ alone, is the same bytes.
+          (cd dist && sha256sum -- $(ls | grep -v '\.sha256$')) > SHA256SUMS && cat SHA256SUMS
+          python3 .github/release/event.py "${TAG}" release-notes.md dist --repository "${GITHUB_REPOSITORY}" > release-event.json
+      - name: Create the release, or finish the one an earlier attempt left
+        run: |
+          set -euo pipefail
+          # gh creates a release with assets as a draft, uploads, then publishes: a run that died between
+          # leaves a draft. Only a published release holding every expected file counts as done.
+          expected=$(ls dist/*.tar.gz dist/*.whl dist/*.tgz | xargs -n1 basename; echo SHA256SUMS; echo release-event.json)
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft >/dev/null 2>&1; then
+            draft=$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq .isDraft)
+            if [ "$draft" = true ]; then
+              echo "${TAG}'s release is an unfinished draft: uploading every file again and publishing it"
+              gh release upload "${TAG}" dist/*.tar.gz dist/*.whl dist/*.tgz SHA256SUMS release-event.json \
+                --repo "${GITHUB_REPOSITORY}" --clobber
+              gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --draft=false
+            fi
+            held=$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name' | sort)
+            missing=$(comm -13 <(printf '%s\n' "$held") <(printf '%s\n' "$expected" | sort))
+            if [ -n "$missing" ]; then
+              echo "::error::${TAG}'s published release lacks: ${missing}"
+              exit 1
+            fi
+            echo "${TAG}'s release is published with every file: a re-run"
+            exit 0
+          fi
+          gh release create "${TAG}" dist/*.tar.gz dist/*.whl dist/*.tgz SHA256SUMS release-event.json \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "Dostoevsky ${TAG#v}" \
+            --notes-file release-notes.md \
+            --generate-notes \
+            --verify-tag
+
+  # ---------------------------------------------------------------------------------------------
+  # 5. attest
+  # ---------------------------------------------------------------------------------------------
+  attest-event:
+    name: 5. attest-event
+    needs: [plan, github-release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      # Checkout first: it cleans the tree, so it would delete a download.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-notes
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: "{cli-*,wheel-*,sdist,npm-addon}"
+          path: dist
+          merge-multiple: true
+      - name: Write the release event again from this run's build
+        run: |
+          set -euo pipefail
+          git fetch --tags --force
+          mkdir expected
+          python3 .github/release/event.py "${TAG}" release-notes.md dist --repository "${GITHUB_REPOSITORY}" > expected/release-event.json
+      - name: Download what was uploaded to the Release
+        run: gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" --dir uploaded --pattern 'release-event.json' --pattern 'dostoevsky-*.tar.gz'
+      - name: The uploaded event is byte for byte the one this run wrote
+        run: cmp expected/release-event.json uploaded/release-event.json
+      - name: Attest the uploaded release event and command-line archives
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            uploaded/release-event.json
+            uploaded/dostoevsky-*.tar.gz

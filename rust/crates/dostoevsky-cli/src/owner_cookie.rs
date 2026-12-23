@@ -113,6 +113,7 @@ mod tests {
 
     #[test]
     fn extracts_only_one_canonical_owner_cookie() {
+        crate::testing::limit();
         let token = "_BCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopA";
         let good = format!("theme=dark; __Host-dostoevsky-owner={token}; other=x");
         assert_eq!(
@@ -137,6 +138,7 @@ mod tests {
 
     #[test]
     fn real_http_parser_refuses_ambiguous_cookie_syntax() {
+        crate::testing::limit();
         use dostoevsky_core::gohttp::{Handler, Response};
         use dostoevsky_server::http::{HttpServer, Times};
         use dostoevsky_server::sock::Sock;

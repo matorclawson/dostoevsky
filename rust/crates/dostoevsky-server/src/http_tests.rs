@@ -113,6 +113,7 @@ fn text(got: &Got) -> &str {
 
 #[test]
 fn unique_header_rejects_repeated_fields_case_insensitively() {
+    crate::testing::limit();
     struct Check;
     impl Handler for Check {
         fn serve(&self, r: &mut dyn Request) -> Response {

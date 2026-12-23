@@ -54,6 +54,7 @@ mod tests {
 
     #[test]
     fn accepts_only_unambiguous_stable_tags() {
+        crate::testing::limit();
         for tag in ["v0.6.0", "v1.2.3", "v18446744073709551615.0.0"] {
             assert!(StableVersion::from_tag(tag).is_some(), "{tag}");
         }
@@ -80,6 +81,7 @@ mod tests {
 
     #[test]
     fn refuses_long_tags_and_pins_repository_constant() {
+        crate::testing::limit();
         let tag = format!("v{}.1.1", "1".repeat(60));
         assert_eq!(tag.len(), 65);
         assert!(StableVersion::from_tag(&tag).is_none());
@@ -88,6 +90,7 @@ mod tests {
 
     #[test]
     fn compares_numeric_versions_and_refuses_equal_or_older() {
+        crate::testing::limit();
         let current = StableVersion::from_tag("v1.9.9").unwrap();
         assert!(StableVersion::from_tag("v1.10.0").unwrap().is_newer_than(current));
         assert!(StableVersion::from_tag("v2.0.0").unwrap().is_newer_than(current));

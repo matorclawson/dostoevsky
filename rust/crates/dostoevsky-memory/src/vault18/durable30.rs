@@ -411,6 +411,55 @@ mod tests {
         assert_eq!(snap(&t.0), before);
         Ok(())
     }
+    /// The handoff's release counts, on each side of the checkpoint interval and of twice it, with and without an
+    /// explicit flush: every acknowledged batch is there after a reopen, and a WAL or anchor that lost its end is
+    /// refused without a file changing.
+    #[test]
+    fn release_counts30() -> R<()> {
+        for count in [1u64, 31, 32, 33, 40, 63, 64, 65] {
+            for flush in [false, true] {
+                let (t, v) = fixture()?;
+                let mut c = v.create_new("a", K)?;
+                let mut ends = vec![c.state.end];
+                for n in 1..=count {
+                    let row = format!("lab/doc/k{n}\t1\tvalue{n}\n");
+                    assert_eq!(c.put_many(row.as_bytes())?, n);
+                    ends.push(c.state.end);
+                }
+                if flush {
+                    c.flush()?;
+                }
+                drop(c);
+                let c = v.open_existing("a", K)?;
+                assert_eq!(c.state.seq, count, "count {count} flush {flush}");
+                assert_eq!(c.search(&format!("value{count}"), 1)?, [format!("lab/doc/k{count}")]);
+                drop(c);
+
+                let wal = t.0.join("a.wal");
+                let whole = fs::read(&wal)?;
+                // Around the start of the last acknowledged frame, and one byte short of its end.
+                let last = ends[ends.len() - 1];
+                let before_last = ends[ends.len() - 2];
+                for cut in [before_last - 1, before_last, before_last + 1, last - 1] {
+                    fs::write(&wal, &whole[..cut as usize])?;
+                    let before = snap(&t.0);
+                    assert!(
+                        v.open_existing("a", K).is_err(),
+                        "count {count} flush {flush} cut {cut}"
+                    );
+                    assert_eq!(snap(&t.0), before, "count {count} flush {flush} cut {cut}");
+                }
+                fs::write(&wal, &whole)?;
+                assert!(v.open_existing("a", &[8; 32]).is_err());
+                fs::remove_file(t.0.join("a.anchor"))?;
+                let before = snap(&t.0);
+                assert!(v.open_existing("a", K).is_err());
+                assert!(v.compartment("a", K).is_err());
+                assert_eq!(snap(&t.0), before);
+            }
+        }
+        Ok(())
+    }
     #[test]
     fn queue30() -> R<()> {
         let (_t, v) = fixture()?;

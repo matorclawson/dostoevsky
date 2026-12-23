@@ -377,7 +377,7 @@ class AdapterTest(unittest.TestCase):
             def __init__(self, conf):
                 self.callbacks = []
 
-            def produce(self, topic, value=None, on_delivery=None):
+            def produce(self, topic, value=None, key=None, on_delivery=None):
                 self.callbacks.append(on_delivery)  # never reports in time
 
             def poll(self, t):

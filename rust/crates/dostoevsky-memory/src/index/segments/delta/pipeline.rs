@@ -621,7 +621,7 @@ fn trial(mode: &str, pattern: &str, n: usize) -> Result<()> {
         eprintln!("trial mode={mode} pattern={pattern} n={n} prep={prep:?} publication={publish:?} project={project:?} drain={drain:?} eps={:.0} slice={peak} frames={reused} probes={all} bypass={bypass} digest={digest} cut={}",n as f64/elapsed.as_secs_f64(),cut.head.token());
     }
     drop(w);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 #[test]
 fn delta_pipeline_trial() -> Result<()> {
@@ -941,7 +941,7 @@ fn sustained_disk_waves() -> Result<()> {
     assert_eq!(pin.search(&ctx, &["item0"], "", 1)?.results[0].order, 3);
     drop(writer);
     drop(pin);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[cfg(target_os = "linux")]

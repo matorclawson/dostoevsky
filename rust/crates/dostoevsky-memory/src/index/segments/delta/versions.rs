@@ -143,5 +143,5 @@ fn version_edit_chain_rebase_and_corruption() -> Result<()> {
     fs::write(name(&root, 1), b"torn").unwrap();
     assert!(load(&root, name, 2).is_err());
     assert_eq!(load(&root, name, 3)?, bytes);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }

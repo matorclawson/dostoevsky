@@ -1085,7 +1085,9 @@ impl SegmentWriter {
         #[cfg(feature = "native-live")]
         let mut hints = self.hints.lock().unwrap();
         let mut batch = Mem::default();
-        for r in records.iter() {
+        // The index is read only by the codec-probe link hints.
+        #[allow(clippy::unused_enumerate_index)]
+        for (_index, r) in records.iter().enumerate() {
             if r.offset < head.count as i64 {
                 continue;
             }
@@ -1366,7 +1368,7 @@ mod tests {
             assert_eq!(live.search(&ctx, &["retained"], "", 1).unwrap().results[0].offset, 1);
         }
         drop(w);
-        dostoevsky_core::goos::remove_all(root).unwrap();
+        dostoevsky_core::goos::remove_all(&root).unwrap();
     }
     #[test]
     fn oldest_carry_and_fragmented_level_recovery() {
@@ -1475,7 +1477,7 @@ mod tests {
             assert_eq!(got, wanted);
         }
         drop(w);
-        dostoevsky_core::goos::remove_all(root).unwrap();
+        dostoevsky_core::goos::remove_all(&root).unwrap();
     }
     #[cfg(all(feature = "native-live", not(feature = "disk-live")))]
     #[test]
@@ -1525,7 +1527,7 @@ mod tests {
         let w = SegmentWriter::open(&root, &c).unwrap();
         assert_eq!(w.current_index().refresh(&c).unwrap(), 5);
         drop(w);
-        dostoevsky_core::goos::remove_all(root).unwrap()
+        dostoevsky_core::goos::remove_all(&root).unwrap()
     }
     use super::super::tests::temp_store_dir;
     use super::*;

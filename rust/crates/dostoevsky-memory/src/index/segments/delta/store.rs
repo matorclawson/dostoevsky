@@ -1627,7 +1627,7 @@ fn delta_filter_control() -> Result<()> {
         }
     }
     drop(cut);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[cfg(test)]
@@ -1714,7 +1714,7 @@ fn ordered_and_clock_match_with_gaps() -> Result<()> {
         }
     }
     drop(cut);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[test]
@@ -1758,7 +1758,7 @@ fn legacy_and_restart_pages_share_one_root() -> Result<()> {
     assert_eq!(mixed.get(b"k2")?.unwrap(), b"two");
     assert_eq!(old.get(b"k2")?, None);
     drop(w);
-    dostoevsky_core::goos::remove_all(dir).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&dir).map_err(from_io)
 }
 
 #[cfg(test)]

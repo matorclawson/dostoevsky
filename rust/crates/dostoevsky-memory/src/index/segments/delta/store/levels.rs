@@ -344,7 +344,7 @@ fn deferred_key_compaction_preserves_pinned_and_reopened_views() -> Result<()> {
     let mut after = FoldMap::new();
     recovered.resolve(&keys, &mut after)?;
     assert_eq!(new, after);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[test]
@@ -365,7 +365,7 @@ fn sparse_output_cuts_before_crossing_grandparent_budget() -> Result<()> {
     for t in &two {
         assert!(total(&l.tiers[2][overlaps(&l.tiers[2], &t.low, &t.high)]) <= 10 * l.target)
     }
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 // The buffered writer is the only committer. A worker owns a private
@@ -479,7 +479,7 @@ fn staged_edit_checks_base_and_preserves_newer_l0() -> Result<()> {
     }
     let stale = base.schedule(&root, cache.clone())?.unwrap().join().unwrap()?;
     assert!(stale.apply(&root, &after).is_err());
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 pub(in super::super) fn sweep_stage(root: &Path) -> Result<()> {
@@ -547,7 +547,7 @@ fn exclusive_stage_sweep_and_l0_collision() -> Result<()> {
     levels.append(&root, &Arc::default(), || Ok(row.take()))?;
     assert_eq!(levels.serial, 2);
     assert_eq!(fs::read(path(&dir, 1)).unwrap(), b"orphan");
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[test]
@@ -578,7 +578,7 @@ fn independently_verified_key_leaves_reject_damage() -> Result<()> {
     file.write_all_at(&[0xff], at).map_err(from_io)?;
     assert!(levels.resolve(&keys[2..3], &mut FoldMap::new()).is_err());
     levels.resolve(&keys[3..4], &mut FoldMap::new())?;
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[cfg(all(feature = "bundle", any(target_os = "linux", target_os = "macos")))]

@@ -745,7 +745,7 @@ fn forward_cold_descriptor_crc_and_bitmap_copy() -> Result<()> {
     assert!(old.get(32).is_err());
     old.segments.clear();
     assert!(old.get(32).is_err());
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 // Little-endian on disk. Never serialize a padded Rust struct.
@@ -892,7 +892,7 @@ fn direct_checks_identity_crc_and_fallbacks() -> Result<()> {
         .map_err(from_io)?;
     file.write_all_at(&[0xff], 26 + 12).map_err(from_io)?;
     assert!(f.direct(5, hints[1].1, &mut frame).is_err());
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 impl Forward {

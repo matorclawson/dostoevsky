@@ -572,7 +572,7 @@ fn immediate_handoff_matches_reopened_projection_and_history() -> Result<()> {
     assert_eq!(LiveCut::load(&root.join(REL))?.head.token(), expected);
     assert_eq!(reopened.search(&ctx, &["rust"], "", 50)?.results.len(), 1);
     drop(reopened);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[test]
@@ -601,7 +601,7 @@ fn immediate_duplicate_preserves_contiguous_projection() -> Result<()> {
     assert_eq!(cut.search(&ctx, &["shared"], "", 10)?.results.len(), 2);
     drop(cut);
     drop(recovered);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[test]
@@ -659,7 +659,7 @@ fn immediate_crash_windows_replay_journal() -> Result<()> {
         assert_eq!(recovered.writer.search(&ctx, &["crashneedle"], "", 1)?.results.len(), 1);
         drop(cut);
         drop(recovered);
-        dostoevsky_core::goos::remove_all(root).map_err(from_io)?;
+        dostoevsky_core::goos::remove_all(&root).map_err(from_io)?;
     }
     Ok(())
 }
@@ -690,7 +690,7 @@ fn immediate_checkpoint_waits_for_both_cuts() -> Result<()> {
         .status()
         .unwrap();
     assert!(status.success());
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[test]
@@ -849,7 +849,7 @@ fn split_reopen_visits_union_once_and_retains_body() -> Result<()> {
         drop(w);
         let (_, _, visits) = recover_split(&root, &ctx)?;
         assert_eq!(visits, 0);
-        dostoevsky_core::goos::remove_all(root).map_err(from_io)?;
+        dostoevsky_core::goos::remove_all(&root).map_err(from_io)?;
     }
     Ok(())
 }
@@ -869,7 +869,7 @@ fn poisoned_owner_child() -> Result<()> {
     let recovered = SegmentWriter::open(&root, &ctx)?.into_managed_live(&ctx)?;
     assert_eq!(recovered.snapshot()?.head.count, 1);
     drop(recovered);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 #[test]
 fn post_commit_failure_poison_requires_reopen() {
@@ -935,7 +935,7 @@ fn chained_replay_after_sync_before_dispatch() -> Result<()> {
     w.flush()?;
     drop(live);
     drop(w);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[test]
@@ -975,7 +975,7 @@ fn frozen_manifest_joins_before_reuse_and_replays_suffix() -> Result<()> {
         }
         assert_eq!(w.view.read().unwrap().head.count, 3);
         drop(w);
-        dostoevsky_core::goos::remove_all(root).map_err(from_io)?;
+        dostoevsky_core::goos::remove_all(&root).map_err(from_io)?;
     }
     Ok(())
 }

@@ -700,7 +700,7 @@ fn verified_multiplicity_and_receipt_match_actual_journal() -> Result<()> {
     assert_eq!(duplicate.previous, expected.chain);
     assert_eq!(duplicate.chain, expected.chain);
     drop(w);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 #[test]
 fn term_frequency_does_not_wrap_at_u16() -> Result<()> {
@@ -821,7 +821,7 @@ fn positional_receipt_handles_old_and_in_batch_duplicates() -> Result<()> {
     let recovered = SegmentWriter::open(&root, &ctx)?;
     assert_eq!(verified.chain, recovered.view.read().unwrap().head.chain);
     drop(recovered);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[cfg(feature = "codec-probe")]
@@ -878,7 +878,7 @@ fn sealed_chain_matches_scalar_duplicates_and_reopen() -> Result<()> {
     let w = SegmentWriter::open(&root, &ctx)?;
     assert_eq!(w.view.read().unwrap().head.chain, scalar.chain);
     drop(w);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[cfg(feature = "codec-probe")]
@@ -934,7 +934,7 @@ fn arena_receipts_preserve_ties_and_recycled_buffers() -> Result<()> {
     let writer = SegmentWriter::open(&root, &ctx)?;
     assert_eq!(writer.view.read().unwrap().head.chain, head.chain);
     drop(writer);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[cfg(feature = "codec-probe")]

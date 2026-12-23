@@ -429,7 +429,7 @@ mod tests {
         assert!(prefix.append_many(b"stop").is_err());
         assert!(prefix.poll(99).is_err());
         drop(prefix);
-        dostoevsky_core::goos::remove_all(path).unwrap();
+        dostoevsky_core::goos::remove_all(&path).unwrap();
     }
     #[test]
     fn stream22_torn_head() {
@@ -467,7 +467,7 @@ mod tests {
         drop(s);
         fs::write(&file, old).unwrap();
         assert!(open().is_err());
-        dostoevsky_core::goos::remove_all(path).unwrap();
+        dostoevsky_core::goos::remove_all(&path).unwrap();
     }
     #[test]
     fn stream20_retention() {
@@ -507,7 +507,7 @@ mod tests {
         assert!(v.stream("events", &k, false, 80).is_err());
         assert!(matches!(other.poll(2).unwrap(), Next::Batch(_)));
         drop(other);
-        dostoevsky_core::goos::remove_all(path).unwrap()
+        dostoevsky_core::goos::remove_all(&path).unwrap()
     }
 }
 

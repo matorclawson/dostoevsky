@@ -337,7 +337,7 @@ fn semantic_front_insert_preserves_tail_and_rejects_holes() -> Result<()> {
     let written = snapshot(&root, 1, &frozen)?;
     assert_eq!(written, 20 + 60000 * (150 + 17));
     assert_eq!(Chain::open(&root, 1, 1)?.state, old);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)?;
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)?;
     let b = encode(1, 2, &old, &ordered(next.clone().into_iter().collect())?);
     assert_eq!(b.len(), 101);
     assert!(apply(&b, &mut seed, 0, 2).is_err());
@@ -364,7 +364,7 @@ fn semantic_reopen_at_edit_limit_rebases_before_append() -> Result<()> {
     assert_eq!(base, 257);
     assert_eq!(Chain::open(&root, base, 258)?.state, state);
     drop(loaded);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[test]

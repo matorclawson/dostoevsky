@@ -176,5 +176,5 @@ fn checked_suffix_survives_gc_and_detects_corruption() -> Result<()> {
     file.write_all_at(b"!", g.at + u64::from(g.len)).map_err(from_io)?;
     assert!(f.get(3).is_err());
     assert!(pin.get(3)?.is_some());
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }

@@ -49,7 +49,7 @@ fn delta_fold_matches_scalar_across_cuts() -> Result<()> {
         }
     }
     drop(w);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 #[test]
 fn delta_purge_pins_and_reopens() -> Result<()> {
@@ -88,7 +88,7 @@ fn delta_purge_pins_and_reopens() -> Result<()> {
     assert!(w.delta_snapshot(&c)?.search(&c, &["hot"], "", 300)?.results.is_empty());
     assert_eq!(old.search(&c, &["hot"], "", 300)?.results.len(), 250);
     drop(w);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 #[test]
 fn delta_rejects_corrupt_leaf_without_filter() -> Result<()> {
@@ -109,7 +109,7 @@ fn delta_rejects_corrupt_leaf_without_filter() -> Result<()> {
         .and_then(|cut| cut.search(&c, &["test"], "", 1))
         .is_err());
     drop(w);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[test]
@@ -143,7 +143,7 @@ fn delta_stale_source_still_revokes_cross_key_owner() -> Result<()> {
     assert_eq!(page.results.iter().map(|r| r.offset).collect::<Vec<_>>(), [2]);
     assert_eq!(after.term_counts(b"record")?, Counts { physical: 3, live: 1 });
     drop(w);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[test]
@@ -161,7 +161,7 @@ fn delta_unpublished_run_ignored_after_restart() -> Result<()> {
     w.publish_batch(&c, vec![put("x", "another", 2)])?;
     assert_eq!(w.delta_snapshot(&c)?.search(&c, &["another"], "", 1)?.results.len(), 1);
     drop(w);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 /// Diagnostic workload. Set DELTA_WAVE_KEYS=50000 and run only this test in release.
@@ -236,7 +236,7 @@ fn delta_two_refresh_waves() -> Result<()> {
         }
     }
     drop(w);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[test]
@@ -291,7 +291,7 @@ fn delta_batched_purge_merge_and_retire() -> Result<()> {
     w.publish_batch(&c, vec![put("x", "---\nsupersedes_offset: 1\n---\nalpha stale", 3)])?;
     assert!(w.delta_snapshot(&c)?.search(&c, &["alpha"], "", 4)?.results.is_empty());
     drop(w);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[test]
@@ -327,7 +327,7 @@ fn delta_over_16mib_posting_and_root_integrity() -> Result<()> {
     fs::write(p, b).unwrap();
     assert!(LiveCut::load(&w.root).is_err());
     drop(w);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[test]
@@ -360,7 +360,7 @@ fn delta_shared_offsets_64_term_purge() -> Result<()> {
         after.search(&c, &query, "", 40)?.results
     );
     drop(w);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[test]
@@ -515,7 +515,7 @@ fn delta_scale_churn() -> Result<()> {
     assert_eq!(latest.term_counts(b"assertion")?.live, 127);
     assert_eq!(latest.term_counts(b"running")?.live, size as u64);
     drop(w);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 #[test]
 fn delta_tie_row_boundary() -> Result<()> {
@@ -561,7 +561,7 @@ fn delta_handoff_mismatch_replays_checked_bytes() -> Result<()> {
     assert_eq!(rows, oracle.apply_rows(&page.records, &HashMap::new())?);
     assert_eq!(cut.head.chain, oracle.head.chain);
     drop(w);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 /// Fixed-history control. Standalone publishes directly to the same Node,
@@ -649,7 +649,7 @@ fn delta_fixed_fanout() -> Result<()> {
         eprintln!("mode={mode} R={r} refresh={elapsed:?} matches=100");
     }
     drop(w);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[test]
@@ -752,7 +752,7 @@ fn delta_repeat_effects() -> Result<()> {
             assert_eq!(recovered.term_counts(b"victim")?.live, 0)
         }
         drop(reopened);
-        dostoevsky_core::goos::remove_all(root).map_err(from_io)?;
+        dostoevsky_core::goos::remove_all(&root).map_err(from_io)?;
     }
     Ok(())
 }
@@ -801,7 +801,7 @@ fn delta_shape_boundaries() -> Result<()> {
             cut.runs.len()
         );
         drop(w);
-        dostoevsky_core::goos::remove_all(root).map_err(from_io)?;
+        dostoevsky_core::goos::remove_all(&root).map_err(from_io)?;
     }
     Ok(())
 }
@@ -841,7 +841,7 @@ fn delta_buffered_visibility_merge_replay() -> Result<()> {
     assert!(w.purge_live_term(&c, &cut, b"blue")?);
     assert_eq!(w.delta_snapshot(&c)?.term_counts(b"blue")?, Counts::default());
     drop(w);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 #[test]
 fn delta_buffered_child() -> Result<()> {
@@ -877,7 +877,7 @@ fn delta_buffered_crash_recovery() -> Result<()> {
     let b = SegmentWriter::open(&root, &c)?.into_buffered_live(&c)?;
     assert_eq!(b.snapshot()?.term_counts(b"unflushed")?.live, 1);
     drop(b);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[test]
@@ -925,7 +925,7 @@ fn level_restarts(hinted: bool) -> Result<()> {
     w.flush()?;
     assert_eq!(w.snapshot()?.term_counts(b"stillfenced")?.live, 0);
     assert_eq!(pin.search(&c, &["ties"], "", 5)?.results.len(), 2);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[test]
@@ -954,7 +954,7 @@ fn stream_preserves_cuts_and_managed_recovery() -> Result<()> {
     let w = SegmentWriter::open(&root, &c)?.into_managed_live(&c)?;
     assert_eq!(w.snapshot()?.term_counts(b"wave2")?.live, 2048);
     assert_eq!(old.search(&c, &["wave1"], "", 2)?.results.len(), 2);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 #[test]
 fn overlap_duplicate_reopens_at_durable_prefix() -> Result<()> {
@@ -971,7 +971,7 @@ fn overlap_duplicate_reopens_at_durable_prefix() -> Result<()> {
     let w = SegmentWriter::open(&root, &c)?.into_hinted_live(&c)?;
     assert_eq!(w.snapshot()?.term_counts(b"unique")?.live, 1);
     assert_eq!(w.snapshot()?.term_counts(b"later")?.live, 0);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[test]
@@ -984,7 +984,7 @@ fn stream_rejects_oversized_batch_before_publication() -> Result<()> {
     drop(writer);
     let reopened = SegmentWriter::open(&root, &c)?.into_hinted_live(&c)?;
     assert_eq!(reopened.snapshot()?.term_counts(b"batch")?.live, 0);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[test]
@@ -1018,7 +1018,7 @@ fn accounted_overlap_and_ambiguous_sync_poison() -> Result<()> {
     assert_eq!(w.snapshot()?.head.count, 5);
     assert_eq!(w.snapshot()?.term_counts(b"v5")?.live, 1);
     drop(w);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[test]
@@ -1044,7 +1044,7 @@ fn accounted_partial_rebase_replays_authoritative_journal() -> Result<()> {
     assert_eq!(w.snapshot()?.term_counts(b"crashtokenrebase")?.live, 1);
     assert_eq!(w.snapshot()?.head.count, 2);
     drop(w);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[test]
@@ -1082,7 +1082,7 @@ fn accounted_ties_cross_key_retractions_and_zero_live() -> Result<()> {
     assert_eq!(f.totals().1, f.get(2)?.unwrap().len() as u64 + 16);
     assert_eq!(before.search(&c, &["alpha"], "", 4)?.results.len(), 2);
     drop(b);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[test]
@@ -1116,7 +1116,7 @@ fn semantic_prefix_rotation_reopens_and_keeps_old_reader() -> Result<()> {
     drop(pinned);
     drop(w);
     restart_both(&root, 41)?;
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }
 
 #[test]
@@ -1140,5 +1140,5 @@ fn settled_prefix_accepts_suffix_removing_older_offset() -> Result<()> {
     drop(w);
     drop(pin);
     drop(current);
-    dostoevsky_core::goos::remove_all(root).map_err(from_io)
+    dostoevsky_core::goos::remove_all(&root).map_err(from_io)
 }

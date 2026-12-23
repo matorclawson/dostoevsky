@@ -208,6 +208,7 @@ pub(super) fn hook(_at: &str) -> R<()> {
     Ok(())
 }
 impl Compartment {
+    #[allow(clippy::manual_is_multiple_of)] // v42.30 code, kept as delivered
     pub(super) fn strict(&mut self, batches: &[&[u8]]) -> R<Vec<u64>> {
         if self.failed {
             return Err(WalFault::WriterFenced.error());
@@ -520,7 +521,7 @@ mod tests {
                     }
                     _ => {
                         let c = result?;
-                        assert_eq!(c.state.seq, if at == "before" { 2 } else { 2 + g });
+                        assert_eq!(c.state.seq, &if at == "before" { 2 } else { 2 + g });
                         format!("Opened({})", c.state.seq)
                     }
                 };

@@ -303,6 +303,7 @@ fn tokens(text: &str, unicode: bool, mut f: impl FnMut(String, usize, usize)) {
     }
 }
 impl View {
+    #[allow(clippy::manual_is_multiple_of, clippy::unnecessary_sort_by)] // v42.30 code, kept as delivered
     fn build(c: &Compartment, unicode: bool, hidden: Vec<String>) -> R<Self> {
         let mut pages = Pages::new(c)?;
         let mut state = BTreeMap::<(bool, String), (u64, Vec<Doc>)>::new();

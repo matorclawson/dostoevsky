@@ -38,7 +38,7 @@ Budget and model for Suite B (an operator decision), host class and install rule
 
 | Comparator | Latest release read | Published | Notes |
 |---|---|---|---|
-| SQLite FTS5 | version used by `benchmarks/embedded` (3.54.1 inside modernc.org/sqlite v1.63.0, per `benchmarks/comparison/ENGINES.md`) | n/a | The GitHub tags API returned a mirror's tags (3.45.1), so it is not used as a source. FTS5 availability in the pure-Go build must be confirmed. |
+| SQLite FTS5 | 3.54.1 inside modernc.org/sqlite v1.63.0, as used by the removed Go comparison (`benchmarks/comparison/ENGINES.md`) | n/a | The GitHub tags API returned a mirror's tags (3.45.1), so it is not used as a source. FTS5 availability in that build must be confirmed. |
 | sqlite-vec | v0.1.9 | 2026-03-31 | Pre-1.0; brute-force vector scan, so it only fits a small-corpus embedding row. |
 | Qdrant | v1.20.4 | 2026-12-15 | Server over loopback; needs a pinned embedding model for the corpus. |
 | LanceDB | v0.42.1 | 2026-11-30 | Embedded library; same embedding model requirement. |

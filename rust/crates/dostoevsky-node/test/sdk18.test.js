@@ -28,6 +28,38 @@ test('a compartment keeps its rows across processes and refuses what it should',
   // Every call of vault18 takes five arguments.
   const vault = (op, a, b) => addon.vault18(op, a, b, undefined, undefined);
 
+  const lineage = (op) => addon.vault18(op, dir, 'n', KEY, false);
+  assert.throws(() => lineage('openExisting'), { code: 'MissingAnchor' });
+  lineage('createNew');
+  vault('close');
+  assert.throws(() => lineage('createNew'));
+  lineage('openExisting');
+  vault('close');
+  addon.vault18('createNew', dir, 'r', KEY, false);
+  const d0 = (request) => JSON.parse(vault('d0', JSON.stringify(request)));
+  d0({ op: 'put', rows: [{ id: 'lab/doc/one', order: 1, text: 'ginger tea at noon' }] });
+  assert.deepEqual(d0({ op: 'rank', query: 'ginger' }).hits.map((hit) => hit.id), ['lab/doc/one']);
+  assert.throws(() => d0({ op: 'rank', query: 'tea', scope: 'other' }));
+  d0({ op: 'put', rows: [{ id: 'lab/doc/two', order: 1, text: 'ginger cake', date: '2026-03-02' }] });
+  const dated = d0({ op: 'rank', query: 'ginger', mode: 'and', dateFrom: '2026-03-01', maxSnippetBytes: 200 });
+  assert.deepEqual(dated.hits.map((hit) => hit.id), ['lab/doc/two']);
+  const page = d0({ op: 'rank', query: 'ginger', limit: 1 });
+  assert.equal(d0({ op: 'rank', query: 'ginger', limit: 1, cursor: page.next_cursor }).hits.length, 1);
+  assert.equal(vault('degradedSlots'), 0);
+  vault('close');
+
+  assert.match(addon.vault18('durabilityScope', dir, undefined, undefined, undefined), /^(local_filesystem|guest_os_only_virtiofs)$/);
+
+  addon.vault18('createNew', dir, 'w', KEY, false);
+  vault('put', Buffer.from('lab/doc/k\t1\talpha\n'));
+  vault('close');
+  const wal = path.join(dir, 'w.wal');
+  fs.truncateSync(wal, fs.statSync(wal).size - 1);
+  assert.throws(
+    () => addon.vault18('openExisting', dir, 'w', KEY, false),
+    (e) => e.code === 'WalTruncatedBelowCheckpoint' && e.expected_seq === 1 && e.observed_bytes === e.expected_end - 1,
+  );
+
   open(KEY);
   t.after(() => vault('close'));
   assert.throws(() => vault('put', Buffer.from('lab/doc/k\t1\talpha\nbad\n')));

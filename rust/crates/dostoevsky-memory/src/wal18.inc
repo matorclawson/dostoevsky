@@ -61,6 +61,10 @@ impl State {
     }
 }
 fn checkpoint(f: &File, k: &Key, s: &State) -> R<()> {
+    stage_checkpoint(f,k,s)?;
+    f.sync_data()
+}
+fn stage_checkpoint(f: &File, k: &Key, s: &State) -> R<()> {
     let slot = (s.seq / W as u64) % 2;
     let salt = random::<16>()?;
     let mut b = s.seq.to_be_bytes().to_vec();
@@ -74,8 +78,7 @@ fn checkpoint(f: &File, k: &Key, s: &State) -> R<()> {
     b.resize(PAGE as usize - 32, 0);
     b[2048..2088].copy_from_slice(&s.suffix);
     let enc = seal(&cipher(k, &salt, b"r423.slot")?, 0, &slot.to_be_bytes(), b)?;
-    f.write_all_at(&[&salt[..], &enc].concat(), slot * PAGE)?;
-    f.sync_data()
+    f.write_all_at(&[&salt[..], &enc].concat(), slot * PAGE)
 }
 #[allow(clippy::manual_is_multiple_of)] // carried v42.28 code, kept as delivered
 fn slot(f: &File, k: &Key, n: u64) -> R<State> {

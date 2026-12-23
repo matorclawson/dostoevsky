@@ -17,6 +17,8 @@ use std::sync::Arc;
 struct Failure {
     code: String,
     message: String,
+    /// Properties of the error beyond its code and message, where no value is `undefined`.
+    numbers: Vec<(&'static std::ffi::CStr, Option<u64>)>,
 }
 
 impl Failure {
@@ -24,6 +26,7 @@ impl Failure {
         Failure {
             code: "other".into(),
             message: message.into(),
+            numbers: Vec::new(),
         }
     }
 }
@@ -33,6 +36,7 @@ impl From<Error> for Failure {
         Failure {
             code: e.code().into(),
             message: e.message().into(),
+            numbers: Vec::new(),
         }
     }
 }
@@ -431,6 +435,11 @@ unsafe fn throw(env: Env, f: &Failure) {
         };
         let mut error = null_mut();
         if napi::napi_create_error(env, code, message, &mut error) == napi::OK {
+            for (name, value) in &f.numbers {
+                if let Some(Ok(value)) = value.map(|n| number(env, n as i64)) {
+                    napi::napi_set_named_property(env, error, name.as_ptr(), value);
+                }
+            }
             napi::napi_throw(env, error);
         }
     }
@@ -512,6 +521,33 @@ pub unsafe extern "C" fn napi_register_module_v1(env: Env, exports: Value) -> Va
     exports
 }
 
+/// The positions two faults carry, under the names Python gives them.
+#[cfg(feature = "sdk18")]
+fn fault_numbers(fault: dostoevsky_memory::vault18::WalFault) -> Vec<(&'static std::ffi::CStr, Option<u64>)> {
+    use dostoevsky_memory::vault18::WalFault;
+    match fault {
+        WalFault::CorruptWalTail {
+            last_verified_seq,
+            byte_offset,
+        } => vec![
+            (c"last_verified_seq", Some(last_verified_seq)),
+            (c"byte_offset", Some(byte_offset)),
+        ],
+        WalFault::WalTruncatedBelowCheckpoint {
+            expected_seq,
+            observed_seq,
+            expected_end,
+            observed_bytes,
+        } => vec![
+            (c"expected_seq", Some(expected_seq)),
+            (c"observed_seq", observed_seq),
+            (c"expected_end", Some(expected_end)),
+            (c"observed_bytes", Some(observed_bytes)),
+        ],
+        _ => Vec::new(),
+    }
+}
+
 // A dedicated JS worker owns one compartment. No native addresses cross JS.
 #[cfg(feature = "sdk18")]
 entry!(vault_entry, vault18);
@@ -520,7 +556,15 @@ unsafe fn vault18(env: Env, info: CallbackInfo) -> Call<Value> {
     use dostoevsky_memory::vault18::{Compartment, Next, Stream, Vault};
     thread_local! {static STREAM:std::cell::RefCell<Option<Stream>>=const{std::cell::RefCell::new(None)};}
     thread_local! {static LIVE:std::cell::RefCell<Option<Compartment>>=const{std::cell::RefCell::new(None)};}
-    let fail = |e: std::io::Error| Failure::other(e.to_string());
+    // A fault the engine names gets that name as `error.code`, and its fields in the message.
+    let fail = |e: std::io::Error| match dostoevsky_memory::vault18::WalFault::of(&e) {
+        Some(fault) => Failure {
+            code: fault.code().into(),
+            message: format!("{fault:?}"),
+            numbers: fault_numbers(fault),
+        },
+        None => Failure::other(e.to_string()),
+    };
     // SAFETY: arguments and values belong to this synchronous Node invocation.
     let [cmd, a, b, c, d] = unsafe { arguments(env, info)? };
     let op = unsafe { string(env, cmd)? };
@@ -534,6 +578,11 @@ unsafe fn vault18(env: Env, info: CallbackInfo) -> Call<Value> {
             .map_err(fail)?;
         STREAM.with(|l| l.replace(Some(stream)));
         return unsafe { undefined(env) };
+    }
+    if op == "durabilityScope" {
+        let path = unsafe { string(env, a)? };
+        let info = Vault::open(Path::new(&path)).and_then(|v| v.info()).map_err(fail)?;
+        return unsafe { text(env, info.durability_scope) };
     }
     if op == "release" {
         STREAM.with(|l| l.replace(None));
@@ -566,7 +615,10 @@ unsafe fn vault18(env: Env, info: CallbackInfo) -> Call<Value> {
             }
         });
     }
-    if matches!(op.as_str(), "open" | "persist" | "volatile") {
+    if matches!(
+        op.as_str(),
+        "createNew" | "openExisting" | "open" | "persist" | "volatile"
+    ) {
         let path = unsafe { string(env, a)? };
         let id = unsafe { string(env, b)? };
         let key = unsafe { bytes(env, c)? }.ok_or_else(|| Failure::other("key"))?;
@@ -574,8 +626,10 @@ unsafe fn vault18(env: Env, info: CallbackInfo) -> Call<Value> {
             return Err(Failure::other("plaintext disabled"));
         }
         let live = Vault::open(Path::new(&path))
-            .and_then(|v| {
-                v.compartment_with_persistence(
+            .and_then(|v| match op.as_str() {
+                "createNew" => v.create_new(&id, &key),
+                "openExisting" => v.open_existing(&id, &key),
+                _ => v.compartment_with_persistence(
                     &id,
                     &key,
                     match op.as_str() {
@@ -583,7 +637,7 @@ unsafe fn vault18(env: Env, info: CallbackInfo) -> Call<Value> {
                         "volatile" => Some(false),
                         _ => None,
                     },
-                )
+                ),
             })
             .map_err(fail)?;
         LIVE.with(|l| l.replace(Some(live)));
@@ -605,6 +659,18 @@ unsafe fn vault18(env: Env, info: CallbackInfo) -> Call<Value> {
             .map_err(fail)?;
         return unsafe { number(env, n as i64) };
     }
+    if op == "d0" {
+        let q = unsafe { string(env, a)? };
+        let response = LIVE
+            .with(|l| {
+                l.borrow_mut()
+                    .as_mut()
+                    .ok_or_else(|| std::io::Error::other("closed"))?
+                    .d0(&q)
+            })
+            .map_err(fail)?;
+        return unsafe { text(env, &response) };
+    }
     if op == "search" {
         let q = unsafe { string(env, a)? };
         let k = unsafe { integer(env, b)? };
@@ -617,6 +683,17 @@ unsafe fn vault18(env: Env, info: CallbackInfo) -> Call<Value> {
             })
             .map_err(fail)?;
         return unsafe { text(env, &keys.join("\n")) };
+    }
+    if op == "degradedSlots" {
+        let n = LIVE
+            .with(|l| {
+                l.borrow()
+                    .as_ref()
+                    .map(|v| v.degraded_slots())
+                    .ok_or_else(|| std::io::Error::other("closed"))
+            })
+            .map_err(fail)?;
+        return unsafe { number(env, i64::from(n)) };
     }
     if op == "flush" {
         LIVE.with(|l| {

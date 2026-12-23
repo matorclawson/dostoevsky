@@ -34,6 +34,78 @@ class Compartments(unittest.TestCase):
         done = subprocess.run([sys.executable, "-c", READ, self.path], stdout=subprocess.PIPE, check=True, text=True)
         self.assertEqual(done.stdout.strip(), "[] ['lab/doc/k']")
 
+    def test_a_fault_has_a_stable_code_and_its_position(self):
+        c = self.vault.create_new("a", KEY)
+        c.put_many(b"lab/doc/k\t1\talpha\n")
+        c.close()
+        wal = os.path.join(self.path, "a.wal")
+        with open(wal, "r+b") as f:
+            f.truncate(os.path.getsize(wal) - 1)
+        with self.assertRaises(pydostoevsky.WalError) as caught:
+            self.vault.open_existing("a", KEY)
+        e = caught.exception
+        self.assertEqual(e.code, "WalTruncatedBelowCheckpoint")
+        self.assertEqual(e.observed_bytes, e.expected_end - 1)
+        with self.assertRaises(pydostoevsky.WalError) as caught:
+            self.vault.open_existing("absent", KEY)
+        self.assertEqual(caught.exception.code, "MissingAnchor")
+
+    def test_ranked_retrieval_calls(self):
+        c = self.vault.create_new("a", KEY)
+        self.addCleanup(c.close)
+        c.put_documents(
+            [
+                {"id": "lab/doc/one", "order": 1, "text": "ginger tea at noon", "session": "s", "turn": 1},
+                {"id": "lab/doc/two", "order": 1, "text": "black coffee", "session": "s", "turn": 2},
+            ]
+        )
+        ids = lambda out: [hit["id"] for hit in out["hits"]]
+        ranked = c.search_ranked("ginger")
+        self.assertEqual(ids(ranked), ["lab/doc/one"])
+        self.assertEqual(sorted(ids(c.search_many(["ginger", "coffee"]))), ["lab/doc/one", "lab/doc/two"])
+        version = ranked["hits"][0]["version"]
+        part = c.read_body_range("lab/doc/one", version, 7, 3)
+        self.assertEqual((part["text"], part["byte_start"], part["has_more"]), ("tea", 7, True))
+        self.assertEqual(ids(c.scroll_around("s", 1, 0, 1, 100)), ["lab/doc/one", "lab/doc/two"])
+        c.put_fact("lab/doc/drink", 1, "tea")
+        self.assertEqual([hit["text"] for hit in c.get_current_facts("lab/doc/drink")["hits"]], ["tea"])
+        with self.assertRaises(OSError):
+            c.read_body_range("lab/doc/one", "no-such-version", 0, 3)
+
+    def test_search_modes_dates_and_pages(self):
+        c = self.vault.create_new("a", KEY)
+        self.addCleanup(c.close)
+        self.assertEqual(c.degraded_slots(), 0)
+        c.put_documents(
+            [
+                {"id": f"lab/doc/{i}", "order": 1, "text": f"ginger {'honey' if i % 2 == 0 else 'lemon'}",
+                 "date": f"2026-03-0{i}"}
+                for i in range(1, 7)
+            ]
+        )
+        ids = lambda out: [hit["id"][-1] for hit in out["hits"]]
+        out = c.search_ranked("ginger honey", mode="and", date_from=None, date_to="2026-03-05")
+        self.assertEqual(ids(out), ["2", "4"])
+        hit = out["hits"][0]
+        self.assertEqual((hit["matched_terms"], hit["missing_terms"], hit["coverage_ratio"]),
+                         (["ginger", "honey"], [], 1))
+        self.assertEqual((hit["match_mode"], hit["fused_position"]), ("and", 1))
+        first = c.search_many(["ginger"], limit=4)
+        second = c.search_many(["ginger"], limit=4, cursor=first["next_cursor"])
+        self.assertEqual(len(set(ids(first) + ids(second))), 6)
+        self.assertEqual((second["has_more"], second["next_cursor"]), (False, None))
+        with self.assertRaises(OSError):
+            c.search_many(["honey"], limit=4, cursor=first["next_cursor"])
+
+    def test_create_and_open_are_separate_calls(self):
+        with self.assertRaises(OSError):
+            self.vault.open_existing("a", KEY)
+        self.vault.create_new("a", KEY).close()
+        with self.assertRaises(OSError):
+            self.vault.create_new("a", KEY)
+        self.vault.open_existing("a", KEY).close()
+        self.assertIn(self.vault.durability_scope(), ("local_filesystem", "guest_os_only_virtiofs"))
+
     def test_refusals(self):
         c = self.vault.compartment("a", KEY)
         with self.assertRaises(OSError):

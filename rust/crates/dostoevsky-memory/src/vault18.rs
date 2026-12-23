@@ -16,8 +16,52 @@ fn err(e: impl std::fmt::Debug) -> io::Error {
     io::Error::other(format!("{e:?}"))
 }
 pub struct Vault(PathBuf);
+
+/// What a vault can say about where it keeps its files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VaultInfo {
+    /// `guest_os_only_virtiofs` on a Linux VirtioFS or FUSE mount, where a sync reaches the guest's view only and
+    /// says nothing about the host's disk; `local_filesystem` everywhere else.
+    pub durability_scope: &'static str,
+}
+
+#[cfg(target_os = "linux")]
+fn durability_scope(path: &Path) -> io::Result<&'static str> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: `name` ends with a zero and `stat` is room for one `statfs`, read only after the call succeeded.
+    let kind = unsafe {
+        if libc::statfs(name.as_ptr(), stat.as_mut_ptr()) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        stat.assume_init().f_type
+    };
+    Ok(scope_of(kind as u64))
+}
+#[cfg(not(target_os = "linux"))]
+fn durability_scope(_: &Path) -> io::Result<&'static str> {
+    Ok("local_filesystem")
+}
+/// The scope of a Linux filesystem by its `statfs` type: FUSE's magic, which VirtioFS mounts report too.
+#[cfg(any(target_os = "linux", test))]
+fn scope_of(kind: u64) -> &'static str {
+    if kind == 0x6573_5546 {
+        "guest_os_only_virtiofs"
+    } else {
+        "local_filesystem"
+    }
+}
+#[test]
+fn a_fuse_mount_is_reported_as_the_guests_scope_only() {
+    assert_eq!(scope_of(0x6573_5546), "guest_os_only_virtiofs");
+    assert_eq!(scope_of(0xEF53), "local_filesystem");
+}
+mod durable30;
 mod lifecycle;
+pub use durable30::{GroupWriter, WalFault};
 mod persistent;
+mod ranked;
 struct Temp(PathBuf);
 impl Drop for Temp {
     fn drop(&mut self) {
@@ -25,24 +69,41 @@ impl Drop for Temp {
     }
 }
 pub struct Compartment {
+    ranked: Option<ranked::View>,
     root26: Option<persistent::Root>,
     live: Projection,
     _mount: crate::index::segments::pages::Mount,
     scratch: Temp,
     file: lifecycle::WalGuard,
+    anchor: durable30::Anchor,
     key: Key,
     state: State,
     failed: bool,
+    degraded_slots: u8,
 }
 impl Vault {
     pub fn open(path: &Path) -> R<Self> {
         dostoevsky_core::goos::mkdir_all(path)?;
         Ok(Self(path.canonicalize()?))
     }
+    pub fn info(&self) -> R<VaultInfo> {
+        Ok(VaultInfo {
+            durability_scope: durability_scope(&self.0)?,
+        })
+    }
     pub fn compartment(&self, id: &str, master: &[u8]) -> R<Compartment> {
         self.compartment_with_persistence(id, master, None)
     }
     pub fn compartment_with_persistence(&self, id: &str, master: &[u8], persistent: Option<bool>) -> R<Compartment> {
+        self.access(id, master, persistent, None)
+    }
+    pub fn create_new(&self, id: &str, master: &[u8]) -> R<Compartment> {
+        self.access(id, master, None, Some(true))
+    }
+    pub fn open_existing(&self, id: &str, master: &[u8]) -> R<Compartment> {
+        self.access(id, master, None, Some(false))
+    }
+    fn access(&self, id: &str, master: &[u8], persistent: Option<bool>, create: Option<bool>) -> R<Compartment> {
         let clock = Instant::now();
         if id.is_empty()
             || id.len() > 64
@@ -54,27 +115,7 @@ impl Vault {
         }
         let key = derive(&master.try_into().map_err(err)?, b"dost-v42.18-test", id.as_bytes())?;
         let derived = clock.elapsed();
-        let path = self.0.join(format!("{id}.wal"));
-        let file = OpenOptions::new()
-            .mode(0o600)
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)?;
-        let file = lifecycle::WalGuard::acquire(file)?;
-        let fresh = file.metadata()?.len() == 0;
-        let state = if fresh {
-            let s = initialize(&file, &key)?;
-            File::open(&self.0)?.sync_all()?;
-            s
-        } else {
-            let r = recover(&file, &key)?;
-            if r.incomplete != 0 {
-                return Err(bad());
-            }
-            r.state
-        };
+        let (anchor, file, key, state, fresh, degraded_slots) = durable30::acquire(&self.0, id, key, create)?;
         let recovered = clock.elapsed();
         let dir = lifecycle::prepare(&self.0, &key, !fresh)?;
         let enabled = persistent.unwrap_or(true);
@@ -112,6 +153,8 @@ impl Vault {
                             eprintln!("restore26 {} {}", root.through, state.seq - root.through);
                         }
                         return Ok(Compartment {
+                            ranked: None,
+                            anchor,
                             root26,
                             live,
                             _mount,
@@ -120,6 +163,7 @@ impl Vault {
                             key,
                             state,
                             failed: false,
+                            degraded_slots,
                         });
                     }
                     Err(e) => {
@@ -159,6 +203,8 @@ impl Vault {
             live.cut()?;
         }
         Ok(Compartment {
+            ranked: None,
+            anchor,
             root26,
             live,
             _mount,
@@ -167,11 +213,15 @@ impl Vault {
             key,
             state,
             failed: false,
+            degraded_slots,
         })
     }
 }
 // UTF-8 key TAB positive order TAB text LF, up to 1,024 rows.
 fn decode(batch: &[u8]) -> R<Vec<PreparedPut>> {
+    if batch.starts_with(ranked::MAGIC) {
+        return ranked::legacy(batch);
+    }
     if batch.len() > MAX || !batch.ends_with(b"\n") {
         return Err(bad());
     }
@@ -195,33 +245,28 @@ fn decode(batch: &[u8]) -> R<Vec<PreparedPut>> {
     Ok(rows)
 }
 impl Compartment {
+    /// How many WAL checkpoint slots did not authenticate when this compartment was opened. The other one
+    /// carried the recovery; a number above zero is worth looking into.
+    pub fn degraded_slots(&self) -> u8 {
+        self.degraded_slots
+    }
     pub fn put_many(&mut self, batch: &[u8]) -> R<u64> {
         if self.failed {
+            return Err(WalFault::WriterFenced.error());
+        }
+        if batch.starts_with(ranked::MAGIC) {
             return Err(bad());
         }
-        let rows = decode(batch)?;
-        if self.live.reader.is_some() {
-            self.live = Projection::new(self.scratch.0.clone(), true)?;
-        }
-        let g = self.state.seq;
-        if g >= u32::MAX as u64 {
-            return Err(bad());
-        }
-        self.failed = true;
-        let seq = append(
-            &self.file,
-            &self.key,
-            &mut self.state,
-            0,
-            ((g / W as u64) << 32) | g,
-            batch,
-        )?;
-        self.live.push(rows)?;
-        self.failed = false;
-        Ok(seq)
+        self.commit_rows(batch)
+    }
+    fn commit_rows(&mut self, batch: &[u8]) -> R<u64> {
+        Ok(self.strict(&[batch])?[0])
     }
     pub fn search(&self, q: &str, limit: usize) -> R<Vec<String>> {
-        if self.failed || q.trim().is_empty() || !(1..=100).contains(&limit) {
+        if self.failed {
+            return Err(WalFault::WriterFenced.error());
+        }
+        if q.trim().is_empty() || !(1..=100).contains(&limit) {
             return Err(bad());
         }
         let terms = q.split_whitespace().collect::<Vec<_>>();
@@ -234,7 +279,7 @@ impl Compartment {
     }
     pub fn flush(&mut self) -> R<()> {
         if self.failed {
-            return Err(bad());
+            return Err(WalFault::WriterFenced.error());
         }
         self.failed = true;
         self.live.cut()?;
@@ -355,6 +400,9 @@ impl Projection {
         })
     }
     fn push(&self, rows: Vec<PreparedPut>) -> R<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
         self.tx
             .as_ref()
             .ok_or_else(bad)?
@@ -401,7 +449,7 @@ fn sdk19_barriers_and_wal_only() -> R<()> {
         dostoevsky_core::goos::read_dir(&v.0)
             .map_err(std::io::Error::from)?
             .len(),
-        1
+        2
     );
     let a = v.compartment_with_persistence("x", &[3; 32], Some(false))?;
     assert_eq!(a.search("final", 1)?, ["lab/doc/k"]);

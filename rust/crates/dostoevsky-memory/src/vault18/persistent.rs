@@ -131,6 +131,7 @@ impl Root {
                 return Err(bad());
             }
             dostoevsky_core::goos::remove_all(&folder)?;
+            super::durable30::hook("retired")?;
         }
         fs::DirBuilder::new().mode(0o700).create(&folder)?;
         let b = pages::freeze26(dir, &folder)?;
@@ -193,6 +194,39 @@ fn two_slots_retain_prior_cut_and_replay_tail() -> R<()> {
                 .len(),
             n
         );
+    }
+    Ok(())
+}
+
+// Authenticate the header before considering an inventory disposable.
+pub(super) fn check_floor(base: &Path, key: &Key, s: &State) -> R<()> {
+    if !Root::exists(base, key)? {
+        return Ok(());
+    }
+    let root = Root::new(base, key)?;
+    let f = File::open(root.path.join("PROJECTION.ROOT"))?;
+    for i in 0..2u64 {
+        if f.metadata()?.len() < (i + 1) * SLOT {
+            continue;
+        }
+        let raw = read(&f, i * SLOT, SLOT as usize)?;
+        let c = cipher(key, raw[..16].try_into().unwrap(), b"sdk26.root")?;
+        if let Ok(p) = open(&c, 0, &i.to_be_bytes(), raw[16..].to_vec()) {
+            let seq = u(&p[8..]);
+            let end = u(&p[16..]);
+            if seq > s.seq || end > s.end {
+                return Err(WalFault::WalTruncatedBelowCheckpoint {
+                    expected_seq: seq,
+                    observed_seq: Some(s.seq),
+                    expected_end: end,
+                    observed_bytes: s.end,
+                }
+                .error());
+            }
+            if seq == s.seq && (end != s.end || p[24..56] != s.head) {
+                return Err(WalFault::HistoryDiverged.error());
+            }
+        }
     }
     Ok(())
 }

@@ -1,5 +1,7 @@
 //! Isolated v42 storage experiment. Never opens a production store.
 #![forbid(unsafe_code)]
+// The lab binary is carried from v42.28 as delivered.
+#![allow(clippy::manual_is_multiple_of, clippy::too_many_arguments)]
 #[cfg(all(feature = "lab-jemalloc", not(feature = "lab-heap")))]
 #[global_allocator]
 static ALLOC15: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;

@@ -15,7 +15,7 @@ def main():
         root = Path(directory)
         for name in ('LICENSE', 'README.md', 'CHANGELOG.md', 'VERSION', 'Makefile'):
             (root / name).write_text(name + '\n', encoding='utf-8')
-        for name in ('examples', 'scripts', 'docs', 'benchmarks', 'clients', 'contracts', 'rust', 'cmd/plots'):
+        for name in ('examples', 'scripts', 'docs', 'benchmarks', 'clients', 'contracts', 'rust'):
             (root / name).mkdir(parents=True, exist_ok=True)
             (root / name / 'tracked.txt').write_text(name + '\n', encoding='utf-8')
         shutil.copy2(SOURCE, root / 'scripts' / 'release.sh')
@@ -38,14 +38,14 @@ def main():
         run('sh', 'scripts/release.sh', '0.0.0')
         assert archive.read_bytes() == first, 'release archive changed across identical builds'
         with tarfile.open(archive, 'r:gz') as tar:
-            assert 'dostoevsky-0.0.0/cmd/plots/tracked.txt' in tar.getnames()
+            assert 'dostoevsky-0.0.0/rust/tracked.txt' in tar.getnames()
         (root / 'contracts' / 'untracked.md').write_text('not released\n', encoding='utf-8')
         denied = run('sh', 'scripts/release.sh', '0.0.0', ok=False)
         assert 'contracts/ differs from what git tracks' in denied.stderr
         archive.write_bytes(first + b'corrupt')
         denied = run('sh', 'scripts/release.sh', '0.0.0', 'verify', ok=False)
         assert 'checksum mismatch' in denied.stderr
-    print('PASS release archive determinism, plots, dirty contracts and checksum refusal')
+    print('PASS release archive determinism, dirty contracts and checksum refusal')
 
 
 if __name__ == '__main__':

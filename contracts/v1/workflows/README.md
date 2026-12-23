@@ -3,18 +3,12 @@
 Cases that every implementation of `dostoevsky-workflows` must pass. They drive an engine from outside, through a driver
 program. Nothing in a case depends on the language the engine is written in.
 
-The reference is the Go engine of `github.com/rodriveracom/ephemeral` v0.3.0, driven by `reference-go/`, a nested Go
-module used only for testing. It leaves with the reference.
-
-Run as: your normal user. Where: a Linux or macOS machine with Go 1.25+, a C compiler, the system SQLite library,
-Make and Python 3.9+, in the repository root. sudo: no.
+The expected results were recorded from the Go engine of `github.com/rodriveracom/ephemeral` v0.3.0. Its driver left
+this repository with the rest of the standalone Go code, so the recorded states in `golden/` are the reference now.
 
 ```sh
-make contracts-workflows
+python3 contracts/v1/workflows/run.py --engine NAME=PATH
 ```
-
-This builds the reference twice, against the system SQLite library and against the embedded pure-Go SQLite, and runs
-every case for each ordered pair of the two. Another implementation joins with one more `--engine NAME=PATH`.
 
 - `--pair FIRST:SECOND` runs only that order.
 - `--sqlite NAME` says an engine keeps the Go engine's SQLite file. `db` steps and the schema comparison apply only
@@ -24,9 +18,7 @@ every case for each ordered pair of the two. Another implementation joins with o
 - `--lacks NAME=FEATURE` declares that an engine lacks `start_once_at` or `migrate`. The cases that need it print
   `NOT COVERED` and are counted apart, never as passes.
 
-The public reference lacks `start_once_at`: `StartOnceAt` is in use but in no published version of the Go module, so
-`start-once-at` and `migrate-start-at` print `NOT COVERED`. Nothing in this repository runs them: they run only against
-source that has the call, built with the `startonceat` tag.
+The recorded reference lacked `start_once_at`, so `start-once-at` and `migrate-start-at` have no result recorded from it.
 
 ## Driver protocol
 
@@ -36,7 +28,7 @@ One JSON object per line in, one per line out, until end of input; the driver th
 
 `input`, `value`, `failure` and history `data` are base64 on the wire, in the standard alphabet with padding. A case file
 writes them as text, or as `{"base64": ...}` for bytes that are not UTF-8. A driver's standard error is free text and is
-not compared. A driver answers each request once. An unknown op gets an error reply; the reference driver may instead
+not compared. A driver answers each request once. An unknown op gets an error reply; a driver may instead
 end on a request it cannot read, which fails the case.
 
 | op | fields | result |

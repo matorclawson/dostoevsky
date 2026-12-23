@@ -8,8 +8,7 @@
 # Run from the project root with TMPDIR on the data disk. Prints one receipt line per
 # trial, labeled engine=baseline or engine=candidate, five rounds at 1, 8 and 32
 # producers with the order alternated each round; a failed trial is printed as a
-# FAILED line and never retried. Summarize with
-#   .dev/bin/dost-plots -summary -receipt ab.log -expect-engines baseline,candidate -trials 5
+# FAILED line and never retried.
 set -u
 base=${1:?usage: ab.sh BASELINE_BIN CANDIDATE_BIN}
 cand=${2:?usage: ab.sh BASELINE_BIN CANDIDATE_BIN}

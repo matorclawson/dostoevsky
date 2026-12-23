@@ -207,16 +207,6 @@ test-scripts: ## Test the scripts' own plumbing (the interop startup deadline, t
 # Optional historical/benchmark tooling lives in independent Go modules and is
 # deliberately outside rust-verify and verify.
 GO ?= go
-.PHONY: plots result bench-clients
-plots: ## Regenerate the committed charts (optional Go toolchain)
-	@mkdir -p .dev/bin
-	@cd cmd/plots && "$(GO)" build -o ../../.dev/bin/dost-plots .
-	@.dev/bin/dost-plots
-	@.dev/bin/dost-plots -receipt docs/receipts/production-03/explicit-2.log -section '*' -meta docs/receipts/production-03/meta.txt -sketch /nonexistent -architecture=false -out docs/img/production-03
-result: ## Summarize a comparison log (optional Go toolchain)
-	@test -n "$(LOG)" -a -n "$(ENGINES)" || { echo "set LOG and ENGINES" >&2; exit 2; }
-	@mkdir -p .dev/bin
-	@cd cmd/plots && "$(GO)" build -o ../../.dev/bin/dost-plots .
-	@.dev/bin/dost-plots -summary -receipt "$(LOG)" -expect-engines "$(ENGINES)" -trials "$(or $(TRIALS),5)"
+.PHONY: bench-clients
 bench-clients: ## Run language client comparisons (optional Go and client toolchains)
 	@sh benchmarks/clients/run.sh

@@ -15,8 +15,6 @@ if [ "${2:-build}" = build ]; then
  mkdir "$stage/$name"
  cp LICENSE README.md CHANGELOG.md VERSION Makefile "$stage/$name/"
  cp -R examples scripts docs benchmarks clients contracts rust "$stage/$name/"
- mkdir "$stage/$name/cmd"
- cp -R cmd/plots "$stage/$name/cmd/"
  # Release from source, never from accumulated test/build artifacts.
  find "$stage/$name" -type d \( -name __pycache__ -o -name target -o -name .dev \) -prune -exec rm -rf {} +
  python3 - "$stage" "$name" <<'PY'

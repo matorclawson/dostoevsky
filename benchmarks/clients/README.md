@@ -15,7 +15,7 @@ The driver records elapsed milliseconds until each newly provisioned engine pass
 | the server driver, one implementation for the Go comparison and these runs | `benchmarks/embedded/cmd/serve` |
 | a worker per language, same line format, same stop reasons | `python/`, `javascript/`, `java/` (Rust: not yet) |
 | the shared latency histogram and its vector | `benchmarks/embedded/internal/hist`, `hist_vector.json` |
-| the receipt lines every worker writes, parsed by the chart tool's tests | `receipt_examples*.txt` |
+| the receipt lines every worker writes | `receipt_examples*.txt` |
 | the trial driver | `run.sh` (self-test: `sh benchmarks/clients/run_test.sh`) |
 
 ## Build, once per host (from the repository root)

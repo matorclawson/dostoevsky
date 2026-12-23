@@ -1,4 +1,3 @@
-load_before: 21:27  up 7 days,  7:53, 5 users, load averages: 19.52 14.24 13.75
 {"host": "macOS-27.2.1-arm64-arm-64bit-Mach-O", "python": "3.14.3", "repeats": 5, "tmpdir": "/var/folders/4r/rgcwygr916g968vr2937yx8c0000gn/T"}
 {"build": "control", "batch": 1, "callers": 0, "repeat": 0, "commits": 2000, "rows_per_s": 169, "p50_ack_us": 4454, "p99_ack_us": 16356, "reopen_ms": 31.08, "peak_rss_kib": 29872}
 {"build": "candidate", "batch": 1, "callers": 0, "repeat": 0, "commits": 2000, "rows_per_s": 88, "p50_ack_us": 9459, "p99_ack_us": 28352, "reopen_ms": 32.44, "peak_rss_kib": 29808}
@@ -54,5 +53,3 @@ load_before: 21:27  up 7 days,  7:53, 5 users, load averages: 19.52 14.24 13.75
 {"median_of": 5, "failed": 0, "build": "control", "batch": 64, "callers": 0, "rows_per_s": 10140, "p50_ack_us": 4963, "p99_ack_us": 15967, "reopen_ms": 12.8, "peak_rss_kib": 45088}
 {"median_of": 5, "failed": 0, "build": "candidate", "batch": 1024, "callers": 0, "rows_per_s": 77210, "p50_ack_us": 11056, "p99_ack_us": 23987, "reopen_ms": 26.81, "peak_rss_kib": 73600}
 {"median_of": 5, "failed": 0, "build": "control", "batch": 1024, "callers": 0, "rows_per_s": 110335, "p50_ack_us": 7908, "p99_ack_us": 24941, "reopen_ms": 14.3, "peak_rss_kib": 73600}
-exit=0
-load_after: 21:34  up 7 days,  8:01, 5 users, load averages: 9.12 10.03 11.87

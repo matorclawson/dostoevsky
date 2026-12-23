@@ -10,7 +10,7 @@ Build each module with the `sdk18` feature (`python3 scripts/python_binding_test
 
 ## Results, 2026-12-23, macOS arm64
 
-Control: `366bf9cd` (compartments before anchors, #250). Candidate: `9191a075` (#253). Medians of five repeats; raw lines in `2026-12-23-darwin-arm64.jsonl`. The machine was busy (load average 9 to 20), so compare the columns with each other, not with other hosts.
+Control: `366bf9cd` (compartments before anchors, #250). Candidate: `9191a075` (#253). Medians of five repeats; raw lines in `2026-12-23-darwin-arm64.jsonl`. The machine was busy (load average 19.5 before the run, 9.1 after), so compare the columns with each other, not with other hosts. These lines predate the script's check of which module each build loads; the control's module has no group writer and ran no group cells, and the candidate's ran them.
 
 | rows a commit | build | rows/s | p50 ack ms | p99 ack ms | reopen ms | peak RSS MiB |
 |---|---|---|---|---|---|---|
@@ -31,8 +31,8 @@ One row a commit, candidate only, threads sharing a group writer:
 
 ## Reading them
 
-- The candidate commits at 57% to 70% of the control's rate. It syncs twice a commit (WAL, then anchor) where the control syncs once; each full sync here takes about 4 to 7 ms.
+- The candidate commits at 57% to 70% of the control's rate. It syncs twice a commit (WAL, then anchor) where the control syncs once; each full sync here took about 4 to 7 ms by the same temporary log.
 - The control's p50 ranged from 4.4 to 7.9 ms between repeats at one row, so the 1-row p50 gap is less certain than the rate gap.
-- Sixteen threads get 3.3 times one thread's rate, not the 8 that groups of eight would allow on syncs alone. A temporary timing log showed that a group of eight spends about 9 to 10 ms of its roughly 23 ms handing its batches to the live index, against 0.03 ms for a single batch: the index worker does not keep up with many small batches and its queue blocks the commit thread. A longer queue (16 for 4) did not change the rate.
+- Sixteen threads get 3.3 times one thread's rate, not the 8 that groups of eight would allow on syncs alone. A temporary timing log, which is not part of the script or the raw lines, showed that a group of eight spends about 9 to 10 ms of its roughly 23 ms handing its batches to the live index, against 0.03 ms for a single batch: the index worker does not keep up with many small batches and its queue blocks the commit thread. A longer queue (16 for 4) did not change the rate.
 
 Not measured: Linux.

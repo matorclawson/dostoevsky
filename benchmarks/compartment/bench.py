@@ -8,6 +8,7 @@ per cell goes to standard output, then the median of each build and batch size.
 
 Group cells (several threads on one `GroupWriter`, B=1) run only where the module has one.
 """
+import hashlib
 import json
 import os
 import platform
@@ -34,8 +35,29 @@ def percentile(sorted_values, q):
     return sorted_values[min(len(sorted_values) - 1, round(q * (len(sorted_values) - 1)))]
 
 
-def cell(path, batch, callers):
+def load(directory):
+    """The module of `directory` and no other: an installed copy would otherwise stand in for a missing build."""
     import pydostoevsky as sdk
+
+    if os.path.dirname(os.path.realpath(sdk.__file__)) != os.path.realpath(directory):
+        sys.exit(f"loaded pydostoevsky from {sdk.__file__}, not from {directory}")
+    return sdk
+
+
+def environment(directory):
+    return dict(os.environ, PYTHONPATH=directory, PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1")
+
+
+def identify(directory):
+    """Which file a build's cells load, what it hashes to, and whether it has a group writer."""
+    sdk = load(directory)
+    with open(sdk.__file__, "rb") as f:
+        digest = hashlib.sha256(f.read()).hexdigest()
+    print(json.dumps(dict(module=sdk.__file__, sha256=digest, group_writer=hasattr(sdk, "GroupWriter"))))
+
+
+def cell(path, batch, callers):
+    sdk = load(os.environ["PYTHONPATH"])
 
     commits = CELLS[batch]
     batches = [rows(i * batch, batch) for i in range(commits)]
@@ -84,7 +106,7 @@ def run(module, batch, callers):
     with tempfile.TemporaryDirectory(prefix="compartment-bench-") as scratch:
         done = subprocess.run(
             [sys.executable, os.path.abspath(__file__), "--cell", os.path.join(scratch, "vault"), str(batch), str(callers)],
-            env=dict(os.environ, PYTHONPATH=module, PYTHONDONTWRITEBYTECODE="1"),
+            env=environment(module),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     if done.returncode:
         return dict(failed=done.stderr.strip().splitlines()[-1][:200])
@@ -102,14 +124,19 @@ def main(argv):
             builds.append((name, os.path.abspath(directory)))
     if not builds:
         sys.exit(__doc__)
-    has_writer = {
-        name: subprocess.run(
-            [sys.executable, "-c", "import pydostoevsky as s, sys; sys.exit(not hasattr(s, 'GroupWriter'))"],
-            env=dict(os.environ, PYTHONPATH=d)).returncode == 0
-        for name, d in builds
-    }
+    has_writer, identities = {}, []
+    for name, directory in builds:
+        found = subprocess.run([sys.executable, os.path.abspath(__file__), "--identify", directory],
+                               env=environment(directory), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if found.returncode:
+            sys.exit(f"{name}: {found.stderr.strip().splitlines()[-1]}")
+        identity = json.loads(found.stdout)
+        has_writer[name] = identity["group_writer"]
+        identities.append(dict(build=name, **identity))
+    if len({x["sha256"] for x in identities}) != len(identities):
+        sys.exit("two builds are the same module: there is nothing to compare")
     print(json.dumps(dict(host=platform.platform(), python=platform.python_version(), repeats=repeats,
-                          tmpdir=tempfile.gettempdir())))
+                          tmpdir=tempfile.gettempdir(), load=os.getloadavg(), builds=identities)))
     cells = [(b, 0) for b in CELLS] + [(1, n) for n in CALLERS]
     seen = {}
     for repeat in range(repeats):
@@ -126,10 +153,14 @@ def main(argv):
                   for k in ("rows_per_s", "p50_ack_us", "p99_ack_us", "reopen_ms", "peak_rss_kib")} if good else {}
         print(json.dumps(dict(median_of=len(good), failed=len(lines) - len(good), build=name, batch=batch,
                               callers=callers, **median)))
+    if any("failed" in x for lines in seen.values() for x in lines):
+        sys.exit("some cells failed")
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--cell"]:
+    if sys.argv[1:2] == ["--identify"]:
+        identify(sys.argv[2])
+    elif sys.argv[1:2] == ["--cell"]:
         cell(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
     else:
         main(sys.argv[1:])

@@ -29,6 +29,19 @@ fn main() {
         std::thread::sleep(std::time::Duration::from_secs(600));
         return;
     }
+    // A server that accepts and never answers.
+    if let Ok(pid_file) = std::env::var("SERVERS_STUB_MUTE") {
+        let conf = std::fs::read_to_string(&args[1]).expect("stub: config");
+        let l = TcpListener::bind(field(&conf, "listen:")).expect("stub: listen");
+        let mut held = Vec::new();
+        for c in l.incoming().flatten() {
+            held.push(c);
+            // The first connection is the driver's port check, the second its identity check.
+            if held.len() == 2 {
+                std::fs::write(&pid_file, std::process::id().to_string()).expect("stub: pid");
+            }
+        }
+    }
     match engine.as_str() {
         "gateway" => {
             let addr = args[1].clone();

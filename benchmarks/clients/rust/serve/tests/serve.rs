@@ -87,12 +87,13 @@ fn ready_then_stopped_with_memory() {
     }
 }
 
-#[test]
-fn a_signal_during_startup_leaves_nothing_behind() {
-    let scratch = Scratch::new("hang");
+/// A stand-in that stalls the start (never listens, or never answers) leaves nothing behind when the driver is told
+/// to stop, and does not delay it.
+fn signalled_while_starting(engine: &str, stall: &str) {
+    let scratch = Scratch::new(stall);
     let pid_file = scratch.0.join("hang.pid");
-    let child = serve("redis", &scratch)
-        .env("SERVERS_STUB_HANG", &pid_file)
+    let child = serve(engine, &scratch)
+        .env(stall, &pid_file)
         .spawn()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -112,8 +113,14 @@ fn a_signal_during_startup_leaves_nothing_behind() {
             .unwrap()
             .success()
     };
+    let told = Instant::now();
     assert!(signal(&child.id().to_string(), "-TERM"));
     let (code, out, err) = finish(child);
+    assert!(
+        told.elapsed() < Duration::from_secs(3),
+        "{stall}: {:?}",
+        told.elapsed()
+    );
     assert_eq!(code, Some(1), "{err}");
     assert!(
         out.is_empty() && err.contains("cancelled"),
@@ -121,6 +128,16 @@ fn a_signal_during_startup_leaves_nothing_behind() {
     );
     assert!(!signal(&pid, "-0"), "pid {pid} was orphaned");
     assert!(scratch.left().is_empty());
+}
+
+#[test]
+fn a_signal_during_startup_leaves_nothing_behind() {
+    signalled_while_starting("redis", "SERVERS_STUB_HANG");
+}
+
+#[test]
+fn a_signal_is_not_held_up_by_a_probe_in_flight() {
+    signalled_while_starting("nats", "SERVERS_STUB_MUTE");
 }
 
 #[test]

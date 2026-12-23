@@ -1,7 +1,7 @@
 //! A fresh single-node Kafka broker for one trial. The two requests the driver makes (Metadata v4 for the cluster ID
 //! and the topic's leader, CreateTopics v2) are written out here, so that the driver needs no Kafka library.
 
-use crate::proc::Proc;
+use crate::proc::{cancellable, Proc};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -262,7 +262,8 @@ pub fn start(
         Ok(())
     };
     loop {
-        match metadata(&addr, None) {
+        let at = addr.clone();
+        match cancellable(cancelled, move || metadata(&at, None)) {
             Ok((Some(id), _)) if id == cluster => break,
             Ok((Some(id), _)) => {
                 return Err(format!(
@@ -273,8 +274,14 @@ pub fn start(
             Err(e) => wait(&mut proc, &e)?,
         }
     }
-    create_topic(&addr)?;
-    while !metadata(&addr, Some(TOPIC)).is_ok_and(|(_, ready)| ready) {
+    let at = addr.clone();
+    cancellable(cancelled, move || create_topic(&at))?;
+    loop {
+        let at = addr.clone();
+        if cancellable(cancelled, move || metadata(&at, Some(TOPIC))).is_ok_and(|(_, ready)| ready)
+        {
+            break;
+        }
         wait(&mut proc, "the topic has no ready leader")?;
     }
     proc.sample();
@@ -283,4 +290,27 @@ pub fn start(
         addr,
         log_dir: dir.join("kafka-logs"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A broker that takes a request and never answers must not hold up a stop, for either request.
+    #[test]
+    fn a_stop_does_not_wait_for_a_request_in_flight() {
+        let broker = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = broker.local_addr().unwrap().to_string();
+        for api in ["metadata", "create topics"] {
+            let at = addr.clone();
+            let asked = Instant::now();
+            let stop = || asked.elapsed() >= Duration::from_millis(200);
+            let got = cancellable(&stop, move || match api {
+                "metadata" => metadata(&at, None).map(|_| ()),
+                _ => create_topic(&at),
+            });
+            assert_eq!(got, Err("start cancelled".to_string()), "{api}");
+            assert!(asked.elapsed() < Duration::from_secs(3), "{api}");
+        }
+    }
 }

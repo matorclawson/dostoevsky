@@ -314,7 +314,7 @@ impl Proc {
             std::thread::sleep(Duration::from_millis(10));
             status = self.exited();
         }
-        reap_group(pid, Duration::from_secs(1));
+        let left_over = reap_group(pid, Duration::from_secs(1));
         self.finish();
         let status = status.ok_or("no exit status")?;
         if killed {
@@ -322,7 +322,11 @@ impl Proc {
                 "server did not stop within the grace period and was killed: {status}"
             ));
         }
-        judge(status, exited_first, delivered, clean)
+        judge(status, exited_first, delivered, clean)?;
+        if left_over {
+            return Err("the server left processes in its group that had to be killed".into());
+        }
+        Ok(())
     }
 
     fn finish(&mut self) {
@@ -345,15 +349,35 @@ impl Drop for Proc {
     }
 }
 
-/// Waits briefly for the members of the leader's group to exit, then kills what is left.
-fn reap_group(group: i32, wait: Duration) {
+/// Waits briefly for the members of the leader's group to exit, then kills what is left. True when it had to.
+fn reap_group(group: i32, wait: Duration) -> bool {
     let deadline = Instant::now() + wait;
     while send(-group, 0) {
         if Instant::now() >= deadline {
-            send(-group, SIGKILL);
-            return;
+            return send(-group, SIGKILL);
         }
         std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+/// Runs a blocking call on a thread of its own, so that a stop does not wait for it. A call that is given up on is
+/// left behind: the driver is on its way out.
+pub fn cancellable<T: Send + 'static>(
+    cancelled: &dyn Fn() -> bool,
+    call: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let (done, result) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let _ = done.send(call());
+    });
+    loop {
+        match result.recv_timeout(Duration::from_millis(20)) {
+            Ok(r) => return r,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !cancelled() => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return Err("start cancelled".into()),
+            Err(e) => return Err(e.to_string()),
+        }
     }
 }
 
@@ -426,6 +450,21 @@ mod tests {
             Some(42)
         );
         assert_eq!(status_kib("VmRSS: 7 kB\n", "VmHWM:"), None);
+    }
+
+    #[test]
+    fn a_descendant_that_has_to_be_killed_fails_the_trial() {
+        let log = std::env::temp_dir().join(format!("serve-orphan-{}.log", std::process::id()));
+        let script = "/bin/sh -c \"trap '' TERM; exec sleep 30\" & wait";
+        let args = ["-c".to_string(), script.to_string()];
+        let mut p = Proc::start("/bin/sh", &args, &[], &log, Duration::from_millis(50)).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let group = p.pid() as i32;
+        let e = p.stop(Duration::from_secs(5), None).unwrap_err();
+        assert!(e.contains("left processes"), "{e}");
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!send(-group, 0));
+        let _ = fs::remove_file(log);
     }
 
     #[test]

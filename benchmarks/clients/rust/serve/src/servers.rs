@@ -3,7 +3,7 @@
 //! is checked to be the launched one.
 
 use crate::kafka;
-use crate::proc::Proc;
+use crate::proc::{cancellable, Proc};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -148,7 +148,11 @@ pub fn start(engine: &str, o: &Options) -> Result<Server, String> {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    confirm(engine, &addr, &token, &name).map_err(|e| format!("{engine}: {e}"))?;
+    let probe = (engine.to_string(), addr.clone(), token.clone(), name);
+    cancellable(o.cancelled, move || {
+        confirm(&probe.0, &probe.1, &probe.2, &probe.3)
+    })
+    .map_err(|e| format!("{engine}: {e}"))?;
     proc.sample();
     Ok(Server {
         addr,

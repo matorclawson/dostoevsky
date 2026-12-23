@@ -406,7 +406,7 @@ fn equal_hashes_span_pages_and_damage_fails_closed() {
 #[test]
 fn background_carry_preserves_suffix() -> io::Result<()> {
     let dir = std::env::temp_dir().join(format!("d-route-{}", std::process::id()));
-    std::fs::create_dir_all(&dir)?;
+    crate::goos::mkdir_all(&dir)?;
     let mut d = Directory::default();
     for i in 0..4u64 {
         d.runs.push(Run::build(&dir, 2, 1, || Ok((i, i + 1)))?);
@@ -427,7 +427,7 @@ fn background_carry_preserves_suffix() -> io::Result<()> {
         }
     }
     drop(d);
-    std::fs::remove_dir_all(dir)
+    crate::goos::remove_all(&dir)
 }
 
 #[test]

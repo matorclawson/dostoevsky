@@ -97,7 +97,7 @@ pub(in super::super) fn bench() -> R<()> {
         }
         Ok(())
     })();
-    fs::remove_dir_all(&root)?;
+    dostoevsky_core::goos::remove_all(&root)?;
     result
 }
 
@@ -160,7 +160,7 @@ fn checkpoint_gap_retries() -> R<()> {
         }
     }
     drop(w);
-    fs::remove_dir_all(path)
+    dostoevsky_core::goos::remove_all(path)
 }
 
 // Single native WAL. A trusted caller must retain the latest receipt independently.
@@ -351,7 +351,7 @@ pub(in super::super) fn stream425() -> R<()> {
         }
         Ok(())
     })();
-    fs::remove_dir_all(root)?;
+    dostoevsky_core::goos::remove_all(root)?;
     result
 }
 
@@ -376,7 +376,7 @@ fn native_cut_requires_correct_chain_and_length() -> R<()> {
     assert!(scrub(&path, &random()?, 4, &pins).is_err());
     pins[0][0] ^= 1;
     assert!(scrub(&path, &k, 4, &pins).is_err());
-    fs::remove_dir_all(path)
+    dostoevsky_core::goos::remove_all(path)
 }
 
 #[cfg(feature = "codec-probe")]

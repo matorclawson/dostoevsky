@@ -31,13 +31,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .filter(|i| fs::read_link(format!("/proc/self/fd/{i}")).is_ok())
                 .count()
         } else {
-            fs::read_dir(if cfg!(target_os = "macos") {
+            dostoevsky_core::goos::read_dir(std::path::Path::new(if cfg!(target_os = "macos") {
                 "/dev/fd"
             } else {
                 "/proc/self/fd"
-            })
+            }))
             .unwrap()
-            .count()
+            .len()
         }
     };
     let before = fd();

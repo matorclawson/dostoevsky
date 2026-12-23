@@ -43,7 +43,9 @@ thread_local! {
 }
 #[cfg(feature = "experimental-v42")]
 pub(crate) mod pages;
+// The stand-in for the experimental page layer: its hooks are only used with that feature.
 #[cfg(not(feature = "experimental-v42"))]
+#[allow(dead_code, unused_imports)]
 mod pages {
     use super::*;
     pub type PageFile = File;
@@ -70,6 +72,7 @@ fn staged(p: &Path, dst: &Path) -> std::io::Result<PageFile> {
         File::create(p)
     }
 }
+#[cfg_attr(not(feature = "experimental-v42"), allow(dead_code))]
 fn ephemeral(f: File, p: &Path) -> std::io::Result<PageFile> {
     #[cfg(feature = "experimental-v42")]
     {
@@ -1082,7 +1085,7 @@ impl SegmentWriter {
         #[cfg(feature = "native-live")]
         let mut hints = self.hints.lock().unwrap();
         let mut batch = Mem::default();
-        for (_index, r) in records.iter().enumerate() {
+        for r in records.iter() {
             if r.offset < head.count as i64 {
                 continue;
             }

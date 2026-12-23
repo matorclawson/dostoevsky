@@ -16,7 +16,8 @@ const KEY = Buffer.alloc(32, 4);
 const READ = `
 const a = require(process.argv[1]);
 a.vault18('open', process.argv[2], 'a', Buffer.alloc(32, 4), false);
-process.stdout.write(JSON.stringify([a.vault18('search', 'alpha', 1), a.vault18('search', 'beta', 1)]));
+const search = (q) => a.vault18('search', q, 1, undefined, undefined);
+process.stdout.write(JSON.stringify([search('alpha'), search('beta')]));
 `;
 
 test('a compartment keeps its rows across processes and refuses what it should', { skip: ADDON ? false : 'no sdk18 addon' }, (t) => {
@@ -24,16 +25,18 @@ test('a compartment keeps its rows across processes and refuses what it should',
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dostoevsky-sdk18-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const open = (key) => addon.vault18('persist', dir, 'a', key, false);
+  // Every call of vault18 takes five arguments.
+  const vault = (op, a, b) => addon.vault18(op, a, b, undefined, undefined);
 
   open(KEY);
-  t.after(() => addon.vault18('close'));
-  assert.throws(() => addon.vault18('put', Buffer.from('lab/doc/k\t1\talpha\nbad\n')));
-  assert.equal(addon.vault18('search', 'alpha', 1), '');
-  assert.equal(addon.vault18('put', Buffer.from('lab/doc/k\t1\talpha\n')), 1);
-  addon.vault18('put', Buffer.from('lab/doc/k\t2\tbeta\n'));
-  addon.vault18('flush');
-  addon.vault18('close');
-  assert.throws(() => addon.vault18('search', 'beta', 1));
+  t.after(() => vault('close'));
+  assert.throws(() => vault('put', Buffer.from('lab/doc/k\t1\talpha\nbad\n')));
+  assert.equal(vault('search', 'alpha', 1), '');
+  assert.equal(vault('put', Buffer.from('lab/doc/k\t1\talpha\n')), 1);
+  vault('put', Buffer.from('lab/doc/k\t2\tbeta\n'));
+  vault('flush');
+  vault('close');
+  assert.throws(() => vault('search', 'beta', 1));
 
   const read = execFileSync(process.execPath, ['-e', READ, path.resolve(ADDON), dir], { encoding: 'utf8' });
   assert.deepEqual(JSON.parse(read), ['', 'lab/doc/k']);

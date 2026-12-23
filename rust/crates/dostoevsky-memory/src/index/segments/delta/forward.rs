@@ -4,6 +4,7 @@ use super::*;
 mod managed;
 mod vertical;
 use dostoevsky_format::crc32c::checksum;
+#[allow(unused_imports)] // carried v42.28 code, kept as delivered
 use std::os::unix::fs::FileExt;
 
 #[derive(Clone)]

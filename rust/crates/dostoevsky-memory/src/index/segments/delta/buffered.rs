@@ -1010,6 +1010,7 @@ pub(super) fn overlap(
     observed_overlap(w, ctx, b, batches, |_, _| {}, |_| {}, true, false, true)
 }
 
+#[allow(clippy::manual_is_multiple_of, clippy::too_many_arguments)] // carried v42.28 code, kept as delivered
 fn observed_overlap(
     w: &SegmentWriter,
     ctx: &Context,
@@ -1952,6 +1953,7 @@ impl BufferedLive {
         self.measure429(ctx, batches, observer, report, external, timed, false)
             .map(|(t, v, _)| (t, v))
     }
+    #[allow(clippy::too_many_arguments)] // carried v42.28 code, kept as delivered
     pub fn measure429(
         self,
         ctx: &Context,
@@ -1965,6 +1967,7 @@ impl BufferedLive {
         self.measure4210(ctx, batches, observer, report, external, timed, defer, None)
             .map(|(a, b, c, _)| (a, b, c))
     }
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)] // carried v42.28 code, kept as delivered
     pub fn measure4210(
         mut self,
         ctx: &Context,
@@ -2236,6 +2239,7 @@ impl WaveLab {
     pub fn profile4212(arena: bool) {
         MODE4212.set(if arena { 2 } else { 1 });
     }
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)] // carried v42.28 code, kept as delivered
     pub fn wave(
         &mut self,
         ctx: &Context,

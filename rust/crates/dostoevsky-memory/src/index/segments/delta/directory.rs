@@ -3,6 +3,7 @@
 use super::store::*;
 use super::*;
 use dostoevsky_format::crc32c::checksum;
+#[allow(unused_imports)] // carried v42.28 code, kept as delivered
 use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 type Leaf = (Vec<u8>, u64, usize, u32);

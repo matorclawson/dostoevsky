@@ -157,6 +157,7 @@ fn admission(value: &[u8]) -> Result<()> {
 }
 
 impl Mem {
+    #[allow(clippy::too_many_arguments)] // carried v42.28 code, kept as delivered
     fn add(
         &mut self,
         s: &mut Snapshot,
@@ -1057,6 +1058,7 @@ impl SegmentWriter {
             &[],
         )
     }
+    #[allow(clippy::type_complexity)] // carried v42.28 code, kept as delivered
     fn apply_bound429(
         &self,
         records: &[Record],

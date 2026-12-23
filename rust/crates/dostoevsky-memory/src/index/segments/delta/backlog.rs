@@ -34,6 +34,7 @@ struct SliceReader {
 }
 impl Read for SliceReader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        #[allow(unused_imports)] // carried v42.28 code, kept as delivered
         use std::os::unix::fs::FileExt;
         let n = (self.end - self.pos).min(buf.len() as u64) as usize;
         if n == 0 {

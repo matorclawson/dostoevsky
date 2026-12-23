@@ -49,6 +49,7 @@ impl State {
         }
         Ok(None)
     }
+    #[allow(clippy::manual_is_multiple_of)] // carried v42.28 code, kept as delivered
     fn accept(&mut self, r: Receipt, bytes: usize, head: Key) {
         if r.seq % W as u64 == 0 {
             self.recent.retain(|a| a.id >> 32 == r.id >> 32);
@@ -76,6 +77,7 @@ fn checkpoint(f: &File, k: &Key, s: &State) -> R<()> {
     f.write_all_at(&[&salt[..], &enc].concat(), slot * PAGE)?;
     f.sync_data()
 }
+#[allow(clippy::manual_is_multiple_of)] // carried v42.28 code, kept as delivered
 fn slot(f: &File, k: &Key, n: u64) -> R<State> {
     let b = read(f, n * PAGE, PAGE as usize)?;
     let p = open(
@@ -156,6 +158,7 @@ fn frame_mode(plain_mode: bool, k: &Key, s: &State, scope: u64, id: u64, body: &
 fn append(f: &File, k: &Key, s: &mut State, scope: u64, id: u64, body: &[u8]) -> R<u64> {
     append_mode(false, f, k, s, scope, id, body)
 }
+#[allow(clippy::manual_is_multiple_of)] // carried v42.28 code, kept as delivered
 fn append_mode(plain_mode: bool, f: &File, k: &Key, s: &mut State, scope: u64, id: u64, body: &[u8]) -> R<u64> {
     if let Some(seq) = s.decide(scope, id, body)? {
         return Ok(seq);
@@ -278,6 +281,7 @@ fn scan_to(plain_mode:bool,mut visit:impl FnMut(u64,&[u8])->R<()>,f:&File,k:&Key
         incomplete,
     })
 }
+#[allow(clippy::manual_is_multiple_of)] // carried v42.28 code, kept as delivered
 fn resume(f: &File, k: &Key, r: Recovery) -> R<State> {
     if r.incomplete > 0 {
         return Err(io::Error::other("partial tail needs explicit reconciliation"));

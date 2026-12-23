@@ -203,7 +203,7 @@ run_cell() {
   elif [ $scode -ne 0 ] || [ -z "$stopped" ] || [ "$(field verdict "$stopped")" != "clean" ]; then
     RESULT="trial=$n engine=$l-$e workers=$w FAILED server_did_not_stop_cleanly"; rc=1
   elif [ "$(field result "$line")" = "FAILED" ]; then
-    # Converted to the marker cmd/plots counts as a failed trial: everything after FAILED is a diagnostic.
+    # Converted to the marker of a failed trial: everything after FAILED is a diagnostic.
     RESULT="trial=$n engine=$(field engine "$line") workers=$w FAILED stop=$(field stop "$line") $(field detail "$line")"; rc=1
   else
     srss=$(field server_rss_KiB "$stopped"); crss=$(field client_rss_KiB "$line")

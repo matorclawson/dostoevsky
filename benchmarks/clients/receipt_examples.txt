@@ -1,7 +1,7 @@
 # Receipt lines as the language workers write them, for fixed inputs: 1000 messages acknowledged and
 # verified in 2.00 s, every latency exactly 2 ms (so every percentile is the upper edge of its 1% bin,
 # 2002 us), 51200 KiB peak client memory. The Python and JavaScript tests rebuild these lines and compare
-# them byte for byte; the Go test in cmd/plots parses every one with the parser that draws the charts.
+# them byte for byte.
 # Keep the three in step: a change to a worker's line format is a change to this file.
 engine=python-kafka workers=8 result=ok acked=1000 verified=1000 records/s=500 elapsed_s=2.00 p50_us=2002.301 p95_us=2002.301 p99_us=2002.301 p99_9_us=2002.301 p99_99_us=2002.301 quantiles=bin-upper-1pct client_rss_KiB=51200 client_rss_source=ru_maxrss lang=python client=confluent-kafka-2.16.1+librdkafka-2.16.1 client_build=n/a stop=reached
 engine=python-dostoevsky workers=8 result=ok acked=1000 verified=1000 records/s=500 elapsed_s=2.00 p50_us=2002.301 p95_us=2002.301 p99_us=2002.301 p99_9_us=2002.301 p99_99_us=2002.301 quantiles=bin-upper-1pct client_rss_KiB=51200 client_rss_source=ru_maxrss lang=python client=dostoevsky-client-0.1.0 client_build=0123456789ab-dirty stop=reached

@@ -259,7 +259,7 @@ def fixed_result(stop, detail="", acked=1000, ambiguous=False):
 
 
 class ReceiptFormatTest(unittest.TestCase):
-    """The lines in receipt_examples.txt are what these workers write; cmd/plots parses the same file."""
+    """The lines in receipt_examples.txt are what these workers write."""
 
     def line(self, engine, res, verified, client, build):
         return core.receipt_line(engine, 8, res, verified, client, 51200, build)

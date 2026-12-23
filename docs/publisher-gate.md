@@ -36,7 +36,7 @@ In this run Dostoevsky's median throughput and p99 were better, and its median p
 
 ![Median messages per second on production-03.](img/production-03/throughput.svg)
 
-Receipts, host description and checksums: [explicit-2.log](receipts/production-03/explicit-2.log), [unset.log](receipts/production-03/unset.log), [HOST.log](receipts/production-03/HOST.log), [RESULT.md](receipts/production-03/RESULT.md), [SHA256SUMS](receipts/production-03/SHA256SUMS). The medians above are computed from `explicit-2.log`; `TestProduction03MediansMatchResult` checks the throughput and memory columns against the values recorded in `RESULT.md`. The other charts are in `docs/img/production-03/`.
+Receipts, host description and checksums: [explicit-2.log](receipts/production-03/explicit-2.log), [unset.log](receipts/production-03/unset.log), [HOST.log](receipts/production-03/HOST.log), [RESULT.md](receipts/production-03/RESULT.md), [SHA256SUMS](receipts/production-03/SHA256SUMS). The medians above are computed from `explicit-2.log`. The other charts are in `docs/img/production-03/`.
 
 ## Single-producer history
 

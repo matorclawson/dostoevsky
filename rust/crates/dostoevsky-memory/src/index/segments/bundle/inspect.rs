@@ -183,5 +183,5 @@ fn prefix_fork_and_displacement() -> Result<()> {
     let b = SnapshotFile::open_readonly(&second, Some(&pin))?.mount()?;
     assert_eq!(b.inspect_uri(&a, &uri)?.state, status);
     drop((w, fork));
-    fs::remove_dir_all(dir).map_err(from_io)
+    dostoevsky_core::goos::remove_all(dir).map_err(from_io)
 }

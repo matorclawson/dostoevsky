@@ -195,7 +195,7 @@ fn two_tickets_survive_roll_and_retirement() -> Result<()> {
     assert_eq!(s.a.head.count, 1);
     assert_eq!(s.mount()?.live(&["friday"], 1)?.results.len(), 1);
     drop(w);
-    fs::remove_dir_all(dir).map_err(from_io)
+    dostoevsky_core::goos::remove_all(dir).map_err(from_io)
 }
 
 #[test]
@@ -216,5 +216,5 @@ fn freeze_ignores_orphan_and_reader_rejects_replaced_root() -> Result<()> {
     fs::copy(root.join("DELTA"), root.join("copy")).map_err(from_io)?;
     fs::rename(root.join("copy"), root.join("DELTA")).map_err(from_io)?;
     assert!(!view.current_at(&dir));
-    fs::remove_dir_all(dir).map_err(from_io)
+    dostoevsky_core::goos::remove_all(dir).map_err(from_io)
 }

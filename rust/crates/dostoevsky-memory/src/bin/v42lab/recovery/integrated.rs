@@ -782,7 +782,7 @@ pub(in super::super) fn profile426() -> R<()> {
         }
         Ok(())
     })();
-    fs::remove_dir_all(root)?;
+    dostoevsky_core::goos::remove_all(root)?;
     result
 }
 
@@ -925,7 +925,7 @@ fn external428_cut_and_body_binding() -> R<()> {
         assert!(BufferedLive::check428(&path, &ctx, &cut, &q).is_err());
         Ok(())
     })();
-    fs::remove_dir_all(dir)?;
+    dostoevsky_core::goos::remove_all(dir)?;
     result
 }
 #[cfg(feature = "codec-probe")]
@@ -1331,7 +1331,7 @@ mod next429 {
             }
             Ok(())
         })();
-        fs::remove_dir_all(&root)?;
+        dostoevsky_core::goos::remove_all(&root)?;
         outcome
     }
     fn wave_docs(scope: u64, data: &[u8], first: usize) -> R<Vec<PreparedPut>> {
@@ -1477,17 +1477,15 @@ mod next429 {
             let groups = N / b;
             let mut anchors = Vec::new();
             fn visit(dir: &std::path::Path, bytes: &mut [usize; 2]) -> std::io::Result<()> {
-                for e in fs::read_dir(dir)? {
-                    let e = e?;
-                    let p = e.path();
-                    if e.file_type()?.is_dir() {
+                for e in dostoevsky_core::goos::read_dir(dir).map_err(std::io::Error::from)? {
+                    let p = dir.join(&e.name);
+                    if p.is_dir() {
                         visit(&p, bytes)?;
                         continue;
                     }
-                    let name = e.file_name();
-                    let n = name.to_string_lossy();
+                    let n = e.name.to_string_lossy();
                     let hist = n.ends_with(".run") || n == "MANIFEST" || n.starts_with("live-") && n.ends_with(".bin");
-                    bytes[usize::from(hist)] += e.metadata()?.len() as usize;
+                    bytes[usize::from(hist)] += fs::metadata(&p)?.len() as usize;
                 }
                 Ok(())
             }
@@ -1757,7 +1755,7 @@ mod next429 {
             }
             Ok(())
         })();
-        fs::remove_dir_all(&dir)?;
+        dostoevsky_core::goos::remove_all(&dir)?;
         outcome
     }
     #[cfg(test)]
@@ -1847,7 +1845,7 @@ fn early4210_preserves_cut() -> R<()> {
         });
         BufferedLive::check428(&path, &ctx, &format!("13312:{}", sha256::hex(&chain)), &q).map_err(err)
     })();
-    fs::remove_dir_all(path)?;
+    dostoevsky_core::goos::remove_all(path)?;
     outcome
 }
 
@@ -1892,6 +1890,6 @@ fn carried_replacement4211() -> R<()> {
         BufferedLive::check428(&path, &ctx, &cut, &q).map_err(err)?;
         WaveLab::check(&path, &ctx, &cut, &[("00000000".into(), "lab/c0".into())]).map_err(err)
     })();
-    fs::remove_dir_all(path)?;
+    dostoevsky_core::goos::remove_all(path)?;
     outcome
 }

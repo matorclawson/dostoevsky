@@ -455,7 +455,7 @@ fn indexed_reference_differential() -> Result<()> {
     assert!(w.inspect_uri_indexed("team", &foreign).is_err());
     assert!(m.inspect_uri_indexed(&format!("{}0", refs[0])).is_err());
     drop((w, fork, m, snap));
-    fs::remove_dir_all(dir).map_err(from_io)
+    dostoevsky_core::goos::remove_all(dir).map_err(from_io)
 }
 
 #[cfg(test)]
@@ -490,7 +490,7 @@ fn ordered_empty_causes_survive_flush() -> Result<()> {
         FreshnessState::DisplacedByState("a".into())
     );
     drop(n);
-    fs::remove_dir_all(dir).map_err(from_io)
+    dostoevsky_core::goos::remove_all(dir).map_err(from_io)
 }
 #[test]
 fn stride_and_tie_control() -> Result<()> {
@@ -581,7 +581,7 @@ fn stride_and_tie_control() -> Result<()> {
     assert!(NativeView::open(&dir)?.inspect("team", &worst[0]).is_err());
     f.set_len(8191).map_err(from_io)?;
     assert!(NativeView::open(&dir)?.inspect("team", &worst[0]).is_err());
-    fs::remove_dir_all(dir).map_err(from_io)
+    dostoevsky_core::goos::remove_all(dir).map_err(from_io)
 }
 
 #[test]

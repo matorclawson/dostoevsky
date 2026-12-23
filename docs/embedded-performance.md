@@ -1,5 +1,7 @@
 # Embedded performance measurements
 
+> The harness this page describes (`benchmarks/embedded`, a Go module) has been removed. The results here were measured with it; to run it, check out a commit that still has it.
+
 These measurements describe the previous performance candidate. The [concurrent publishing comparison](concurrent-publishing.md) covers the automatic group commit implementation.
 
 On shared Linux AMD64, we compared synchronous publication to one file-backed stream in two separately compiled Go processes. Each process runs one engine. JetStream v2.15.3 uses the v1.56.0 Go client, in-process connections, no network listener, one replica and SyncAlways. Dostoevsky uses a direct Publish call, one partition and its normal sync-before-return path. Each producer waits for the acknowledgment before its next publish. Neither client sets an idempotency ID. The 512-byte payload contains a unique record number. Following a clean shutdown and reopen, the harness reads each acknowledged position and verifies the full payload. This workload measures publish latency. Subscriber visibility, redelivery, forced restart, replication and independent consumer progress need separate workloads.

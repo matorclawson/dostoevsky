@@ -39,7 +39,8 @@ mkdir -p "$out/tmp" .dev/clients
 export TMPDIR="$PWD/$out/tmp"
 
 # Build, once per host: the server driver, the gateway, the Python venv (hash-pinned), the JavaScript packages (lockfile), the Java worker.
-(cd benchmarks/embedded && CGO_ENABLED=0 go build -mod=readonly -buildvcs=false -o ../../.dev/clients/serve ./cmd/serve)
+CARGO_TARGET_DIR="$PWD/.dev/clients/serve-target" "${CARGO:-cargo}" build --release --offline --manifest-path benchmarks/clients/rust/Cargo.toml --bin serve
+cp .dev/clients/serve-target/release/serve .dev/clients/serve
 PYTHONDONTWRITEBYTECODE=1 "$py" scripts/cargo_built.py --cargo "${CARGO:-cargo}" --into .dev/clients dostoevsky-gateway
 [ -x .dev/bench-venv/bin/python ] || "$py" -m venv .dev/bench-venv
 .dev/bench-venv/bin/pip install --quiet --require-hashes -r benchmarks/clients/python/requirements.txt

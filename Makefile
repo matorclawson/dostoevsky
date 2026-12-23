@@ -12,7 +12,7 @@ help: ## List development, release and deployment commands
 verify-fast: public-docs terms release-tools-test ## The quick lane of the zeo workflow: the public tree, retired terms and the release tools
 release-tools-test: ## Test the version plan and the version stamp of the release workflow (standard library only)
 	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) .github/release/test_release.py
-verify: public-docs terms release-tools-test syncproof-test release-archive-test rust-install-test rust-verify ## Run Rust and contract checks without Go
+verify: public-docs terms release-tools-test syncproof-test release-archive-test rust-install-test bench-serve-test rust-verify ## Run Rust and contract checks without Go
 rust-verify: rust-check contracts gateway-clients ## Check Rust and externally exercised engine, server and gateway
 public-docs: ## Keep the internal design directory out of the public tree
 	@test ! -e docs/design && test ! -L docs/design || { \
@@ -204,9 +204,11 @@ dev-client-interop: gateway-clients ## Test clients against the Rust gateway
 test-scripts: ## Test the scripts' own plumbing (the interop startup deadline, the key forms of the server comparison); stdlib Python only, no gateway needed
 	@PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=clients/python python3 scripts/test_client_interop.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_server_compare_key.py
-# Optional historical/benchmark tooling lives in independent Go modules and is
-# deliberately outside rust-verify and verify.
-GO ?= go
+# The benchmark runs are optional and deliberately outside verify; their server driver is checked by it.
+.PHONY: bench-serve-test
+bench-serve-test: ## Lint and test the benchmarks' Rust server driver and worker core (offline)
+	@CARGO_TARGET_DIR="$(CURDIR)/.dev/clients/serve-target" $(CARGO) clippy --offline --quiet --manifest-path benchmarks/clients/rust/Cargo.toml --all-targets -- -D warnings
+	@CARGO_TARGET_DIR="$(CURDIR)/.dev/clients/serve-target" $(CARGO) test --offline --quiet --manifest-path benchmarks/clients/rust/Cargo.toml
 .PHONY: bench-clients
-bench-clients: ## Run language client comparisons (optional Go and client toolchains)
+bench-clients: ## Run language client comparisons (optional client toolchains)
 	@sh benchmarks/clients/run.sh

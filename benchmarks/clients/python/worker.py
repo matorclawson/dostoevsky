@@ -4,7 +4,7 @@
     BENCH_TOKEN=... python3 worker.py --engine kafka --addr 127.0.0.1:PORT --workers 8 --target 16000 [--window 600]
 
 The token comes from the environment, never from the command line. The server is started and
-stopped by the driver (benchmarks/embedded/cmd/serve). A publish failure ends the run as a
+stopped by the driver (benchmarks/clients/rust/serve). A publish failure ends the run as a
 result (stop=failed), never an exit code, and is never retried; internal errors exit 1.
 """
 import argparse

@@ -1,9 +1,10 @@
 # Rust worker for the language client benchmarks
 
-One trial of the publisher workload from Rust against one engine: 512-byte records, N synchronous producer threads, acknowledged only after the engine's durable acknowledgment, no retries, every acknowledged record read back, one receipt line. Same contract, stop reasons and line format as the Python, JavaScript and Java workers (`../receipt_examples*.txt`); the server is started by `benchmarks/embedded/cmd/serve`.
+One trial of the publisher workload from Rust against one engine: 512-byte records, N synchronous producer threads, acknowledged only after the engine's durable acknowledgment, no retries, every acknowledged record read back, one receipt line. Same contract, stop reasons and line format as the Python, JavaScript and Java workers (`../receipt_examples*.txt`); the server is started by `benchmarks/clients/rust/serve`.
 
 Two crates in two workspaces (cargo resolves every member of a workspace before building any of them, and the worker's dependencies need a lockfile that exists only after the dependency check), so the part that needs no libraries is tested offline:
 
+- `serve/` (standard library only): starts one engine server per trial and measures its memory.
 - `core/` (standard library only): the workload, the 1% histogram checked against `../hist_vector.json` (47 index cases including bin-edge neighbors), the receipt line, the command line. `cargo test --offline --manifest-path benchmarks/clients/rust/Cargo.toml` needs nothing downloaded.
 - `worker/`: the binary and the adapters: our client through the gateway (the dependency-free `clients/rust`), `rdkafka` (acks=all, retries=0, no idempotence, one message per batch; librdkafka is built from the C source bundled in `rdkafka-sys`, so it needs a C toolchain such as Xcode's clang, and not the `cmake-build` feature), `async-nats` (JetStream, on a small tokio runtime, each producer thread blocking on its own publish) and `redis` (raw `XADD` and `XRANGE`, one blocking connection per producer thread).
 

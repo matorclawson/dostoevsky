@@ -1,0 +1,18 @@
+[package]
+name = "dostoevsky-bench-serve"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "Starts one engine server per benchmark trial and measures its memory; standard library only"
+
+[[bin]]
+name = "serve"
+path = "src/main.rs"
+
+# The stand-in server of the driver's tests.
+[[bin]]
+name = "bench-stub"
+path = "src/bin/stub.rs"
+
+[dependencies]

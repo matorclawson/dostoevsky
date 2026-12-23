@@ -11,7 +11,7 @@ on the same machine, in the same run.
 
 - Go: `CGO_ENABLED=0 go build ./cmd/dostoevsky-server`, the pinned Go release, `GOMAXPROCS` unset (two processors).
 - Rust: `cargo build --release --bin dostoevsky-server`, the pinned toolchain, the workspace's release profile.
-- Both are started by the same helper (`benchmarks/embedded/cmd/serve`) with the same arguments:
+- Both are started by the same helper (`benchmarks/clients/rust/serve`) with the same arguments:
   `-segmented -listen 127.0.0.1:PORT -data DIR`, a new empty directory for every trial, a token in the environment,
   no TLS. Neither gets any other flag or setting, so each runs at its defaults.
 

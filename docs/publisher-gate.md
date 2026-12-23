@@ -1,5 +1,7 @@
 # Synchronous publishing at one, eight and 32 producers
 
+> The harness this page describes (`benchmarks/embedded`, a Go module) has been removed. The results here were measured with it; to run it, check out a commit that still has it.
+
 Run from the root on Linux with `TMPDIR` pointing to the data volume and a Go toolchain compatible with benchmarks/embedded/go.mod:
 
 ```sh

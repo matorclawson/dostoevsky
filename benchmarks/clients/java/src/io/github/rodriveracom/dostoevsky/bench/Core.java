@@ -10,7 +10,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * The workload, histogram and receipt line shared by every engine adapter of the Java worker. It follows
- * benchmarks/embedded/internal/run and the Python and JavaScript workers: 512-byte records whose first eight
+ * the retired Go harness and the Python and JavaScript workers: 512-byte records whose first eight
  * bytes are the big-endian message index, concurrent synchronous publishes acknowledged only after the
  * engine's durable acknowledgment, no retries, every acknowledged record read back, and the stop reasons
  * reached / window / failed / verification-failed. JDK only, so it is tested without any client library.

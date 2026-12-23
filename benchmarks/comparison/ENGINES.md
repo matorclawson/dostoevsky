@@ -1,5 +1,7 @@
 # Engines, versions, settings and what is verified
 
+The Go harness these settings were written for (`benchmarks/embedded`, `run.sh`, `ab.sh`) has been removed; the published results were measured with it, and it is in the Git history up to v0.6.0. The server settings still apply to `benchmarks/clients/rust/serve`, which starts the gateway, native, Redis, NATS and Kafka servers.
+
 Status as of 24 November 2026. This file is the source for every chart footer. A hash in the "checksum source" column is never filled from a summarized web page: zeo-rt checks each downloaded archive against the vendor's own checksum file on the host and records the result here before a run. "Not verified" means the vendor's documentation does not state the property, and the chart bar says so.
 
 Host: production-03, Ubuntu 26.04.1 (codename resolute) arm64, 2 Neoverse-N1 vCPUs, 3.7 GiB RAM, no swap, ext4 on a QEMU virtual disk. Every engine runs natively, one at a time, with data on the ext4 disk (never `/tmp`, which is tmpfs), and is removed at the end of the run.

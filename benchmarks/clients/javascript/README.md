@@ -1,6 +1,6 @@
 # JavaScript worker for the language client benchmarks
 
-One trial of the publisher workload from Node against one engine: 512-byte records, N concurrent synchronous producers, acknowledged only after the engine's durable acknowledgment, no retries, every acknowledged record read back, one receipt line. The server is started by `benchmarks/embedded/cmd/serve` (shared with the Go comparison); this worker never starts one. Same contract as the Python worker; offsets are BigInt.
+One trial of the publisher workload from Node against one engine: 512-byte records, N concurrent synchronous producers, acknowledged only after the engine's durable acknowledgment, no retries, every acknowledged record read back, one receipt line. The server is started by `benchmarks/clients/rust/serve`; this worker never starts one. Same contract as the Python worker; offsets are BigInt.
 
 ```sh
 cd benchmarks/clients/javascript && npm ci --ignore-scripts      # from the committed package-lock.json (generated on ENG-UK; all 15 integrity values checked against DEPS-js-worker-v1.md)

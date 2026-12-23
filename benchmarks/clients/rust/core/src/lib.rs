@@ -1,5 +1,5 @@
 //! The workload, histogram, receipt line and command line shared by every engine adapter of the Rust worker.
-//! It follows benchmarks/embedded/internal/run and the Python, JavaScript and Java workers: 512-byte records
+//! It follows the retired Go harness and the Python, JavaScript and Java workers: 512-byte records
 //! whose first eight bytes are the big-endian message index (the rest is fixed, incompressible filler here, zeros there), concurrent synchronous publishes acknowledged only
 //! after the engine's durable acknowledgment, no retries, every acknowledged record read back, and the stop
 //! reasons reached / window / failed / verification-failed. Standard library only, so it is tested offline and
@@ -33,7 +33,9 @@ pub struct Hist {
 
 impl Default for Hist {
     fn default() -> Self {
-        Hist { n: vec![0; HIST_BINS] }
+        Hist {
+            n: vec![0; HIST_BINS],
+        }
     }
 }
 
@@ -127,7 +129,10 @@ impl EngineError {
 /// underscores, not starting with a digit, at most 64 characters) is reported as `Error`, never filtered or kept.
 pub fn reason(e: &EngineError) -> String {
     let c = e.class;
-    let ident = !c.is_empty() && c.len() <= 64 && !c.chars().next().is_some_and(|x| x.is_ascii_digit()) && c.chars().all(|x| x.is_ascii_alphanumeric() || x == '_');
+    let ident = !c.is_empty()
+        && c.len() <= 64
+        && !c.chars().next().is_some_and(|x| x.is_ascii_digit())
+        && c.chars().all(|x| x.is_ascii_alphanumeric() || x == '_');
     let class = if ident { c } else { "Error" };
     let word = match e.kind {
         Kind::AmbiguousTimeout => "ambiguous-timeout",
@@ -201,7 +206,12 @@ struct Part {
 /// an earlier "reached" or "window". A producer thread that PANICS is a failure too (the run is FAILED, never
 /// "reached"), and every record a producer had acknowledged before it panicked is kept, so the read-back still covers
 /// it: each acknowledgment is stored the moment it happens, not when the thread ends.
-pub fn run_workload(adapter: Arc<dyn Adapter>, workers: usize, target: u64, window_s: f64) -> Outcome {
+pub fn run_workload(
+    adapter: Arc<dyn Adapter>,
+    workers: usize,
+    target: u64,
+    window_s: f64,
+) -> Outcome {
     run_workload_batched(adapter, workers, target, window_s, 1)
 }
 
@@ -210,12 +220,33 @@ pub fn run_workload(adapter: Arc<dyn Adapter>, workers: usize, target: u64, wind
 /// holds ONE value per group that was acknowledged whole: the time from handing the group over until its last
 /// acknowledgment. Every acknowledged record of a group is kept and read back, also when another record of the
 /// group failed; the first failure of a group ends the run as a failed publish does.
-pub fn run_workload_batched(adapter: Arc<dyn Adapter>, workers: usize, target: u64, window_s: f64, batch: usize) -> Outcome {
+pub fn run_workload_batched(
+    adapter: Arc<dyn Adapter>,
+    workers: usize,
+    target: u64,
+    window_s: f64,
+    batch: usize,
+) -> Outcome {
     let batch = batch.max(1) as u64;
-    let shared = Arc::new(Mutex::new(Shared { next: 0, stop: None, ambiguous: false }));
+    let shared = Arc::new(Mutex::new(Shared {
+        next: 0,
+        stop: None,
+        ambiguous: false,
+    }));
     let start = Instant::now();
-    let deadline = if window_s > 0.0 { Some(start + Duration::from_secs_f64(window_s)) } else { None };
-    let parts: Vec<Arc<Mutex<Part>>> = (0..workers).map(|_| Arc::new(Mutex::new(Part { hist: Hist::default(), records: Vec::new() }))).collect();
+    let deadline = if window_s > 0.0 {
+        Some(start + Duration::from_secs_f64(window_s))
+    } else {
+        None
+    };
+    let parts: Vec<Arc<Mutex<Part>>> = (0..workers)
+        .map(|_| {
+            Arc::new(Mutex::new(Part {
+                hist: Hist::default(),
+                records: Vec::new(),
+            }))
+        })
+        .collect();
     let mut handles = Vec::new();
     for part in &parts {
         let (shared, adapter, part) = (shared.clone(), adapter.clone(), part.clone());
@@ -251,7 +282,12 @@ pub fn run_workload_batched(adapter: Arc<dyn Adapter>, workers: usize, target: u
                     for (j, r) in results.iter().enumerate().take(size as usize) {
                         match r {
                             Ok(offset) => p.records.push((i + j as u64, *offset)), // kept at once, as a single publish is
-                            Err(e) if failure.is_none() => failure = Some((format!("publish {}: {}", i + j as u64, reason(e)), e.kind == Kind::AmbiguousTimeout)),
+                            Err(e) if failure.is_none() => {
+                                failure = Some((
+                                    format!("publish {}: {}", i + j as u64, reason(e)),
+                                    e.kind == Kind::AmbiguousTimeout,
+                                ))
+                            }
                             Err(_) => {}
                         }
                     }
@@ -287,8 +323,15 @@ pub fn run_workload_batched(adapter: Arc<dyn Adapter>, workers: usize, target: u
             }
         }));
     }
-    let panicked = handles.into_iter().map(|h| h.join().is_err()).filter(|p| *p).count();
-    let mut out = Outcome { elapsed_s: start.elapsed().as_secs_f64(), ..Default::default() };
+    let panicked = handles
+        .into_iter()
+        .map(|h| h.join().is_err())
+        .filter(|p| *p)
+        .count();
+    let mut out = Outcome {
+        elapsed_s: start.elapsed().as_secs_f64(),
+        ..Default::default()
+    };
     for part in &parts {
         let p = lock(part);
         out.hist.merge(&p.hist);
@@ -298,10 +341,20 @@ pub fn run_workload_batched(adapter: Arc<dyn Adapter>, workers: usize, target: u
     let mut s = lock(&shared);
     if panicked > 0 {
         // Whatever else was decided, a panicking producer makes this a failed run.
-        s.stop = Some((FAILED.to_string(), format!("ProducerPanic:panic in {panicked} producer threads")));
+        s.stop = Some((
+            FAILED.to_string(),
+            format!("ProducerPanic:panic in {panicked} producer threads"),
+        ));
     }
-    let (kind, text) = s.stop.clone().unwrap_or((REACHED.to_string(), String::new()));
-    out.detail = if kind == FAILED { format!("{text} (after {} acknowledged)", out.acked) } else { text };
+    let (kind, text) = s
+        .stop
+        .clone()
+        .unwrap_or((REACHED.to_string(), String::new()));
+    out.detail = if kind == FAILED {
+        format!("{text} (after {} acknowledged)", out.acked)
+    } else {
+        text
+    };
     out.stop = kind;
     out.ambiguous = s.ambiguous;
     out
@@ -314,7 +367,11 @@ pub fn verify(adapter: &dyn Adapter, records: &[(u64, u64)]) -> String {
     for (i, offset) in sorted {
         match adapter.read(offset) {
             Err(e) => return format!("record {i} at {offset}: read {}", reason(&e)),
-            Ok(got) if got != payload(i) => return format!("record {i} at {offset}: the bytes read back differ from the bytes published"),
+            Ok(got) if got != payload(i) => {
+                return format!(
+                    "record {i} at {offset}: the bytes read back differ from the bytes published"
+                )
+            }
             Ok(_) => {}
         }
     }
@@ -324,7 +381,10 @@ pub fn verify(adapter: &dyn Adapter, records: &[(u64, u64)]) -> String {
 /// A stream ID is "<milliseconds>-<sequence>"; packed into one integer as the other harnesses do.
 pub fn pack_id(id: &str) -> Result<u64, String> {
     let (ms, seq) = id.split_once('-').ok_or("stream id has no sequence")?;
-    let (ms, seq): (u64, u64) = (ms.parse().map_err(|_| "bad milliseconds")?, seq.parse().map_err(|_| "bad sequence")?);
+    let (ms, seq): (u64, u64) = (
+        ms.parse().map_err(|_| "bad milliseconds")?,
+        seq.parse().map_err(|_| "bad sequence")?,
+    );
     if seq >= 1 << 16 {
         return Err("stream id sequence does not fit".into());
     }
@@ -343,9 +403,22 @@ fn token(text: &str) -> String {
 /// One line. `result=FAILED` whenever the run failed or its read-back did not verify; `records/s` counts verified
 /// messages only.
 #[allow(clippy::too_many_arguments)]
-pub fn receipt_line(engine: &str, workers: usize, res: &Outcome, verified: u64, client: &str, rss_kib: u64, rss_source: &str, build: &str) -> String {
+pub fn receipt_line(
+    engine: &str,
+    workers: usize,
+    res: &Outcome,
+    verified: u64,
+    client: &str,
+    rss_kib: u64,
+    rss_source: &str,
+    build: &str,
+) -> String {
     let ok = res.stop == REACHED || res.stop == WINDOW;
-    let rate = if res.elapsed_s > 0.0 { verified as f64 / res.elapsed_s } else { 0.0 };
+    let rate = if res.elapsed_s > 0.0 {
+        verified as f64 / res.elapsed_s
+    } else {
+        0.0
+    };
     let mut f: Vec<String> = vec![
         format!("engine={engine}"),
         format!("workers={workers}"),
@@ -371,7 +444,18 @@ pub fn receipt_line(engine: &str, workers: usize, res: &Outcome, verified: u64, 
     }
     f.push(format!("stop={}", res.stop));
     if !res.detail.is_empty() {
-        let d: String = res.detail.chars().map(|c| if c.is_ascii_alphanumeric() || "_.:,()/-".contains(c) { c } else { '_' }).take(200).collect();
+        let d: String = res
+            .detail
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || "_.:,()/-".contains(c) {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .take(200)
+            .collect();
         f.push(format!("detail={d}"));
     }
     f.join(" ")
@@ -393,13 +477,19 @@ fn vm_hwm_kib() -> Option<u64> {
 }
 
 fn ps_rss_kib() -> Option<u64> {
-    let out = std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().ok()?;
+    let out = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .ok()?;
     String::from_utf8_lossy(&out.stdout).trim().parse().ok()
 }
 
 impl Rss {
     pub fn start() -> Rss {
-        let r = Rss { max: Arc::new(AtomicU64::new(0)), stop: Arc::new(std::sync::atomic::AtomicBool::new(false)) };
+        let r = Rss {
+            max: Arc::new(AtomicU64::new(0)),
+            stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
         if vm_hwm_kib().is_none() {
             let (max, stop) = (r.max.clone(), r.stop.clone());
             std::thread::spawn(move || {
@@ -467,7 +557,13 @@ fn parse_args(argv: &[String]) -> Result<(BTreeMap<String, String>, bool), Strin
 }
 
 /// One trial; prints one receipt line to `out`. Usage errors return 2. A publish failure is a result, never an exit code.
-pub fn run(argv: &[String], env: &BTreeMap<String, String>, out: &mut dyn Write, err: &mut dyn Write, engines: &BTreeMap<String, Factory>) -> i32 {
+pub fn run(
+    argv: &[String],
+    env: &BTreeMap<String, String>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    engines: &BTreeMap<String, Factory>,
+) -> i32 {
     let usage = "usage: --engine E --addr host:port [--workers N>=1] [--target N>=1] [--window S, 0 to 86400] [--require-known-build]; BENCH_BATCH_SIZE=N (1 to 256) in the environment publishes in groups of N";
     let (a, require_known_build) = match parse_args(argv) {
         Ok(v) => v,
@@ -477,10 +573,17 @@ pub fn run(argv: &[String], env: &BTreeMap<String, String>, out: &mut dyn Write,
         }
     };
     let get = |k: &str, d: &str| a.get(k).cloned().unwrap_or_else(|| d.to_string());
-    let (workers, target, window): (Result<usize, _>, Result<u64, _>, Result<f64, _>) =
-        (get("workers", "1").parse(), get("target", "2000").parse(), get("window", "0").parse());
+    let (workers, target, window): (Result<usize, _>, Result<u64, _>, Result<f64, _>) = (
+        get("workers", "1").parse(),
+        get("target", "2000").parse(),
+        get("window", "0").parse(),
+    );
     let (workers, target, window) = match (workers, target, window) {
-        (Ok(w), Ok(t), Ok(s)) if (1..=100_000).contains(&w) && t >= 1 && (0.0..=MAX_WINDOW_SECONDS).contains(&s) => (w, t, s), // NaN fails the range
+        (Ok(w), Ok(t), Ok(s))
+            if (1..=100_000).contains(&w) && t >= 1 && (0.0..=MAX_WINDOW_SECONDS).contains(&s) =>
+        {
+            (w, t, s)
+        } // NaN fails the range
         _ => {
             let _ = writeln!(err, "--workers and --target must be whole numbers of at least 1 and --window a number from 0 to 86400\n{usage}");
             return 2;
@@ -500,10 +603,18 @@ pub fn run(argv: &[String], env: &BTreeMap<String, String>, out: &mut dyn Write,
         return 2;
     };
     let Some(factory) = engines.get(engine) else {
-        let _ = writeln!(err, "unknown engine '{engine}' (have {})", engines.keys().cloned().collect::<Vec<_>>().join(", "));
+        let _ = writeln!(
+            err,
+            "unknown engine '{engine}' (have {})",
+            engines.keys().cloned().collect::<Vec<_>>().join(", ")
+        );
         return 2;
     };
-    let adapter = match factory(addr, env.get("BENCH_TOKEN").map(String::as_str).unwrap_or(""), workers) {
+    let adapter = match factory(
+        addr,
+        env.get("BENCH_TOKEN").map(String::as_str).unwrap_or(""),
+        workers,
+    ) {
         Ok(ad) => ad,
         Err(_) => {
             // The reason is deliberately not printed: a connection error can carry the address and credentials.
@@ -519,7 +630,10 @@ pub fn run(argv: &[String], env: &BTreeMap<String, String>, out: &mut dyn Write,
     // Everything a client needs before its first publish is made here: the clock starts in run_workload_batched.
     if adapter.prepare(workers, batch).is_err() {
         adapter.close();
-        let _ = writeln!(err, "could not set up the {engine} adapter for {workers} producers in groups of {batch}");
+        let _ = writeln!(
+            err,
+            "could not set up the {engine} adapter for {workers} producers in groups of {batch}"
+        );
         return 1;
     }
     let rss = Rss::start();
@@ -543,9 +657,25 @@ pub fn run(argv: &[String], env: &BTreeMap<String, String>, out: &mut dyn Write,
     let verify_mode = adapter.read_mode();
     adapter.close();
     rss.stop();
-    let line = receipt_line(&format!("rust-{engine}"), workers, &res, verified, &adapter.client_name(), rss.peak_kib(), rss.source(), &adapter.client_build());
+    let line = receipt_line(
+        &format!("rust-{engine}"),
+        workers,
+        &res,
+        verified,
+        &adapter.client_name(),
+        rss.peak_kib(),
+        rss.source(),
+        &adapter.client_build(),
+    );
     // As the JavaScript worker marks it: the quantiles of a grouped trial are of whole groups, never of single records.
-    let grouped = if batch > 1 { format!(" batch_size={batch} latency_unit=batch") } else { String::new() };
-    let _ = writeln!(out, "{line} verify_s={verify_s:.2} verify_mode={verify_mode}{grouped}");
+    let grouped = if batch > 1 {
+        format!(" batch_size={batch} latency_unit=batch")
+    } else {
+        String::new()
+    };
+    let _ = writeln!(
+        out,
+        "{line} verify_s={verify_s:.2} verify_mode={verify_mode}{grouped}"
+    );
     0
 }

@@ -48,4 +48,15 @@ class Test(unittest.TestCase):
         with self.assertRaises(ValueError): self.m.ingest_message("morgan", 0, "2026-01-02", "x")
         with self.assertRaises(ValueError): self.m.ingest_message("morgan", 1, "2026-1-2", "x")
 
+    def test_bad_persona_writes_nothing(self):
+        from types import SimpleNamespace as R
+        root = Path(self.tmp.name)
+        before = sorted(root.rglob("*"))
+        with self.assertRaises(ValueError):
+            self.m.ingest_message("../../x", 1, "2026-01-02", "hello")
+        with self.assertRaises(ValueError):
+            self.m.ingest_interaction(R(persona="../x", phase="ingestion", interaction_id="i-1",
+                                        narrative_time="2026-01-02T09:00:00Z", dated_message="hi"))
+        self.assertEqual(sorted(root.rglob("*")), before)
+
 if __name__ == "__main__": unittest.main()

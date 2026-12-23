@@ -46,6 +46,7 @@ class MemoryStores:
         position in the history) is the source order, so replaying the same
         history is idempotent. Unverified against a real CLI: confirm on a gate
         host before relying on it."""
+        store = self.store_dir(persona)  # refuses an unsafe name before any path is built from it
         if index < 1:
             raise ValueError("source order starts at 1")
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
@@ -60,12 +61,13 @@ class MemoryStores:
         path.write_bytes(data)
         record_id = f"dolphinbench/{persona}/{date}/msg/{digest}"
         self._run("mem", "put", record_id, digest, str(path), "--order", str(index),
-                  "--repo-path", f"{persona}/{date}/{index}.txt", "--store", str(self.store_dir(persona)))
+                  "--repo-path", f"{persona}/{date}/{index}.txt", "--store", str(store))
         return f"{record_id}/{index}"
 
     def _order_for(self, persona, interaction_id):
         """Source order per interaction, kept beside the store so a resumed run
         reuses the order and `mem put` stays idempotent (same ID and order)."""
+        self.store_dir(persona)
         path = self.root / f"{persona}.orders.json"
         orders = json.loads(path.read_text()) if path.exists() else {}
         if interaction_id not in orders:

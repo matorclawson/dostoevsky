@@ -1,0 +1,13 @@
+name: ci.yml as a release calls it (proof for rodriveracom/dostoevsky#260, not for merge)
+
+on:
+  push:
+    branches:
+      - 'dostoevsky/ci-sdk18-proof-20261224'
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml

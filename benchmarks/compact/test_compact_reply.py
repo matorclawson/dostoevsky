@@ -60,6 +60,15 @@ class CompactReply(unittest.TestCase):
         fresh = Session().compact(dict(page(), zero_hit=True, note="Broaden the query."))
         self.assertEqual(fresh["note"], "Broaden the query.")
 
+    def test_a_depth_limit_without_a_cursor_still_shows(self):
+        out = Session().compact(dict(page(hit()), depth_truncated=True, empty_analysis=False))
+        self.assertEqual((out["depth_truncated"], "next_cursor" in out, "empty_analysis" in out), (True, False, False))
+
+    def test_a_query_with_no_searchable_term_differs_from_no_match(self):
+        unsearchable = Session().compact(dict(page(), empty_analysis=True, depth_truncated=False))
+        self.assertEqual(unsearchable, {"hits": [], "empty_analysis": True})
+        self.assertEqual(Session().compact(dict(page(), empty_analysis=False)), {"hits": []})
+
     def test_a_range_read_is_taken_as_one_hit(self):
         out = Session().compact(dict(hit(), has_more=True))
         self.assertEqual((len(out["hits"]), out["hits"][0]["has_more"]), (1, True))

@@ -59,8 +59,9 @@ class Session:
         done = [self._hit(h) for h in ([reply] if single else reply["hits"])]
         self.stale = 0 if any(fresh for _, fresh in done) else self.stale + 1
         out = {"hits": [h for h, _ in done]}
-        # What the reply says about itself stays: a cursor to go on, and the advice given with an empty result.
-        for key in ("next_cursor", "zero_hit", "note"):
+        # What the reply says about itself stays when set: a cursor to go on, that the depth limit left matches out
+        # (there may be no cursor then), that the query had no searchable term, and the advice for an empty result.
+        for key in ("next_cursor", "depth_truncated", "empty_analysis", "zero_hit", "note"):
             if reply.get(key):
                 out[key] = reply[key]
         if self.stale >= self.patience:

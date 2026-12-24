@@ -79,6 +79,8 @@ jobs:
       - name: The Node addon, packed and installed offline from its tarball
         run: make node-package-test
       - name: The Python wheel, built and then installed into fresh virtual environments
+        # python_wheel.py runs cargo offline, and its metadata step reads every locked crate, for any platform.
         run: |
+          (cd rust && cargo fetch --locked)
           make python-wheel
           make python-wheel-test

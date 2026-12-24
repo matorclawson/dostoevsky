@@ -65,3 +65,10 @@ because both are written into the index.
 
 Turning suffix folding off lowered dostoevsky-mem's nDCG@10 and recall@100, by less than its lead over Lucene; turning
 compound splitting off changed its means by 0.003 or less. The rest of the difference has not been isolated.
+
+## SQLite FTS5 comparator (script only, no result yet)
+
+`fts5_run.py` writes a run file from SQLite FTS5 `bm25()` (fixed k1 1.2, b 0.75) so it can be scored with the same
+`trec_eval` commands. Two rows are planned: `--tokenizer unicode61` (no stemming) and `--tokenizer "porter unicode61"`
+(Porter stemming, the stemmer Lucene used above; FTS5 has no stopword removal, so that difference stays). The SQLite version
+and the host go in the result's notes. The script was run only on a three-document fixture.

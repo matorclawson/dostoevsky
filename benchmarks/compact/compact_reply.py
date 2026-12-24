@@ -7,7 +7,7 @@ A hit whose bytes were all delivered before, under the same (id, version), comes
 text. Anything with a new byte is sent in full. The unit is the byte span, never the document id alone. No hit is
 dropped, and the note after repeated searches is advice: nothing is refused.
 
-A span counts as delivered when `compact` returns, so a caller that can fail to hand the reply to the model must
+A span counts as delivered when `compact` returns (a call that raises records nothing), so a caller that can fail to hand the reply to the model must
 discard the session.
 """
 from bisect import bisect_right
@@ -104,13 +104,23 @@ class Session:
         return out, (added_bytes > 0), added_bytes
 
     def compact(self, reply: dict) -> dict:
-        """Build a compact model reply without mutating `reply`. Handles ranked hit pages, zero_hit replies, and range reads."""
+        """Build a compact model reply without mutating `reply`. Handles ranked hit pages, zero_hit replies, and range reads.
+
+        If this raises, the session is as it was: the model got nothing, so nothing counts as delivered."""
+        before = {k: list(v) for k, v in self._spans.items()}, self.stale
+        try:
+            return self._compact(reply)
+        except BaseException:
+            self._spans, self.stale = before
+            raise
+
+    def _compact(self, reply: dict) -> dict:
         if not isinstance(reply, dict) or "error" in reply:
             return dict(reply) if isinstance(reply, dict) else reply
 
         single = "hits" not in reply
         raw_hits = [reply] if single else reply["hits"]
-        for h in raw_hits:  # all of them first: a refused reply must leave nothing marked as delivered
+        for h in raw_hits:
             self._check(h)
         done = [self._hit(h) for h in raw_hits]
 

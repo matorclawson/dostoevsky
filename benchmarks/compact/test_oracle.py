@@ -45,12 +45,12 @@ class Oracle(unittest.TestCase):
             verify(changed, compact, history)
 
     def test_a_refused_reply_marks_nothing_as_delivered(self):
-        session = Session()
         good = hit(0, 10)
-        bad = dict(hit(10, 20), byte_end=21)
-        with self.assertRaises(ValueError):
-            session.compact({"hits": [good, bad]})
-        self.assertNotIn("seen", session.compact({"hits": [good]})["hits"][0])
+        for fault in ({"byte_end": 21}, {"coverage_ratio": "unknown"}, {"coverage_ratio": [1]}):
+            session = Session()
+            with self.assertRaises((TypeError, ValueError)):
+                session.compact({"hits": [good, dict(hit(10, 20), **fault)]})
+            self.assertNotIn("seen", session.compact({"hits": [good]})["hits"][0], fault)
 
     def test_the_reply_is_not_changed_and_reply_flags_survive(self):
         reply = dict(hits=[hit(0, 10)], depth_truncated=True, empty_analysis=True, strategy_hint="s")

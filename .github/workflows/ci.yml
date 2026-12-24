@@ -78,5 +78,7 @@ jobs:
         run: make verify
       - name: The Node addon, packed and installed offline from its tarball
         run: make node-package-test
-      - name: The Python wheel, installed into fresh virtual environments
-        run: make python-wheel-test
+      - name: The Python wheel, built and then installed into fresh virtual environments
+        run: |
+          make python-wheel
+          make python-wheel-test

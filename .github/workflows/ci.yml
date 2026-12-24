@@ -78,9 +78,26 @@ jobs:
         run: make verify
       - name: The Node addon, packed and installed offline from its tarball
         run: make node-package-test
-      - name: The Python wheel, built and then installed into fresh virtual environments
-        # python_wheel.py runs cargo offline, and its metadata step reads every locked crate, for any platform.
+
+  # On its own Arm runner: scripts/python_wheel.py builds a wheel for others on Linux aarch64 and macOS only.
+  python-wheel:
+    name: python-wheel-test
+    if: ${{ github.event_name != 'pull_request' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Toolchain pinned in rust/rust-toolchain.toml
+        working-directory: rust
+        run: rustup toolchain install
+      # python_wheel.py runs cargo offline, and its metadata step reads every locked crate, for any platform.
+      - name: Fetch the locked crates
+        working-directory: rust
+        run: cargo fetch --locked
+      - name: The Python wheel, built and then installed into a fresh virtual environment
         run: |
-          (cd rust && cargo fetch --locked)
           make python-wheel
           make python-wheel-test

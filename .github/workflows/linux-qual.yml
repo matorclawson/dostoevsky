@@ -1,0 +1,69 @@
+name: Linux x86_64 compartment qualification
+
+on:
+  push:
+    branches:
+      - 'dostoevsky/linux-qual-20261224'
+
+permissions:
+  contents: read
+
+env:
+  NO_COLOR: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: kit
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: src
+          ref: b26eb825554db0b39538397270c23a679ce527f3
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Build the f044dcc7 and b26eb825 sdk18 modules in separate checkouts
+        shell: bash
+        run: |
+          set -euo pipefail
+          git -C src worktree add -q --detach "$GITHUB_WORKSPACE/old" f044dcc769111e15cea1cffb702adb7212285236
+          (cd src/rust && rustup toolchain install)
+          (cd old/rust && rustup toolchain install)
+          build() {
+            (cd "$1" && python3 -c 'import os, sys; sys.path.insert(0, "scripts"); import python_binding_test as b; sys.exit(not b.build("cargo", sys.argv[1], os.path.abspath(sys.argv[2])))' "$2" "$3")
+          }
+          build old sdk18 "$RUNNER_TEMP/old-module"
+          build src sdk18,bundle "$RUNNER_TEMP/new-module"
+          mkdir -p "$RUNNER_TEMP/build"
+          {
+            for d in old src; do echo "$d commit=$(git -C $d rev-parse HEAD) tree=$(git -C $d rev-parse 'HEAD^{tree}')"; done
+            echo "old: cargo build --profile addon -p dostoevsky-py --features sdk18"
+            echo "new: cargo build --profile addon -p dostoevsky-py --features sdk18,bundle"
+          } > "$RUNNER_TEMP/build/build.txt"
+      - name: The Council's runner
+        shell: bash
+        working-directory: src
+        run: OLD_MODULE="$RUNNER_TEMP/old-module" NEW_MODULE="$RUNNER_TEMP/new-module" OUT="$RUNNER_TEMP/out" bash "$GITHUB_WORKSPACE/kit/qual/run.sh"
+      - name: Collect
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          cp "$RUNNER_TEMP"/build/* kit/qual/compat_boundary.py kit/qual/run.sh kit/.github/workflows/linux-qual.yml "$RUNNER_TEMP/out/" || true
+          (cd "$RUNNER_TEMP/out" && sha256sum * > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-x86_64-qualification
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          retention-days: 90

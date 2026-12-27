@@ -957,6 +957,62 @@ mod tests {
         assert!(c.search("alpha", 5)?.is_empty());
         Ok(())
     }
+    #[test]
+    fn p10_malformed_ranked_tail() -> R<()> {
+        let (t, v) = fixture()?;
+        let mut c = v.compartment_with_persistence("a", K, Some(false))?;
+        rows(&mut c, 1, 1)?;
+        let mut body = ranked::MAGIC.to_vec();
+        body.extend_from_slice(b"[{bad json");
+        let b = frame_mode(false, &c.key, &c.state, 0, 1, &body)?;
+        c.file.write_all_at(&b, c.state.end)?;
+        c.file.sync_data()?;
+        drop(c);
+        unchanged(&t.0, || v.recover_compartment("a", K, TailPolicy::Inspect));
+        Ok(())
+    }
+    #[test]
+    fn p10_degraded_tail_matrix() -> R<()> {
+        for whole in [0, 1] {
+            for part in [0, 13, HEADER] {
+                let (t, v) = fixture()?;
+                let mut c = v.compartment_with_persistence("a", K, Some(false))?;
+                rows(&mut c, 1, 2)?;
+                let a = t.0.join("a.anchor");
+                let mut prior = fs::read(&a)?;
+                // Generation 4 in slot zero remains. Corrupt only its predecessor.
+                prior[STRIDE as usize] ^= 1;
+                rows(&mut c, 3, 2 + whole)?;
+                let end = c.state.end;
+                rows(&mut c, 3 + whole, 3 + whole)?;
+                drop(c);
+                fs::write(&a, prior)?;
+                OpenOptions::new()
+                    .write(true)
+                    .open(t.0.join("a.wal"))?
+                    .set_len(end + part as u64)?;
+                let inspect = || v.recover_compartment("a", K, TailPolicy::Inspect);
+                let x = inspect()?;
+                assert!(x.degraded);
+                assert_eq!((x.witnessed, x.complete, x.partial_bytes), (2, 2 + whole, part as u64));
+                let fix = |p| v.recover_compartment("a", K, p);
+                if whole == 0 && part == 0 {
+                    fix(TailPolicy::RepairSlot(x))?;
+                } else {
+                    unchanged(&t.0, || fix(TailPolicy::RepairSlot(x)));
+                    if part > 0 {
+                        unchanged(&t.0, || fix(TailPolicy::TrimShort(x)));
+                        unchanged(&t.0, || fix(TailPolicy::TrimIncomplete(x)));
+                        unchanged(&t.0, || fix(TailPolicy::AdoptComplete(x)));
+                        continue;
+                    }
+                    fix(TailPolicy::AdoptComplete(x))?;
+                }
+                all_there(&v.open_existing("a", K)?, 2 + whole)?;
+            }
+        }
+        Ok(())
+    }
     fn rows(c: &mut Compartment, from: u64, to: u64) -> R<()> {
         for n in from..=to {
             c.put_many(format!("lab/doc/k{n}\t1\tvalue{n}\n").as_bytes())?;
@@ -1117,7 +1173,7 @@ mod tests {
             let all = fs::read(&wal)?;
             let torn = |n: usize| [&earlier[..end], &all[end..end + n]].concat();
             fs::write(t.0.join("a.anchor"), &old)?;
-            for n in [1, 15, 16, HEADER - 1] {
+            for n in 1..HEADER {
                 fs::write(t.0.join("a.anchor"), &old)?;
                 fs::write(&wal, torn(n))?;
                 let seen = v.recover_compartment("a", K, TailPolicy::Inspect)?;

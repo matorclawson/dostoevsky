@@ -1,0 +1,469 @@
+//! A saved copy of the ranked view for one commit. Two independently replaceable files per analyzer: encrypted
+//! body pages, a sealed directory and a fixed authenticated trailer. The WAL stays the only authority, and any
+//! file that does not verify is rebuilt from it. Ported from the P07 lab package.
+use super::*;
+const CAP: usize = 256 * 1024 * 1024;
+const TRAILER: usize = 16 + 16 + 8 * 5 + 32 * 3;
+struct Header {
+    file: File,
+    slot: u64,
+    salt: Salt,
+    generation: u64,
+    seq: u64,
+    end: u64,
+    head: Key,
+    pages: u64,
+    bytes: usize,
+    digest: Key,
+}
+fn path(c: &Compartment, uni: bool, slot: u64) -> PathBuf {
+    c.rank_path.with_extension(format!("rank.{}.{}", u8::from(uni), slot))
+}
+fn domain(uni: bool, slot: u64) -> Vec<u8> {
+    let mut v = b"d0.rank.v1".to_vec();
+    v.extend([u8::from(uni), slot as u8]);
+    v.extend(hash(STOP.as_bytes()));
+    v.extend(hash(include_bytes!("../ranked.rs")));
+    v.extend(std::char::UNICODE_VERSION.0.to_be_bytes());
+    v.extend([std::char::UNICODE_VERSION.1, std::char::UNICODE_VERSION.2]);
+    v
+}
+fn header(c: &Compartment, uni: bool, slot: u64) -> R<Header> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path(c, uni, slot))?;
+    let at = file.metadata()?.len().checked_sub(TRAILER as u64).ok_or_else(bad)?;
+    let tail = read(&file, at, TRAILER)?;
+    let salt: Salt = tail[..16].try_into().map_err(err)?;
+    let k = cipher(&c.key, &salt, b"d0.rank.header")?;
+    let b = open(&k, 0, &domain(uni, slot), tail[16..].to_vec())?;
+    let pages = u(&b[24..]);
+    let bytes = u(&b[32..]);
+    require(
+        pages.checked_mul(PAGE).and_then(|i| i.checked_add(bytes)) == Some(at) && bytes <= CAP as u64 + 16,
+        "rank length",
+    )?;
+    require(hash(&salt) == b[104..136], "salt")?;
+    Ok(Header {
+        file,
+        slot,
+        salt,
+        generation: u(&b),
+        seq: u(&b[8..]),
+        end: u(&b[16..]),
+        pages,
+        bytes: bytes as usize,
+        head: b[40..72].try_into().map_err(err)?,
+        digest: b[72..104].try_into().map_err(err)?,
+    })
+}
+fn slots(c: &Compartment, uni: bool) -> R<Vec<Header>> {
+    let mut out = vec![];
+    for slot in 0..2 {
+        if let Ok(h) = header(c, uni, slot) {
+            require(
+                h.seq < c.state.seq || (h.seq == c.state.seq && h.head == c.state.head && h.end == c.state.end),
+                "D0_DIVERGENT_CUT",
+            )?;
+            out.push(h);
+        }
+    }
+    out.sort_by_key(|h| Reverse(h.generation));
+    Ok(out)
+}
+fn word(b: &mut Vec<u8>, v: u64) {
+    b.extend(v.to_be_bytes())
+}
+fn string_out(b: &mut Vec<u8>, s: &str) {
+    word(b, s.len() as u64);
+    b.extend(s.as_bytes())
+}
+fn take(b: &mut &[u8]) -> R<u64> {
+    require(b.len() >= 8, "rank short")?;
+    let n = u(b);
+    *b = &b[8..];
+    Ok(n)
+}
+fn text(b: &mut &[u8]) -> R<String> {
+    let n = usize::try_from(take(b)?).map_err(err)?;
+    let (t, rest) = b.split_at_checked(n).ok_or_else(bad)?;
+    *b = rest;
+    String::from_utf8(t.to_vec()).map_err(err)
+}
+fn binding(generation: u64, slot: u64, uni: bool) -> Option<[u8; 10]> {
+    let mut b = [0; 10];
+    b[..8].copy_from_slice(&generation.to_be_bytes());
+    b[8] = slot as u8;
+    b[9] = uni as u8;
+    Some(b)
+}
+#[allow(clippy::manual_is_multiple_of)] // keeps the crate building on older compilers
+fn restore(c: &Compartment, uni: bool, h: Header) -> R<View> {
+    let off = h.pages * PAGE;
+    let data = read(&h.file, off, h.bytes)?;
+    require(hash(&data) == h.digest, "rank digest")?;
+    let data = open(
+        &cipher(&c.key, &h.salt, b"d0.rank.index")?,
+        0,
+        &domain(uni, h.slot),
+        data,
+    )?;
+    let mut b = data.as_slice();
+    let nd = usize::try_from(take(&mut b)?).map_err(err)?;
+    require(nd <= b.len() / 88, "rank doc count")?;
+    let mut docs = Vec::with_capacity(nd);
+    let mut sessions = BTreeMap::<String, Vec<usize>>::new();
+    let mut by_version = BTreeMap::new();
+    let mut total = 0u64;
+    for _ in 0..nd {
+        let r = Row {
+            id: text(&mut b)?,
+            source: text(&mut b)?,
+            session: text(&mut b)?,
+            date: text(&mut b)?,
+            fact: take(&mut b)? != 0,
+            order: take(&mut b)?,
+            turn: take(&mut b)?,
+            text: String::new(),
+            retract: None,
+        };
+        let version = text(&mut b)?;
+        let pos = take(&mut b)? as usize;
+        let len = take(&mut b)? as usize;
+        let dl = u32::try_from(take(&mut b)?).map_err(err)?;
+        require(
+            pos.checked_add(len).is_some_and(|p| p as u64 <= h.pages * PAY as u64),
+            "rank position",
+        )?;
+        let i = docs.len();
+        if !r.fact {
+            sessions.entry(r.session.clone()).or_default().push(i)
+        }
+        by_version.insert(version.clone(), i);
+        total += dl as u64;
+        docs.push(Doc {
+            r,
+            version,
+            pos,
+            len,
+            dl,
+        });
+    }
+    for ids in sessions.values_mut() {
+        ids.sort_by_key(|&i| (docs[i].r.turn, &docs[i].r.id, i))
+    }
+    let nt = usize::try_from(take(&mut b)?).map_err(err)?;
+    require(nt <= b.len() / 16, "rank terms")?;
+    let mut post = BTreeMap::<String, List>::new();
+    for _ in 0..nt {
+        let term = text(&mut b)?;
+        require(
+            post.last_key_value().is_none_or(|p| p.0.as_str() < term.as_str()),
+            "rank order",
+        )?;
+        let n = usize::try_from(take(&mut b)?).map_err(err)?;
+        require(n > 0 && n <= nd && n <= b.len() / 8, "rank list")?;
+        let mut list = List {
+            p: Vec::with_capacity(n),
+            blocks: Vec::with_capacity(n.div_ceil(128)),
+        };
+        for _ in 0..n {
+            let pair = take(&mut b)?;
+            let j = (pair >> 32) as u32;
+            let tf = pair as u32;
+            let dl = docs.get(j as usize).ok_or_else(bad)?.dl;
+            if list.p.len() % 128 == 0 {
+                list.blocks.push(Block {
+                    first: j,
+                    last: j,
+                    tf,
+                    min: dl,
+                })
+            }
+            let block = list.blocks.last_mut().ok_or_else(bad)?;
+            block.last = j;
+            block.tf = block.tf.max(tf);
+            block.min = block.min.min(dl);
+            list.p.push((j, tf));
+        }
+        post.insert(term, list);
+    }
+    require(b.is_empty(), "rank trailing")?;
+    let pages = Pages {
+        binding: binding(h.generation, h.slot, uni),
+        file: h.file,
+        key: cipher(&c.key, &h.salt, b"d0.rank.body")?,
+        next: h.pages,
+        buf: vec![],
+    };
+    let avg = total as f64 / docs.len().max(1) as f64;
+    let cursor = derive(&c.key, b"d01-cursor-salt!", b"d0.1/cursor")?;
+    Ok(View {
+        docs,
+        post,
+        sessions,
+        by_version,
+        pages,
+        unicode: uni,
+        hidden: vec![],
+        cut: h.seq,
+        avg,
+        cursor,
+    })
+}
+pub(super) fn mount(c: &mut Compartment, uni: bool, hidden: Vec<String>) -> R<View> {
+    if hidden.is_empty() {
+        for h in slots(c, uni)? {
+            if h.seq == c.state.seq {
+                if let Ok(view) = restore(c, uni, h) {
+                    c.rank_status = "loaded";
+                    return Ok(view);
+                }
+                c.rank_status = "damaged";
+            }
+        }
+    }
+    c.rank_status = "rebuilt";
+    View::build(c, uni, hidden)
+}
+pub(super) fn save(c: &mut Compartment) -> R<()> {
+    let Some(v) = c.ranked.as_ref() else { return Ok(()) };
+    if !v.hidden.is_empty() || c.rank_status != "rebuilt" {
+        return Ok(());
+    }
+    let uni = v.unicode;
+    let heads = slots(c, uni)?;
+    let generation = heads
+        .first()
+        .map_or(0, |h| h.generation)
+        .checked_add(1)
+        .ok_or_else(bad)?;
+    let mut slot = 0;
+    for h in heads {
+        let data = read(&h.file, h.pages * PAGE, h.bytes)?;
+        if hash(&data) == h.digest {
+            slot = 1 - h.slot;
+            break;
+        }
+    }
+    let target = path(c, uni, slot);
+    let tmp = target.with_extension(format!("{}.tmp", slot));
+    if let Err(e) = fs::remove_file(&tmp) {
+        if e.kind() != io::ErrorKind::NotFound {
+            return Err(e);
+        }
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    let salt: Salt = random()?;
+    let mut pages = Pages {
+        binding: binding(generation, slot, uni),
+        file,
+        key: cipher(&c.key, &salt, b"d0.rank.body")?,
+        next: 0,
+        buf: vec![],
+    };
+    let mut b = vec![];
+    let mut last = None;
+    word(&mut b, v.docs.len() as u64);
+    for d in &v.docs {
+        let r = &d.r;
+        let pos = pages.put(v.pages.cached(&mut last, d.pos, d.len)?.as_bytes())?;
+        for s in [&r.id, &r.source, &r.session, &r.date] {
+            string_out(&mut b, s)
+        }
+        for x in [r.fact as u64, r.order, r.turn] {
+            word(&mut b, x)
+        }
+        string_out(&mut b, &d.version);
+        for x in [pos as u64, d.len as u64, d.dl as u64] {
+            word(&mut b, x)
+        }
+        require(b.len() <= CAP, "rank cap")?;
+    }
+    pages.flush()?;
+    word(&mut b, v.post.len() as u64);
+    for (term, l) in &v.post {
+        string_out(&mut b, term);
+        word(&mut b, l.p.len() as u64);
+        require(b.len() + 8 * l.p.len() <= CAP, "rank cap")?;
+        for &(j, tf) in &l.p {
+            word(&mut b, ((j as u64) << 32) | tf as u64)
+        }
+    }
+    let data = seal(&cipher(&c.key, &salt, b"d0.rank.index")?, 0, &domain(uni, slot), b)?;
+    let off = pages.next * PAGE;
+    let f = &pages.file;
+    f.write_all_at(&data, off)?;
+    durable30::hook("rank_before_data_sync")?;
+    f.sync_all()?;
+    let dir = File::open(target.parent().ok_or_else(bad)?)?;
+    dir.sync_all()?;
+    durable30::hook("rank_data_synced")?;
+    let mut header = vec![];
+    for x in [generation, c.state.seq, c.state.end, pages.next, data.len() as u64] {
+        word(&mut header, x)
+    }
+    header.extend(c.state.head);
+    header.extend(hash(&data));
+    header.extend(hash(&salt));
+    let mut tail = salt.to_vec();
+    tail.extend(seal(
+        &cipher(&c.key, &salt, b"d0.rank.header")?,
+        0,
+        &domain(uni, slot),
+        header,
+    )?);
+    durable30::hook("rank_before_header")?;
+    f.write_all_at(&tail, off + data.len() as u64)?;
+    f.sync_all()?;
+    durable30::hook("rank_after_header")?;
+    fs::rename(&tmp, &target)?;
+    dir.sync_all()?;
+    durable30::hook("rank_published")?;
+    c.rank_status = "saved";
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const Q: &str = r#"{"op":"rank","query":"ginger"}"#;
+    const PUT: &str = r#"{"op":"put","rows":[{"id":"lab/doc/k","text":"ginger tea"}]}"#;
+    fn fixture() -> R<(Temp, Vault)> {
+        let p = std::env::temp_dir().join(format!("saved-{}", u(&random::<8>()?)));
+        let v = Vault::open(&p)?;
+        Ok((Temp(p), v))
+    }
+    fn open_a(v: &Vault) -> R<Compartment> {
+        v.compartment_with_persistence("a", &[1; 32], Some(false))
+    }
+    /// A loaded view answers every query exactly as a rebuilt one, page cursors included.
+    #[test]
+    fn saved_parity() -> R<()> {
+        let (_t, v) = fixture()?;
+        let mut c = open_a(&v)?;
+        for i in 0..300 {
+            let (session, day, extra) = (i % 7, 1 + i % 28, "tea ".repeat(i % 40));
+            c.d0(&format!(
+                r#"{{"op":"put","rows":[{{"id":"lab/doc/k{i}","text":"ginger {extra}n{i}","session":"s{session}","turn":{i},"date":"2026-01-{day:02}"}}]}}"#
+            ))?;
+        }
+        let queries = [
+            Q,
+            r#"{"op":"rank","query":"tea n7","limit":50}"#,
+            r#"{"op":"rank","query":"ginger","analyzer":"ascii1"}"#,
+        ];
+        for q in queries {
+            let unicode = !q.contains("ascii1");
+            let rebuilt = c.d0(q)?;
+            c.flush_ranked(if unicode { "unicode1" } else { "ascii1" })?;
+            drop(c);
+            c = open_a(&v)?;
+            assert_eq!(c.d0(q)?, rebuilt);
+            assert_eq!(c.rank_status(), "loaded", "{q}");
+            c.scrub_ranked()?;
+        }
+        // Hidden sources are never served from a saved view.
+        c.d0(r#"{"op":"rank","query":"ginger","hide_sources":["x"]}"#)?;
+        assert_eq!(c.rank_status(), "rebuilt");
+        Ok(())
+    }
+    #[test]
+    fn saved_damage_and_staleness() -> R<()> {
+        let (_t, v) = fixture()?;
+        let mut c = open_a(&v)?;
+        c.d0(PUT)?;
+        let first = c.d0(Q)?;
+        c.flush_ranked("unicode1")?;
+        assert_eq!(c.rank_status(), "saved");
+        let p = path(&c, true, 0);
+        drop(c);
+        let mut data = fs::read(&p)?;
+        for i in [PAGE as usize, data.len() - 1] {
+            data[i] ^= 1;
+            fs::write(&p, &data)?;
+            let mut c = open_a(&v)?;
+            assert_eq!(c.d0(Q)?, first);
+            assert_eq!(c.rank_status(), "rebuilt");
+            data[i] ^= 1;
+        }
+        fs::write(&p, &data)?;
+        let mut c = open_a(&v)?;
+        c.d0(PUT)?;
+        c.d0(Q)?;
+        assert_eq!(c.rank_status(), "rebuilt");
+        c.flush_ranked("unicode1")?;
+        assert!(path(&c, true, 1).exists());
+        Ok(())
+    }
+    /// A damaged body page is found by the query that reads it, or by a scrub, never served.
+    #[test]
+    fn saved_lazy_integrity() -> R<()> {
+        let (_t, v) = fixture()?;
+        let mut c = open_a(&v)?;
+        let long = "tea ".repeat(2400);
+        c.d0(&format!(
+            r#"{{"op":"put","rows":[{{"id":"lab/doc/k","text":"ginger {long}"}}]}}"#
+        ))?;
+        c.flush_ranked("unicode1")?;
+        let p = path(&c, true, 0);
+        drop(c);
+        let mut data = fs::read(&p)?;
+        data[PAGE as usize + 8] ^= 1;
+        fs::write(&p, &data)?;
+        let mut c = open_a(&v)?;
+        c.d0(r#"{"op":"rank","query":"ginger","max_total_snippet_bytes":0}"#)?;
+        assert_eq!(c.rank_status(), "loaded");
+        assert!(c.scrub_ranked().is_err());
+        drop(c);
+        data[PAGE as usize + 8] ^= 1;
+        for i in 0..PAGE as usize {
+            data.swap(i, i + PAGE as usize);
+        }
+        fs::write(p, data)?;
+        assert!(open_a(&v)?.d0(Q).is_err());
+        Ok(())
+    }
+    #[test]
+    fn saved_sigkill() -> R<()> {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(d) = std::env::var_os("DOST30_CHILD") {
+            let mut c = open_a(&Vault::open(Path::new(&d))?)?;
+            durable30::INJECT.set(Box::leak(std::env::var("AT30").unwrap().into_boxed_str()));
+            c.d0(PUT)?;
+            c.flush_ranked("unicode1")?;
+            panic!("missed kill")
+        }
+        for at in [
+            "rank_before_data_sync",
+            "rank_data_synced",
+            "rank_before_header",
+            "rank_after_header",
+            "rank_published",
+        ] {
+            let (t, v) = fixture()?;
+            let mut c = open_a(&v)?;
+            c.flush_ranked("unicode1")?;
+            drop(c);
+            let s = std::process::Command::new(std::env::current_exe()?)
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env("DOST30_CHILD", &t.0)
+                .env("AT30", at)
+                .status()?;
+            assert_eq!(s.signal(), Some(9), "{at}");
+            let mut c = open_a(&v)?;
+            assert!(c.d0(Q)?.contains("ginger"));
+            assert_eq!(c.state.seq, 1);
+            assert_eq!(
+                c.rank_status(),
+                if at == "rank_published" { "loaded" } else { "rebuilt" }
+            );
+        }
+        Ok(())
+    }
+}

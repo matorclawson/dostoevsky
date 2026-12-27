@@ -6,6 +6,10 @@ Dostoevsky is an MIT-licensed Rust engine for durable messaging and stream proce
 
 ## Unreleased
 
+### Compartments (experimental)
+
+- **Saved ranked view (Rust).** `Compartment::flush_ranked` saves the ranked view for the current commit, and the first ranked query after a later open loads it instead of rebuilding. A saved view from an earlier commit, another build of the ranking code, or one that does not verify is rebuilt from the WAL. Body pages are authenticated when read; `scrub_ranked` reads them all. New files `<id>.d0.rank.*` in the vault directory; the WAL and anchor formats are unchanged.
+
 ### The Rust server and gateway
 
 - **TLS.** The Rust server and gateway now speak TLS, using `rustls` with `ring`; `rust/DEPS.md` lists the outside crates this adds. A P-256 or P-384 private key whose scalar is written short, or with extra leading zeros, is read, as Go reads it. New TLS sessions are agreed on a thread of their own, so opening connections does not stop the ones being served.

@@ -267,7 +267,7 @@ pub(super) fn acquire(
     ))
 }
 #[cfg(test)]
-thread_local! {static INJECT:std::cell::Cell<&'static str>=const{std::cell::Cell::new("")};}
+thread_local! {pub(super) static INJECT:std::cell::Cell<&'static str>=const{std::cell::Cell::new("")};}
 pub(super) fn hook(_at: &str) -> R<()> {
     #[cfg(test)]
     if INJECT.get() == _at && std::env::var_os("DOST30_CHILD").is_some() {
@@ -296,6 +296,7 @@ impl Compartment {
             .map(|b| if b.len() > MAX { Err(bad()) } else { decode(b) })
             .collect::<R<Vec<_>>>()?;
         self.ranked = None;
+        self.rank_status = "cold";
         if self.live.reader.is_some() {
             self.live = Projection::new(self.scratch.0.clone(), true)?;
         }

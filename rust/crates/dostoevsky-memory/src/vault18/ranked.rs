@@ -235,12 +235,25 @@ pub(super) fn legacy(b: &[u8]) -> R<Vec<PreparedPut>> {
 }
 const PAY: usize = 4080;
 struct Pages {
+    /// The saved file these pages belong to. None for the private scratch copy.
+    binding: Option<[u8; 10]>,
     file: File,
     key: LessSafeKey,
     next: u64,
     buf: Vec<u8>,
 }
 impl Pages {
+    /// A saved page is sealed to its generation, analyzer, slot and place.
+    fn aad(&self, index: u64) -> Vec<u8> {
+        match self.binding {
+            None => b"D029".to_vec(),
+            Some(id) => [b"D007".as_slice(), &id, &index.to_be_bytes()].concat(),
+        }
+    }
+    fn load(&self, i: u64) -> R<Vec<u8>> {
+        require(i < self.next, "D0_PAGE")?;
+        open(&self.key, i, &self.aad(i), read(&self.file, i * PAGE, PAGE as usize)?)
+    }
     fn new(c: &Compartment) -> R<Self> {
         let p = c.scratch.0.join("d0-private");
         let file = OpenOptions::new()
@@ -251,6 +264,7 @@ impl Pages {
             .open(&p)?;
         fs::remove_file(p)?;
         Ok(Self {
+            binding: None,
             file,
             key: cipher(&c.key, &random()?, b"d0/29/body")?,
             next: 0,
@@ -260,7 +274,8 @@ impl Pages {
     fn flush(&mut self) -> R<()> {
         if !self.buf.is_empty() {
             self.buf.resize(PAY, 0);
-            let block = seal(&self.key, self.next, b"D029", std::mem::take(&mut self.buf))?;
+            let aad = self.aad(self.next);
+            let block = seal(&self.key, self.next, &aad, std::mem::take(&mut self.buf))?;
             self.file.write_all_at(&block, self.next * PAGE)?;
             self.next += 1;
         }
@@ -278,6 +293,21 @@ impl Pages {
         }
         Ok(pos)
     }
+    /// `range` for a pass in position order over flushed pages: the last page stays decrypted.
+    fn cached(&self, last: &mut Option<(u64, Vec<u8>)>, mut pos: usize, len: usize) -> R<String> {
+        let mut b = Vec::with_capacity(len);
+        while b.len() < len {
+            let i = (pos / PAY) as u64;
+            if last.as_ref().map(|x| x.0) != Some(i) {
+                *last = Some((i, self.load(i)?));
+            }
+            let start = pos % PAY;
+            let m = (len - b.len()).min(PAY - start);
+            b.extend_from_slice(&last.as_ref().ok_or_else(bad)?.1[start..start + m]);
+            pos += m;
+        }
+        String::from_utf8(b).map_err(err)
+    }
     fn range(&self, pos: usize, len: usize) -> R<String> {
         String::from_utf8(self.raw(pos, len)?).map_err(err)
     }
@@ -286,7 +316,7 @@ impl Pages {
         while b.len() < len {
             let i = (pos / PAY) as u64;
             let start = pos % PAY;
-            let plain = open(&self.key, i, b"D029", read(&self.file, i * PAGE, PAGE as usize)?)?;
+            let plain = self.load(i)?;
             let m = (len - b.len()).min(PAY - start);
             b.extend(&plain[start..start + m]);
             pos += m
@@ -1025,6 +1055,40 @@ impl View {
     }
 }
 impl Compartment {
+    /// Builds the unfiltered ranked view for `analyzer` ("unicode1" or "ascii1") if needed and saves it beside
+    /// the WAL, so that a later open at the same commit loads it instead of rebuilding.
+    pub fn flush_ranked(&mut self, analyzer: &str) -> R<()> {
+        if self.failed {
+            return Err(WalFault::WriterFenced.error());
+        }
+        let unicode = match analyzer {
+            "unicode1" => true,
+            "ascii1" => false,
+            _ => return Err(invalid("D0_ANALYZER")),
+        };
+        if !self
+            .ranked
+            .as_ref()
+            .is_some_and(|v| v.cut == self.state.seq && v.unicode == unicode && v.hidden.is_empty())
+        {
+            self.ranked = None;
+            self.ranked = Some(saved::mount(self, unicode, vec![])?);
+        }
+        saved::save(self)
+    }
+    /// How the last ranked view was obtained: "cold", "rebuilt", "damaged", "loaded" or "saved".
+    pub fn rank_status(&self) -> &'static str {
+        self.rank_status
+    }
+    /// Reads and authenticates every page of a loaded view. Loading checks only the pages a query touches.
+    pub fn scrub_ranked(&self) -> R<()> {
+        require(self.rank_status == "loaded", "D0_NOT_LOADED")?;
+        let v = self.ranked.as_ref().ok_or_else(bad)?;
+        for i in 0..v.pages.next {
+            v.pages.load(i)?;
+        }
+        Ok(())
+    }
     /// JSON object contract shared by both language bindings. The caller owns this handle exclusively.
     pub fn d0(&mut self, request: &str) -> R<String> {
         if self.failed {
@@ -1055,13 +1119,15 @@ impl Compartment {
                 .is_some_and(|v| v.cut == self.state.seq && v.hidden == hidden && v.unicode == unicode)
             {
                 self.ranked = None;
-                self.ranked = Some(View::build(self, unicode, hidden)?);
+                self.ranked = Some(saved::mount(self, unicode, hidden)?);
             }
             self.ranked.as_ref().unwrap().query(&q, op)?
         };
         String::from_utf8(gojson::encode_line(&out)).map_err(err)
     }
 }
+
+mod saved;
 
 #[cfg(test)]
 mod tests {

@@ -141,6 +141,8 @@ pub struct TailReport {
     pub head: [u8; 32],
     /// Bytes of an unfinished frame after the whole ones.
     pub partial_bytes: u64,
+    /// SHA-256 of those bytes, so that a repair does not act on bytes that changed since it was inspected.
+    pub partial_digest: [u8; 32],
 }
 /// Look first, then name the repair and hand back what was seen.
 #[derive(Clone, Copy, Debug)]
@@ -155,7 +157,9 @@ pub enum TailPolicy {
     AdoptComplete(TailReport),
 }
 impl Vault {
-    /// Inspects, and on request repairs, a compartment that `open_existing` refuses. Nothing here is automatic,
+    /// Inspects, and on request repairs, a compartment that `open_existing` refuses. A repair that fails or is
+    /// stopped part way can leave the files changed: inspect again and act on the new report. Nothing here is
+    /// automatic,
     /// and nothing detects a WAL and anchor rolled back together. Stop every writer and keep a copy of the
     /// vault before a repair.
     pub fn recover_compartment(&self, id: &str, master: &[u8], policy: TailPolicy) -> R<TailReport> {
@@ -348,6 +352,7 @@ fn acquire_inner(
             end: state.end,
             head: state.head,
             partial_bytes: partial,
+            partial_digest: hash(&read(&file, state.end, partial as usize)?),
         };
         *seen = Some(report);
         let mut anchor = Anchor {
@@ -361,17 +366,21 @@ fn acquire_inner(
             TailPolicy::Inspect => {}
             TailPolicy::RepairSlot(x) if x == report && degraded && extra == 0 && partial == 0 => {
                 file.sync_data()?;
+                hook("repair_sync")?;
                 anchor.publish(&state)?;
             }
             TailPolicy::TrimIncomplete(x) if x == report && !degraded && extra == 0 && partial >= HEADER as u64 => {
                 // `next_end` authenticated the frame's length and found the file ends before it does.
                 file.set_len(state.end)?;
+                hook("trim_cut")?;
                 file.sync_all()?;
+                hook("trim_sync")?;
             }
             TailPolicy::AdoptComplete(x) if x == report && extra > 0 && partial == 0 => {
                 for boundary in &boundaries {
                     stage_checkpoint(&file, &key, boundary)?;
                 }
+                hook("adopt_checkpoint")?;
                 file.sync_data()?;
                 hook("adopt_sync")?;
                 anchor.publish(&state)?;
@@ -965,8 +974,104 @@ mod tests {
                 (base, whole.len() as u64 - 1 - end)
             );
             unchanged(&t.0, || v.recover_compartment("a", K, TailPolicy::AdoptComplete(seen)));
+            // The same length with one byte changed is not what was inspected.
+            let mut changed = fs::read(&wal)?;
+            *changed.last_mut().unwrap() ^= 1;
+            fs::write(&wal, &changed)?;
+            unchanged(&t.0, || v.recover_compartment("a", K, TailPolicy::TrimIncomplete(seen)));
+            let seen = v.recover_compartment("a", K, TailPolicy::Inspect)?;
             v.recover_compartment("a", K, TailPolicy::TrimIncomplete(seen))?;
             all_there(&v.open_existing("a", K)?, base)?;
+        }
+        Ok(())
+    }
+    /// Applies whatever the current report calls for until strict open succeeds.
+    fn repair(v: &Vault) -> R<Compartment> {
+        for _ in 0..3 {
+            if let Ok(c) = v.open_existing("a", K) {
+                return Ok(c);
+            }
+            let seen = v.recover_compartment("a", K, TailPolicy::Inspect)?;
+            let policy = if seen.complete > seen.witnessed {
+                TailPolicy::AdoptComplete(seen)
+            } else if seen.partial_bytes > 0 {
+                TailPolicy::TrimIncomplete(seen)
+            } else {
+                TailPolicy::RepairSlot(seen)
+            };
+            v.recover_compartment("a", K, policy)?;
+        }
+        v.open_existing("a", K)
+    }
+    /// SIGKILL at each write and sync of each repair. Every acknowledged batch is there after repairing again.
+    #[test]
+    fn recover_sigkill30() -> R<()> {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(d) = std::env::var_os("DOST30_CHILD") {
+            let v = Vault::open(Path::new(&d))?;
+            INJECT.set(Box::leak(std::env::var("AT30").unwrap().into_boxed_str()));
+            repair(&v)?;
+            panic!("missed hook")
+        }
+        let adopt: &[&str] = &[
+            "adopt_checkpoint",
+            "adopt_sync",
+            "torn_anchor",
+            "anchor_write",
+            "anchor_sync",
+        ];
+        let trim: &[&str] = &["trim_cut", "trim_sync"];
+        let slot: &[&str] = &["repair_sync", "torn_anchor", "anchor_write", "anchor_sync"];
+        for (kind, points) in [("adopt", adopt), ("trim", trim), ("slot", slot)] {
+            for at in points {
+                let (t, v) = fixture()?;
+                let mut c = v.compartment_with_persistence("a", K, Some(false))?;
+                rows(&mut c, 1, 30)?;
+                let old = fs::read(t.0.join("a.anchor"))?;
+                let earlier = fs::read(t.0.join("a.wal"))?;
+                let end = c.state.end as usize;
+                let acknowledged = match kind {
+                    "adopt" => 34,
+                    "trim" => 30,
+                    _ => 31,
+                };
+                rows(&mut c, 31, if kind == "trim" { 31 } else { acknowledged })?;
+                let generation = c.anchor.gen;
+                drop(c);
+                let wal = t.0.join("a.wal");
+                let anchor = t.0.join("a.anchor");
+                match kind {
+                    "adopt" => fs::write(&anchor, &old)?,
+                    "trim" => {
+                        fs::write(&anchor, &old)?;
+                        let whole = fs::read(&wal)?;
+                        let mut torn = earlier.clone();
+                        torn.extend_from_slice(&whole[end..whole.len() - 1]);
+                        fs::write(&wal, torn)?;
+                    }
+                    // The older slot is damaged, so the survivor already names the end of the WAL.
+                    _ => {
+                        let mut bytes = fs::read(&anchor)?;
+                        bytes[((generation + 1) % 2 * STRIDE) as usize + 40] ^= 1;
+                        fs::write(&anchor, bytes)?;
+                    }
+                }
+                drop(v);
+                let s = std::process::Command::new(std::env::current_exe()?)
+                    .args(["--exact", std::thread::current().name().unwrap()])
+                    .env("DOST30_CHILD", &t.0)
+                    .env("AT30", at)
+                    .status()?;
+                assert_eq!(s.signal(), Some(9), "{kind} {at}");
+                let v = Vault::open(&t.0)?;
+                let mut c = repair(&v)?;
+                let n = if kind == "trim" { 30 } else { acknowledged };
+                all_there(&c, n)?;
+                rows(&mut c, n + 1, n + 40)?;
+                drop(c);
+                all_there(&v.open_existing("a", K)?, n + 40)?;
+                println!("REPAIR30,{kind},{at},{n}");
+            }
         }
         Ok(())
     }

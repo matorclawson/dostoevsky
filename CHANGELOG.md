@@ -8,7 +8,7 @@ Dostoevsky is an MIT-licensed Rust engine for durable messaging and stream proce
 
 ### Compartments (experimental)
 
-- **Saved ranked view (Rust).** `Compartment::flush_ranked` saves the ranked view for the current commit, and the first ranked query after a later open loads it instead of rebuilding. A saved view from an earlier commit, another build of the ranking code, or one that does not verify is rebuilt from the WAL. Body pages are authenticated when read; `scrub_ranked` reads them all. New files `<id>.d0.rank.*` in the vault directory; the WAL and anchor formats are unchanged.
+- **Saved ranked view (Rust).** `Compartment::flush_ranked` saves the ranked view for the current commit, and the first ranked query after a later open loads it instead of rebuilding. A saved view from an earlier commit, another build of the ranking code, or one that does not verify is rebuilt from the WAL. Body pages are authenticated when read, and a query that meets a damaged one is answered from the WAL; `scrub_ranked` reads them all and reports damage. New files `<id>.d0.rank.*` in the vault directory; the WAL and anchor formats are unchanged.
 
 ### The Rust server and gateway
 

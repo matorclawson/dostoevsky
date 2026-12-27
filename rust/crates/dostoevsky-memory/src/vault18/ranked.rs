@@ -241,6 +241,8 @@ struct Pages {
     key: LessSafeKey,
     next: u64,
     buf: Vec<u8>,
+    /// Set when a page could not be read or did not authenticate.
+    damaged: std::cell::Cell<bool>,
 }
 impl Pages {
     /// A saved page is sealed to its generation, analyzer, slot and place.
@@ -252,7 +254,11 @@ impl Pages {
     }
     fn load(&self, i: u64) -> R<Vec<u8>> {
         require(i < self.next, "D0_PAGE")?;
-        open(&self.key, i, &self.aad(i), read(&self.file, i * PAGE, PAGE as usize)?)
+        let page = read(&self.file, i * PAGE, PAGE as usize).and_then(|b| open(&self.key, i, &self.aad(i), b));
+        if page.is_err() {
+            self.damaged.set(true);
+        }
+        page
     }
     fn new(c: &Compartment) -> R<Self> {
         let p = c.scratch.0.join("d0-private");
@@ -269,6 +275,7 @@ impl Pages {
             key: cipher(&c.key, &random()?, b"d0/29/body")?,
             next: 0,
             buf: vec![],
+            damaged: Default::default(),
         })
     }
     fn flush(&mut self) -> R<()> {
@@ -1081,12 +1088,23 @@ impl Compartment {
         self.rank_status
     }
     /// Reads and authenticates every page of a loaded view. Loading checks only the pages a query touches.
-    pub fn scrub_ranked(&self) -> R<()> {
+    /// On a damaged page it returns the error and replaces the view with one rebuilt from the WAL, which
+    /// `flush_ranked` can then save.
+    pub fn scrub_ranked(&mut self) -> R<()> {
         require(self.rank_status == "loaded", "D0_NOT_LOADED")?;
         let v = self.ranked.as_ref().ok_or_else(bad)?;
-        for i in 0..v.pages.next {
-            v.pages.load(i)?;
+        let checked = (0..v.pages.next).try_for_each(|i| v.pages.load(i).map(drop));
+        if checked.is_err() {
+            self.rebuild_ranked()?;
         }
+        checked
+    }
+    /// Replaces a saved view found damaged with one built from the WAL.
+    fn rebuild_ranked(&mut self) -> R<()> {
+        let v = self.ranked.take().ok_or_else(bad)?;
+        self.rank_status = "damaged";
+        self.ranked = Some(View::build(self, v.unicode, v.hidden)?);
+        self.rank_status = "rebuilt";
         Ok(())
     }
     /// JSON object contract shared by both language bindings. The caller owns this handle exclusively.
@@ -1121,7 +1139,15 @@ impl Compartment {
                 self.ranked = None;
                 self.ranked = Some(saved::mount(self, unicode, hidden)?);
             }
-            self.ranked.as_ref().unwrap().query(&q, op)?
+            let view = self.ranked.as_ref().ok_or_else(bad)?;
+            match view.query(&q, op) {
+                // A body page is checked only when read: a damaged saved one is answered from the WAL.
+                Err(_) if view.pages.damaged.get() && self.rank_status == "loaded" => {
+                    self.rebuild_ranked()?;
+                    self.ranked.as_ref().ok_or_else(bad)?.query(&q, op)?
+                }
+                out => out?,
+            }
         };
         String::from_utf8(gojson::encode_line(&out)).map_err(err)
     }

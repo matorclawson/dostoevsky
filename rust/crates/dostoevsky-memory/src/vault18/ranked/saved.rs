@@ -196,6 +196,7 @@ fn restore(c: &Compartment, uni: bool, h: Header) -> R<View> {
         key: cipher(&c.key, &h.salt, b"d0.rank.body")?,
         next: h.pages,
         buf: vec![],
+        damaged: Default::default(),
     };
     let avg = total as f64 / docs.len().max(1) as f64;
     let cursor = derive(&c.key, b"d01-cursor-salt!", b"d0.1/cursor")?;
@@ -267,6 +268,7 @@ pub(super) fn save(c: &mut Compartment) -> R<()> {
         key: cipher(&c.key, &salt, b"d0.rank.body")?,
         next: 0,
         buf: vec![],
+        damaged: Default::default(),
     };
     let mut b = vec![];
     let mut last = None;
@@ -401,7 +403,8 @@ mod tests {
         assert!(path(&c, true, 1).exists());
         Ok(())
     }
-    /// A damaged body page is found by the query that reads it, or by a scrub, never served.
+    /// Body pages are checked as they are read: damaged or swapped ones are never served, the query is answered
+    /// from the WAL, and a scrub reports them.
     #[test]
     fn saved_lazy_integrity() -> R<()> {
         let (_t, v) = fixture()?;
@@ -410,23 +413,39 @@ mod tests {
         c.d0(&format!(
             r#"{{"op":"put","rows":[{{"id":"lab/doc/k","text":"ginger {long}"}}]}}"#
         ))?;
+        let whole = c.d0(Q)?;
+        let bare = r#"{"op":"rank","query":"ginger","max_total_snippet_bytes":0}"#;
         c.flush_ranked("unicode1")?;
         let p = path(&c, true, 0);
         drop(c);
-        let mut data = fs::read(&p)?;
-        data[PAGE as usize + 8] ^= 1;
-        fs::write(&p, &data)?;
+        let good = fs::read(&p)?;
+        let mut flipped = good.clone();
+        flipped[PAGE as usize + 8] ^= 1;
+        let mut swapped = good.clone();
+        for i in 0..PAGE as usize {
+            swapped.swap(i, i + PAGE as usize);
+        }
+        for damaged in [&flipped, &swapped] {
+            fs::write(&p, damaged)?;
+            let mut c = open_a(&v)?;
+            assert_eq!(c.d0(Q)?, whole);
+            assert_eq!(c.rank_status(), "rebuilt");
+        }
+        // A query that reads no damaged page is served from the file; the scrub finds the damage, and the view
+        // it leaves can be saved.
+        fs::write(&p, &flipped)?;
         let mut c = open_a(&v)?;
-        c.d0(r#"{"op":"rank","query":"ginger","max_total_snippet_bytes":0}"#)?;
+        c.d0(bare)?;
         assert_eq!(c.rank_status(), "loaded");
         assert!(c.scrub_ranked().is_err());
+        assert_eq!(c.rank_status(), "rebuilt");
+        assert_eq!(c.d0(Q)?, whole);
+        c.flush_ranked("unicode1")?;
         drop(c);
-        data[PAGE as usize + 8] ^= 1;
-        for i in 0..PAGE as usize {
-            data.swap(i, i + PAGE as usize);
-        }
-        fs::write(p, data)?;
-        assert!(open_a(&v)?.d0(Q).is_err());
+        let mut c = open_a(&v)?;
+        assert_eq!(c.d0(Q)?, whole);
+        assert_eq!(c.rank_status(), "loaded");
+        c.scrub_ranked()?;
         Ok(())
     }
     #[test]

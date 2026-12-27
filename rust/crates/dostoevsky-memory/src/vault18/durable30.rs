@@ -467,7 +467,7 @@ fn acquire_inner(
     ))
 }
 #[cfg(test)]
-thread_local! {static INJECT:std::cell::Cell<&'static str>=const{std::cell::Cell::new("")};}
+thread_local! {pub(super) static INJECT:std::cell::Cell<&'static str>=const{std::cell::Cell::new("")};}
 /// Stops a test's creator after its first look at the files, until the test lets it go on.
 #[cfg(test)]
 type Pause = (SyncSender<()>, std::sync::mpsc::Receiver<()>);
@@ -508,6 +508,7 @@ impl Compartment {
             .map(|b| if b.len() > MAX { Err(bad()) } else { decode(b) })
             .collect::<R<Vec<_>>>()?;
         self.ranked = None;
+        self.rank_status = "cold";
         if self.live.reader.is_some() {
             self.live = Projection::new(self.scratch.0.clone(), true)?;
         }

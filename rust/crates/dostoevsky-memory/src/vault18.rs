@@ -70,6 +70,8 @@ impl Drop for Temp {
 }
 pub struct Compartment {
     ranked: Option<ranked::View>,
+    rank_status: &'static str,
+    rank_path: PathBuf,
     root26: Option<persistent::Root>,
     live: Projection,
     _mount: crate::index::segments::pages::Mount,
@@ -157,6 +159,8 @@ impl Vault {
                         }
                         return Ok(Compartment {
                             ranked: None,
+                            rank_status: "cold",
+                            rank_path: self.0.join(format!("{id}.d0.rank")),
                             anchor,
                             root26,
                             live,
@@ -207,6 +211,8 @@ impl Vault {
         }
         Ok(Compartment {
             ranked: None,
+            rank_status: "cold",
+            rank_path: self.0.join(format!("{id}.d0.rank")),
             anchor,
             root26,
             live,

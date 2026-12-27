@@ -210,10 +210,15 @@ fn acquire_inner(
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     };
+    // An anchor is written under this name and renamed when complete, so its presence without an anchor means a
+    // creation stopped part way. No handle was returned, so no batch can be in the WAL; its length is checked
+    // all the same before anything is discarded.
+    let np = base.join(format!("{id}.anchor.new"));
     let a = exists(&ap)?;
     let w = exists(&wp)?;
-    let fresh = create.unwrap_or(!a && !w);
-    if fresh && (a || w) {
+    let unfinished = !a && exists(&np)? && (!w || fs::metadata(&wp)?.len() <= BASE);
+    let fresh = create.unwrap_or(!a && (!w || unfinished));
+    if fresh && (a || (w && !unfinished)) {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
     if !fresh && !a {
@@ -225,25 +230,50 @@ fn acquire_inner(
         }
         return Err(MissingAnchor.error());
     }
-    let lock = |p: &Path| {
+    let lock = |p: &Path, new: bool| {
         lifecycle::WalGuard::acquire(
             OpenOptions::new()
                 .mode(0o600)
-                .create_new(fresh)
+                .create_new(new)
                 .read(true)
                 .write(true)
                 .open(p)?,
         )
     };
-    let af = lock(&ap)?;
     if fresh {
+        // The lock is on the file, so it stays held across the rename.
+        let af = lifecycle::WalGuard::acquire(
+            OpenOptions::new()
+                .mode(0o600)
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&np)?,
+        )?;
+        // Another creator may have finished between the first look and the lock.
+        if exists(&ap)? {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        if exists(&wp)? {
+            if fs::metadata(&wp)?.len() > BASE {
+                return Err(MissingAnchor.error());
+            }
+            fs::remove_file(&wp)?;
+        }
+        af.set_len(0)?;
+        hook("create_anchor")?;
         let inc = random()?;
         let key = derive(&master, &inc, b"wal30")?;
-        let file = lock(&wp)?;
+        let file = lock(&wp, true)?;
+        hook("create_wal")?;
         let state = initialize(&file, &key)?;
+        hook("create_state")?;
         file.write_all_at(&header(&key, &inc)?, 0)?;
         file.sync_data()?;
+        hook("create_header")?;
         af.set_len(STRIDE * 2)?;
+        hook("create_sized")?;
         let mut anchor = Anchor {
             file: af,
             master,
@@ -251,10 +281,15 @@ fn acquire_inner(
             gen: 0,
         };
         anchor.publish(&state)?;
+        hook("create_one_slot")?;
         anchor.publish(&state)?;
+        hook("create_slots")?;
+        fs::rename(&np, &ap)?;
+        hook("create_renamed")?;
         File::open(base)?.sync_all()?;
         return Ok((anchor, file, key, state, true, 0));
     }
+    let af = lock(&ap, false)?;
     if af.metadata()?.len() != STRIDE * 2 {
         return Err(AnchorDamaged.error());
     }
@@ -278,7 +313,7 @@ fn acquire_inner(
     if !w {
         return Err(MissingWal.error());
     }
-    let file = lock(&wp)?;
+    let file = lock(&wp, false)?;
     let key = derive(&master, &hi.0, b"wal30")?;
     let size = file.metadata()?.len();
     if size < hi.3 {
@@ -1073,6 +1108,63 @@ mod tests {
                 println!("REPAIR30,{kind},{at},{n}");
             }
         }
+        Ok(())
+    }
+    /// SIGKILL at each step of a creation: the next `compartment` or `create_new` completes it, and
+    /// `open_existing` changes nothing.
+    #[test]
+    fn create_sigkill30() -> R<()> {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(d) = std::env::var_os("DOST30_CHILD") {
+            INJECT.set(Box::leak(std::env::var("AT30").unwrap().into_boxed_str()));
+            Vault::open(Path::new(&d))?.create_new("a", K)?;
+            panic!("missed hook")
+        }
+        for at in [
+            "create_anchor",
+            "create_wal",
+            "create_state",
+            "create_header",
+            "create_sized",
+            "anchor_write",
+            "anchor_sync",
+            "create_one_slot",
+            "create_slots",
+            "create_renamed",
+        ] {
+            for explicit in [false, true] {
+                let (t, v) = fixture()?;
+                let s = std::process::Command::new(std::env::current_exe()?)
+                    .args(["--exact", std::thread::current().name().unwrap()])
+                    .env("DOST30_CHILD", &t.0)
+                    .env("AT30", at)
+                    .status()?;
+                assert_eq!(s.signal(), Some(9), "{at}");
+                let done = at == "create_renamed";
+                if !done {
+                    unchanged(&t.0, || v.open_existing("a", K));
+                }
+                let mut c = match (done, explicit) {
+                    (false, true) => v.create_new("a", K)?,
+                    _ => v.compartment("a", K)?,
+                };
+                rows(&mut c, 1, 3)?;
+                drop(c);
+                all_there(&v.open_existing("a", K)?, 3)?;
+            }
+        }
+        Ok(())
+    }
+    /// A WAL that holds a batch is never discarded, whatever is left beside it.
+    #[test]
+    fn create_never_discards30() -> R<()> {
+        let (t, v) = fixture()?;
+        let mut c = v.create_new("a", K)?;
+        rows(&mut c, 1, 1)?;
+        drop(c);
+        fs::rename(t.0.join("a.anchor"), t.0.join("a.anchor.new"))?;
+        assert_eq!(unchanged(&t.0, || v.compartment("a", K)), Some(WalFault::MissingAnchor));
+        unchanged(&t.0, || v.create_new("a", K));
         Ok(())
     }
     #[test]

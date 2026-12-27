@@ -68,6 +68,13 @@ impl Vault {
             py.detach(|| self.0.open_existing(id, key)).map_err(raised)?,
         ))))
     }
+    /// A handle for documents and ranked search only, which builds no plain index: `search` on it fails.
+    #[pyo3(signature=(id,key,*,create=false))]
+    fn ranked_only(&self, py: Python<'_>, id: &str, key: &[u8], create: bool) -> PyResult<Compartment> {
+        Ok(Compartment(Mutex::new(Some(
+            py.detach(|| self.0.ranked_only(id, key, create)).map_err(raised)?,
+        ))))
+    }
     #[pyo3(signature=(id,key,*,persistent=None))]
     fn compartment(&self, py: Python<'_>, id: &str, key: &[u8], persistent: Option<bool>) -> PyResult<Compartment> {
         Ok(Compartment(Mutex::new(Some(
@@ -241,6 +248,19 @@ impl Compartment {
         q.set_item("op", "put")?;
         q.set_item("rows", vec![r])?;
         self.ranked_json(py, &q)
+    }
+    /// Saves the ranked view for the current commit, so that a later open loads it.
+    #[pyo3(signature=(analyzer="unicode1"))]
+    fn flush_ranked(&self, py: Python<'_>, analyzer: &str) -> PyResult<()> {
+        py.detach(|| self.with(|v| v.flush_ranked(analyzer))).map_err(raised)
+    }
+    /// How the last ranked view was obtained: "cold", "rebuilt", "damaged", "loaded" or "saved".
+    fn rank_status(&self, py: Python<'_>) -> PyResult<&'static str> {
+        py.detach(|| self.with(|v| Ok(v.rank_status()))).map_err(raised)
+    }
+    /// Reads and authenticates every page of a loaded ranked view.
+    fn scrub_ranked(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| self.with(|v| v.scrub_ranked())).map_err(raised)
     }
     /// The WAL checkpoint slots that did not authenticate at open.
     fn degraded_slots(&self, py: Python<'_>) -> PyResult<u8> {

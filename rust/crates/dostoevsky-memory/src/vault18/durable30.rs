@@ -212,10 +212,17 @@ fn acquire_inner(
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     };
+    // An anchor is written under this name and renamed when complete, so its presence without an anchor means a
+    // creation stopped part way. No handle was returned, so no batch can be in the WAL; its length is checked
+    // all the same before anything is discarded. The inference has a limit: a WAL that held batches, was later
+    // cut back to its initial length, lost its anchor and has a stray file of this name looks the same, and its
+    // remains are discarded. Length cannot tell them apart.
+    let np = base.join(format!("{id}.anchor.new"));
     let a = exists(&ap)?;
     let w = exists(&wp)?;
-    let fresh = create.unwrap_or(!a && !w);
-    if fresh && (a || w) {
+    let unfinished = !a && exists(&np)? && (!w || fs::metadata(&wp)?.len() <= BASE);
+    let fresh = create.unwrap_or(!a && (!w || unfinished));
+    if fresh && (a || (w && !unfinished)) {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
     if !fresh && !a {
@@ -227,25 +234,59 @@ fn acquire_inner(
         }
         return Err(MissingAnchor.error());
     }
-    let lock = |p: &Path| {
+    let lock = |p: &Path, new: bool| {
         lifecycle::WalGuard::acquire(
             OpenOptions::new()
                 .mode(0o600)
-                .create_new(fresh)
+                .create_new(new)
                 .read(true)
                 .write(true)
                 .open(p)?,
         )
     };
-    let af = lock(&ap)?;
     if fresh {
+        #[cfg(test)]
+        pause();
+        // The lock is on the file, so it stays held across the rename.
+        let af = lifecycle::WalGuard::acquire(
+            OpenOptions::new()
+                .mode(0o600)
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&np)?,
+        )?;
+        // Another creator may have finished between the first look and the lock.
+        if exists(&ap)? {
+            // The file just opened is a stray beside a real anchor: it must not be left to mark it unfinished.
+            // The winner's rename may already have taken the path: that leaves no stray.
+            if let Err(e) = fs::remove_file(&np) {
+                if e.kind() != io::ErrorKind::NotFound {
+                    return Err(e);
+                }
+            }
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        if exists(&wp)? {
+            if fs::metadata(&wp)?.len() > BASE {
+                return Err(MissingAnchor.error());
+            }
+            fs::remove_file(&wp)?;
+        }
+        af.set_len(0)?;
+        hook("create_anchor")?;
         let inc = random()?;
         let key = derive(&master, &inc, b"wal30")?;
-        let file = lock(&wp)?;
+        let file = lock(&wp, true)?;
+        hook("create_wal")?;
         let state = initialize(&file, &key)?;
+        hook("create_state")?;
         file.write_all_at(&header(&key, &inc)?, 0)?;
         file.sync_data()?;
+        hook("create_header")?;
         af.set_len(STRIDE * 2)?;
+        hook("create_sized")?;
         let mut anchor = Anchor {
             file: af,
             master,
@@ -253,10 +294,15 @@ fn acquire_inner(
             gen: 0,
         };
         anchor.publish(&state)?;
+        hook("create_one_slot")?;
         anchor.publish(&state)?;
+        hook("create_slots")?;
+        fs::rename(&np, &ap)?;
+        hook("create_renamed")?;
         File::open(base)?.sync_all()?;
         return Ok((anchor, file, key, state, true, 0));
     }
+    let af = lock(&ap, false)?;
     if af.metadata()?.len() != STRIDE * 2 {
         return Err(AnchorDamaged.error());
     }
@@ -280,7 +326,7 @@ fn acquire_inner(
     if !w {
         return Err(MissingWal.error());
     }
-    let file = lock(&wp)?;
+    let file = lock(&wp, false)?;
     let key = derive(&master, &hi.0, b"wal30")?;
     let size = file.metadata()?.len();
     if size < hi.3 {
@@ -421,6 +467,18 @@ fn acquire_inner(
 }
 #[cfg(test)]
 thread_local! {pub(super) static INJECT:std::cell::Cell<&'static str>=const{std::cell::Cell::new("")};}
+/// Stops a test's creator after its first look at the files, until the test lets it go on.
+#[cfg(test)]
+type Pause = (SyncSender<()>, std::sync::mpsc::Receiver<()>);
+#[cfg(test)]
+thread_local! {static PAUSE:std::cell::RefCell<Option<Pause>>=const{std::cell::RefCell::new(None)};}
+#[cfg(test)]
+fn pause() {
+    if let Some((reached, go)) = PAUSE.take() {
+        let _ = reached.send(());
+        let _ = go.recv();
+    }
+}
 pub(super) fn hook(_at: &str) -> R<()> {
     #[cfg(test)]
     if INJECT.get() == _at && std::env::var_os("DOST30_CHILD").is_some() {
@@ -1141,6 +1199,51 @@ mod tests {
         }
         Ok(())
     }
+    /// SIGKILL at each step of a creation: the next `compartment` or `create_new` completes it, and
+    /// `open_existing` changes nothing.
+    #[test]
+    fn create_sigkill30() -> R<()> {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(d) = std::env::var_os("DOST30_CHILD") {
+            INJECT.set(Box::leak(std::env::var("AT30").unwrap().into_boxed_str()));
+            Vault::open(Path::new(&d))?.create_new("a", K)?;
+            panic!("missed hook")
+        }
+        for at in [
+            "create_anchor",
+            "create_wal",
+            "create_state",
+            "create_header",
+            "create_sized",
+            "anchor_write",
+            "anchor_sync",
+            "create_one_slot",
+            "create_slots",
+            "create_renamed",
+        ] {
+            for explicit in [false, true] {
+                let (t, v) = fixture()?;
+                let s = std::process::Command::new(std::env::current_exe()?)
+                    .args(["--exact", std::thread::current().name().unwrap()])
+                    .env("DOST30_CHILD", &t.0)
+                    .env("AT30", at)
+                    .status()?;
+                assert_eq!(s.signal(), Some(9), "{at}");
+                let done = at == "create_renamed";
+                if !done {
+                    unchanged(&t.0, || v.open_existing("a", K));
+                }
+                let mut c = match (done, explicit) {
+                    (false, true) => v.create_new("a", K)?,
+                    _ => v.compartment("a", K)?,
+                };
+                rows(&mut c, 1, 3)?;
+                drop(c);
+                all_there(&v.open_existing("a", K)?, 3)?;
+            }
+        }
+        Ok(())
+    }
     /// A group stopped inside a later frame leaves whole frames and then an unfinished one past the anchor:
     /// trim, then adopt, on both sides of a checkpoint boundary.
     #[test]
@@ -1180,6 +1283,41 @@ mod tests {
                 all_there(&v.open_existing("a", K)?, base + whole + 40)?;
             }
         }
+        Ok(())
+    }
+    /// Two creators, the second finishing between the first one's look and its lock: one succeeds, and the
+    /// loser leaves nothing behind.
+    #[test]
+    fn create_race30() -> R<()> {
+        let (t, v) = fixture()?;
+        let (reached, at_pause) = sync_channel(1);
+        let (go, resume) = sync_channel(1);
+        std::thread::scope(|s| {
+            let first = s.spawn(|| {
+                PAUSE.set(Some((reached, resume)));
+                v.create_new("a", K).map(drop)
+            });
+            at_pause.recv().unwrap();
+            let mut c = v.create_new("a", K)?;
+            go.send(()).unwrap();
+            let lost = first.join().unwrap().unwrap_err();
+            assert_eq!(lost.kind(), io::ErrorKind::AlreadyExists);
+            assert!(!t.0.join("a.anchor.new").exists());
+            rows(&mut c, 1, 2)?;
+            drop(c);
+            all_there(&v.open_existing("a", K)?, 2)
+        })
+    }
+    /// A WAL that holds a batch is never discarded, whatever is left beside it.
+    #[test]
+    fn create_never_discards30() -> R<()> {
+        let (t, v) = fixture()?;
+        let mut c = v.create_new("a", K)?;
+        rows(&mut c, 1, 1)?;
+        drop(c);
+        fs::rename(t.0.join("a.anchor"), t.0.join("a.anchor.new"))?;
+        assert_eq!(unchanged(&t.0, || v.compartment("a", K)), Some(WalFault::MissingAnchor));
+        unchanged(&t.0, || v.create_new("a", K));
         Ok(())
     }
     /// An authenticated document frame that does not parse, as another build might leave it, is not adopted.

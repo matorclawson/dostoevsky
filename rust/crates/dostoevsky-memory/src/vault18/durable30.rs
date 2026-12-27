@@ -375,9 +375,8 @@ fn acquire_inner(
                 if scope != 0 {
                     return Err(bad());
                 }
-                if !body.starts_with(ranked::MAGIC) {
-                    decode(body)?;
-                }
+                // Document frames too: one that does not parse, once adopted, would leave nothing to repair.
+                decode(body)?;
                 Ok(())
             };
             state = scan_to(false, visit, &file, &key, state, false, end)
@@ -1379,6 +1378,44 @@ mod tests {
         assert_eq!(unchanged(&t.0, || v.compartment("a", K)), Some(WalFault::MissingAnchor));
         unchanged(&t.0, || v.create_new("a", K));
         Ok(())
+    }
+    /// An authenticated document frame that does not parse, as another build might leave it, is not adopted.
+    #[test]
+    fn recover_unreadable_documents30() -> R<()> {
+        let (t, v) = fixture()?;
+        let mut c = v.create_new("a", K)?;
+        rows(&mut c, 1, 2)?;
+        let body = [ranked::MAGIC, b"[{\"order\":1}]\n"].concat();
+        let g = c.state.seq;
+        let frame = frame_mode(false, &c.key, &c.state, 0, ((g / W as u64) << 32) | g, &body)?;
+        c.file.write_all_at(&frame, c.state.end)?;
+        drop(c);
+        let fault = unchanged(&t.0, || v.recover_compartment("a", K, TailPolicy::Inspect));
+        assert!(matches!(fault, Some(WalFault::CorruptWalTail { .. })), "{fault:?}");
+        Ok(())
+    }
+    /// Document frames past the anchor that do parse are adopted, and only on the report that saw them.
+    #[test]
+    fn recover_adopt_documents30() -> R<()> {
+        let (t, v) = fixture()?;
+        let mut c = v.create_new("a", K)?;
+        let put = |c: &mut Compartment, n: u64| {
+            c.d0(&format!(
+                r#"{{"op":"put","rows":[{{"id":"lab/doc/k{n}","order":1,"text":"value{n}"}}]}}"#
+            ))
+        };
+        put(&mut c, 1)?;
+        let old = fs::read(t.0.join("a.anchor"))?;
+        put(&mut c, 2)?;
+        drop(c);
+        fs::write(t.0.join("a.anchor"), &old)?;
+        let seen = v.recover_compartment("a", K, TailPolicy::Inspect)?;
+        assert_eq!((seen.witnessed, seen.complete), (1, 2));
+        let mut stale = seen;
+        stale.head[0] ^= 1;
+        unchanged(&t.0, || v.recover_compartment("a", K, TailPolicy::AdoptComplete(stale)));
+        v.recover_compartment("a", K, TailPolicy::AdoptComplete(seen))?;
+        all_there(&v.open_existing("a", K)?, 2)
     }
     #[test]
     fn process30() -> R<()> {

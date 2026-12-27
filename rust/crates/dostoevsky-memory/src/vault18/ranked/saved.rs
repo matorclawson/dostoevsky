@@ -214,6 +214,7 @@ fn restore(c: &Compartment, uni: bool, h: Header) -> R<View> {
     })
 }
 pub(super) fn mount(c: &mut Compartment, uni: bool, hidden: Vec<String>) -> R<View> {
+    let mut status = "rebuilt";
     if hidden.is_empty() {
         for h in slots(c, uni)? {
             if h.seq == c.state.seq {
@@ -221,16 +222,16 @@ pub(super) fn mount(c: &mut Compartment, uni: bool, hidden: Vec<String>) -> R<Vi
                     c.rank_status = "loaded";
                     return Ok(view);
                 }
-                c.rank_status = "damaged";
+                status = "damaged";
             }
         }
     }
-    c.rank_status = "rebuilt";
+    c.rank_status = status;
     View::build(c, uni, hidden)
 }
 pub(super) fn save(c: &mut Compartment) -> R<()> {
     let Some(v) = c.ranked.as_ref() else { return Ok(()) };
-    if !v.hidden.is_empty() || c.rank_status != "rebuilt" {
+    if !v.hidden.is_empty() || !matches!(c.rank_status, "rebuilt" | "damaged") {
         return Ok(());
     }
     let uni = v.unicode;
@@ -386,12 +387,13 @@ mod tests {
         let p = path(&c, true, 0);
         drop(c);
         let mut data = fs::read(&p)?;
-        for i in [PAGE as usize, data.len() - 1] {
+        // A damaged trailer is not recognised as a saved view at all, so only the first reports damage.
+        for (i, status) in [(PAGE as usize, "damaged"), (data.len() - 1, "rebuilt")] {
             data[i] ^= 1;
             fs::write(&p, &data)?;
             let mut c = open_a(&v)?;
             assert_eq!(c.d0(Q)?, first);
-            assert_eq!(c.rank_status(), "rebuilt");
+            assert_eq!(c.rank_status(), status);
             data[i] ^= 1;
         }
         fs::write(&p, &data)?;
@@ -429,7 +431,7 @@ mod tests {
             fs::write(&p, damaged)?;
             let mut c = open_a(&v)?;
             assert_eq!(c.d0(Q)?, whole);
-            assert_eq!(c.rank_status(), "rebuilt");
+            assert_eq!(c.rank_status(), "damaged");
         }
         // A query that reads no damaged page is served from the file; the scrub finds the damage, and the view
         // it leaves can be saved.
@@ -438,7 +440,7 @@ mod tests {
         c.d0(bare)?;
         assert_eq!(c.rank_status(), "loaded");
         assert!(c.scrub_ranked().is_err());
-        assert_eq!(c.rank_status(), "rebuilt");
+        assert_eq!(c.rank_status(), "damaged");
         assert_eq!(c.d0(Q)?, whole);
         c.flush_ranked("unicode1")?;
         drop(c);

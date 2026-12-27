@@ -254,7 +254,9 @@ impl Compartment {
     fn flush_ranked(&self, py: Python<'_>, analyzer: &str) -> PyResult<()> {
         py.detach(|| self.with(|v| v.flush_ranked(analyzer))).map_err(raised)
     }
-    /// How the last ranked view was obtained: "cold", "rebuilt", "damaged", "loaded" or "saved".
+    /// How the last ranked view was obtained: "cold", "rebuilt", "loaded", "saved", or "damaged" when it was
+    /// rebuilt because a saved view of this commit did not verify. A file whose trailer is damaged is not
+    /// recognised as a view, and reports "rebuilt".
     fn rank_status(&self, py: Python<'_>) -> PyResult<&'static str> {
         py.detach(|| self.with(|v| Ok(v.rank_status()))).map_err(raised)
     }

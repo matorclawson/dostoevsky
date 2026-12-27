@@ -1083,7 +1083,9 @@ impl Compartment {
         }
         saved::save(self)
     }
-    /// How the last ranked view was obtained: "cold", "rebuilt", "damaged", "loaded" or "saved".
+    /// How the last ranked view was obtained: "cold", "rebuilt", "loaded", "saved", or "damaged" when it was
+    /// rebuilt because a saved view of this commit did not verify. A file whose trailer is damaged is not
+    /// recognised as a view, and reports "rebuilt".
     pub fn rank_status(&self) -> &'static str {
         self.rank_status
     }
@@ -1104,7 +1106,6 @@ impl Compartment {
         let v = self.ranked.take().ok_or_else(bad)?;
         self.rank_status = "damaged";
         self.ranked = Some(View::build(self, v.unicode, v.hidden)?);
-        self.rank_status = "rebuilt";
         Ok(())
     }
     /// JSON object contract shared by both language bindings. The caller owns this handle exclusively.

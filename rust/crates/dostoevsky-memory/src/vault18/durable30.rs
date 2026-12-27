@@ -212,7 +212,9 @@ fn acquire_inner(
     };
     // An anchor is written under this name and renamed when complete, so its presence without an anchor means a
     // creation stopped part way. No handle was returned, so no batch can be in the WAL; its length is checked
-    // all the same before anything is discarded.
+    // all the same before anything is discarded. The inference has a limit: a WAL that held batches, was later
+    // cut back to its initial length, lost its anchor and has a stray file of this name looks the same, and its
+    // remains are discarded. Length cannot tell them apart.
     let np = base.join(format!("{id}.anchor.new"));
     let a = exists(&ap)?;
     let w = exists(&wp)?;
@@ -241,6 +243,8 @@ fn acquire_inner(
         )
     };
     if fresh {
+        #[cfg(test)]
+        pause();
         // The lock is on the file, so it stays held across the rename.
         let af = lifecycle::WalGuard::acquire(
             OpenOptions::new()
@@ -253,6 +257,8 @@ fn acquire_inner(
         )?;
         // Another creator may have finished between the first look and the lock.
         if exists(&ap)? {
+            // The file just opened is a stray beside a real anchor: it must not be left to mark it unfinished.
+            fs::remove_file(&np)?;
             return Err(io::ErrorKind::AlreadyExists.into());
         }
         if exists(&wp)? {
@@ -455,6 +461,18 @@ fn acquire_inner(
 }
 #[cfg(test)]
 thread_local! {static INJECT:std::cell::Cell<&'static str>=const{std::cell::Cell::new("")};}
+/// Stops a test's creator after its first look at the files, until the test lets it go on.
+#[cfg(test)]
+type Pause = (SyncSender<()>, std::sync::mpsc::Receiver<()>);
+#[cfg(test)]
+thread_local! {static PAUSE:std::cell::RefCell<Option<Pause>>=const{std::cell::RefCell::new(None)};}
+#[cfg(test)]
+fn pause() {
+    if let Some((reached, go)) = PAUSE.take() {
+        let _ = reached.send(());
+        let _ = go.recv();
+    }
+}
 pub(super) fn hook(_at: &str) -> R<()> {
     #[cfg(test)]
     if INJECT.get() == _at && std::env::var_os("DOST30_CHILD").is_some() {
@@ -1154,6 +1172,29 @@ mod tests {
             }
         }
         Ok(())
+    }
+    /// Two creators, the second finishing between the first one's look and its lock: one succeeds, and the
+    /// loser leaves nothing behind.
+    #[test]
+    fn create_race30() -> R<()> {
+        let (t, v) = fixture()?;
+        let (reached, at_pause) = sync_channel(1);
+        let (go, resume) = sync_channel(1);
+        std::thread::scope(|s| {
+            let first = s.spawn(|| {
+                PAUSE.set(Some((reached, resume)));
+                v.create_new("a", K).map(drop)
+            });
+            at_pause.recv().unwrap();
+            let mut c = v.create_new("a", K)?;
+            go.send(()).unwrap();
+            let lost = first.join().unwrap().unwrap_err();
+            assert_eq!(lost.kind(), io::ErrorKind::AlreadyExists);
+            assert!(!t.0.join("a.anchor.new").exists());
+            rows(&mut c, 1, 2)?;
+            drop(c);
+            all_there(&v.open_existing("a", K)?, 2)
+        })
     }
     /// A WAL that holds a batch is never discarded, whatever is left beside it.
     #[test]

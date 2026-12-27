@@ -8,7 +8,7 @@ Dostoevsky is an MIT-licensed Rust engine for durable messaging and stream proce
 
 ### Compartments (experimental)
 
-- **Creation that survives a stop.** The anchor is now written as `<id>.anchor.new` and renamed when complete, so a process stopped while creating a compartment leaves one that the next `compartment` or `create_new` completes, where it was refused before. A WAL that holds a batch is never discarded. Compartments already left refused by an earlier build are not changed.
+- **Creation that survives a stop.** The anchor is now written as `<id>.anchor.new` and renamed when complete, so a process stopped while creating a compartment leaves one that the next `compartment` or `create_new` completes, where it was refused before. A WAL longer than its initial length is never discarded; one damaged back to that length, with its anchor lost and a stray `<id>.anchor.new` present, cannot be told from an unfinished creation. Compartments already left refused by an earlier build are not changed.
 - **Recovering a refused compartment (Rust).** `Vault::recover_compartment` reports what a compartment holds past its anchor and, only when asked and only while that report still holds, keeps up to eight whole frames (`AdoptComplete`), cuts an unfinished last frame (`TrimIncomplete`) or rewrites a damaged anchor slot (`RepairSlot`). `open_existing` refuses as before. A repair that fails or is stopped part way can leave files changed: inspect again. A kept commit may be one whose call never returned, so compare with your own receipts; a WAL and anchor rolled back together are not detected. The on-disk format is unchanged.
 
 ### The Rust server and gateway

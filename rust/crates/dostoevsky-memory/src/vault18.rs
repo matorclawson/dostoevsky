@@ -309,14 +309,16 @@ impl Compartment {
         if self.failed {
             return Err(WalFault::WriterFenced.error());
         }
+        // Before the arguments: a ranked-only handle cannot search whatever it is asked.
+        let live = self
+            .live
+            .as_ref()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "search needs a handle with a plain index"))?;
         if q.trim().is_empty() || !(1..=100).contains(&limit) {
             return Err(bad());
         }
         let terms = q.split_whitespace().collect::<Vec<_>>();
-        let page = self
-            .live
-            .as_ref()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "search needs a handle with a plain index"))?
+        let page = live
             .cut()?
             .search(&Context::background(), &terms, "", limit)
             .map_err(err)?;

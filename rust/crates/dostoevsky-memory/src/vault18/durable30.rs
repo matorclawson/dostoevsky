@@ -157,6 +157,9 @@ pub enum TailPolicy {
     /// Keep the whole frames past the anchor. Their callers may never have had an answer, and an anchor older
     /// than the WAL looks the same as an unfinished group: compare with your own receipts first.
     AdoptComplete(TailReport),
+    /// Cut an unfinished last frame too short to hold a frame header. Nothing authenticates those bytes; the
+    /// report pins them by length and digest. Otherwise as `TrimIncomplete`.
+    TrimShort(TailReport),
 }
 impl Vault {
     /// Inspects, and on request repairs, a compartment that `open_existing` refuses. A repair that fails or is
@@ -419,6 +422,12 @@ fn acquire_inner(
             }
             TailPolicy::TrimIncomplete(x) if x == report && !degraded && partial >= HEADER as u64 => {
                 // `next_end` authenticated the frame's length and found the file ends before it does.
+                file.set_len(state.end)?;
+                hook("trim_cut")?;
+                file.sync_all()?;
+                hook("trim_sync")?;
+            }
+            TailPolicy::TrimShort(x) if x == report && !degraded && partial > 0 && partial < HEADER as u64 => {
                 file.set_len(state.end)?;
                 hook("trim_cut")?;
                 file.sync_all()?;
@@ -1092,6 +1101,52 @@ mod tests {
         }
         Ok(())
     }
+    /// A fragment shorter than a frame header, alone or behind whole frames past the anchor.
+    #[test]
+    fn recover_trim_short30() -> R<()> {
+        for (base, whole) in [(2u64, 0u64), (2, 3), (31, 0), (31, 1), (32, MAX_GROUP as u64 - 1)] {
+            let (t, v) = fixture()?;
+            let mut c = v.compartment_with_persistence("a", K, Some(false))?;
+            rows(&mut c, 1, base)?;
+            let old = fs::read(t.0.join("a.anchor"))?;
+            rows(&mut c, base + 1, base + whole)?;
+            let end = c.state.end as usize;
+            let wal = t.0.join("a.wal");
+            let earlier = fs::read(&wal)?;
+            rows(&mut c, base + whole + 1, base + whole + 1)?;
+            drop(c);
+            let all = fs::read(&wal)?;
+            let torn = |n: usize| [&earlier[..end], &all[end..end + n]].concat();
+            fs::write(t.0.join("a.anchor"), &old)?;
+            for n in [1, 15, 16, HEADER - 1] {
+                fs::write(t.0.join("a.anchor"), &old)?;
+                fs::write(&wal, torn(n))?;
+                let seen = v.recover_compartment("a", K, TailPolicy::Inspect)?;
+                assert_eq!(
+                    (seen.complete, seen.partial_bytes),
+                    (base + whole, n as u64),
+                    "{base} {whole}"
+                );
+                unchanged(&t.0, || v.recover_compartment("a", K, TailPolicy::TrimIncomplete(seen)));
+                unchanged(&t.0, || v.recover_compartment("a", K, TailPolicy::AdoptComplete(seen)));
+                // The same length with one byte changed is not what was inspected.
+                let mut changed = torn(n);
+                *changed.last_mut().unwrap() ^= 1;
+                fs::write(&wal, &changed)?;
+                unchanged(&t.0, || v.recover_compartment("a", K, TailPolicy::TrimShort(seen)));
+                fs::write(&wal, torn(n))?;
+                v.recover_compartment("a", K, TailPolicy::TrimShort(seen))?;
+                assert_eq!(fs::metadata(&wal)?.len(), end as u64);
+                all_there(&repair(&v)?, base + whole)?;
+            }
+            // A fragment that holds a whole header is not for this repair.
+            fs::write(t.0.join("a.anchor"), &old)?;
+            fs::write(&wal, torn(HEADER))?;
+            let seen = v.recover_compartment("a", K, TailPolicy::Inspect)?;
+            unchanged(&t.0, || v.recover_compartment("a", K, TailPolicy::TrimShort(seen)));
+        }
+        Ok(())
+    }
     /// Applies whatever the current report calls for until strict open succeeds.
     fn repair(v: &Vault) -> R<Compartment> {
         for _ in 0..3 {
@@ -1099,8 +1154,10 @@ mod tests {
                 return Ok(c);
             }
             let seen = v.recover_compartment("a", K, TailPolicy::Inspect)?;
-            let policy = if seen.partial_bytes > 0 {
+            let policy = if seen.partial_bytes >= HEADER as u64 {
                 TailPolicy::TrimIncomplete(seen)
+            } else if seen.partial_bytes > 0 {
+                TailPolicy::TrimShort(seen)
             } else if seen.complete > seen.witnessed {
                 TailPolicy::AdoptComplete(seen)
             } else {

@@ -448,6 +448,36 @@ mod tests {
         c.scrub_ranked()?;
         Ok(())
     }
+    /// A ranked-only handle and a full one see each other's writes and give the same ranked answers.
+    #[test]
+    fn ranked_only_shares_the_wal() -> R<()> {
+        for persistent in [false, true] {
+            let (_t, v) = fixture()?;
+            let full = || v.compartment_with_persistence("a", &[1; 32], Some(persistent));
+            assert!(v.ranked_only("a", &[1; 32], false).is_err());
+            let mut c = v.ranked_only("a", &[1; 32], true)?;
+            c.d0(PUT)?;
+            assert_eq!(c.search("ginger", 1).unwrap_err().kind(), io::ErrorKind::Unsupported);
+            let answer = c.d0(Q)?;
+            c.flush_ranked("unicode1")?;
+            c.flush()?;
+            drop(c);
+            let mut c = full()?;
+            assert_eq!(c.search("ginger", 1)?, ["lab/doc/k"]);
+            assert_eq!(c.d0(Q)?, answer);
+            assert_eq!(c.rank_status(), "loaded");
+            c.put_many(b"lab/doc/n\t1\tnutmeg\n")?;
+            c.flush()?;
+            drop(c);
+            let mut c = v.ranked_only("a", &[1; 32], false)?;
+            assert!(c.d0(r#"{"op":"rank","query":"nutmeg"}"#)?.contains("lab/doc/n"));
+            assert_eq!(c.rank_status(), "rebuilt");
+            c.put_many(b"lab/doc/m\t1\tmace\n")?;
+            drop(c);
+            assert_eq!(full()?.search("mace", 1)?, ["lab/doc/m"]);
+        }
+        Ok(())
+    }
     #[test]
     fn saved_sigkill() -> R<()> {
         use std::os::unix::process::ExitStatusExt;

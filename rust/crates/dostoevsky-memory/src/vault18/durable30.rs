@@ -509,8 +509,8 @@ impl Compartment {
             .collect::<R<Vec<_>>>()?;
         self.ranked = None;
         self.rank_status = "cold";
-        if self.live.reader.is_some() {
-            self.live = Projection::new(self.scratch.0.clone(), true)?;
+        if self.live.as_ref().is_some_and(|l| l.reader.is_some()) {
+            self.live = Some(Projection::new(self.scratch.0.clone(), true)?);
         }
         self.failed = true;
         let run = || -> R<Vec<u64>> {
@@ -546,8 +546,10 @@ impl Compartment {
             self.file.sync_data()?;
             hook("wal_sync")?;
             self.anchor.publish(&self.state)?;
-            for r in rows {
-                self.live.push(r)?;
+            if let Some(live) = self.live.as_mut() {
+                for r in rows {
+                    live.push(r)?;
+                }
             }
             Ok(ids)
         };
@@ -924,7 +926,7 @@ mod tests {
         let mut c = v.create_new("a", K)?;
         c.put_many(B)?;
         c.flush()?;
-        let pin = c.live.cut()?;
+        let pin = c.live.as_ref().unwrap().cut()?;
         let fd = File::open(c.root26.as_ref().unwrap().path.join("1/inventory"))?;
         let (tx, rx) = sync_channel(1);
         let h = std::thread::spawn(move || {
@@ -1330,7 +1332,7 @@ mod tests {
             let g = std::env::var("G30").unwrap().parse::<usize>().unwrap();
             INJECT.set(Box::leak(at.into_boxed_str()));
             hook("before")?;
-            let _pin = c.live.cut()?;
+            let _pin = c.live.as_ref().unwrap().cut()?;
             c.strict(&vec![B; g])?;
             c.flush()?;
             panic!("missed hook")

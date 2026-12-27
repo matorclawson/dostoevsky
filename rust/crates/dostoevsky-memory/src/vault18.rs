@@ -73,8 +73,9 @@ pub struct Compartment {
     rank_status: &'static str,
     rank_path: PathBuf,
     root26: Option<persistent::Root>,
-    live: Projection,
-    _mount: crate::index::segments::pages::Mount,
+    /// `None` for a ranked-only handle, which keeps no plain index.
+    live: Option<Projection>,
+    _mount: Option<crate::index::segments::pages::Mount>,
     scratch: Temp,
     file: lifecycle::WalGuard,
     anchor: durable30::Anchor,
@@ -105,7 +106,22 @@ impl Vault {
     pub fn open_existing(&self, id: &str, master: &[u8]) -> R<Compartment> {
         self.access(id, master, None, Some(false))
     }
+    /// A handle for `d0`, `flush_ranked` and writes only: it builds no plain index, so it opens without one, and
+    /// `search` refuses. With a view saved by `flush_ranked`, the first ranked query needs no rebuild.
+    pub fn ranked_only(&self, id: &str, master: &[u8], create: bool) -> R<Compartment> {
+        self.access_mode(id, master, Some(false), Some(create), true)
+    }
     fn access(&self, id: &str, master: &[u8], persistent: Option<bool>, create: Option<bool>) -> R<Compartment> {
+        self.access_mode(id, master, persistent, create, false)
+    }
+    fn access_mode(
+        &self,
+        id: &str,
+        master: &[u8],
+        persistent: Option<bool>,
+        create: Option<bool>,
+        ranked_only: bool,
+    ) -> R<Compartment> {
         let clock = Instant::now();
         if id.is_empty()
             || id.len() > 64
@@ -160,8 +176,8 @@ impl Vault {
                             rank_path: self.0.join(format!("{id}.d0.rank")),
                             anchor,
                             root26,
-                            live,
-                            _mount,
+                            live: Some(live),
+                            _mount: Some(_mount),
                             scratch,
                             file,
                             key,
@@ -181,6 +197,24 @@ impl Vault {
 
         fs::DirBuilder::new().mode(0o700).create(&dir)?;
         let scratch = Temp(dir.clone());
+        if ranked_only {
+            // `acquire` has authenticated the whole WAL; the ranked view is built or loaded when first asked.
+            return Ok(Compartment {
+                ranked: None,
+                rank_status: "cold",
+                rank_path: self.0.join(format!("{id}.d0.rank")),
+                anchor,
+                root26,
+                live: None,
+                _mount: None,
+                scratch,
+                file,
+                key,
+                state,
+                failed: false,
+                degraded_slots,
+            });
+        }
         let _mount = crate::index::segments::pages::mount(&dir, &key)?;
         if enabled {
             crate::index::segments::pages::align27(&dir)?;
@@ -212,8 +246,8 @@ impl Vault {
             rank_path: self.0.join(format!("{id}.d0.rank")),
             anchor,
             root26,
-            live,
-            _mount,
+            live: Some(live),
+            _mount: Some(_mount),
             scratch,
             file,
             key,
@@ -278,6 +312,8 @@ impl Compartment {
         let terms = q.split_whitespace().collect::<Vec<_>>();
         let page = self
             .live
+            .as_ref()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "search needs a handle with a plain index"))?
             .cut()?
             .search(&Context::background(), &terms, "", limit)
             .map_err(err)?;
@@ -288,7 +324,9 @@ impl Compartment {
             return Err(WalFault::WriterFenced.error());
         }
         self.failed = true;
-        self.live.cut()?;
+        if let Some(live) = self.live.as_ref() {
+            live.cut()?;
+        }
         if let Some(r) = self.root26.as_mut() {
             r.save(&self.key, &self.state, &self.scratch.0)?;
         }
@@ -501,14 +539,14 @@ fn lazy_reopen_then_write27() -> R<()> {
     w.flush()?;
     drop(w);
     let mut c = v.compartment("one", &[3; 32])?;
-    assert!(c.live.tx.is_none());
+    assert!(c.live.as_ref().unwrap().tx.is_none());
     assert_eq!(c.search("oldterm", 1)?, ["lab/doc/k"]);
     c.put_many(b"lab/doc/k\t2\tnewterm\n")?;
-    assert!(c.live.tx.is_some());
+    assert!(c.live.as_ref().unwrap().tx.is_some());
     c.flush()?;
     drop(c);
     let c = v.compartment("one", &[3; 32])?;
-    assert!(c.live.tx.is_none());
+    assert!(c.live.as_ref().unwrap().tx.is_none());
     assert!(c.search("oldterm", 1)?.is_empty());
     assert_eq!(c.search("newterm", 1)?, ["lab/doc/k"]);
     Ok(())

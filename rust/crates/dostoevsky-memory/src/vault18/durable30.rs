@@ -326,9 +326,8 @@ fn acquire_inner(
                 if scope != 0 {
                     return Err(bad());
                 }
-                if !body.starts_with(ranked::MAGIC) {
-                    decode(body)?;
-                }
+                // Document frames too: one that does not parse, once adopted, would leave nothing to repair.
+                decode(body)?;
                 Ok(())
             };
             state = scan_to(false, visit, &file, &key, state, false, end)
@@ -1181,6 +1180,21 @@ mod tests {
                 all_there(&v.open_existing("a", K)?, base + whole + 40)?;
             }
         }
+        Ok(())
+    }
+    /// An authenticated document frame that does not parse, as another build might leave it, is not adopted.
+    #[test]
+    fn recover_unreadable_documents30() -> R<()> {
+        let (t, v) = fixture()?;
+        let mut c = v.create_new("a", K)?;
+        rows(&mut c, 1, 2)?;
+        let body = [ranked::MAGIC, b"[{\"order\":1}]\n"].concat();
+        let g = c.state.seq;
+        let frame = frame_mode(false, &c.key, &c.state, 0, ((g / W as u64) << 32) | g, &body)?;
+        c.file.write_all_at(&frame, c.state.end)?;
+        drop(c);
+        let fault = unchanged(&t.0, || v.recover_compartment("a", K, TailPolicy::Inspect));
+        assert!(matches!(fault, Some(WalFault::CorruptWalTail { .. })), "{fault:?}");
         Ok(())
     }
     #[test]

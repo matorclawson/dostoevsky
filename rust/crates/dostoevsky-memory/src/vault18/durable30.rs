@@ -126,11 +126,76 @@ impl Anchor {
         ))
     }
 }
+/// What recovery saw, before any repair. A repair is applied only while the files still give the same report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TailReport {
+    pub incarnation: [u8; 16],
+    pub generation: u64,
+    /// One anchor slot does not verify.
+    pub degraded: bool,
+    /// The batch count the surviving anchor vouches for.
+    pub witnessed: u64,
+    /// The batch count of the WAL's authenticated whole frames.
+    pub complete: u64,
+    pub end: u64,
+    pub head: [u8; 32],
+    /// Bytes of an unfinished frame after the whole ones.
+    pub partial_bytes: u64,
+}
+/// Look first, then name the repair and hand back what was seen.
+#[derive(Clone, Copy, Debug)]
+pub enum TailPolicy {
+    Inspect,
+    /// Rewrite the damaged anchor slot, when the WAL ends exactly where the surviving one says.
+    RepairSlot(TailReport),
+    /// Cut an unfinished last frame that has a whole, authenticated frame header.
+    TrimIncomplete(TailReport),
+    /// Keep the whole frames past the anchor. Their callers may never have had an answer, and an anchor older
+    /// than the WAL looks the same as an unfinished group: compare with your own receipts first.
+    AdoptComplete(TailReport),
+}
+impl Vault {
+    /// Inspects, and on request repairs, a compartment that `open_existing` refuses. Nothing here is automatic,
+    /// and nothing detects a WAL and anchor rolled back together. Stop every writer and keep a copy of the
+    /// vault before a repair.
+    pub fn recover_compartment(&self, id: &str, master: &[u8], policy: TailPolicy) -> R<TailReport> {
+        let key = compartment_key(id, master)?;
+        let mut seen = None;
+        acquire_inner(&self.0, id, key, Some(false), Some(policy), &mut seen)?;
+        seen.ok_or_else(bad)
+    }
+}
+/// The end of the frame that follows `s`, from its authenticated descriptor, when the whole of it is there.
+fn next_end(f: &File, k: &Key, s: &State, size: u64) -> R<Option<u64>> {
+    if size - s.end < HEADER as u64 {
+        return Ok(None);
+    }
+    let h = read(f, s.end, HEADER)?;
+    let ctx = cipher(k, &h[..16].try_into().unwrap(), b"r423.wal")?;
+    let id = s.seq.checked_add(1).ok_or_else(bad)?;
+    let aad = [s.head.as_slice(), &id.to_be_bytes()].concat();
+    let desc = open(&ctx, 0, &aad, h[16..].to_vec())?;
+    let len = u(&desc[8..]);
+    if len > MAX as u64 + 80 {
+        return Err(bad());
+    }
+    Ok((size - s.end >= HEADER as u64 + len).then(|| s.end + HEADER as u64 + len))
+}
 pub(super) fn acquire(
     base: &Path,
     id: &str,
     master: Key,
     create: Option<bool>,
+) -> R<(Anchor, lifecycle::WalGuard, Key, State, bool, u8)> {
+    acquire_inner(base, id, master, create, None, &mut None)
+}
+fn acquire_inner(
+    base: &Path,
+    id: &str,
+    master: Key,
+    create: Option<bool>,
+    policy: Option<TailPolicy>,
+    seen: &mut Option<TailReport>,
 ) -> R<(Anchor, lifecycle::WalGuard, Key, State, bool, u8)> {
     use WalFault::*;
     let ap = base.join(format!("{id}.anchor"));
@@ -189,16 +254,21 @@ pub(super) fn acquire(
     if af.metadata()?.len() != STRIDE * 2 {
         return Err(AnchorDamaged.error());
     }
+    let mut degraded = false;
     let (mut lo, mut hi) = match (Anchor::load(&af, &master, 0), Anchor::load(&af, &master, 1)) {
         (Ok(x), Ok(y)) => (x, y),
         (Err(x), Err(_)) if x.raw_os_error().is_some() => return Err(x),
         (Err(_), Err(_)) => return Err(AuthFailed.error()),
+        (Ok(x), Err(_)) | (Err(_), Ok(x)) if policy.is_some() => {
+            degraded = true;
+            (x, x)
+        }
         _ => return Err(AnchorDamaged.error()),
     };
     if lo.1 > hi.1 {
         std::mem::swap(&mut lo, &mut hi)
     }
-    if lo.0 != hi.0 || hi.1 - lo.1 != 1 || lo.2 > hi.2 || lo.3 > hi.3 {
+    if lo.0 != hi.0 || (!degraded && hi.1 - lo.1 != 1) || lo.2 > hi.2 || lo.3 > hi.3 {
         return Err(HistoryDiverged.error());
     }
     if !w {
@@ -237,19 +307,82 @@ pub(super) fn acquire(
         last_verified_seq: state.seq,
         byte_offset: state.end,
     };
-    // A process that stops between a group's WAL writes and its anchor leaves whole frames past the anchor, at
-    // most `MAX_GROUP` of them. No call returned for them. Frames that authenticate and chain from the anchored
-    // head are adopted below, after every other check; anything else is refused and no file changes.
-    let adopt = size > state.end;
-    if adopt {
+    if let Some(policy) = policy {
+        // Whole frames past the anchor, one at a time, keeping the state at each checkpoint boundary.
+        let witnessed = state.seq;
+        let mut boundaries = Vec::new();
+        while let Some(end) = next_end(&file, &key, &state, size).map_err(|_| tail.error())? {
+            // A writer leaves at most one group past its anchor.
+            if state.seq - witnessed == MAX_GROUP as u64 {
+                return Err(CommitUnknown.error());
+            }
+            let visit = |scope: u64, body: &[u8]| {
+                if scope != 0 {
+                    return Err(bad());
+                }
+                if !body.starts_with(ranked::MAGIC) {
+                    decode(body)?;
+                }
+                Ok(())
+            };
+            state = scan_to(false, visit, &file, &key, state, false, end)
+                .map_err(|_| tail.error())?
+                .state;
+            #[allow(clippy::manual_is_multiple_of)]
+            if state.seq % W as u64 == 0 {
+                boundaries.push(state.clone());
+            }
+        }
+        let partial = size - state.end;
+        let current = recover(&file, &key).map_err(|_| tail.error())?;
+        if current.state != state || current.incomplete != partial {
+            return Err(HistoryDiverged.error());
+        }
+        persistent::check_floor(base, &key, &state)?;
+        let report = TailReport {
+            incarnation: hi.0,
+            generation: hi.1,
+            degraded,
+            witnessed,
+            complete: state.seq,
+            end: state.end,
+            head: state.head,
+            partial_bytes: partial,
+        };
+        *seen = Some(report);
+        let mut anchor = Anchor {
+            file: af,
+            master,
+            inc: hi.0,
+            gen: hi.1,
+        };
+        let extra = state.seq - witnessed;
+        match policy {
+            TailPolicy::Inspect => {}
+            TailPolicy::RepairSlot(x) if x == report && degraded && extra == 0 && partial == 0 => {
+                file.sync_data()?;
+                anchor.publish(&state)?;
+            }
+            TailPolicy::TrimIncomplete(x) if x == report && !degraded && extra == 0 && partial >= HEADER as u64 => {
+                // `next_end` authenticated the frame's length and found the file ends before it does.
+                file.set_len(state.end)?;
+                file.sync_all()?;
+            }
+            TailPolicy::AdoptComplete(x) if x == report && extra > 0 && partial == 0 => {
+                for boundary in &boundaries {
+                    stage_checkpoint(&file, &key, boundary)?;
+                }
+                file.sync_data()?;
+                hook("adopt_sync")?;
+                anchor.publish(&state)?;
+            }
+            _ => return Err(HistoryDiverged.error()),
+        }
+        return Ok((anchor, file, key, state, false, u8::from(degraded)));
+    }
+    if size > state.end {
         let r = scan_to(false, |_, _| Ok(()), &file, &key, state, false, size).map_err(|_| tail.error())?;
-        if r.incomplete != 0 {
-            return Err(tail.error());
-        }
-        if r.replayed > MAX_GROUP as u64 {
-            return Err(CommitUnknown.error());
-        }
-        state = r.state;
+        return Err(if r.incomplete != 0 { tail } else { CommitUnknown }.error());
     }
     let current = recover(&file, &key).map_err(|_| tail.error())?;
     if current.state != state || current.incomplete != 0 {
@@ -262,22 +395,19 @@ pub(super) fn acquire(
         .filter(|&n| n == 0 || state.seq >= W as u64)
         .filter(|&n| slot(&file, &key, n).is_err())
         .count() as u8;
-    let mut anchor = Anchor {
-        file: af,
-        master,
-        inc: hi.0,
-        gen: hi.1,
-    };
-    if adopt {
-        // The frames may be only in the page cache: they are made durable before the anchor names them.
-        file.sync_data()?;
-        #[allow(clippy::manual_is_multiple_of)]
-        if state.seq % W as u64 == 0 {
-            checkpoint(&file, &key, &state)?;
-        }
-        anchor.publish(&state)?;
-    }
-    Ok((anchor, file, key, state, false, degraded))
+    Ok((
+        Anchor {
+            file: af,
+            master,
+            inc: hi.0,
+            gen: hi.1,
+        },
+        file,
+        key,
+        state,
+        false,
+        degraded,
+    ))
 }
 #[cfg(test)]
 thread_local! {static INJECT:std::cell::Cell<&'static str>=const{std::cell::Cell::new("")};}
@@ -703,57 +833,140 @@ mod tests {
         assert!(c.search("alpha", 5)?.is_empty());
         Ok(())
     }
-    /// What a stop between the WAL write and the anchor leaves, made by putting an older anchor back: up to a
-    /// group of frames is adopted, on both sides of a checkpoint boundary; more, a cut frame or a changed byte
-    /// is refused without a file changing.
+    fn rows(c: &mut Compartment, from: u64, to: u64) -> R<()> {
+        for n in from..=to {
+            c.put_many(format!("lab/doc/k{n}\t1\tvalue{n}\n").as_bytes())?;
+        }
+        Ok(())
+    }
+    fn all_there(c: &Compartment, n: u64) -> R<()> {
+        assert_eq!(c.state.seq, n);
+        for i in 1..=n {
+            assert_eq!(c.search(&format!("value{i}"), 1)?, [format!("lab/doc/k{i}")]);
+        }
+        Ok(())
+    }
+    fn unchanged<T>(root: &Path, f: impl FnOnce() -> R<T>) -> Option<WalFault> {
+        let before = snap(root);
+        let e = f().err().expect("refused");
+        assert_eq!(snap(root), before, "{e}");
+        WalFault::of(&e)
+    }
+    /// A group left past the anchor, made by putting an older anchor back, on both sides of a checkpoint
+    /// boundary: strict open refuses, and only a repair that names the current report changes anything.
     #[test]
-    fn adopt30() -> R<()> {
-        for base in [0u64, 2, 26, 31, 32, 60] {
-            for extra in [1, MAX_GROUP as u64, MAX_GROUP as u64 + 1] {
+    fn recover_adopt30() -> R<()> {
+        for base in [0u64, 2, 26, 30, 31, 32, 60] {
+            for extra in [1, 4, MAX_GROUP as u64, MAX_GROUP as u64 + 1] {
                 let (t, v) = fixture()?;
                 let mut c = v.create_new("a", K)?;
-                for n in 1..=base {
-                    c.put_many(format!("lab/doc/k{n}\t1\tvalue{n}\n").as_bytes())?;
-                }
-                let anchor = t.0.join("a.anchor");
-                let old = fs::read(&anchor)?;
-                for n in base + 1..=base + extra {
-                    c.put_many(format!("lab/doc/k{n}\t1\tvalue{n}\n").as_bytes())?;
-                }
+                rows(&mut c, 1, base)?;
+                let old = fs::read(t.0.join("a.anchor"))?;
+                rows(&mut c, base + 1, base + extra)?;
                 drop(c);
-                fs::write(&anchor, &old)?;
-                let wal = t.0.join("a.wal");
-                let whole = fs::read(&wal)?;
+                fs::write(t.0.join("a.anchor"), &old)?;
+                assert_eq!(
+                    unchanged(&t.0, || v.open_existing("a", K)),
+                    Some(WalFault::CommitUnknown)
+                );
                 if extra > MAX_GROUP as u64 {
-                    let before = snap(&t.0);
-                    let e = v.open_existing("a", K).err().unwrap();
-                    assert_eq!(WalFault::of(&e), Some(WalFault::CommitUnknown), "{base} {extra}");
-                    assert_eq!(snap(&t.0), before);
+                    let e = unchanged(&t.0, || v.recover_compartment("a", K, TailPolicy::Inspect));
+                    assert_eq!(e, Some(WalFault::CommitUnknown));
                     continue;
                 }
-                let mut changed = whole.clone();
-                *changed.last_mut().unwrap() ^= 1;
-                for bad in [&whole[..whole.len() - 1], &changed[..]] {
-                    fs::write(&wal, bad)?;
-                    let before = snap(&t.0);
-                    let e = v.open_existing("a", K).err().unwrap();
-                    assert!(matches!(WalFault::of(&e), Some(WalFault::CorruptWalTail { .. })), "{e}");
-                    assert_eq!(snap(&t.0), before);
+                let before = snap(&t.0);
+                let seen = v.recover_compartment("a", K, TailPolicy::Inspect)?;
+                assert_eq!(
+                    (seen.witnessed, seen.complete, seen.partial_bytes),
+                    (base, base + extra, 0)
+                );
+                assert_eq!(snap(&t.0), before);
+                let mut stale = seen;
+                stale.complete -= 1;
+                for policy in [
+                    TailPolicy::AdoptComplete(stale),
+                    TailPolicy::TrimIncomplete(seen),
+                    TailPolicy::RepairSlot(seen),
+                ] {
+                    unchanged(&t.0, || v.recover_compartment("a", K, policy));
                 }
-                fs::write(&wal, &whole)?;
+                v.recover_compartment("a", K, TailPolicy::AdoptComplete(seen))?;
                 let mut c = v.open_existing("a", K)?;
-                assert_eq!(c.state.seq, base + extra);
-                // The history goes on past the next checkpoint, and every record is there.
-                for n in base + extra + 1..=base + extra + 70 {
-                    c.put_many(format!("lab/doc/k{n}\t1\tvalue{n}\n").as_bytes())?;
-                }
-                drop(c);
-                let c = v.open_existing("a", K)?;
-                assert_eq!(c.state.seq, base + extra + 70);
-                for n in 1..=base + extra + 70 {
-                    assert_eq!(c.search(&format!("value{n}"), 1)?, [format!("lab/doc/k{n}")]);
+                assert_eq!(c.degraded_slots, 0, "{base} {extra}");
+                all_there(&c, base + extra)?;
+                // On through two more checkpoints, reopening on the way.
+                let mut n = base + extra;
+                while n < base + extra + 70 {
+                    rows(&mut c, n + 1, n + 7)?;
+                    n += 7;
+                    drop(c);
+                    c = v.open_existing("a", K)?;
+                    all_there(&c, n)?;
                 }
             }
+        }
+        Ok(())
+    }
+    /// A repair stopped at each of its writes leaves a compartment that can be inspected and repaired again.
+    #[test]
+    fn recover_interrupted30() -> R<()> {
+        for at in ["adopt_sync", "anchor_write", "anchor_sync", "torn_anchor"] {
+            let (t, v) = fixture()?;
+            let mut c = v.create_new("a", K)?;
+            rows(&mut c, 1, 30)?;
+            let old = fs::read(t.0.join("a.anchor"))?;
+            rows(&mut c, 31, 34)?;
+            drop(c);
+            fs::write(t.0.join("a.anchor"), &old)?;
+            let seen = v.recover_compartment("a", K, TailPolicy::Inspect)?;
+            INJECT.set(at);
+            let failed = v.recover_compartment("a", K, TailPolicy::AdoptComplete(seen));
+            INJECT.set("");
+            assert!(failed.is_err(), "{at}");
+            let again = v.recover_compartment("a", K, TailPolicy::Inspect)?;
+            assert_eq!(again.complete, 34, "{at}");
+            if again.witnessed < again.complete {
+                v.recover_compartment("a", K, TailPolicy::AdoptComplete(again))?;
+            } else if again.degraded {
+                v.recover_compartment("a", K, TailPolicy::RepairSlot(again))?;
+            }
+            all_there(&v.open_existing("a", K)?, 34)?;
+        }
+        Ok(())
+    }
+    #[test]
+    fn recover_trim30() -> R<()> {
+        for base in [2u64, 31, 32] {
+            let (t, v) = fixture()?;
+            // Without the persistent floor: a clean drop would save it past the frame cut below, which a
+            // stopped process does not do.
+            let mut c = v.compartment_with_persistence("a", K, Some(false))?;
+            rows(&mut c, 1, base)?;
+            let old = fs::read(t.0.join("a.anchor"))?;
+            let end = c.state.end;
+            let earlier = fs::read(t.0.join("a.wal"))?;
+            rows(&mut c, base + 1, base + 1)?;
+            drop(c);
+            fs::write(t.0.join("a.anchor"), &old)?;
+            let wal = t.0.join("a.wal");
+            // The checkpoint slots as they were: a stopped write has not yet staged the next one.
+            let mut whole = fs::read(&wal)?;
+            whole[..BASE as usize].copy_from_slice(&earlier[..BASE as usize]);
+            // A frame header that is itself cut short is left alone.
+            fs::write(&wal, &whole[..end as usize + HEADER - 1])?;
+            let seen = v.recover_compartment("a", K, TailPolicy::Inspect)?;
+            unchanged(&t.0, || v.recover_compartment("a", K, TailPolicy::TrimIncomplete(seen)));
+            fs::write(&wal, &whole[..whole.len() - 1])?;
+            let fault = unchanged(&t.0, || v.open_existing("a", K));
+            assert!(matches!(fault, Some(WalFault::CorruptWalTail { .. })));
+            let seen = v.recover_compartment("a", K, TailPolicy::Inspect)?;
+            assert_eq!(
+                (seen.complete, seen.partial_bytes),
+                (base, whole.len() as u64 - 1 - end)
+            );
+            unchanged(&t.0, || v.recover_compartment("a", K, TailPolicy::AdoptComplete(seen)));
+            v.recover_compartment("a", K, TailPolicy::TrimIncomplete(seen))?;
+            all_there(&v.open_existing("a", K)?, base)?;
         }
         Ok(())
     }
@@ -813,15 +1026,11 @@ mod tests {
                         assert_eq!(snap(&t.0), before);
                         e
                     }
-                    // Whole frames past the anchor are adopted. `wal_write` stops after a group's first frame.
                     "wal_write" | "group_written" | "wal_sync" => {
-                        let seq = 2 + if at == "wal_write" { 1 } else { g };
-                        let mut c = result?;
-                        assert_eq!(c.state.seq, seq);
-                        assert_eq!(c.put_many(B)?, seq + 1);
-                        drop(c);
-                        assert_eq!(v.open_existing("a", K)?.state.seq, seq + 1);
-                        format!("Opened({seq})")
+                        let e = result.err().unwrap().to_string();
+                        assert_eq!(e, "CommitUnknown");
+                        assert_eq!(snap(&t.0), before);
+                        e
                     }
                     _ => {
                         let c = result?;

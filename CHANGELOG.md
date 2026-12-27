@@ -8,7 +8,7 @@ Dostoevsky is an MIT-licensed Rust engine for durable messaging and stream proce
 
 ### Compartments (experimental)
 
-- **Reopening after a process stops during a commit.** A compartment whose WAL held whole frames past its anchor was refused with `CommitUnknown`. It now opens: up to eight such frames (one group) that authenticate and follow the anchored history are synced, anchored and kept. A commit whose call never returned can therefore be present after a reopen; read before retrying. More frames than that are still `CommitUnknown`, and a cut or altered frame is still `CorruptWalTail`, with no file changed. A process that stops while a compartment is being created can still leave it refused (`AnchorDamaged`). The on-disk format is unchanged.
+- **Recovering a refused compartment (Rust).** `Vault::recover_compartment` reports what a compartment holds past its anchor and, only when asked and only while that report still holds, keeps up to eight whole frames (`AdoptComplete`), cuts an unfinished last frame (`TrimIncomplete`) or rewrites a damaged anchor slot (`RepairSlot`). `open_existing` refuses as before. A kept commit may be one whose call never returned, so compare with your own receipts; a WAL and anchor rolled back together are not detected. A process stopped while a compartment is being created can still leave it refused. The on-disk format is unchanged.
 
 ### The Rust server and gateway
 

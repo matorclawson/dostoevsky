@@ -59,7 +59,7 @@ fn a_fuse_mount_is_reported_as_the_guests_scope_only() {
 }
 mod durable30;
 mod lifecycle;
-pub use durable30::{GroupWriter, WalFault};
+pub use durable30::{GroupWriter, TailPolicy, TailReport, WalFault};
 mod persistent;
 mod ranked;
 struct Temp(PathBuf);
@@ -80,6 +80,17 @@ pub struct Compartment {
     state: State,
     failed: bool,
     degraded_slots: u8,
+}
+fn compartment_key(id: &str, master: &[u8]) -> R<Key> {
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err(bad());
+    }
+    derive(&master.try_into().map_err(err)?, b"dost-v42.18-test", id.as_bytes())
 }
 impl Vault {
     pub fn open(path: &Path) -> R<Self> {
@@ -105,15 +116,7 @@ impl Vault {
     }
     fn access(&self, id: &str, master: &[u8], persistent: Option<bool>, create: Option<bool>) -> R<Compartment> {
         let clock = Instant::now();
-        if id.is_empty()
-            || id.len() > 64
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        {
-            return Err(bad());
-        }
-        let key = derive(&master.try_into().map_err(err)?, b"dost-v42.18-test", id.as_bytes())?;
+        let key = compartment_key(id, master)?;
         let derived = clock.elapsed();
         let (anchor, file, key, state, fresh, degraded_slots) = durable30::acquire(&self.0, id, key, create)?;
         let recovered = clock.elapsed();

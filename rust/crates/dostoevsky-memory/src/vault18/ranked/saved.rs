@@ -457,7 +457,13 @@ mod tests {
             assert!(v.ranked_only("a", &[1; 32], false).is_err());
             let mut c = v.ranked_only("a", &[1; 32], true)?;
             c.d0(PUT)?;
-            assert_eq!(c.search("ginger", 1).unwrap_err().kind(), io::ErrorKind::Unsupported);
+            for (q, limit) in [("ginger", 1), ("", 1), ("ginger", 0)] {
+                assert_eq!(
+                    c.search(q, limit).unwrap_err().kind(),
+                    io::ErrorKind::Unsupported,
+                    "{q:?} {limit}"
+                );
+            }
             let answer = c.d0(Q)?;
             c.flush_ranked("unicode1")?;
             c.flush()?;

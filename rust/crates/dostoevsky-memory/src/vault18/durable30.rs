@@ -401,7 +401,9 @@ impl Compartment {
                         break;
                     }
                 }
-                // The compartment's locks are released before `close` returns.
+                // The queue and the compartment's locks are released before `close` returns. A write sent after it
+                // then fails to send, and is `WriterFenced`, not `CommitUnknown`.
+                drop(rx);
                 drop(self);
                 if let Some(done) = closing {
                     let _ = done.send(());
@@ -658,6 +660,20 @@ mod tests {
         w.close();
         assert_eq!(other.put_many(B).unwrap_err().to_string(), "WriterFenced");
         assert_eq!(v.open_existing("a", K)?.state.seq, 17);
+        Ok(())
+    }
+    /// Once `close` has returned, a write is known not to have happened.
+    #[test]
+    fn closed30() -> R<()> {
+        let (_t, v) = fixture()?;
+        drop(v.create_new("a", K)?);
+        for round in 0..300 {
+            let w = v.open_existing("a", K)?.into_writer()?;
+            let other = w.clone();
+            w.close();
+            let e = other.put_many(B).unwrap_err().to_string();
+            assert_eq!(e, "WriterFenced", "round {round}");
+        }
         Ok(())
     }
     #[test]

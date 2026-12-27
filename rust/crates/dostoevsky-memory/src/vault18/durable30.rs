@@ -260,7 +260,12 @@ fn acquire_inner(
         // Another creator may have finished between the first look and the lock.
         if exists(&ap)? {
             // The file just opened is a stray beside a real anchor: it must not be left to mark it unfinished.
-            fs::remove_file(&np)?;
+            // The winner's rename may already have taken the path: that leaves no stray.
+            if let Err(e) = fs::remove_file(&np) {
+                if e.kind() != io::ErrorKind::NotFound {
+                    return Err(e);
+                }
+            }
             return Err(io::ErrorKind::AlreadyExists.into());
         }
         if exists(&wp)? {

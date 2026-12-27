@@ -184,6 +184,7 @@ impl Compartment {
         self.ranked_json(py, &q)
     }
     #[pyo3(signature=(session,anchor_turn,before,after,max_bytes,**options))]
+    #[allow(clippy::too_many_arguments)] // one parameter for each argument Python passes
     fn scroll_around(
         &self,
         py: Python<'_>,
@@ -273,6 +274,7 @@ impl Compartment {
         py.detach(|| drop(self.0.lock().unwrap_or_else(|e| e.into_inner()).take()));
     }
     /// Hands the compartment to a group writer that threads share; this object is closed.
+    #[allow(clippy::wrong_self_convention)] // Python shares the object, so the method cannot take it by value
     fn into_writer(&self, py: Python<'_>) -> PyResult<GroupWriter> {
         let writer = py.detach(|| {
             self.0

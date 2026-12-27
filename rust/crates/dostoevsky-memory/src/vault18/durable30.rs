@@ -152,6 +152,7 @@ pub enum TailPolicy {
     RepairSlot(TailReport),
     /// Cut an unfinished last frame that has a whole, authenticated frame header. Whole frames before it stay;
     /// if some are past the anchor, as after a group stopped part way, inspect again and `AdoptComplete`.
+    /// Refused while an anchor slot is damaged: that together with an unfinished frame has no repair here.
     TrimIncomplete(TailReport),
     /// Keep the whole frames past the anchor. Their callers may never have had an answer, and an anchor older
     /// than the WAL looks the same as an unfinished group: compare with your own receipts first.

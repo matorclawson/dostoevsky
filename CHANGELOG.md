@@ -6,6 +6,10 @@ Dostoevsky is an MIT-licensed Rust engine for durable messaging and stream proce
 
 ## Unreleased
 
+### Compartments (experimental)
+
+- **Reopening after a process stops during a commit.** A compartment whose WAL held whole frames past its anchor was refused with `CommitUnknown`. It now opens: up to eight such frames (one group) that authenticate and follow the anchored history are synced, anchored and kept. A commit whose call never returned can therefore be present after a reopen; read before retrying. More frames than that are still `CommitUnknown`, and a cut or altered frame is still `CorruptWalTail`, with no file changed. A process that stops while a compartment is being created can still leave it refused (`AnchorDamaged`). The on-disk format is unchanged.
+
 ### The Rust server and gateway
 
 - **TLS.** The Rust server and gateway now speak TLS, using `rustls` with `ring`; `rust/DEPS.md` lists the outside crates this adds. A P-256 or P-384 private key whose scalar is written short, or with extra leading zeros, is read, as Go reads it. New TLS sessions are agreed on a thread of their own, so opening connections does not stop the ones being served.

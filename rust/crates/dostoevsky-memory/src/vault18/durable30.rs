@@ -237,9 +237,19 @@ pub(super) fn acquire(
         last_verified_seq: state.seq,
         byte_offset: state.end,
     };
-    if size > state.end {
+    // A process that stops between a group's WAL writes and its anchor leaves whole frames past the anchor, at
+    // most `MAX_GROUP` of them. No call returned for them. Frames that authenticate and chain from the anchored
+    // head are adopted below, after every other check; anything else is refused and no file changes.
+    let adopt = size > state.end;
+    if adopt {
         let r = scan_to(false, |_, _| Ok(()), &file, &key, state, false, size).map_err(|_| tail.error())?;
-        return Err(if r.incomplete != 0 { tail } else { CommitUnknown }.error());
+        if r.incomplete != 0 {
+            return Err(tail.error());
+        }
+        if r.replayed > MAX_GROUP as u64 {
+            return Err(CommitUnknown.error());
+        }
+        state = r.state;
     }
     let current = recover(&file, &key).map_err(|_| tail.error())?;
     if current.state != state || current.incomplete != 0 {
@@ -252,19 +262,22 @@ pub(super) fn acquire(
         .filter(|&n| n == 0 || state.seq >= W as u64)
         .filter(|&n| slot(&file, &key, n).is_err())
         .count() as u8;
-    Ok((
-        Anchor {
-            file: af,
-            master,
-            inc: hi.0,
-            gen: hi.1,
-        },
-        file,
-        key,
-        state,
-        false,
-        degraded,
-    ))
+    let mut anchor = Anchor {
+        file: af,
+        master,
+        inc: hi.0,
+        gen: hi.1,
+    };
+    if adopt {
+        // The frames may be only in the page cache: they are made durable before the anchor names them.
+        file.sync_data()?;
+        #[allow(clippy::manual_is_multiple_of)]
+        if state.seq % W as u64 == 0 {
+            checkpoint(&file, &key, &state)?;
+        }
+        anchor.publish(&state)?;
+    }
+    Ok((anchor, file, key, state, false, degraded))
 }
 #[cfg(test)]
 thread_local! {static INJECT:std::cell::Cell<&'static str>=const{std::cell::Cell::new("")};}
@@ -690,6 +703,60 @@ mod tests {
         assert!(c.search("alpha", 5)?.is_empty());
         Ok(())
     }
+    /// What a stop between the WAL write and the anchor leaves, made by putting an older anchor back: up to a
+    /// group of frames is adopted, on both sides of a checkpoint boundary; more, a cut frame or a changed byte
+    /// is refused without a file changing.
+    #[test]
+    fn adopt30() -> R<()> {
+        for base in [0u64, 2, 26, 31, 32, 60] {
+            for extra in [1, MAX_GROUP as u64, MAX_GROUP as u64 + 1] {
+                let (t, v) = fixture()?;
+                let mut c = v.create_new("a", K)?;
+                for n in 1..=base {
+                    c.put_many(format!("lab/doc/k{n}\t1\tvalue{n}\n").as_bytes())?;
+                }
+                let anchor = t.0.join("a.anchor");
+                let old = fs::read(&anchor)?;
+                for n in base + 1..=base + extra {
+                    c.put_many(format!("lab/doc/k{n}\t1\tvalue{n}\n").as_bytes())?;
+                }
+                drop(c);
+                fs::write(&anchor, &old)?;
+                let wal = t.0.join("a.wal");
+                let whole = fs::read(&wal)?;
+                if extra > MAX_GROUP as u64 {
+                    let before = snap(&t.0);
+                    let e = v.open_existing("a", K).err().unwrap();
+                    assert_eq!(WalFault::of(&e), Some(WalFault::CommitUnknown), "{base} {extra}");
+                    assert_eq!(snap(&t.0), before);
+                    continue;
+                }
+                let mut changed = whole.clone();
+                *changed.last_mut().unwrap() ^= 1;
+                for bad in [&whole[..whole.len() - 1], &changed[..]] {
+                    fs::write(&wal, bad)?;
+                    let before = snap(&t.0);
+                    let e = v.open_existing("a", K).err().unwrap();
+                    assert!(matches!(WalFault::of(&e), Some(WalFault::CorruptWalTail { .. })), "{e}");
+                    assert_eq!(snap(&t.0), before);
+                }
+                fs::write(&wal, &whole)?;
+                let mut c = v.open_existing("a", K)?;
+                assert_eq!(c.state.seq, base + extra);
+                // The history goes on past the next checkpoint, and every record is there.
+                for n in base + extra + 1..=base + extra + 70 {
+                    c.put_many(format!("lab/doc/k{n}\t1\tvalue{n}\n").as_bytes())?;
+                }
+                drop(c);
+                let c = v.open_existing("a", K)?;
+                assert_eq!(c.state.seq, base + extra + 70);
+                for n in 1..=base + extra + 70 {
+                    assert_eq!(c.search(&format!("value{n}"), 1)?, [format!("lab/doc/k{n}")]);
+                }
+            }
+        }
+        Ok(())
+    }
     #[test]
     fn process30() -> R<()> {
         use std::os::unix::process::ExitStatusExt;
@@ -746,11 +813,15 @@ mod tests {
                         assert_eq!(snap(&t.0), before);
                         e
                     }
+                    // Whole frames past the anchor are adopted. `wal_write` stops after a group's first frame.
                     "wal_write" | "group_written" | "wal_sync" => {
-                        let e = result.err().unwrap().to_string();
-                        assert_eq!(e, "CommitUnknown");
-                        assert_eq!(snap(&t.0), before);
-                        e
+                        let seq = 2 + if at == "wal_write" { 1 } else { g };
+                        let mut c = result?;
+                        assert_eq!(c.state.seq, seq);
+                        assert_eq!(c.put_many(B)?, seq + 1);
+                        drop(c);
+                        assert_eq!(v.open_existing("a", K)?.state.seq, seq + 1);
+                        format!("Opened({seq})")
                     }
                     _ => {
                         let c = result?;

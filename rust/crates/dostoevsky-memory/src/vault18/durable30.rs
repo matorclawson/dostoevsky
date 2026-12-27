@@ -1197,6 +1197,29 @@ mod tests {
         assert!(matches!(fault, Some(WalFault::CorruptWalTail { .. })), "{fault:?}");
         Ok(())
     }
+    /// Document frames past the anchor that do parse are adopted, and only on the report that saw them.
+    #[test]
+    fn recover_adopt_documents30() -> R<()> {
+        let (t, v) = fixture()?;
+        let mut c = v.create_new("a", K)?;
+        let put = |c: &mut Compartment, n: u64| {
+            c.d0(&format!(
+                r#"{{"op":"put","rows":[{{"id":"lab/doc/k{n}","order":1,"text":"value{n}"}}]}}"#
+            ))
+        };
+        put(&mut c, 1)?;
+        let old = fs::read(t.0.join("a.anchor"))?;
+        put(&mut c, 2)?;
+        drop(c);
+        fs::write(t.0.join("a.anchor"), &old)?;
+        let seen = v.recover_compartment("a", K, TailPolicy::Inspect)?;
+        assert_eq!((seen.witnessed, seen.complete), (1, 2));
+        let mut stale = seen;
+        stale.head[0] ^= 1;
+        unchanged(&t.0, || v.recover_compartment("a", K, TailPolicy::AdoptComplete(stale)));
+        v.recover_compartment("a", K, TailPolicy::AdoptComplete(seen))?;
+        all_there(&v.open_existing("a", K)?, 2)
+    }
     #[test]
     fn process30() -> R<()> {
         use std::os::unix::process::ExitStatusExt;

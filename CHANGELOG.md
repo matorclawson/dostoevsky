@@ -8,7 +8,7 @@ Dostoevsky is an MIT-licensed Rust engine for durable messaging and stream proce
 
 ### Compartments (experimental)
 
-- **Recovering a refused compartment (Rust).** `Vault::recover_compartment` reports what a compartment holds past its anchor and, only when asked and only while that report still holds, keeps up to eight whole frames (`AdoptComplete`), cuts an unfinished last frame (`TrimIncomplete`) or rewrites a damaged anchor slot (`RepairSlot`). `open_existing` refuses as before. A repair that fails or is stopped part way can leave files changed: inspect again. A kept commit may be one whose call never returned, so compare with your own receipts; a WAL and anchor rolled back together are not detected. A process stopped while a compartment is being created can still leave it refused. The on-disk format is unchanged.
+- **Recovering a refused compartment (Rust).** `Vault::recover_compartment` reports what a compartment holds past its anchor and, only when asked and only while that report still holds, keeps up to eight whole frames (`AdoptComplete`), cuts an unfinished last frame (`TrimIncomplete`, then `AdoptComplete` when whole frames precede it, as after a group stopped part way) or rewrites a damaged anchor slot (`RepairSlot`). `open_existing` refuses as before. A repair that fails or is stopped part way can leave files changed: inspect again. A kept commit may be one whose call never returned, so compare with your own receipts; a WAL and anchor rolled back together are not detected. A process stopped while a compartment is being created can still leave it refused. The on-disk format is unchanged.
 
 ### The Rust server and gateway
 

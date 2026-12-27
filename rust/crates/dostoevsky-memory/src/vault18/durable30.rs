@@ -404,8 +404,11 @@ impl Compartment {
                         break;
                     }
                 }
-                // The compartment's locks are released before `close` returns.
+                // Both are released before any `close` returns: the locks first, since dropping the queue is what
+                // returns a second `close` queued behind the first. A write sent after `close` then fails to send,
+                // and is `WriterFenced`, not `CommitUnknown`.
                 drop(self);
+                drop(rx);
                 if let Some(done) = closing {
                     let _ = done.send(());
                 }
@@ -661,6 +664,47 @@ mod tests {
         w.close();
         assert_eq!(other.put_many(B).unwrap_err().to_string(), "WriterFenced");
         assert_eq!(v.open_existing("a", K)?.state.seq, 17);
+        Ok(())
+    }
+    /// Once `close` has returned, a write is known not to have happened.
+    #[test]
+    fn closed30() -> R<()> {
+        let (_t, v) = fixture()?;
+        drop(v.create_new("a", K)?);
+        for round in 0..300 {
+            let w = v.open_existing("a", K)?.into_writer()?;
+            let other = w.clone();
+            w.close();
+            let e = other.put_many(B).unwrap_err().to_string();
+            assert_eq!(e, "WriterFenced", "round {round}");
+        }
+        Ok(())
+    }
+    /// Every `close` returns only once the compartment is released, the one that is never answered included.
+    /// The writes keep the writer busy while both closes are queued behind them.
+    #[test]
+    fn closed_twice30() -> R<()> {
+        let (_t, v) = fixture()?;
+        drop(v.create_new("a", K)?);
+        for round in 0..20 {
+            let w = v.open_existing("a", K)?.into_writer()?;
+            let mut replies = Vec::new();
+            for _ in 0..4 {
+                let (tx, rx) = sync_channel(1);
+                w.0.send(Request::Write(B.to_vec(), tx)).unwrap();
+                replies.push(rx);
+            }
+            let (first, _first) = sync_channel(1);
+            let (second, answer) = sync_channel(1);
+            w.0.send(Request::Close(first)).unwrap();
+            w.0.send(Request::Close(second)).unwrap();
+            assert!(
+                answer.recv().is_err(),
+                "round {round}: the second close is never answered"
+            );
+            // What `close` promises on return.
+            assert!(v.open_existing("a", K).is_ok(), "round {round}");
+        }
         Ok(())
     }
     #[test]

@@ -621,7 +621,7 @@ unsafe fn vault18(env: Env, info: CallbackInfo) -> Call<Value> {
     }
     if matches!(
         op.as_str(),
-        "createNew" | "openExisting" | "open" | "persist" | "volatile"
+        "createNew" | "openExisting" | "open" | "persist" | "volatile" | "rankNew" | "rankExisting"
     ) {
         let path = unsafe { string(env, a)? };
         let id = unsafe { string(env, b)? };
@@ -633,6 +633,8 @@ unsafe fn vault18(env: Env, info: CallbackInfo) -> Call<Value> {
             .and_then(|v| match op.as_str() {
                 "createNew" => v.create_new(&id, &key),
                 "openExisting" => v.open_existing(&id, &key),
+                "rankNew" => v.ranked_only(&id, &key, true),
+                "rankExisting" => v.ranked_only(&id, &key, false),
                 _ => v.compartment_with_persistence(
                     &id,
                     &key,
@@ -687,6 +689,35 @@ unsafe fn vault18(env: Env, info: CallbackInfo) -> Call<Value> {
             })
             .map_err(fail)?;
         return unsafe { text(env, &keys.join("\n")) };
+    }
+    if op == "rankStatus" {
+        let status = LIVE
+            .with(|l| {
+                l.borrow()
+                    .as_ref()
+                    .map(|v| v.rank_status())
+                    .ok_or_else(|| std::io::Error::other("closed"))
+            })
+            .map_err(fail)?;
+        return unsafe { text(env, status) };
+    }
+    if matches!(op.as_str(), "flushRanked" | "scrubRanked") {
+        let analyzer = if op == "flushRanked" {
+            unsafe { string(env, a)? }
+        } else {
+            String::new()
+        };
+        LIVE.with(|l| {
+            let mut lock = l.borrow_mut();
+            let live = lock.as_mut().ok_or_else(|| std::io::Error::other("closed"))?;
+            if op == "flushRanked" {
+                live.flush_ranked(&analyzer)
+            } else {
+                live.scrub_ranked()
+            }
+        })
+        .map_err(fail)?;
+        return unsafe { undefined(env) };
     }
     if op == "degradedSlots" {
         let n = LIVE

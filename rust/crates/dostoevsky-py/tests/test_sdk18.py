@@ -51,6 +51,21 @@ class Compartments(unittest.TestCase):
             self.vault.open_existing("absent", KEY)
         self.assertEqual(caught.exception.code, "MissingAnchor")
 
+    def test_a_saved_ranked_view_is_loaded_by_a_ranked_only_open(self):
+        c = self.vault.ranked_only("a", KEY, create=True)
+        c.put_documents([{"id": "lab/doc/one", "order": 1, "text": "ginger tea at noon"}])
+        with self.assertRaises(OSError):
+            c.search("ginger", 1)
+        c.flush_ranked()
+        self.assertEqual(c.rank_status(), "saved")
+        c.close()
+        c = self.vault.ranked_only("a", KEY)
+        self.addCleanup(c.close)
+        self.assertEqual(c.rank_status(), "cold")
+        self.assertEqual([h["id"] for h in c.search_ranked("ginger")["hits"]], ["lab/doc/one"])
+        self.assertEqual(c.rank_status(), "loaded")
+        c.scrub_ranked()
+
     def test_ranked_retrieval_calls(self):
         c = self.vault.create_new("a", KEY)
         self.addCleanup(c.close)

@@ -87,6 +87,28 @@ test('a compartment keeps its rows across processes and refuses what it should',
   assert.throws(() => open(Buffer.alloc(32, 5)));
 });
 
+test('a saved ranked view is loaded by a ranked-only open', { skip: ADDON ? false : 'no sdk18 addon' }, (t) => {
+  const addon = require(path.resolve(ADDON));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dostoevsky-ranked-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const open = (op) => addon.vault18(op, dir, 'a', KEY, false);
+  const vault = (op, a, b) => addon.vault18(op, a, b, undefined, undefined);
+  const d0 = (request) => JSON.parse(vault('d0', JSON.stringify(request)));
+
+  open('rankNew');
+  d0({ op: 'put', rows: [{ id: 'lab/doc/one', order: 1, text: 'ginger tea at noon' }] });
+  assert.throws(() => vault('search', 'ginger', 1));
+  vault('flushRanked', 'unicode1');
+  assert.equal(vault('rankStatus'), 'saved');
+  vault('close');
+  open('rankExisting');
+  t.after(() => vault('close'));
+  assert.equal(vault('rankStatus'), 'cold');
+  assert.deepEqual(d0({ op: 'rank', query: 'ginger' }).hits.map((hit) => hit.id), ['lab/doc/one']);
+  assert.equal(vault('rankStatus'), 'loaded');
+  vault('scrubRanked');
+});
+
 // Closes the shared writer at the same moment as the other worker, then opens the compartment in turn.
 const CLOSER = `
 const { parentPort, workerData } = require('node:worker_threads');

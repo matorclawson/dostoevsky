@@ -150,7 +150,9 @@ pub enum TailPolicy {
     Inspect,
     /// Rewrite the damaged anchor slot, when the WAL ends exactly where the surviving one says.
     RepairSlot(TailReport),
-    /// Cut an unfinished last frame that has a whole, authenticated frame header.
+    /// Cut an unfinished last frame that has a whole, authenticated frame header. Whole frames before it stay;
+    /// if some are past the anchor, as after a group stopped part way, inspect again and `AdoptComplete`.
+    /// Refused while an anchor slot is damaged: that together with an unfinished frame has no repair here.
     TrimIncomplete(TailReport),
     /// Keep the whole frames past the anchor. Their callers may never have had an answer, and an anchor older
     /// than the WAL looks the same as an unfinished group: compare with your own receipts first.
@@ -410,7 +412,7 @@ fn acquire_inner(
                 hook("repair_sync")?;
                 anchor.publish(&state)?;
             }
-            TailPolicy::TrimIncomplete(x) if x == report && !degraded && extra == 0 && partial >= HEADER as u64 => {
+            TailPolicy::TrimIncomplete(x) if x == report && !degraded && partial >= HEADER as u64 => {
                 // `next_end` authenticated the frame's length and found the file ends before it does.
                 file.set_len(state.end)?;
                 hook("trim_cut")?;
@@ -606,8 +608,11 @@ impl Compartment {
                         break;
                     }
                 }
-                // The compartment's locks are released before `close` returns.
+                // Both are released before any `close` returns: the locks first, since dropping the queue is what
+                // returns a second `close` queued behind the first. A write sent after `close` then fails to send,
+                // and is `WriterFenced`, not `CommitUnknown`.
                 drop(self);
+                drop(rx);
                 if let Some(done) = closing {
                     let _ = done.send(());
                 }
@@ -865,6 +870,47 @@ mod tests {
         assert_eq!(v.open_existing("a", K)?.state.seq, 17);
         Ok(())
     }
+    /// Once `close` has returned, a write is known not to have happened.
+    #[test]
+    fn closed30() -> R<()> {
+        let (_t, v) = fixture()?;
+        drop(v.create_new("a", K)?);
+        for round in 0..300 {
+            let w = v.open_existing("a", K)?.into_writer()?;
+            let other = w.clone();
+            w.close();
+            let e = other.put_many(B).unwrap_err().to_string();
+            assert_eq!(e, "WriterFenced", "round {round}");
+        }
+        Ok(())
+    }
+    /// Every `close` returns only once the compartment is released, the one that is never answered included.
+    /// The writes keep the writer busy while both closes are queued behind them.
+    #[test]
+    fn closed_twice30() -> R<()> {
+        let (_t, v) = fixture()?;
+        drop(v.create_new("a", K)?);
+        for round in 0..20 {
+            let w = v.open_existing("a", K)?.into_writer()?;
+            let mut replies = Vec::new();
+            for _ in 0..4 {
+                let (tx, rx) = sync_channel(1);
+                w.0.send(Request::Write(B.to_vec(), tx)).unwrap();
+                replies.push(rx);
+            }
+            let (first, _first) = sync_channel(1);
+            let (second, answer) = sync_channel(1);
+            w.0.send(Request::Close(first)).unwrap();
+            w.0.send(Request::Close(second)).unwrap();
+            assert!(
+                answer.recv().is_err(),
+                "round {round}: the second close is never answered"
+            );
+            // What `close` promises on return.
+            assert!(v.open_existing("a", K).is_ok(), "round {round}");
+        }
+        Ok(())
+    }
     #[test]
     fn pinned30() -> R<()> {
         use std::os::unix::fs::MetadataExt;
@@ -1045,10 +1091,10 @@ mod tests {
                 return Ok(c);
             }
             let seen = v.recover_compartment("a", K, TailPolicy::Inspect)?;
-            let policy = if seen.complete > seen.witnessed {
-                TailPolicy::AdoptComplete(seen)
-            } else if seen.partial_bytes > 0 {
+            let policy = if seen.partial_bytes > 0 {
                 TailPolicy::TrimIncomplete(seen)
+            } else if seen.complete > seen.witnessed {
+                TailPolicy::AdoptComplete(seen)
             } else {
                 TailPolicy::RepairSlot(seen)
             };
@@ -1075,7 +1121,14 @@ mod tests {
         ];
         let trim: &[&str] = &["trim_cut", "trim_sync"];
         let slot: &[&str] = &["repair_sync", "torn_anchor", "anchor_write", "anchor_sync"];
-        for (kind, points) in [("adopt", adopt), ("trim", trim), ("slot", slot)] {
+        let mixed: &[&str] = &[
+            "trim_cut",
+            "trim_sync",
+            "adopt_checkpoint",
+            "adopt_sync",
+            "anchor_write",
+        ];
+        for (kind, points) in [("adopt", adopt), ("trim", trim), ("slot", slot), ("mixed", mixed)] {
             for at in points {
                 let (t, v) = fixture()?;
                 let mut c = v.compartment_with_persistence("a", K, Some(false))?;
@@ -1086,9 +1139,15 @@ mod tests {
                 let acknowledged = match kind {
                     "adopt" => 34,
                     "trim" => 30,
+                    "mixed" => 33,
                     _ => 31,
                 };
                 rows(&mut c, 31, if kind == "trim" { 31 } else { acknowledged })?;
+                // Where the last whole frame of a mixed tail ends, before one more is written and cut.
+                let (mixed_end, mixed_earlier) = (c.state.end as usize, fs::read(t.0.join("a.wal"))?);
+                if kind == "mixed" {
+                    rows(&mut c, acknowledged + 1, acknowledged + 1)?;
+                }
                 let generation = c.anchor.gen;
                 drop(c);
                 let wal = t.0.join("a.wal");
@@ -1100,6 +1159,13 @@ mod tests {
                         let whole = fs::read(&wal)?;
                         let mut torn = earlier.clone();
                         torn.extend_from_slice(&whole[end..whole.len() - 1]);
+                        fs::write(&wal, torn)?;
+                    }
+                    "mixed" => {
+                        fs::write(&anchor, &old)?;
+                        let whole = fs::read(&wal)?;
+                        let mut torn = mixed_earlier.clone();
+                        torn.extend_from_slice(&whole[mixed_end..whole.len() - 1]);
                         fs::write(&wal, torn)?;
                     }
                     // The older slot is damaged, so the survivor already names the end of the WAL.
@@ -1169,6 +1235,47 @@ mod tests {
                 rows(&mut c, 1, 3)?;
                 drop(c);
                 all_there(&v.open_existing("a", K)?, 3)?;
+            }
+        }
+        Ok(())
+    }
+    /// A group stopped inside a later frame leaves whole frames and then an unfinished one past the anchor:
+    /// trim, then adopt, on both sides of a checkpoint boundary.
+    #[test]
+    fn recover_interrupted_group30() -> R<()> {
+        for base in [2u64, 29, 30, 31] {
+            for whole in [1u64, 2, MAX_GROUP as u64 - 1] {
+                let (t, v) = fixture()?;
+                let mut c = v.compartment_with_persistence("a", K, Some(false))?;
+                rows(&mut c, 1, base)?;
+                let old = fs::read(t.0.join("a.anchor"))?;
+                rows(&mut c, base + 1, base + whole)?;
+                let end = c.state.end as usize;
+                let earlier = fs::read(t.0.join("a.wal"))?;
+                rows(&mut c, base + whole + 1, base + whole + 1)?;
+                drop(c);
+                // The stopped write: the new frame cut short, and no checkpoint staged for it.
+                let wal = t.0.join("a.wal");
+                let all = fs::read(&wal)?;
+                let mut torn = earlier.clone();
+                torn.extend_from_slice(&all[end..all.len() - 1]);
+                fs::write(&wal, torn)?;
+                fs::write(t.0.join("a.anchor"), &old)?;
+                let seen = v.recover_compartment("a", K, TailPolicy::Inspect)?;
+                assert_eq!((seen.witnessed, seen.complete), (base, base + whole), "{base} {whole}");
+                assert!(seen.partial_bytes >= HEADER as u64);
+                unchanged(&t.0, || v.recover_compartment("a", K, TailPolicy::AdoptComplete(seen)));
+                v.recover_compartment("a", K, TailPolicy::TrimIncomplete(seen))?;
+                let fault = unchanged(&t.0, || v.open_existing("a", K));
+                assert_eq!(fault, Some(WalFault::CommitUnknown));
+                let seen = v.recover_compartment("a", K, TailPolicy::Inspect)?;
+                assert_eq!((seen.complete, seen.partial_bytes), (base + whole, 0));
+                v.recover_compartment("a", K, TailPolicy::AdoptComplete(seen))?;
+                let mut c = v.open_existing("a", K)?;
+                all_there(&c, base + whole)?;
+                rows(&mut c, base + whole + 1, base + whole + 40)?;
+                drop(c);
+                all_there(&v.open_existing("a", K)?, base + whole + 40)?;
             }
         }
         Ok(())

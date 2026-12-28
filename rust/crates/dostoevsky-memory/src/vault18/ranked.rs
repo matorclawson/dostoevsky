@@ -1277,6 +1277,8 @@ mod tests {
                     c.jump(target);
                     let want = from + list.p[from..].iter().take_while(|x| x.0 < target).count();
                     assert_eq!(c.i, want, "len {len} from {from} target {target}");
+                    let at = list.p.get(want).map_or(u32::MAX, |p| p.0);
+                    assert_eq!(c.doc(), at, "len {len} from {from} target {target}");
                 }
             }
         }

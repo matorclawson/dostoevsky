@@ -80,6 +80,33 @@ pub(super) fn write(
     Ok(count)
 }
 
+/// The segment table, refused unless it has the writer's shape: non-empty segments in term order, each starting
+/// where the last ended, the last ending the stream. A gap would make a term that is there look absent.
+fn table(b: &mut &[u8], len: u64) -> R<Vec<Segment>> {
+    let n = usize::try_from(take(b)?).map_err(err)?;
+    require(n <= b.len() / 24 && (n == 0) == (len == 0), "rank segments")?;
+    let mut segments: Vec<Segment> = Vec::with_capacity(n);
+    for _ in 0..n {
+        let s = Segment {
+            first: text(b)?,
+            off: take(b)?,
+            len: take(b)?,
+        };
+        // Postings come before the first segment, so only the later ones have a fixed start.
+        require(
+            s.len > 0
+                && segments
+                    .last()
+                    .is_none_or(|p| p.first < s.first && p.off + p.len == s.off)
+                && s.off.checked_add(s.len).is_some_and(|end| end <= len),
+            "rank segment",
+        )?;
+        segments.push(s);
+    }
+    require(segments.last().is_none_or(|s| s.off + s.len == len), "rank segment")?;
+    Ok(segments)
+}
+
 pub(super) struct Lazy {
     file: File,
     at: u64,
@@ -109,22 +136,7 @@ impl Lazy {
     ) -> R<Self> {
         let len = take(b)?;
         require(len.div_ceil(IPAY as u64) == pages, "rank pages")?;
-        let n = usize::try_from(take(b)?).map_err(err)?;
-        require(n <= b.len() / 24, "rank segments")?;
-        let mut segments: Vec<Segment> = Vec::with_capacity(n);
-        for _ in 0..n {
-            let s = Segment {
-                first: text(b)?,
-                off: take(b)?,
-                len: take(b)?,
-            };
-            require(
-                s.off.checked_add(s.len).is_some_and(|end| end <= len)
-                    && segments.last().is_none_or(|p| p.first < s.first),
-                "rank segment",
-            )?;
-            segments.push(s);
-        }
+        let segments = table(b, len)?;
         require(b.is_empty(), "rank trailing")?;
         Ok(Self {
             file,
@@ -182,5 +194,33 @@ impl Lazy {
     }
     pub(super) fn scrub(&self) -> R<()> {
         (0..self.pages).try_for_each(|i| self.page(i).map(drop))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paged_segment_table_shape() {
+        let parse = |len, segments: &[(&str, u64, u64)]| {
+            let mut b = vec![];
+            word(&mut b, segments.len() as u64);
+            for &(first, off, n) in segments {
+                string_out(&mut b, first);
+                word(&mut b, off);
+                word(&mut b, n);
+            }
+            table(&mut b.as_slice(), len).is_ok()
+        };
+        assert!(parse(0, &[]));
+        assert!(parse(100, &[("a", 16, 40), ("b", 56, 44)]));
+        assert!(!parse(100, &[]), "a stream with no segments");
+        assert!(!parse(100, &[("a", 100, 0)]), "an empty segment");
+        assert!(!parse(100, &[("a", 16, 40), ("b", 60, 40)]), "a gap");
+        assert!(!parse(100, &[("a", 16, 40), ("b", 50, 50)]), "an overlap");
+        assert!(!parse(100, &[("a", 16, 40)]), "a tail no segment covers");
+        assert!(!parse(100, &[("b", 16, 40), ("a", 56, 44)]), "out of order");
+        assert!(!parse(100, &[("a", u64::MAX, 2)]), "overflow");
     }
 }

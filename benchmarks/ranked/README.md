@@ -10,7 +10,7 @@ You need Rust 1.97, Python 3.11 or later and the BEIR copy of SciFact, which is 
 curl -LO https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip && unzip scifact.zip
 ```
 
-From the repository root, with no uncommitted change under `rust/` or `benchmarks/ranked/`, measure and then redraw the published JSON and charts from the two results. `bench.py` builds the Python module with the compartment calls itself (the published wheel does not have them):
+From the root of a git checkout (not an exported tree), with no uncommitted change under `rust/` or `benchmarks/ranked/`, measure and then redraw the published JSON and charts from the two results. `bench.py` builds the Python module with the compartment calls itself (the published wheel does not have them):
 
 ```sh
 python3 benchmarks/ranked/bench.py --scifact scifact --out .dev/bench-main --processes 24

@@ -156,6 +156,9 @@ def build(into):
     if changed:
         sys.exit(f"the checkout has changes, so no commit names what would be measured:\n{changed}")
     commit = sh("git", "-C", str(ROOT), "rev-parse", "HEAD")
+    rustc = sh("rustc", "--version")
+    if not commit or not rustc:
+        sys.exit("run this in a git checkout with rustc on PATH: the result must name its commit and compiler")
     command = ["cargo", "build", "--locked", "--profile", "addon", "--features", "sdk18", "-p", "dostoevsky-py",
                "--message-format=json-render-diagnostics"]
     done = subprocess.run(command, cwd=ROOT / "rust", stdout=subprocess.PIPE, text=True, check=True)
@@ -174,7 +177,7 @@ def build(into):
     return commit, dict(
         sha256=hashlib.sha256(module.read_bytes()).hexdigest(),
         command=" ".join(command[:-1]),
-        rustc=sh("rustc", "--version"),
+        rustc=rustc,
         cflags=os.environ.get("CFLAGS"),
         rustflags=os.environ.get("RUSTFLAGS"),
     )

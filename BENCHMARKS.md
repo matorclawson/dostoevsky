@@ -15,9 +15,9 @@ SciFact, 5,183 documents in 104 commits, 24 new processes per format, alternatin
 | default | 25.6 | 36.7 | 44.4 | 0 of 24 | 47.7 |
 | paged (opt-in) | 15.1 | 15.7 | 16.7 | 9 of 24 | 29.8 |
 
-After the first query:
+After the first query, per query, in ms. Each process computes its own p50 and p95 over its queries; the table gives the median of those across the 24 processes. These are not percentiles of all queries pooled, and not the p95 of start-up times above.
 
-| Format | First pass over 299 more queries, p50 / p95 | All 300 again, p50 / p95 |
+| Format | First pass over 299 more queries: p50 / p95 | All 300 again: p50 / p95 |
 |---|---:|---:|
 | default | 0.33 / 0.67 | 0.32 / 0.65 |
 | paged (opt-in) | 0.53 / 1.04 | 0.32 / 0.65 |
@@ -36,7 +36,7 @@ The same documents written in larger or smaller batches, 12 processes per format
 | 519 | 25.6 / 26.3 | 15.1 / 15.7 |
 | 5,183 | 31.9 / 37.3 | 21.9 / 22.9 |
 
-With 12 readings the p95 is the slowest one. The 104-commit row was taken while the machine's load rose; compare its medians with the table above.
+With 12 readings the p95 is the slowest one. Load was not recorded per row.
 
 ### Where this was measured
 

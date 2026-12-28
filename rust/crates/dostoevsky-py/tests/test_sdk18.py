@@ -66,6 +66,27 @@ class Compartments(unittest.TestCase):
         self.assertEqual(c.rank_status(), "loaded")
         c.scrub_ranked()
 
+    def test_paged_ranked_is_opted_into_per_handle_and_answers_the_same(self):
+        c = self.vault.ranked_only("a", KEY, create=True)
+        c.put_documents([{"id": "lab/doc/one", "order": 1, "text": "ginger tea at noon"}])
+        expected = c.search_ranked("ginger")
+        with self.assertRaises(TypeError):
+            c.experimental_paged_ranked("true")
+        paged = lambda: any(".rankp." in name for name in os.listdir(self.path))
+        for on in (False, True):
+            c.experimental_paged_ranked(on)
+            self.assertEqual(c.rank_status(), "cold")
+            c.flush_ranked()
+            self.assertEqual((c.rank_status(), paged()), ("saved", on))
+        c.close()
+        c = self.vault.ranked_only("a", KEY)
+        self.addCleanup(c.close)
+        for on in (False, True, False):
+            c.experimental_paged_ranked(on)
+            self.assertEqual(c.search_ranked("ginger"), expected)
+            self.assertEqual(c.rank_status(), "loaded")
+            c.scrub_ranked()
+
     def test_ranked_retrieval_calls(self):
         c = self.vault.create_new("a", KEY)
         self.addCleanup(c.close)

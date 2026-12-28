@@ -250,6 +250,16 @@ impl Compartment {
         q.set_item("rows", vec![r])?;
         self.ranked_json(py, &q)
     }
+    /// Select the experimental paged checkpoint for this handle. Resets the mounted view.
+    fn experimental_paged_ranked(&self, py: Python<'_>, on: bool) -> PyResult<()> {
+        py.detach(|| {
+            self.with(|v| {
+                v.experimental_paged_ranked(on);
+                Ok(())
+            })
+        })
+        .map_err(raised)
+    }
     /// Saves the ranked view for the current commit, so that a later open loads it.
     #[pyo3(signature=(analyzer="unicode1"))]
     fn flush_ranked(&self, py: Python<'_>, analyzer: &str) -> PyResult<()> {

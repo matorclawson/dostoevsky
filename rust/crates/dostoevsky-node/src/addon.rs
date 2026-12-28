@@ -701,6 +701,17 @@ unsafe fn vault18(env: Env, info: CallbackInfo) -> Call<Value> {
             .map_err(fail)?;
         return unsafe { text(env, status) };
     }
+    if op == "experimentalPagedRanked" {
+        let on = unsafe { boolean(env, a)? };
+        LIVE.with(|l| {
+            let mut lock = l.borrow_mut();
+            let live = lock.as_mut().ok_or_else(|| std::io::Error::other("closed"))?;
+            live.experimental_paged_ranked(on);
+            Ok::<(), std::io::Error>(())
+        })
+        .map_err(fail)?;
+        return unsafe { undefined(env) };
+    }
     if matches!(op.as_str(), "flushRanked" | "scrubRanked") {
         let analyzer = if op == "flushRanked" {
             unsafe { string(env, a)? }

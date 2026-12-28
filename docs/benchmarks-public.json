@@ -1,0 +1,205 @@
+{
+  "schema": "dostoevsky.benchmarks/1",
+  "open_and_first_query": {
+    "commit": "1c1b1333e2b40c9ac2f9163fed06cc9c82e73997",
+    "date": "2026-12-28",
+    "venue": {
+      "system": "Darwin",
+      "release": "27.2.0",
+      "machine": "arm64",
+      "cpu": "Apple M4 Pro",
+      "rustc": "rustc 1.97.0 (2d8144b78 2026-07-07)",
+      "python": "3.14.3",
+      "cflags": null,
+      "load_before": [
+        3.955078125,
+        8.1298828125,
+        10.0849609375
+      ],
+      "load_after": [
+        8.7470703125,
+        8.8955078125,
+        10.31005859375
+      ]
+    },
+    "dataset": {
+      "corpus.jsonl": "dec31c8182f3d744c7d2c09423756fd1d17cbef75808db13ba01cc0aab4d1ac6",
+      "queries.jsonl": "8ff84a7c903f722981cd8d595c022660140c51867b27608a6d4910db86080313",
+      "qrels/test.tsv": "0864bb985e0ca2367ba217977e72004d549054b2b06666ed9d4825ac7c21284c"
+    },
+    "hits_sha256": "77886ccc2d51398417cee6dc68f20af28ca981ec8ff9d5fc434561d937f15c06",
+    "results": [
+      {
+        "batch": 50,
+        "documents": 5183,
+        "commits": 104,
+        "arms": {
+          "default": {
+            "processes": 24,
+            "open_first_ms_p50": 25.6195835,
+            "open_first_ms_p95": 36.657083,
+            "open_first_ms_max": 44.432834,
+            "under_15_ms": 0,
+            "open_ms": 11.7961045,
+            "first_query_ms": 13.6198955,
+            "first_pass_p50_ms": 0.3298335,
+            "first_pass_p95_ms": 0.6705209999999999,
+            "repeat_p50_ms": 0.3243335,
+            "repeat_p95_ms": 0.650625,
+            "rss_first_mib": 47.65625
+          },
+          "paged": {
+            "processes": 24,
+            "open_first_ms_p50": 15.0669795,
+            "open_first_ms_p95": 15.712917,
+            "open_first_ms_max": 16.730542,
+            "under_15_ms": 9,
+            "open_ms": 11.9261255,
+            "first_query_ms": 3.13775,
+            "first_pass_p50_ms": 0.5281045,
+            "first_pass_p95_ms": 1.038021,
+            "repeat_p50_ms": 0.323479,
+            "repeat_p95_ms": 0.6487704999999999,
+            "rss_first_mib": 29.84375
+          }
+        }
+      }
+    ]
+  },
+  "commit_count": {
+    "commit": "1c1b1333e2b40c9ac2f9163fed06cc9c82e73997",
+    "date": "2026-12-28",
+    "venue": {
+      "system": "Darwin",
+      "release": "27.2.0",
+      "machine": "arm64",
+      "cpu": "Apple M4 Pro",
+      "rustc": "rustc 1.97.0 (2d8144b78 2026-07-07)",
+      "python": "3.14.3",
+      "cflags": null,
+      "load_before": [
+        8.7470703125,
+        8.8955078125,
+        10.31005859375
+      ],
+      "load_after": [
+        5.51904296875,
+        8.18798828125,
+        9.89697265625
+      ]
+    },
+    "dataset": {
+      "corpus.jsonl": "dec31c8182f3d744c7d2c09423756fd1d17cbef75808db13ba01cc0aab4d1ac6",
+      "queries.jsonl": "8ff84a7c903f722981cd8d595c022660140c51867b27608a6d4910db86080313",
+      "qrels/test.tsv": "0864bb985e0ca2367ba217977e72004d549054b2b06666ed9d4825ac7c21284c"
+    },
+    "hits_sha256": "77886ccc2d51398417cee6dc68f20af28ca981ec8ff9d5fc434561d937f15c06",
+    "results": [
+      {
+        "batch": 50,
+        "documents": 5183,
+        "commits": 104,
+        "arms": {
+          "default": {
+            "processes": 12,
+            "open_first_ms_p50": 27.6705415,
+            "open_first_ms_p95": 58.002625,
+            "open_first_ms_max": 58.002625,
+            "under_15_ms": 0,
+            "open_ms": 12.9212705,
+            "first_query_ms": 14.6042295,
+            "first_pass_p50_ms": 0.343417,
+            "first_pass_p95_ms": 0.7056875,
+            "repeat_p50_ms": 0.339854,
+            "repeat_p95_ms": 0.724021,
+            "rss_first_mib": 47.6484375
+          },
+          "paged": {
+            "processes": 12,
+            "open_first_ms_p50": 15.545417,
+            "open_first_ms_p95": 24.657375,
+            "open_first_ms_max": 24.657375,
+            "under_15_ms": 2,
+            "open_ms": 12.352625,
+            "first_query_ms": 3.1663125,
+            "first_pass_p50_ms": 0.5578540000000001,
+            "first_pass_p95_ms": 1.1182919999999998,
+            "repeat_p50_ms": 0.333667,
+            "repeat_p95_ms": 0.681854,
+            "rss_first_mib": 29.8046875
+          }
+        }
+      },
+      {
+        "batch": 10,
+        "documents": 5183,
+        "commits": 519,
+        "arms": {
+          "default": {
+            "processes": 12,
+            "open_first_ms_p50": 25.568896,
+            "open_first_ms_p95": 26.252667,
+            "open_first_ms_max": 26.252667,
+            "under_15_ms": 0,
+            "open_ms": 12.0111665,
+            "first_query_ms": 13.489042,
+            "first_pass_p50_ms": 0.322229,
+            "first_pass_p95_ms": 0.6573955,
+            "repeat_p50_ms": 0.3192705,
+            "repeat_p95_ms": 0.635854,
+            "rss_first_mib": 47.5859375
+          },
+          "paged": {
+            "processes": 12,
+            "open_first_ms_p50": 15.096896000000001,
+            "open_first_ms_p95": 15.702959,
+            "open_first_ms_max": 15.702959,
+            "under_15_ms": 4,
+            "open_ms": 11.9302705,
+            "first_query_ms": 3.1342920000000003,
+            "first_pass_p50_ms": 0.5183125,
+            "first_pass_p95_ms": 1.0110625,
+            "repeat_p50_ms": 0.3191665,
+            "repeat_p95_ms": 0.6399585000000001,
+            "rss_first_mib": 29.8203125
+          }
+        }
+      },
+      {
+        "batch": 1,
+        "documents": 5183,
+        "commits": 5183,
+        "arms": {
+          "default": {
+            "processes": 12,
+            "open_first_ms_p50": 31.875812500000002,
+            "open_first_ms_p95": 37.276917,
+            "open_first_ms_max": 37.276917,
+            "under_15_ms": 0,
+            "open_ms": 18.5228125,
+            "first_query_ms": 13.365812,
+            "first_pass_p50_ms": 0.321625,
+            "first_pass_p95_ms": 0.6629165,
+            "repeat_p50_ms": 0.3205215,
+            "repeat_p95_ms": 0.6453335,
+            "rss_first_mib": 47.5078125
+          },
+          "paged": {
+            "processes": 12,
+            "open_first_ms_p50": 21.9312915,
+            "open_first_ms_p95": 22.898459,
+            "open_first_ms_max": 22.898459,
+            "under_15_ms": 0,
+            "open_ms": 18.810417,
+            "first_query_ms": 3.1023745,
+            "first_pass_p50_ms": 0.5114375,
+            "first_pass_p95_ms": 1.0039585,
+            "repeat_p50_ms": 0.3161255,
+            "repeat_p95_ms": 0.638958,
+            "rss_first_mib": 29.7578125
+          }
+        }
+      }
+    ]
+  }
+}

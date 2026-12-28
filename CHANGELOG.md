@@ -43,6 +43,7 @@ Dostoevsky is an MIT-licensed Rust engine for durable messaging and stream proce
 - **Ranked skipping** searches near the current posting first and returns the same results. Saved ranked views are rebuilt once after the upgrade.
 - **Ranked cursors** keep their current document instead of reading it again, and return the same results.
 - **Faster snippet selection.** Ranked calls find the best snippet window with less work and return the same results.
+- **Ranked search benchmark.** `benchmarks/ranked` measures a ranked-only open over SciFact; `BENCHMARKS.md` reports it.
 - **Compartment open** copies less while it checks the WAL; the checks are unchanged.
 
 ### The Rust server and gateway

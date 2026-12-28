@@ -57,6 +57,19 @@ ack = c.publish("jobs", b"paid", id="order-1")
 print(c.read("jobs", ack.partition, ack.offset).value)
 ```
 
+## Benchmarks
+
+Ranked search over 5,183 documents (SciFact) in an encrypted compartment: time for a new process to open the store and answer its first query. Measured on one shared Apple M4 Pro, 24 processes per format, commit `1c1b1333`; not yet reproduced by anyone else, and not measured on Linux.
+
+![Median and 95th percentile time to open a compartment and answer the first query, default and paged formats](docs/img/ranked-open.svg)
+
+| Format | Median | p95 | Under 15 ms |
+|---|---:|---:|---:|
+| default | 25.6 ms | 36.7 ms | 0 of 24 |
+| paged (opt-in) | 15.1 ms | 15.7 ms | 9 of 24 |
+
+The paged format is slower on the first pass over new queries. Compartments are a build feature (`sdk18`), not part of the published Python wheel. [Method, raw rows and how to reproduce](BENCHMARKS.md).
+
 ## Dostoevsky-mem for coding agents
 
 Dostoevsky Memory stores and searches records for coding agents, with a CLI and read-only MCP server. From the repository root, try a local store:
@@ -90,7 +103,7 @@ The example requires a new directory. Workers must make external effects idempot
 
 ## Rust streaming log documentation
 
-[Getting started](docs/getting-started.md) · [Clients](docs/clients.md) · [Operating](docs/operating.md) · [How it works](docs/how-it-works.md) · [Wire protocol](docs/wire-v1.md) · [Rust crates](rust/README.md) · [Benchmarks](docs/benchmarks.md) · [Changelog](CHANGELOG.md)
+[Getting started](docs/getting-started.md) · [Clients](docs/clients.md) · [Operating](docs/operating.md) · [How it works](docs/how-it-works.md) · [Wire protocol](docs/wire-v1.md) · [Rust crates](rust/README.md) · [Benchmarks](BENCHMARKS.md) · [Changelog](CHANGELOG.md)
 
 Run `make rust-check` for Rust formatting, linting and tests, or `make verify` for the complete checks. See the [conformance contracts](contracts/v1/README.md).
 

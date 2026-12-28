@@ -40,7 +40,9 @@ Dostoevsky is an MIT-licensed Rust engine for durable messaging and stream proce
 - **Ranked-only open (Rust).** `Vault::ranked_only` gives a handle for `d0`, `flush_ranked` and writes that builds no plain index; `search` on it returns `Unsupported`.
 - **Ranked calls in Python and Node.** A build with the compartment feature has `ranked_only`, `flush_ranked`, `rank_status` and `scrub_ranked` on the Python module, and `rankNew`, `rankExisting`, `flushRanked`, `rankStatus` and `scrubRanked` among the Node `vault18` calls.
 - **Experimental paged ranked toggle.** A compartment build can opt one handle into the paged ranked checkpoint from Python (`experimental_paged_ranked`) or Node (the `experimentalPagedRanked` call of `vault18`). The default is unchanged.
+- **Ranked skipping** searches near the current posting first and returns the same results. Saved ranked views are rebuilt once after the upgrade.
 - **Faster snippet selection.** Ranked calls find the best snippet window with less work and return the same results.
+- **Compartment open** copies less while it checks the WAL; the checks are unchanged.
 
 ### The Rust server and gateway
 

@@ -558,7 +558,14 @@ impl Cursor<'_> {
         self.list.p.get(self.i).map_or(u32::MAX, |p| p.0)
     }
     fn jump(&mut self, target: u32) {
-        self.i += self.list.p[self.i..].partition_point(|x| x.0 < target)
+        // The target is usually near: double the step until it is passed, then search that last stretch.
+        let rest = &self.list.p[self.i..];
+        let mut end = 1;
+        while end < rest.len() && rest[end - 1].0 < target {
+            end *= 2;
+        }
+        let start = end / 2;
+        self.i += start + rest[start..end.min(rest.len())].partition_point(|x| x.0 < target)
     }
 }
 impl View {
@@ -1239,6 +1246,27 @@ mod tests {
         let path = std::env::temp_dir().join(format!("d029-{}", u(&random::<8>()?)));
         let v = Vault::open(&path)?;
         Ok((Temp(path), v))
+    }
+    #[test]
+    fn cursor_jump_finds_the_first_posting_at_or_after_the_target() {
+        for len in 0..40u32 {
+            let mut list = List::default();
+            for j in 0..len {
+                list.push(j * 3 + 1, 1, 1);
+            }
+            for from in 0..=len as usize {
+                for target in 0..len * 3 + 4 {
+                    let mut c = Cursor {
+                        list: &list,
+                        w: 1.,
+                        i: from,
+                    };
+                    c.jump(target);
+                    let want = from + list.p[from..].iter().take_while(|x| x.0 < target).count();
+                    assert_eq!(c.i, want, "len {len} from {from} target {target}");
+                }
+            }
+        }
     }
     #[test]
     fn d0_bounds_and_corruption() -> R<()> {

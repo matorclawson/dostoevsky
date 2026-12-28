@@ -24,6 +24,13 @@ fn random<const N: usize>() -> R<[u8; N]> {
 fn hash(data: &[u8]) -> Key {
     digest::digest(&digest::SHA256, data).as_ref().try_into().unwrap()
 }
+/// `hash` of the two pieces joined, without joining them.
+fn hash_two(a: &[u8], b: &[u8]) -> Key {
+    let mut c = digest::Context::new(&digest::SHA256);
+    c.update(a);
+    c.update(b);
+    c.finish().as_ref().try_into().unwrap()
+}
 fn derive(k: &Key, s: &Salt, domain: &[u8]) -> R<Key> {
     let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, s).extract(k);
     let mut buf = [0; 32];

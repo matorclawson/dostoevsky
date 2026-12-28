@@ -552,10 +552,15 @@ struct Cursor<'a> {
     list: &'a List,
     w: f64,
     i: usize,
+    head: u32,
 }
 impl Cursor<'_> {
     fn doc(&self) -> u32 {
-        self.list.p.get(self.i).map_or(u32::MAX, |p| p.0)
+        self.head
+    }
+    fn at(&mut self, i: usize) {
+        self.i = i;
+        self.head = self.list.p.get(i).map_or(u32::MAX, |p| p.0);
     }
     fn jump(&mut self, target: u32) {
         // The target is usually near: double the step until it is passed, then search that last stretch.
@@ -565,7 +570,7 @@ impl Cursor<'_> {
             end *= 2;
         }
         let start = end / 2;
-        self.i += start + rest[start..end.min(rest.len())].partition_point(|x| x.0 < target)
+        self.at(self.i + start + rest[start..end.min(rest.len())].partition_point(|x| x.0 < target))
     }
 }
 impl View {
@@ -603,7 +608,14 @@ impl View {
         }
         let mut cursors = weights
             .iter()
-            .filter_map(|(t, &w)| self.post.get(t).map(|list| Cursor { list, w, i: 0 }))
+            .filter_map(|(t, &w)| {
+                self.post.get(t).map(|list| Cursor {
+                    list,
+                    w,
+                    i: 0,
+                    head: list.p.first().map_or(u32::MAX, |p| p.0),
+                })
+            })
             .collect::<Vec<_>>();
         let mut heap = BinaryHeap::<Reverse<(u64, Reverse<usize>)>>::new();
         let mut heads = Vec::with_capacity(cursors.len());
@@ -668,7 +680,7 @@ impl View {
             for c in &mut cursors {
                 if c.doc() == doc {
                     sum += score(c.w, c.list.p[c.i].1, d.dl, self.avg);
-                    c.i += 1;
+                    c.at(c.i + 1);
                     work.visited += 1;
                     if work.visited > work.limit {
                         return Err(invalid("D0_WORK"));
@@ -1260,6 +1272,7 @@ mod tests {
                         list: &list,
                         w: 1.,
                         i: from,
+                        head: 0,
                     };
                     c.jump(target);
                     let want = from + list.p[from..].iter().take_while(|x| x.0 < target).count();

@@ -1102,7 +1102,8 @@ mod wide_tests {
     #[cfg(feature = "index-codecs")]
     fn wide_physical_address_reads_above_four_gib() {
         let root = crate::index::tests::temp_store_dir("wide-physical");
-        let f = File::create(path(&root, 0, 1, 1)).unwrap();
+        let name = path(&root, 0, 1, 1);
+        let f = super::pages::PageFile::create(&name, &name).unwrap();
         let footer = footer(DATA as u64, 2);
         let mut writer = frames::Writer::new(&root, true, 1, 0).unwrap();
         writer.pos = (1u64 << 32) + 41;
@@ -1111,7 +1112,7 @@ mod wide_tests {
         f.write_all_at(&footer, at).unwrap();
         let run = Run::open(&root, 0, footer, Default::default()).unwrap();
         assert_eq!(run.read(0, 3).unwrap(), b"abc");
-        dostoevsky_core::goos::remove_all(root).unwrap()
+        dostoevsky_core::goos::remove_all(&root).unwrap()
     }
 }
 

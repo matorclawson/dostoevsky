@@ -129,9 +129,10 @@ fn ranked_only_makes_scratch_when_first_needed() -> R<()> {
     let v = Vault::open(&path)?;
     let _clean = Temp(path.clone());
     let made = || -> R<usize> {
-        Ok(fs::read_dir(&path)?
-            .filter_map(Result::ok)
-            .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(PREFIX)))
+        Ok(dostoevsky_core::goos::read_dir(&path)
+            .map_err(std::io::Error::from)?
+            .into_iter()
+            .filter(|e| e.name.to_str().is_some_and(|n| n.starts_with(PREFIX)))
             .count())
     };
     let query = r#"{"op":"rank","query":"tea"}"#;

@@ -366,6 +366,10 @@ pub(super) struct View {
 }
 const STOP:&str=" a an and are as at be been before being but by can could did do does doing for from had has have having he her here hers herself him himself his how i if in into is it its itself just like make me more most my myself need no nor not now of off on once only or other our ours ourselves out over own please same she should so some such than that the their theirs them themselves then there these they this those through to too under until up very want was we were what when where which while who whom why will with would you your yours yourself yourselves about after again also because ";
 fn tokens(text: &str, unicode: bool, mut f: impl FnMut(String, usize, usize)) {
+    borrowed(text, unicode, |t, l, r| f(t.to_owned(), l, r))
+}
+fn borrowed(text: &str, unicode: bool, mut f: impl FnMut(&str, usize, usize)) {
+    let mut scratch = String::new();
     let mut a = None;
     for (i, c) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
         if if unicode {
@@ -375,7 +379,15 @@ fn tokens(text: &str, unicode: bool, mut f: impl FnMut(String, usize, usize)) {
         } {
             a.get_or_insert(i);
         } else if let Some(start) = a.take() {
-            let s = text[start..i].to_lowercase();
+            let raw = &text[start..i];
+            if raw.is_ascii() {
+                scratch.clear();
+                scratch.push_str(raw);
+                scratch.make_ascii_lowercase();
+            } else {
+                scratch = raw.to_lowercase();
+            }
+            let s = scratch.as_str();
             if unicode || s.len() >= 2 && !STOP.contains(&format!(" {s} ")) {
                 f(s, start, i)
             }
@@ -463,7 +475,7 @@ impl View {
             .filter(|d| !hidden.contains(&d.r.source))
             .collect();
         docs.sort_by(|a, b| a.pos.cmp(&b.pos));
-        let mut post = BTreeMap::<String, List>::new();
+        let mut post = std::collections::HashMap::<String, List>::with_capacity(docs.len().min(65536));
         let mut sessions = BTreeMap::<String, Vec<usize>>::new();
         let mut by_version = BTreeMap::new();
         let mut total = 0usize;
@@ -473,9 +485,13 @@ impl View {
             if !d.r.fact {
                 sessions.entry(d.r.session.clone()).or_default().push(i)
             }
-            let mut counts = BTreeMap::<String, u32>::new();
-            tokens(&pages.range(d.pos, d.len)?, unicode, |t, _, _| {
-                *counts.entry(t).or_default() += 1;
+            let mut counts = std::collections::HashMap::<String, u32>::with_capacity((d.len / 10).min(1024));
+            borrowed(&pages.range(d.pos, d.len)?, unicode, |t, _, _| {
+                if let Some(n) = counts.get_mut(t) {
+                    *n += 1;
+                } else {
+                    counts.insert(t.to_owned(), 1);
+                }
                 d.dl += 1
             });
             total += d.dl as usize;
@@ -491,7 +507,7 @@ impl View {
             docs,
             sessions,
             by_version,
-            post,
+            post: post.into_iter().collect(),
             lazy: None,
             pages,
             unicode,
@@ -691,10 +707,10 @@ impl View {
             require(body.is_char_boundary(a), "D0_UTF8")?;
             if start.is_none() && d.len > limit {
                 let mut hits = vec![];
-                tokens(&body, self.unicode, |t, l, r| {
-                    if let Some(&weight) = w.get(&t) {
+                borrowed(&body, self.unicode, |t, l, r| {
+                    if let Some((term, &weight)) = w.get_key_value(t) {
                         if r - l <= limit {
-                            hits.push((l, r, t, weight))
+                            hits.push((l, r, term, weight))
                         }
                     }
                 });

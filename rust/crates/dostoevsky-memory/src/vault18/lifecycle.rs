@@ -123,3 +123,28 @@ fn reclaim_only_authenticated_orphans() -> R<()> {
     assert!(!stale.exists() && b.scratch()?.exists() && legacy.exists() && fake.exists() && link.is_symlink());
     Ok(())
 }
+#[test]
+fn ranked_only_makes_scratch_when_first_needed() -> R<()> {
+    let path = std::env::temp_dir().join(format!("lazy25-{:x}", u(&random::<8>()?)));
+    let v = Vault::open(&path)?;
+    let _clean = Temp(path.clone());
+    let made = || -> R<usize> {
+        Ok(fs::read_dir(&path)?
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(PREFIX)))
+            .count())
+    };
+    let query = r#"{"op":"rank","query":"tea"}"#;
+    let mut c = v.ranked_only("a", &[1; 32], true)?;
+    c.put_many(b"lab/doc/k\t1\tginger tea\n")?;
+    assert_eq!(made()?, 0, "open and writes need none");
+    c.d0(query)?;
+    assert_eq!(made()?, 1, "building a view does");
+    c.flush_ranked("unicode1")?;
+    drop(c);
+    assert_eq!(made()?, 0, "removed with the handle");
+    let mut c = v.ranked_only("a", &[1; 32], false)?;
+    c.d0(query)?;
+    assert_eq!((c.rank_status(), made()?), ("loaded", 0), "a saved view needs none");
+    Ok(())
+}

@@ -351,7 +351,9 @@ struct List {
 }
 pub(super) struct View {
     docs: Vec<Doc>,
+    /// Every term, or in a paged view the terms queries have asked for so far.
     post: BTreeMap<String, List>,
+    lazy: Option<paged::Lazy>,
     sessions: BTreeMap<String, Vec<usize>>,
     by_version: BTreeMap<String, usize>,
     pages: Pages,
@@ -478,21 +480,7 @@ impl View {
             });
             total += d.dl as usize;
             for (t, tf) in counts {
-                let l = post.entry(t).or_default();
-                let j = i as u32;
-                if l.p.len() % 128 == 0 {
-                    l.blocks.push(Block {
-                        first: j,
-                        last: j,
-                        tf,
-                        min: d.dl,
-                    })
-                }
-                let b = l.blocks.last_mut().unwrap();
-                b.last = j;
-                b.tf = b.tf.max(tf);
-                b.min = b.min.min(d.dl);
-                l.p.push((j, tf))
+                post.entry(t).or_default().push(i as u32, tf, d.dl)
             }
         }
         for ids in sessions.values_mut() {
@@ -504,6 +492,7 @@ impl View {
             sessions,
             by_version,
             post,
+            lazy: None,
             pages,
             unicode,
             hidden,
@@ -511,6 +500,24 @@ impl View {
             avg,
             cursor: derive(&c.key, b"d01-cursor-salt!", b"d0.1/cursor")?,
         })
+    }
+}
+
+impl List {
+    fn push(&mut self, j: u32, tf: u32, dl: u32) {
+        if self.p.len().is_multiple_of(128) {
+            self.blocks.push(Block {
+                first: j,
+                last: j,
+                tf,
+                min: dl,
+            })
+        }
+        let b = self.blocks.last_mut().expect("a block was just made");
+        b.last = j;
+        b.tf = b.tf.max(tf);
+        b.min = b.min.min(dl);
+        self.p.push((j, tf))
     }
 }
 
@@ -757,7 +764,39 @@ impl View {
         let hex: String = tag[..16].iter().map(|b| format!("{b:02x}")).collect();
         Ok(format!("{at}.{}.{}.{hex}", self.cut, self.scope()?))
     }
-    fn query(&self, q: &J, op: &str) -> R<J> {
+    /// In a paged view, reads the postings of these terms that are not held yet.
+    fn need<'a>(&mut self, terms: impl Iterator<Item = &'a String>) -> R<()> {
+        let Some(lazy) = self.lazy.as_ref() else {
+            return Ok(());
+        };
+        for t in terms {
+            if self.post.contains_key(t) {
+                continue;
+            }
+            let found = lazy.lookup(t, self.docs.len()).and_then(|pairs| {
+                let Some(pairs) = pairs else { return Ok(None) };
+                let mut list = List::default();
+                for pair in pairs {
+                    let j = (pair >> 32) as u32;
+                    let dl = self.docs.get(j as usize).ok_or_else(bad)?.dl;
+                    list.push(j, pair as u32, dl);
+                }
+                Ok(Some(list))
+            });
+            match found {
+                Ok(Some(list)) => {
+                    self.post.insert(t.clone(), list);
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    self.pages.damaged.set(true);
+                    return Err(e);
+                }
+            }
+        }
+        Ok(())
+    }
+    fn query(&mut self, q: &J, op: &str) -> R<J> {
         let k = num(q, "limit", 10)?;
         let ranked = matches!(op, "rank" | "many");
         let bytes = |name: &str, camel: &str, default: u64| match option(q, name, camel) {
@@ -923,6 +962,8 @@ impl View {
                     }
                     variants += 1;
                     terms.extend(freq.keys().cloned());
+                    // Every later use of postings is for one of these terms.
+                    self.need(freq.keys())?;
                     // Dates and a strict mode narrow the candidates before any of them is scored.
                     let mut allow = dated.clone();
                     if mode == "and" {
@@ -1083,6 +1124,13 @@ impl Compartment {
         }
         saved::save(self)
     }
+    /// Prototype, off by default: saves and loads this handle's ranked view in the paged format (separate
+    /// `.d0.rankp.*` files). Handles that do not ask never read or write them.
+    pub fn experimental_paged_ranked(&mut self, on: bool) {
+        self.rank_paged = on;
+        self.ranked = None;
+        self.rank_status = "cold";
+    }
     /// How the last ranked view was obtained: "cold", "rebuilt", "loaded", "saved", or "damaged" when it was
     /// rebuilt because a saved view of this commit did not verify. A file whose trailer is damaged is not
     /// recognised as a view, and reports "rebuilt".
@@ -1095,7 +1143,9 @@ impl Compartment {
     pub fn scrub_ranked(&mut self) -> R<()> {
         require(self.rank_status == "loaded", "D0_NOT_LOADED")?;
         let v = self.ranked.as_ref().ok_or_else(bad)?;
-        let checked = (0..v.pages.next).try_for_each(|i| v.pages.load(i).map(drop));
+        let checked = (0..v.pages.next)
+            .try_for_each(|i| v.pages.load(i).map(drop))
+            .and_then(|()| v.lazy.as_ref().map_or(Ok(()), paged::Lazy::scrub));
         if checked.is_err() {
             self.rebuild_ranked()?;
         }
@@ -1140,12 +1190,12 @@ impl Compartment {
                 self.ranked = None;
                 self.ranked = Some(saved::mount(self, unicode, hidden)?);
             }
-            let view = self.ranked.as_ref().ok_or_else(bad)?;
+            let view = self.ranked.as_mut().ok_or_else(bad)?;
             match view.query(&q, op) {
                 // A body page is checked only when read: a damaged saved one is answered from the WAL.
                 Err(_) if view.pages.damaged.get() && self.rank_status == "loaded" => {
                     self.rebuild_ranked()?;
-                    self.ranked.as_ref().ok_or_else(bad)?.query(&q, op)?
+                    self.ranked.as_mut().ok_or_else(bad)?.query(&q, op)?
                 }
                 out => out?,
             }
@@ -1154,6 +1204,7 @@ impl Compartment {
     }
 }
 
+mod paged;
 mod saved;
 
 #[cfg(test)]

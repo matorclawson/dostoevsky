@@ -72,6 +72,8 @@ pub struct Compartment {
     ranked: Option<ranked::View>,
     rank_status: &'static str,
     rank_path: PathBuf,
+    /// Opt-in prototype: keep the saved ranked view in the paged format.
+    rank_paged: bool,
     root26: Option<persistent::Root>,
     /// `None` for a ranked-only handle, which keeps no plain index.
     live: Option<Projection>,
@@ -177,6 +179,7 @@ impl Vault {
                             ranked: None,
                             rank_status: "cold",
                             rank_path: self.0.join(format!("{id}.d0.rank")),
+                            rank_paged: false,
                             anchor,
                             root26,
                             live: Some(live),
@@ -206,6 +209,7 @@ impl Vault {
                 ranked: None,
                 rank_status: "cold",
                 rank_path: self.0.join(format!("{id}.d0.rank")),
+                rank_paged: false,
                 anchor,
                 root26,
                 live: None,
@@ -247,6 +251,7 @@ impl Vault {
             ranked: None,
             rank_status: "cold",
             rank_path: self.0.join(format!("{id}.d0.rank")),
+            rank_paged: false,
             anchor,
             root26,
             live: Some(live),

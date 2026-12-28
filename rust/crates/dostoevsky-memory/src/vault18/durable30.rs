@@ -518,7 +518,8 @@ impl Compartment {
         self.ranked = None;
         self.rank_status = "cold";
         if self.live.as_ref().is_some_and(|l| l.reader.is_some()) {
-            self.live = Some(Projection::new(self.scratch.0.clone(), true)?);
+            let scratch = self.scratch()?.to_path_buf();
+            self.live = Some(Projection::new(scratch, true)?);
         }
         self.failed = true;
         let run = || -> R<Vec<u64>> {

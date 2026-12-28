@@ -179,7 +179,7 @@ fn two_slots_retain_prior_cut_and_replay_tail() -> R<()> {
     }
     let mut root = c.root26.take().unwrap();
     root.file()?.write_all_at(&[0; 32], 0)?;
-    let dir = lifecycle::prepare(&d, &c.key, false)?;
+    let dir = lifecycle::name(&d, &c.key)?;
     fs::create_dir(&dir)?;
     let _session = Temp(dir.clone());
     let _mount = pages::mount(&dir, &c.key)?;

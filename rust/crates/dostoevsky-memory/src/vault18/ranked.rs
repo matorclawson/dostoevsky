@@ -261,7 +261,7 @@ impl Pages {
         page
     }
     fn new(c: &Compartment) -> R<Self> {
-        let p = c.scratch.0.join("d0-private");
+        let p = c.scratch()?.join("d0-private");
         let file = OpenOptions::new()
             .read(true)
             .write(true)

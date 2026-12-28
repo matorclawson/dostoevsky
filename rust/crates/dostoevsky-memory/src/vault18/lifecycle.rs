@@ -35,7 +35,8 @@ fn label(key: &Key, salt: &Salt) -> R<String> {
         dostoevsky_format::sha256::hex(&tag)
     ))
 }
-pub(super) fn prepare(root: &Path, key: &Key, existing: bool) -> R<PathBuf> {
+/// Removes this compartment's scratch directories left by an earlier process.
+pub(super) fn sweep(root: &Path, key: &Key, existing: bool) -> R<()> {
     if existing {
         for item in dostoevsky_core::goos::read_dir(root).map_err(std::io::Error::from)? {
             let name = item.name.clone();
@@ -56,6 +57,11 @@ pub(super) fn prepare(root: &Path, key: &Key, existing: bool) -> R<PathBuf> {
             }
         }
     }
+    Ok(())
+}
+/// A fresh scratch directory name for this compartment. It draws random bytes, which the first time in a process
+/// can take tens of milliseconds.
+pub(super) fn name(root: &Path, key: &Key) -> R<PathBuf> {
     let start = Instant::now();
     let salt = random()?;
     let elapsed = start.elapsed();
@@ -63,6 +69,20 @@ pub(super) fn prepare(root: &Path, key: &Key, existing: bool) -> R<PathBuf> {
         eprintln!("scratch_random_us={}", elapsed.as_micros());
     }
     Ok(root.canonicalize()?.join(label(key, &salt)?))
+}
+/// The handle's scratch directory, made on the first call.
+pub(super) fn scratch<'a>(cell: &'a std::sync::OnceLock<Temp>, root: &Path, key: &Key) -> R<&'a Path> {
+    if let Some(dir) = cell.get() {
+        return Ok(&dir.0);
+    }
+    let dir = name(root, key)?;
+    fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    Ok(&cell.get_or_init(|| Temp(dir)).0)
+}
+impl Compartment {
+    pub(super) fn scratch(&self) -> R<&Path> {
+        scratch(&self.scratch, &self.base, &self.key)
+    }
 }
 #[test]
 fn duplicate_descriptor_does_not_extend_vault_ownership() -> R<()> {
@@ -100,6 +120,31 @@ fn reclaim_only_authenticated_orphans() -> R<()> {
     assert!(v.compartment("a", &[0; 32]).is_err());
     assert!(stale.exists());
     let _new = v.compartment("a", &[1; 32])?;
-    assert!(!stale.exists() && b.scratch.0.exists() && legacy.exists() && fake.exists() && link.is_symlink());
+    assert!(!stale.exists() && b.scratch()?.exists() && legacy.exists() && fake.exists() && link.is_symlink());
+    Ok(())
+}
+#[test]
+fn ranked_only_makes_scratch_when_first_needed() -> R<()> {
+    let path = std::env::temp_dir().join(format!("lazy25-{:x}", u(&random::<8>()?)));
+    let v = Vault::open(&path)?;
+    let _clean = Temp(path.clone());
+    let made = || -> R<usize> {
+        Ok(fs::read_dir(&path)?
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(PREFIX)))
+            .count())
+    };
+    let query = r#"{"op":"rank","query":"tea"}"#;
+    let mut c = v.ranked_only("a", &[1; 32], true)?;
+    c.put_many(b"lab/doc/k\t1\tginger tea\n")?;
+    assert_eq!(made()?, 0, "open and writes need none");
+    c.d0(query)?;
+    assert_eq!(made()?, 1, "building a view does");
+    c.flush_ranked("unicode1")?;
+    drop(c);
+    assert_eq!(made()?, 0, "removed with the handle");
+    let mut c = v.ranked_only("a", &[1; 32], false)?;
+    c.d0(query)?;
+    assert_eq!((c.rank_status(), made()?), ("loaded", 0), "a saved view needs none");
     Ok(())
 }

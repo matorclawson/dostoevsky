@@ -2004,7 +2004,7 @@ mod tests {
         b.copy_within(table + 8..table + 16, table);
         fs::write(path, b).unwrap();
         assert!(scrub(&w.node, &dir, &c).is_err());
-        dostoevsky_core::goos::remove_all(dir).unwrap();
+        dostoevsky_core::goos::remove_all(&dir).unwrap();
     }
     #[test]
     fn stalled_merge_allows_flush_and_preserves_new_suffix() {

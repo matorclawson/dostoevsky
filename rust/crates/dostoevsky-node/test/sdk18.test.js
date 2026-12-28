@@ -109,6 +109,38 @@ test('a saved ranked view is loaded by a ranked-only open', { skip: ADDON ? fals
   vault('scrubRanked');
 });
 
+test('paged ranked is opted into per handle and answers the same', { skip: ADDON ? false : 'no sdk18 addon' }, (t) => {
+  const addon = require(path.resolve(ADDON));
+  const { experimentalPagedRanked } = require('../sdk18.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dostoevsky-paged-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const open = (op) => addon.vault18(op, dir, 'a', KEY, false);
+  const vault = (op, a, b) => addon.vault18(op, a, b, undefined, undefined);
+  const d0 = (request) => JSON.parse(vault('d0', JSON.stringify(request)));
+  const paged = () => fs.readdirSync(dir).some((name) => name.includes('.rankp.'));
+
+  open('rankNew');
+  d0({ op: 'put', rows: [{ id: 'lab/doc/one', order: 1, text: 'ginger tea at noon' }] });
+  const expected = d0({ op: 'rank', query: 'ginger' });
+  assert.throws(() => experimentalPagedRanked(addon, 'true'), TypeError);
+  for (const on of [false, true]) {
+    experimentalPagedRanked(addon, on);
+    assert.equal(vault('rankStatus'), 'cold');
+    vault('flushRanked', 'unicode1');
+    assert.deepEqual([vault('rankStatus'), paged()], ['saved', on]);
+  }
+  vault('close');
+  assert.throws(() => experimentalPagedRanked(addon, true), /closed/);
+  open('rankExisting');
+  t.after(() => vault('close'));
+  for (const on of [false, true, false]) {
+    experimentalPagedRanked(addon, on);
+    assert.deepEqual(d0({ op: 'rank', query: 'ginger' }), expected);
+    assert.equal(vault('rankStatus'), 'loaded');
+    vault('scrubRanked');
+  }
+});
+
 // Closes the shared writer at the same moment as the other worker, then opens the compartment in turn.
 const CLOSER = `
 const { parentPort, workerData } = require('node:worker_threads');

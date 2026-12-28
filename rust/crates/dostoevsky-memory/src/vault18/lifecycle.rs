@@ -35,7 +35,8 @@ fn label(key: &Key, salt: &Salt) -> R<String> {
         dostoevsky_format::sha256::hex(&tag)
     ))
 }
-pub(super) fn prepare(root: &Path, key: &Key, existing: bool) -> R<PathBuf> {
+/// Removes this compartment's scratch directories left by an earlier process.
+pub(super) fn sweep(root: &Path, key: &Key, existing: bool) -> R<()> {
     if existing {
         for item in dostoevsky_core::goos::read_dir(root).map_err(std::io::Error::from)? {
             let name = item.name.clone();
@@ -56,6 +57,11 @@ pub(super) fn prepare(root: &Path, key: &Key, existing: bool) -> R<PathBuf> {
             }
         }
     }
+    Ok(())
+}
+/// A fresh scratch directory name for this compartment. It draws random bytes, which the first time in a process
+/// can take tens of milliseconds.
+pub(super) fn name(root: &Path, key: &Key) -> R<PathBuf> {
     let start = Instant::now();
     let salt = random()?;
     let elapsed = start.elapsed();
@@ -63,6 +69,20 @@ pub(super) fn prepare(root: &Path, key: &Key, existing: bool) -> R<PathBuf> {
         eprintln!("scratch_random_us={}", elapsed.as_micros());
     }
     Ok(root.canonicalize()?.join(label(key, &salt)?))
+}
+/// The handle's scratch directory, made on the first call.
+pub(super) fn scratch<'a>(cell: &'a std::sync::OnceLock<Temp>, root: &Path, key: &Key) -> R<&'a Path> {
+    if let Some(dir) = cell.get() {
+        return Ok(&dir.0);
+    }
+    let dir = name(root, key)?;
+    fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    Ok(&cell.get_or_init(|| Temp(dir)).0)
+}
+impl Compartment {
+    pub(super) fn scratch(&self) -> R<&Path> {
+        scratch(&self.scratch, &self.base, &self.key)
+    }
 }
 #[test]
 fn duplicate_descriptor_does_not_extend_vault_ownership() -> R<()> {
@@ -100,6 +120,6 @@ fn reclaim_only_authenticated_orphans() -> R<()> {
     assert!(v.compartment("a", &[0; 32]).is_err());
     assert!(stale.exists());
     let _new = v.compartment("a", &[1; 32])?;
-    assert!(!stale.exists() && b.scratch.0.exists() && legacy.exists() && fake.exists() && link.is_symlink());
+    assert!(!stale.exists() && b.scratch()?.exists() && legacy.exists() && fake.exists() && link.is_symlink());
     Ok(())
 }

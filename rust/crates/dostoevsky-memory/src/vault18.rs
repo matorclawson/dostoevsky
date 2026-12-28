@@ -78,7 +78,10 @@ pub struct Compartment {
     /// `None` for a ranked-only handle, which keeps no plain index.
     live: Option<Projection>,
     _mount: Option<crate::index::segments::pages::Mount>,
-    scratch: Temp,
+    /// Made when first needed; a ranked-only handle may never need it.
+    scratch: std::sync::OnceLock<Temp>,
+    /// The vault directory, where the scratch directory goes.
+    base: PathBuf,
     file: lifecycle::WalGuard,
     anchor: durable30::Anchor,
     key: Key,
@@ -140,7 +143,7 @@ impl Vault {
         let derived = clock.elapsed();
         let (anchor, file, key, state, fresh, degraded_slots) = durable30::acquire(&self.0, id, key, create)?;
         let recovered = clock.elapsed();
-        let dir = lifecycle::prepare(&self.0, &key, !fresh)?;
+        lifecycle::sweep(&self.0, &key, !fresh)?;
         let enabled = persistent.unwrap_or(true);
         let mut root26 = if enabled {
             Some(persistent::Root::new(&self.0, &key)?)
@@ -149,6 +152,7 @@ impl Vault {
         };
         if let Some(root) = root26.as_mut() {
             if !fresh {
+                let dir = lifecycle::name(&self.0, &key)?;
                 fs::DirBuilder::new().mode(0o700).create(&dir)?;
                 let scratch = Temp(dir.clone());
                 let _mount = crate::index::segments::pages::mount(&dir, &key)?;
@@ -184,7 +188,8 @@ impl Vault {
                             root26,
                             live: Some(live),
                             _mount: Some(_mount),
-                            scratch,
+                            scratch: scratch.into(),
+                            base: self.0.clone(),
                             file,
                             key,
                             state,
@@ -201,8 +206,6 @@ impl Vault {
             }
         }
 
-        fs::DirBuilder::new().mode(0o700).create(&dir)?;
-        let scratch = Temp(dir.clone());
         if ranked_only {
             // `acquire` has authenticated the whole WAL; the ranked view is built or loaded when first asked.
             return Ok(Compartment {
@@ -214,7 +217,8 @@ impl Vault {
                 root26,
                 live: None,
                 _mount: None,
-                scratch,
+                scratch: Default::default(),
+                base: self.0.clone(),
                 file,
                 key,
                 state,
@@ -222,6 +226,9 @@ impl Vault {
                 degraded_slots,
             });
         }
+        let dir = lifecycle::name(&self.0, &key)?;
+        fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        let scratch = Temp(dir.clone());
         let _mount = crate::index::segments::pages::mount(&dir, &key)?;
         if enabled {
             crate::index::segments::pages::align27(&dir)?;
@@ -256,7 +263,8 @@ impl Vault {
             root26,
             live: Some(live),
             _mount: Some(_mount),
-            scratch,
+            scratch: scratch.into(),
+            base: self.0.clone(),
             file,
             key,
             state,
@@ -338,7 +346,8 @@ impl Compartment {
             live.cut()?;
         }
         if let Some(r) = self.root26.as_mut() {
-            r.save(&self.key, &self.state, &self.scratch.0)?;
+            let scratch = lifecycle::scratch(&self.scratch, &self.base, &self.key)?;
+            r.save(&self.key, &self.state, scratch)?;
         }
         self.failed = false;
         Ok(())

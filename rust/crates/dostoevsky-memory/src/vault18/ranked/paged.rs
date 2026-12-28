@@ -107,6 +107,9 @@ fn table(b: &mut &[u8], len: u64) -> R<Vec<Segment>> {
     Ok(segments)
 }
 
+/// A page number and its decrypted bytes.
+type Page = Option<(u64, Vec<u8>)>;
+
 pub(super) struct Lazy {
     file: File,
     at: u64,
@@ -117,8 +120,8 @@ pub(super) struct Lazy {
     seq: u64,
     len: u64,
     segments: Vec<Segment>,
-    /// The page read last: neighbouring entries and short lists share one.
-    last: RefCell<Option<(u64, Vec<u8>)>>,
+    /// The odd and the even page read last. A segment or a list often straddles two neighbouring pages.
+    last: RefCell<[Page; 2]>,
 }
 
 impl Lazy {
@@ -148,7 +151,7 @@ impl Lazy {
             seq,
             len,
             segments,
-            last: RefCell::new(None),
+            last: RefCell::new([None, None]),
         })
     }
     fn page(&self, i: u64) -> R<Vec<u8>> {
@@ -161,7 +164,8 @@ impl Lazy {
         let mut out = Vec::with_capacity(len as usize);
         while (out.len() as u64) < len {
             let i = pos / IPAY as u64;
-            let mut last = self.last.borrow_mut();
+            let mut cached = self.last.borrow_mut();
+            let last = &mut cached[(i % 2) as usize];
             if last.as_ref().map(|x| x.0) != Some(i) {
                 *last = Some((i, self.page(i)?));
             }
@@ -181,10 +185,16 @@ impl Lazy {
         let data = self.range(s.off, s.len)?;
         let mut b = data.as_slice();
         while !b.is_empty() {
-            let found = text(&mut b)?;
+            // Compared in place: a segment holds hundreds of terms, in order.
+            let size = usize::try_from(take(&mut b)?).map_err(err)?;
+            let (found, rest) = b.split_at_checked(size).ok_or_else(bad)?;
+            b = rest;
             let n = take(&mut b)?;
             let off = take(&mut b)?;
-            if found == term {
+            if found > term.as_bytes() {
+                break;
+            }
+            if found == term.as_bytes() {
                 require(n > 0 && n <= docs as u64, "rank list")?;
                 let raw = self.range(off, n * 8)?;
                 return Ok(Some(raw.chunks_exact(8).map(u).collect()));

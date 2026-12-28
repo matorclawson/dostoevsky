@@ -6,6 +6,32 @@ Dostoevsky is an MIT-licensed Rust engine for durable messaging and stream proce
 
 ## Unreleased
 
+### Added
+
+- **Paged saved ranked view (experimental, Rust, off by default).** `Compartment::experimental_paged_ranked` saves the ranked view in a second format, in files `<id>.d0.rankp.*`, and reads dictionary and posting pages for the terms a query asks for. The default format is unchanged.
+- **Group writer in Python and Node.** Builds with the compartment feature expose it.
+- **Release workflow.** A workflow that plans, builds, checks and publishes a release from `main`. It publishes nothing until releases are switched on for the repository.
+- **Benchmarks.** A compact reply for ranked retrieval in the benchmark harness, and a benchmark of compartment commits by batch size and by threads sharing a group writer.
+
+### Changed
+
+- **Breaking, experimental compartments: a WAL file header.** A compartment created by an earlier build is refused and is not migrated.
+- **Ranked calls** default to a 6400-byte snippet budget that reaches every hit.
+- **Ranked-only handles** make their scratch directory when first needed, so opening one does less work. If the directory cannot be made, the error now appears at first use.
+- **Ranked retrieval** loads a saved view and builds snippets with less work.
+- **Benchmarks:** the server driver is now written in Rust.
+
+### Fixed
+
+- Damage at the start of a compartment WAL is refused as `CorruptWalHeader`, whatever the number of records.
+- A cursor from another compartment or an older generation is refused, as `D0_SCOPE` or `D0_CURSOR_STALE`.
+- Compartment recovery checks document frames before adopting them, and refuses one it could not open afterwards.
+- A write made after a group writer has closed is reported as `WriterFenced`, not as an unknown commit. A write that races with the close can still report an unknown commit.
+
+### Removed
+
+- The standalone Go plotting tools, the Go workflow reference driver and the Go embedded benchmark. Published results and receipts stay.
+
 ### Compartments (experimental)
 
 - **Creation that survives a stop.** The anchor is now written as `<id>.anchor.new` and renamed when complete, so a process stopped while creating a compartment leaves one that the next `compartment` or `create_new` completes, where it was refused before. A WAL longer than its initial length is never discarded; one damaged back to that length, with its anchor lost and a stray `<id>.anchor.new` present, cannot be told from an unfinished creation. Compartments already left refused by an earlier build are not changed.

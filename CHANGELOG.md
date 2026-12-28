@@ -15,7 +15,7 @@ Dostoevsky is an MIT-licensed Rust engine for durable messaging and stream proce
 
 ### Changed
 
-- **Breaking, experimental compartments: a WAL file header.** A compartment created by an earlier build is refused and is not migrated.
+- **Breaking, experimental compartments: a WAL file header.** A compartment written in the earlier WAL format, without that header, is refused as `CorruptWalHeader` and is not migrated; see `docs/compartment-format.md`.
 - **Ranked calls** default to a 6400-byte snippet budget that reaches every hit.
 - **Ranked-only handles** make their scratch directory when first needed, so opening one does less work. If the directory cannot be made, the error now appears at first use.
 - **Ranked retrieval** loads a saved view and builds snippets with less work.

@@ -31,5 +31,6 @@ What changed, for the release notes, in a sentence or a short list.
   has fails the plan before anything is tagged. Yank a bad release on PyPI and
   crates.io; never delete it, because a registry refuses a file name again.
 
-`CHANGELOG.md` keeps the notes up to 0.5.0; the GitHub Releases page has the
-notes of every later version.
+`CHANGELOG.md` is also kept current: a PR that changes something worth telling
+a user adds its line under Unreleased. The GitHub Releases page has the notes
+of each released version.

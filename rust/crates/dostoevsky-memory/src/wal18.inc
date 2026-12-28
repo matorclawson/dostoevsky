@@ -253,7 +253,7 @@ fn scan_to(plain_mode:bool,mut visit:impl FnMut(u64,&[u8])->R<()>,f:&File,k:&Key
             break;
         }
         let sealed = read(f, s.end + HEADER as u64, len as usize)?;
-        let head = hash(&[&h[..], &sealed].concat());
+        let head = hash_two(&h, &sealed);
         let plain = if plain_mode {
             let (data, tag) = sealed.split_at(sealed.len() - 16);
             open(&ctx, 2, &[&h[16..], data].concat(), tag.to_vec())?;

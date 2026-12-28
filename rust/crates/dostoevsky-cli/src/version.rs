@@ -5,9 +5,14 @@
 use std::ffi::OsStr;
 
 pub fn print_if_requested(name: &str) -> bool {
-    let mut args = std::env::args_os().skip(1);
-    let requested =
-        matches!(args.next().as_deref(), Some(arg) if arg == OsStr::new("--version") || arg == OsStr::new("version"));
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    print_for(name, &args)
+}
+
+/// `print_if_requested` for arguments that do not start at the program name, as a subcommand's do not.
+pub fn print_for(name: &str, args: &[std::ffi::OsString]) -> bool {
+    let mut args = args.iter().map(std::ffi::OsString::as_os_str);
+    let requested = matches!(args.next(), Some(arg) if arg == OsStr::new("--version") || arg == OsStr::new("version"));
     if !requested {
         return false;
     }

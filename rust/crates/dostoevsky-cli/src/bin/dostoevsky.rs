@@ -1,4 +1,4 @@
-//! Local memory commands.
+//! `dostoevsky`: the local memory commands under `mem`, and `serve`, `gateway`, `storage` and `repair`.
 use dostoevsky_core::errors::{Error, Kind};
 use dostoevsky_format::gojson::{encode_line, Value};
 use dostoevsky_memory as memory;
@@ -19,7 +19,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const USAGE: &str = "usage: dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem put-many --manifest FILE [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem search TERM... [--snapshot N:H] [--key-prefix P] [--limit K] [--rank exact|bm25] [--live-only] [--format json|text] | mem reindex | mem probe [TAG...] [--from-offset N] [--to-offset N] | mem intersect [TAG...] [--from-offset N] [--to-offset N] [--limit K] | mem walk-causal OFFSET [--depth D] | mem fetch-slice OFFSET... [--max-bytes N] [--format json|table|alias] | mem live-head [TAG...] [--state-prefix PREFIX] [--as-of OFFSET] [--limit K] | mem role-manifest ROLE [--task TASK] [--as-of OFFSET] [--max-pointers N] [--max-bytes N] | mem mcp | mem spill [--tool NAME] [--session NAME] [--key KEY] [--input FILE] [--threshold BYTES] [--on-secret refuse|redact] | mem reconcile --manifest FILE [--dry-run] | mem mail-sync --agent AGENT --client PROGRAM [--from-start] [--client-timeout-ms MS] [--close-lost POST_ID_SHA256]... (all accept --store DIR, --domain NAME, and --reader NAME)";
+const USAGE: &str = "usage: dostoevsky serve|gateway|storage|repair [FLAGS] | dostoevsky mem put ID SHA256 PATH --order N --repo-path PATH [--store DIR] | mem put-many --manifest FILE [--store DIR] | mem ids [--prefix PREFIX] | mem get ID/ORDER [--show-path] | mem chain KEY | mem current KEY | mem keys --prefix PREFIX | mem snapshot | mem lookup DOC_ID [--snapshot N:H] | mem findings [--snapshot N:H] | mem resume AGENT [--owner-field NAME] [--plan-genre VALUE] [--snapshot N:H] [--mail FILE] [--mail-deadline-ms MS] [--format json|text] | mem search TERM... [--snapshot N:H] [--key-prefix P] [--limit K] [--rank exact|bm25] [--live-only] [--format json|text] | mem reindex | mem probe [TAG...] [--from-offset N] [--to-offset N] | mem intersect [TAG...] [--from-offset N] [--to-offset N] [--limit K] | mem walk-causal OFFSET [--depth D] | mem fetch-slice OFFSET... [--max-bytes N] [--format json|table|alias] | mem live-head [TAG...] [--state-prefix PREFIX] [--as-of OFFSET] [--limit K] | mem role-manifest ROLE [--task TASK] [--as-of OFFSET] [--max-pointers N] [--max-bytes N] | mem mcp | mem spill [--tool NAME] [--session NAME] [--key KEY] [--input FILE] [--threshold BYTES] [--on-secret refuse|redact] | mem reconcile --manifest FILE [--dry-run] | mem mail-sync --agent AGENT --client PROGRAM [--from-start] [--client-timeout-ms MS] [--close-lost POST_ID_SHA256]... (all accept --store DIR, --domain NAME, and --reader NAME)";
 type Failure = (u8, String);
 
 fn usage() -> Failure {
@@ -1004,6 +1004,10 @@ fn version_json(v: &memory::Version, repo_path: Option<&str>) -> Value {
 fn main() -> std::process::ExitCode {
     if dostoevsky_cli::version::print_if_requested("dostoevsky") {
         return std::process::ExitCode::SUCCESS;
+    }
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    if let Some(status) = dostoevsky_cli::entry::subcommand(&args) {
+        std::process::exit(status);
     }
     match run() {
         Ok(code) => code.into(),

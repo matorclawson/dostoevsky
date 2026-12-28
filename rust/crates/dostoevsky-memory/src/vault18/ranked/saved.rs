@@ -175,7 +175,8 @@ fn restore(c: &Compartment, uni: bool, h: Header) -> R<View> {
     for ids in sessions.values_mut() {
         ids.sort_by_key(|&i| (docs[i].r.turn, &docs[i].r.id, i))
     }
-    let mut post = BTreeMap::<String, List>::new();
+    // In term order, so that the map is built in one pass rather than one insert at a time.
+    let mut post = Vec::<(String, List)>::new();
     let mut lazy = None;
     if c.rank_paged {
         lazy = Some(paged::Lazy::parse(
@@ -191,12 +192,10 @@ fn restore(c: &Compartment, uni: bool, h: Header) -> R<View> {
     } else {
         let nt = usize::try_from(take(&mut b)?).map_err(err)?;
         require(nt <= b.len() / 16, "rank terms")?;
+        post.reserve_exact(nt);
         for _ in 0..nt {
             let term = text(&mut b)?;
-            require(
-                post.last_key_value().is_none_or(|p| p.0.as_str() < term.as_str()),
-                "rank order",
-            )?;
+            require(post.last().is_none_or(|p| p.0.as_str() < term.as_str()), "rank order")?;
             let n = usize::try_from(take(&mut b)?).map_err(err)?;
             require(n > 0 && n <= nd && n <= b.len() / 8, "rank list")?;
             let mut list = List {
@@ -209,7 +208,7 @@ fn restore(c: &Compartment, uni: bool, h: Header) -> R<View> {
                 let dl = docs.get(j as usize).ok_or_else(bad)?.dl;
                 list.push(j, pair as u32, dl);
             }
-            post.insert(term, list);
+            post.push((term, list));
         }
         require(b.is_empty(), "rank trailing")?;
     }
@@ -225,7 +224,7 @@ fn restore(c: &Compartment, uni: bool, h: Header) -> R<View> {
     let cursor = derive(&c.key, b"d01-cursor-salt!", b"d0.1/cursor")?;
     Ok(View {
         docs,
-        post,
+        post: post.into_iter().collect(),
         lazy,
         sessions,
         by_version,

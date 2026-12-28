@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Time a ranked-only open and its queries on SciFact, with the default and the paged checkpoint.
 
+The script builds the module it measures, from the checkout it is in, and records its digest.
+
 Each reading is a fresh process on a store saved before the run. The operating system's file cache is not dropped, so
 this is the cost of a new process, not of a cold disk. See benchmarks/ranked/README.md."""
 
@@ -12,6 +14,7 @@ import math
 import os
 import platform
 import resource
+import shutil
 import statistics
 import subprocess
 import sys
@@ -144,25 +147,58 @@ def sh(*command):
     return done.stdout.strip()
 
 
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def build(into):
+    """Builds the Python module of this checkout into `into` and says what was built from what."""
+    changed = sh("git", "-C", str(ROOT), "status", "--porcelain", "--", "rust", "benchmarks/ranked")
+    if changed:
+        sys.exit(f"the checkout has changes, so no commit names what would be measured:\n{changed}")
+    commit = sh("git", "-C", str(ROOT), "rev-parse", "HEAD")
+    command = ["cargo", "build", "--locked", "--profile", "addon", "--features", "sdk18", "-p", "dostoevsky-py",
+               "--message-format=json-render-diagnostics"]
+    done = subprocess.run(command, cwd=ROOT / "rust", stdout=subprocess.PIPE, text=True, check=True)
+    built = [
+        f
+        for message in map(json.loads, done.stdout.splitlines())
+        if message.get("reason") == "compiler-artifact" and "dostoevsky-py" in message["package_id"] and "custom-build" not in message["target"]["kind"]
+        for f in message["filenames"]
+        if f.endswith((".so", ".dylib"))
+    ]
+    if len(built) != 1:
+        sys.exit(f"cargo reported {len(built)} libraries for the module: {built}")
+    into.mkdir()
+    module = into / "pydostoevsky.abi3.so"
+    shutil.copyfile(built[0], module)
+    return commit, dict(
+        sha256=hashlib.sha256(module.read_bytes()).hexdigest(),
+        command=" ".join(command[:-1]),
+        rustc=sh("rustc", "--version"),
+        cflags=os.environ.get("CFLAGS"),
+        rustflags=os.environ.get("RUSTFLAGS"),
+    )
+
+
 def main():
     if sys.argv[1:2] == ["--child"]:
         mode, arm, store, module, data, batch = sys.argv[2:]
         print(json.dumps(child(mode, arm, store, module, data, int(batch))))
         return
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--module", required=True, help="directory holding pydostoevsky built with the sdk18 feature")
     p.add_argument("--scifact", required=True, help="the BEIR SciFact directory")
     p.add_argument("--out", required=True, help="a new directory for the results")
     p.add_argument("--processes", type=int, default=24, help="readings per arm")
     p.add_argument("--batches", default="50", help="documents per commit; several, comma separated, for a sweep")
     args = p.parse_args()
-    args.module = str(Path(args.module).resolve())
     args.scifact = str(Path(args.scifact).resolve())
     out = Path(args.out)
     out.mkdir(parents=True)
-    load_before = os.getloadavg()
     results, readings = [], []
     with tempfile.TemporaryDirectory() as scratch:
+        args.module = str(Path(scratch) / "module")
+        commit, module = build(Path(args.module))
+        load_before = os.getloadavg()
         for batch in (int(b) for b in args.batches.split(",")):
             written, got = measure(args, batch, scratch)
             results.append(dict(batch=batch, **written, arms=summarize(got)))
@@ -178,11 +214,11 @@ def main():
     cpu = sh("sysctl", "-n", "machdep.cpu.brand_string") if sys.platform == "darwin" else platform.processor()
     data = Path(args.scifact)
     summary = dict(
-        commit=sh("git", "-C", str(Path(__file__).resolve().parent), "rev-parse", "HEAD"),
+        commit=commit,
+        module=module,
         date=time.strftime("%Y-%m-%d", time.gmtime()),
         venue=dict(system=platform.system(), release=platform.release(), machine=platform.machine(), cpu=cpu,
-                   rustc=sh("rustc", "--version"), python=platform.python_version(),
-                   cflags=os.environ.get("CFLAGS"), load_before=load_before, load_after=os.getloadavg()),
+                   python=platform.python_version(), load_before=load_before, load_after=os.getloadavg()),
         dataset={
             name: hashlib.sha256((data / name).read_bytes()).hexdigest()
             for name in ("corpus.jsonl", "queries.jsonl", "qrels/test.tsv")

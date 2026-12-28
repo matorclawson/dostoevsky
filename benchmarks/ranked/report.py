@@ -64,8 +64,9 @@ def chart(title, note, groups, limit=None):
 
 def main():
     main_run, sweep = (json.loads(Path(p).read_text()) for p in sys.argv[1:3])
-    if main_run["commit"] != sweep["commit"] or main_run["hits_sha256"] != sweep["hits_sha256"]:
-        sys.exit("the two runs are not of the same build on the same data")
+    for key in ("commit", "module", "dataset", "hits_sha256"):
+        if main_run[key] != sweep[key]:
+            sys.exit(f"the two runs differ in {key}: they are not of the same build on the same data")
     (DOCS / "benchmarks-public.json").write_text(
         json.dumps(dict(schema="dostoevsky.benchmarks/1", open_and_first_query=main_run, commit_count=sweep), indent=2)
         + "\n"

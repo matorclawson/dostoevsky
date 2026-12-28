@@ -707,7 +707,16 @@ impl View {
             require(body.is_char_boundary(a), "D0_UTF8")?;
             if start.is_none() && d.len > limit {
                 let mut hits = vec![];
+                // Most words of a body are no query term: ask the map only about a word that shares its first
+                // byte and its length with one.
+                let mut shapes = [0u64; 256];
+                for term in w.keys() {
+                    shapes[term.as_bytes()[0] as usize] |= 1 << term.len().min(63);
+                }
                 borrowed(&body, self.unicode, |t, l, r| {
+                    if shapes[t.as_bytes()[0] as usize] & (1 << t.len().min(63)) == 0 {
+                        return;
+                    }
                     if let Some((term, &weight)) = w.get_key_value(t) {
                         if r - l <= limit {
                             hits.push((l, r, term, weight))

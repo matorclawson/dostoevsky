@@ -163,7 +163,8 @@ jobs:
           import json, sys
           for package in json.load(sys.stdin)['packages']:
               if package['name'] == 'dostoevsky-cli':
-                  print(*[t['name'] for t in package['targets'] if 'bin' in t['kind']])
+                  # dost-conform drives the conformance checks of this repository; it is not an installed program.
+                  print(*[t['name'] for t in package['targets'] if 'bin' in t['kind'] and t['name'] != 'dost-conform'])
           ")"
           for name in $names; do cp "rust/target/release/${name}" "dist-cli/${stage}/"; done
           cp LICENSE README.md "dist-cli/${stage}/"

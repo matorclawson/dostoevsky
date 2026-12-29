@@ -1,5 +1,5 @@
 //! The entry points of the server, gateway, storage and repair tools. Each is reached as a subcommand of
-//! `dostoevsky` and, until the old names are removed, as a program of its own.
+//! `dostoevsky`.
 
 use std::ffi::{OsStr, OsString};
 

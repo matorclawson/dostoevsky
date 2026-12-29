@@ -39,12 +39,12 @@ RUST_DRIVER = .dev/rust-target/release/dost-conform
 
 .PHONY: rust-check rust-driver conformance-rust gateway-clients
 .PHONY: rust-install rust-install-test rust-build rust-gateway
-rust-build: ## Build the Rust gateway and server into .dev/bin
+rust-build: ## Build the Rust dostoevsky command into .dev/bin
 	@mkdir -p .dev/bin
-	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/cargo_built.py --cargo "$(CARGO)" --into .dev/bin dostoevsky-gateway dostoevsky-server
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/cargo_built.py --cargo "$(CARGO)" --into .dev/bin dostoevsky
 
-rust-gateway: rust-build ## Run the Rust gateway on loopback (needs DOSTOEVSKY_TOKEN; make one with: .dev/bin/dostoevsky-gateway-rust -gen-token)
-	@exec .dev/bin/dostoevsky-gateway-rust
+rust-gateway: rust-build ## Run the Rust gateway on loopback (needs DOSTOEVSKY_TOKEN; make one with: .dev/bin/dostoevsky-rust gateway -gen-token)
+	@exec .dev/bin/dostoevsky-rust gateway
 
 SHA256 = $$(command -v sha256sum >/dev/null && echo sha256sum || echo shasum -a 256)
 # The new files are prepared in a private directory inside DESTDIR, under a lock, and only then renamed into place.
@@ -91,9 +91,9 @@ conformance-rust: rust-driver ## Run engine conformance on the Rust engine
 	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) scripts/conformance.py --engine rust=$(RUST_DRIVER)
 
 contracts: conformance-rust rust-build ## Run wire and server contracts against Rust
-	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) contracts/v1/wire/run.py --server rust=.dev/bin/dostoevsky-server-rust
-	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) contracts/v1/server/run.py --server rust=.dev/bin/dostoevsky-server-rust --lacks rust=inherit
-	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) contracts/v1/gateway/run.py --gateway rust=.dev/bin/dostoevsky-gateway-rust --lacks rust=inherit
+	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) contracts/v1/wire/run.py --server rust=".dev/bin/dostoevsky-rust serve"
+	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) contracts/v1/server/run.py --server rust=".dev/bin/dostoevsky-rust serve" --lacks rust=inherit
+	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) contracts/v1/gateway/run.py --gateway rust=".dev/bin/dostoevsky-rust gateway" --lacks rust=inherit
 
 .PHONY: python-binding-test
 python-binding-test: ## Build and test the plain, seam and sdk18 Python bindings
@@ -173,8 +173,8 @@ npm-tarballs-test: ## Test the script behind npm-tarballs: its record with names
 
 gateway-clients: ## The clients of every language against the Rust engine's gateway: CLIENT_LANGUAGES="python java" for a subset
 	@mkdir -p .dev/bin
-	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/cargo_built.py --cargo "$(CARGO)" --into .dev/bin dostoevsky-gateway
-	@DOSTOEVSKY_TEST_GATEWAY=.dev/bin/dostoevsky-gateway-rust PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=clients/python python3 scripts/client_interop.py $(CLIENT_LANGUAGES)
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/cargo_built.py --cargo "$(CARGO)" --into .dev/bin dostoevsky
+	@DOSTOEVSKY_TEST_GATEWAY=".dev/bin/dostoevsky-rust gateway" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=clients/python python3 scripts/client_interop.py $(CLIENT_LANGUAGES)
 
 # Clients in other languages (see docs/clients.md). Each target needs only its own toolchain.
 JAVAC ?= javac

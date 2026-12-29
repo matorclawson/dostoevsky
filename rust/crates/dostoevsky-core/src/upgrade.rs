@@ -64,7 +64,7 @@ pub(crate) fn upgrade_required(dir: &Path) -> Error {
         format!(
             "journal upgrade required: {dir} was written by 0.2.x (or holds only an interrupted first write, which \
              does not say), and upgrading is one way (0.2.x cannot open it afterwards). Stop the application, back \
-             up the directory by copying it, then run: dost-repair -data {dir} -upgrade"
+             up the directory by copying it, then run: dostoevsky repair -data {dir} -upgrade"
         ),
     )
 }

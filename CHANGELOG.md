@@ -6,6 +6,10 @@ Dostoevsky is an MIT-licensed Rust engine for durable messaging and stream proce
 
 ## Unreleased
 
+### Removed
+
+- **Breaking: the separate server and tool programs.** `dostoevsky-server`, `dostoevsky-gateway`, `dost-storage` and `dost-repair` are no longer built; use `dostoevsky serve`, `gateway`, `storage` and `repair`, with the same flags.
+
 ### Added
 
 - **Paged saved ranked view (experimental, Rust, off by default).** `Compartment::experimental_paged_ranked` saves the ranked view in a second format, in files `<id>.d0.rankp.*`, and reads dictionary and posting pages for the terms a query asks for. The default format is unchanged.

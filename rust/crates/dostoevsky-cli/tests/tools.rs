@@ -24,7 +24,7 @@ fn the_repair_tool_asks_for_a_directory_and_ends_with_two() {
     assert!(out.is_empty());
     assert_eq!(
         String::from_utf8(err).unwrap(),
-        "usage: dost-repair -data DIR [-repair [-discard-later-frames] | -upgrade]\n"
+        "usage: dostoevsky repair -data DIR [-repair [-discard-later-frames] | -upgrade]\n"
     );
 }
 

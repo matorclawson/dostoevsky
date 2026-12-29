@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs the gateway contract cases against one or more gateways, from outside. Standard library only.
 
-    python3 contracts/v1/gateway/run.py --gateway go=PATH/TO/dostoevsky-gateway [--gateway other=PATH] [--case NAME]
+    python3 contracts/v1/gateway/run.py --gateway rust="PATH/TO/dostoevsky gateway" [--gateway other=COMMAND] [--case NAME]
 
 The held sockets, the way a process is started and stopped and the case rules are those of the server area, whose
 runner this one imports. README.md beside the cases describes the steps.

@@ -53,11 +53,11 @@ A group is not a transaction. A crash can persist a prefix of it, so retry each 
 
 **What happens on open.** Recovery replays every complete frame and rebuilds the index. A torn final frame is cut off. A frame that fails its checksum stops recovery with an error that names the offset, because that is corruption, not a crash. Recovery then syncs the accepted prefix before any new write is acknowledged. `Node.Truncated` reports a torn frame that was cut off.
 
-**When open refuses.** A damaged frame is not removed on its own: that could discard acknowledged records. An operator decides, with `dost-repair`. Run it **on the host that holds the data directory, as the user that owns it, with the application stopped; no sudo**:
+**When open refuses.** A damaged frame is not removed on its own: that could discard acknowledged records. An operator decides, with `dostoevsky repair`. Run it **on the host that holds the data directory, as the user that owns it, with the application stopped; no sudo**:
 
 ```sh
-go run ./cmd/dost-repair -data /path/to/data            # inspect: changes nothing
-go run ./cmd/dost-repair -data /path/to/data -repair    # copy what follows the last good frame aside, then truncate
+dostoevsky repair -data /path/to/data            # inspect: changes nothing
+dostoevsky repair -data /path/to/data -repair    # copy what follows the last good frame aside, then truncate
 ```
 
 The copy is `journal.v1.damaged-<time>` in the same directory. If frames that verify follow the damage, repair refuses, because truncating would lose them: restore a [backup](../README.md), or add `-discard-later-frames` to lose them knowingly. The damaged frame itself may have been acknowledged. Inspecting needs write permission too, because it takes the directory's lock. The tool checks frames, not their meaning: it cannot fix a journal whose intact frames contradict each other. The same is available in Go as `InspectJournal` and `RepairJournal`.
@@ -65,7 +65,7 @@ The copy is `journal.v1.damaged-<time>` in the same directory. If frames that ve
 **A directory written by 0.2.x** is not opened as it is: `Open` returns `ErrUpgradeRequired` and changes nothing, because upgrading is one way. On the host that holds the directory, as its owner, with the application stopped, no sudo: copy the directory somewhere safe, then
 
 ```sh
-go run ./cmd/dost-repair -data /path/to/data -upgrade
+dostoevsky repair -data /path/to/data -upgrade
 ```
 
 It keeps `journal.v1.pre-upgrade-<time>` as well, so the directory needs free space for a second copy of the journal; delete it once the upgraded directory has been opened and checked and you will not go back. To go back, restore your copy and run the old version. A directory that 0.3.0 or later has already opened needs nothing.

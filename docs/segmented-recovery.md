@@ -16,7 +16,7 @@ A workload whose retained IDs exceed the filter budget, for example one scanning
 
 **Keep consumer group state small.** Every segment starts with a checkpoint holding all groups' state, and records must fit in the first 4 GiB of a segment. A store whose checkpoint leaves no room refuses publishes with the limit error. Commits are still accepted, but this version cannot delete a group, and a group that has reached the end of its partition cannot commit again while publishes are refused. **There is no tested way out of this state in place.** Stay far below the limit.
 
-**Do not run `dost-repair` or the upgrade tool of an earlier release on a segmented directory.** An old repair can remove the format marker and leave the segment data behind.
+**Do not run `dostoevsky repair` or the upgrade tool of an earlier release on a segmented directory.** An old repair can remove the format marker and leave the segment data behind.
 
 **An interrupted first initialization** (stopped before the format marker was completely written) acknowledged nothing. `OpenSegmented` and `workflow.Open` clear it and start again when `segments/` is empty, holds only staging files, or holds the first segment with nothing after its start checkpoint, with or without a range file naming exactly that segment; `segments/` must be a real directory, never a link. Plain `Open` refuses it. A directory refused for holding anything else is left untouched: keep it for diagnosis and initialize a new one elsewhere. Only if you know the directory is new and never served a write may you delete it yourself.
 
@@ -25,15 +25,15 @@ A workload whose retained IDs exceed the filter budget, for example one scanning
 Stop the source application. Set aside enough space for both stores and your backup. Supply the application's current topology JSON with its exact node, node list and topic counts. Opening a store performs ordinary recovery and can truncate an incomplete active tail. The CLI accepts a new destination with an existing parent. Keep the destination under exclusive operator control while the copy runs.
 
 ```sh
-make dev-storage
-.dev/bin/dost-storage -mode migrate -config topology.json -data legacy-store -dest segmented-store
-.dev/bin/dost-storage -mode verify -config topology.json -data segmented-store
+make rust-build
+.dev/bin/dostoevsky-rust storage -mode migrate -config topology.json -data legacy-store -dest segmented-store
+.dev/bin/dostoevsky-rust storage -mode verify -config topology.json -data segmented-store
 ```
 
 Point the application at the verified directory. The source retains the state it held at cutover. To carry forward writes made after cutover into a legacy application, stop the writer and export a fresh snapshot.
 
 ```sh
-.dev/bin/dost-storage -mode backup -config topology.json -data segmented-store -dest rollback-store
+.dev/bin/dostoevsky-rust storage -mode backup -config topology.json -data segmented-store -dest rollback-store
 ```
 
 Open the export with the previous legacy reader. Migration and export preserve retained offsets, timestamps, payload bytes, keys, IDs, floors and consumer state. Both operations publish their destination by renaming a synced staging directory. Back up the source before running older storage utilities. The current legacy repair tool refuses segmented directories.

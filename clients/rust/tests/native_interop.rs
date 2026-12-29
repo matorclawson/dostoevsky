@@ -1,5 +1,5 @@
-//! The native client against a real `dostoevsky-server`. Skipped unless both are set:
-//! `DOSTOEVSKY_SERVER`, the server binary, and `DOSTOEVSKY_WORK`, a new empty directory with a
+//! The native client against a real `dostoevsky serve`. Skipped unless both are set:
+//! `DOSTOEVSKY_SERVER`, the dostoevsky binary, and `DOSTOEVSKY_WORK`, a new empty directory with a
 //! short path (a unix socket path is limited to about 100 bytes).
 
 use dostoevsky_client::native::{NativeClient, NativeError};
@@ -21,6 +21,7 @@ struct Server {
 impl Server {
     fn start(binary: &Path, data: &Path, listen: [&str; 2]) -> Self {
         let mut child = Command::new(binary)
+            .arg("serve")
             .arg("-data")
             .arg(data)
             .args(listen)

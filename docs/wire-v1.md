@@ -189,7 +189,7 @@ Passing one of the first three closes the connection; after the idle one the ser
 
 A server answers with the highest version both sides speak, or `unsupported_version`. Anything that changes bytes on the wire needs a new version; version 1 receivers reject flags and unknown types.
 
-## Notes on this implementation (`dostoevsky-server`)
+## Notes on this implementation (`dostoevsky serve`)
 
 * **Read and position tasks are capped server-wide** (4,608 by default, `-read-tasks`), apart from the limit on waiting reads. At the cap a read is refused with the limit code before the record is looked up, even when it is stored.
 * **`storage_failure` does not say whether a write took effect.** After the server restarts, retry a publish with the same ID and content, and read the position before repeating a commit.

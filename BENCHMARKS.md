@@ -1,6 +1,6 @@
 # Benchmarks
 
-Every figure in the first section comes from a harness in this repository, with its raw rows. It has been run by the maintainers only; nobody else has reproduced it yet.
+Every figure in the first section comes from a harness in this repository, with its raw rows. It has been run by the project's own agents only; nobody outside the project has reproduced it.
 
 ## Ranked search in a compartment: open and first query
 
@@ -8,19 +8,19 @@ A compartment is an encrypted store with ranked search. It is a build feature (`
 
 ![Median and 95th percentile time to open a compartment and answer the first query, default and paged formats](docs/img/ranked-open.svg)
 
-SciFact, 5,183 documents in 104 commits, 24 new processes per format, alternating. Times in ms.
+SciFact, 5,183 documents in 104 commits, 24 new processes per format, alternating, on macOS (Apple M4 Pro). Times in ms. [Linux](#linux-aarch64) is slower.
 
 | Format | Open + first query, median | p95 | Worst | Under 15 ms | Peak memory after first reply, MiB |
 |---|---:|---:|---:|---:|---:|
-| default | 25.6 | 36.7 | 44.4 | 0 of 24 | 47.7 |
-| paged (opt-in) | 15.1 | 15.7 | 16.7 | 9 of 24 | 29.8 |
+| default | 25.0 | 25.5 | 34.3 | 0 of 24 | 47.6 |
+| paged (opt-in) | 14.8 | 15.3 | 15.5 | 14 of 24 | 29.8 |
 
 After the first query, per query, in ms. Each process computes its own p50 and p95 over its queries; the table gives the median of those across the 24 processes. These are not percentiles of all queries pooled, and not the p95 of start-up times above.
 
 | Format | First pass over 299 more queries: p50 / p95 | All 300 again: p50 / p95 |
 |---|---:|---:|
-| default | 0.33 / 0.67 | 0.32 / 0.65 |
-| paged (opt-in) | 0.53 / 1.04 | 0.32 / 0.65 |
+| default | 0.32 / 0.65 | 0.31 / 0.63 |
+| paged (opt-in) | 0.51 / 0.99 | 0.32 / 0.63 |
 
 The paged format starts faster and uses less memory, and is **slower on the first pass**: it reads each new term's postings when a query first asks for them.
 
@@ -32,22 +32,40 @@ The same documents written in larger or smaller batches, 12 processes per format
 
 | Commits | default: median / p95 | paged: median / p95 |
 |---:|---:|---:|
-| 104 | 27.7 / 58.0 | 15.5 / 24.7 |
-| 519 | 25.6 / 26.3 | 15.1 / 15.7 |
-| 5,183 | 31.9 / 37.3 | 21.9 / 22.9 |
+| 104 | 25.1 / 25.5 | 14.8 / 15.0 |
+| 519 | 25.1 / 25.7 | 15.0 / 16.0 |
+| 5,183 | 32.6 / 33.5 | 21.8 / 23.0 |
 
 With 12 readings the p95 is the slowest one. Load was not recorded per row.
 
+### Linux aarch64
+
+The same commit, data and returned hits, on a shared Linux aarch64 host. Times in ms.
+
+| Format | Open + first query, median | p95 | Worst | Under 15 ms | Peak memory after first reply, MiB |
+|---|---:|---:|---:|---:|---:|
+| default | 77.8 | 95.1 | 97.9 | 0 of 24 | 44.4 |
+| paged (opt-in) | 30.9 | 37.8 | 37.9 | 0 of 24 | 26.3 |
+
+First pass, p50 / p95 per query: default 0.82 / 1.70, paged 1.30 / 2.52.
+
+| Commits | default: median / p95 | paged: median / p95 |
+|---:|---:|---:|
+| 104 | 77.8 / 125.2 | 32.3 / 39.1 |
+| 519 | 76.6 / 105.4 | 32.3 / 42.9 |
+| 5,183 | 81.8 / 154.5 | 44.2 / 107.9 |
+
 ### Where this was measured
 
-- **Machine:** Apple M4 Pro, macOS (Darwin 27.2.0, arm64), Rust 1.97.0, CPython 3.14.3, default compiler flags, 28 December 2026.
-- **Code:** commit `1c1b1333`, which is `main` at `f121bbf9` plus the benchmark script.
-- **Not a quiet machine:** it is shared with other work. The one-minute load was 4.0 to 8.7 during the first table and 8.7 down to 5.5 during the second.
-- **Not measured:** Linux, x86-64, a cold disk (the operating system's cache was not dropped), and stores larger than SciFact.
+- **macOS:** Apple M4 Pro, Darwin 27.2.0, arm64, Rust 1.97.0, CPython 3.14.3, default compiler flags, 29 December 2026.
+- **Linux:** kernel 7.0.0, aarch64, Rust 1.97.0, CPython 3.14.4, default compiler flags, 29 December 2026.
+- **Code:** commit `fa15930c` on both.
+- **Not quiet machines:** both are shared with other work, and competing builds were seen on the Linux host. One-minute load is known only at the start and end of each run. macOS: 4.1 and 4.4 (first table), 4.4 and 4.8 (by commits). Linux: 4.3 and 3.5, then 3.3 and 3.9.
+- **Not measured:** x86-64, a cold disk (the operating system's cache was not dropped), and stores larger than SciFact.
 
 ### Reproduce it
 
-See [benchmarks/ranked](benchmarks/ranked/README.md) for the dataset, the build and three commands. The results here, for programs: [docs/benchmarks-public.json](docs/benchmarks-public.json), with one row per process in [open](docs/results/2026-12-28-ranked-open-darwin-arm64.csv) and [commits](docs/results/2026-12-28-ranked-commits-darwin-arm64.csv).
+See [benchmarks/ranked](benchmarks/ranked/README.md) for the dataset, the build and three commands. The macOS results, for programs: [docs/benchmarks-public.json](docs/benchmarks-public.json). One row per process: macOS [open](docs/results/2026-12-29-ranked-open-darwin-arm64.csv) and [commits](docs/results/2026-12-29-ranked-commits-darwin-arm64.csv), Linux [open](docs/results/2026-12-29-ranked-open-linux-aarch64.csv) and [commits](docs/results/2026-12-29-ranked-commits-linux-aarch64.csv).
 
 ## Other measurements
 

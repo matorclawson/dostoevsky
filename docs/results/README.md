@@ -29,4 +29,4 @@ cell, so a later cell of the same trial can carry an earlier cell's peak.
 
 ## Ranked search, 28 December 2026
 
-`2026-12-28-ranked-open-darwin-arm64.csv` and `2026-12-28-ranked-commits-darwin-arm64.csv` are not from the server described above. They are the per-process rows of [benchmarks/ranked](../../benchmarks/ranked/README.md) on an Apple M4 Pro, summarised in [BENCHMARKS.md](../../BENCHMARKS.md).
+The `2026-12-29-ranked-*.csv` files (macOS arm64 and Linux aarch64) are not from the server described above. They are the per-process rows of [benchmarks/ranked](../../benchmarks/ranked/README.md) summarised in [BENCHMARKS.md](../../BENCHMARKS.md).

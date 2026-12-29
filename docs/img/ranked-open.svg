@@ -2,19 +2,19 @@
 <title>Open a compartment and answer the first query</title>
 <rect width="720" height="182" fill="#ffffff"/>
 <text x="16.0" y="24.0" fill="#191919" font-size="15" text-anchor="start" font-weight="600">Open a compartment and answer the first query</text>
-<text x="16.0" y="44.0" fill="#666666" font-size="12" text-anchor="start" font-weight="normal">Apple M4 Pro, Darwin arm64, commit fa15930c. Bar: median. Black tick: 95th percentile. Lower is better.</text>
+<text x="16.0" y="44.0" fill="#666666" font-size="12" text-anchor="start" font-weight="normal">Apple M4 Max, Darwin arm64, commit 6a1217d0. Bar: median. Black tick: 95th percentile. Lower is better.</text>
 <rect x="16" y="56" width="12" height="12" rx="3" fill="#257de0"/>
 <text x="34.0" y="66.0" fill="#191919" font-size="12" text-anchor="start" font-weight="normal">default format</text>
 <rect x="186" y="56" width="12" height="12" rx="3" fill="#f47230"/>
 <text x="204.0" y="66.0" fill="#191919" font-size="12" text-anchor="start" font-weight="normal">paged format (opt-in)</text>
 <text x="180.0" y="110.0" fill="#191919" font-size="13" text-anchor="end" font-weight="normal">5,183 documents</text>
-<path d="M190 84h369.7a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-369.7z" fill="#257de0"/>
+<path d="M190 84h362.4a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-362.4z" fill="#257de0"/>
 <path d="M570.0 84v18" stroke="#191919" stroke-width="2"/>
-<text x="578.0" y="97.0" fill="#191919" font-size="12" text-anchor="start" font-weight="normal">25.0 ms  (p95 25.5)</text>
-<path d="M190 108h217.6a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-217.6z" fill="#f47230"/>
-<path d="M418.8 108v18" stroke="#191919" stroke-width="2"/>
-<text x="426.8" y="121.0" fill="#191919" font-size="12" text-anchor="start" font-weight="normal">14.8 ms  (p95 15.3)</text>
-<path d="M413.8 76V138" stroke="#666666" stroke-dasharray="4 4"/>
-<text x="413.8" y="152.0" fill="#666666" font-size="12" text-anchor="middle" font-weight="normal">15 ms</text>
+<text x="578.0" y="97.0" fill="#191919" font-size="12" text-anchor="start" font-weight="normal">23.0 ms  (p95 23.8)</text>
+<path d="M190 108h211.6a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-211.6z" fill="#f47230"/>
+<path d="M423.7 108v18" stroke="#191919" stroke-width="2"/>
+<text x="431.7" y="121.0" fill="#191919" font-size="12" text-anchor="start" font-weight="normal">13.5 ms  (p95 14.6)</text>
+<path d="M429.3 76V138" stroke="#666666" stroke-dasharray="4 4"/>
+<text x="429.3" y="152.0" fill="#666666" font-size="12" text-anchor="middle" font-weight="normal">15 ms</text>
 <path d="M190 76V138" stroke="#e5e5e5"/>
 </svg>

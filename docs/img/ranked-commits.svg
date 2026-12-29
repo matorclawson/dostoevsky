@@ -2,31 +2,31 @@
 <title>The same, by the number of commits in the log</title>
 <rect width="720" height="322" fill="#ffffff"/>
 <text x="16.0" y="24.0" fill="#191919" font-size="15" text-anchor="start" font-weight="600">The same, by the number of commits in the log</text>
-<text x="16.0" y="44.0" fill="#666666" font-size="12" text-anchor="start" font-weight="normal">Apple M4 Pro, Darwin arm64, commit fa15930c. Bar: median. Black tick: 95th percentile. Lower is better.</text>
+<text x="16.0" y="44.0" fill="#666666" font-size="12" text-anchor="start" font-weight="normal">Apple M4 Max, Darwin arm64, commit 6a1217d0. Bar: median. Black tick: 95th percentile. Lower is better.</text>
 <rect x="16" y="56" width="12" height="12" rx="3" fill="#257de0"/>
 <text x="34.0" y="66.0" fill="#191919" font-size="12" text-anchor="start" font-weight="normal">default format</text>
 <rect x="186" y="56" width="12" height="12" rx="3" fill="#f47230"/>
 <text x="204.0" y="66.0" fill="#191919" font-size="12" text-anchor="start" font-weight="normal">paged format (opt-in)</text>
 <text x="180.0" y="110.0" fill="#191919" font-size="13" text-anchor="end" font-weight="normal">104 commits</text>
-<path d="M190 84h280.8a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-280.8z" fill="#257de0"/>
-<path d="M479.2 84v18" stroke="#191919" stroke-width="2"/>
-<text x="487.2" y="97.0" fill="#191919" font-size="12" text-anchor="start" font-weight="normal">25.1 ms  (p95 25.5)</text>
-<path d="M190 108h164.2a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-164.2z" fill="#f47230"/>
-<path d="M360.3 108v18" stroke="#191919" stroke-width="2"/>
-<text x="368.3" y="121.0" fill="#191919" font-size="12" text-anchor="start" font-weight="normal">14.8 ms  (p95 15.0)</text>
+<path d="M190 84h293.2a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-293.2z" fill="#257de0"/>
+<path d="M494.3 84v18" stroke="#191919" stroke-width="2"/>
+<text x="502.3" y="97.0" fill="#191919" font-size="12" text-anchor="start" font-weight="normal">22.8 ms  (p95 23.4)</text>
+<path d="M190 108h172.0a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-172.0z" fill="#f47230"/>
+<path d="M369.6 108v18" stroke="#191919" stroke-width="2"/>
+<text x="377.6" y="121.0" fill="#191919" font-size="12" text-anchor="start" font-weight="normal">13.5 ms  (p95 13.8)</text>
 <text x="180.0" y="180.0" fill="#191919" font-size="13" text-anchor="end" font-weight="normal">519 commits</text>
-<path d="M190 154h281.5a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-281.5z" fill="#257de0"/>
-<path d="M482.0 154v18" stroke="#191919" stroke-width="2"/>
-<text x="490.0" y="167.0" fill="#191919" font-size="12" text-anchor="start" font-weight="normal">25.1 ms  (p95 25.7)</text>
-<path d="M190 178h166.0a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-166.0z" fill="#f47230"/>
-<path d="M371.6 178v18" stroke="#191919" stroke-width="2"/>
-<text x="379.6" y="191.0" fill="#191919" font-size="12" text-anchor="start" font-weight="normal">15.0 ms  (p95 16.0)</text>
+<path d="M190 154h298.6a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-298.6z" fill="#257de0"/>
+<path d="M495.9 154v18" stroke="#191919" stroke-width="2"/>
+<text x="503.9" y="167.0" fill="#191919" font-size="12" text-anchor="start" font-weight="normal">23.3 ms  (p95 23.5)</text>
+<path d="M190 178h173.3a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-173.3z" fill="#f47230"/>
+<path d="M372.1 178v18" stroke="#191919" stroke-width="2"/>
+<text x="380.1" y="191.0" fill="#191919" font-size="12" text-anchor="start" font-weight="normal">13.6 ms  (p95 14.0)</text>
 <text x="180.0" y="250.0" fill="#191919" font-size="13" text-anchor="end" font-weight="normal">5,183 commits</text>
-<path d="M190 224h366.4a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-366.4z" fill="#257de0"/>
+<path d="M190 224h368.5a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-368.5z" fill="#257de0"/>
 <path d="M570.0 224v18" stroke="#191919" stroke-width="2"/>
-<text x="578.0" y="237.0" fill="#191919" font-size="12" text-anchor="start" font-weight="normal">32.6 ms  (p95 33.5)</text>
-<path d="M190 248h243.6a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-243.6z" fill="#f47230"/>
-<path d="M450.8 248v18" stroke="#191919" stroke-width="2"/>
-<text x="458.8" y="261.0" fill="#191919" font-size="12" text-anchor="start" font-weight="normal">21.8 ms  (p95 23.0)</text>
+<text x="578.0" y="237.0" fill="#191919" font-size="12" text-anchor="start" font-weight="normal">28.6 ms  (p95 29.2)</text>
+<path d="M190 248h249.3a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-249.3z" fill="#f47230"/>
+<path d="M452.9 248v18" stroke="#191919" stroke-width="2"/>
+<text x="460.9" y="261.0" fill="#191919" font-size="12" text-anchor="start" font-weight="normal">19.5 ms  (p95 20.2)</text>
 <path d="M190 76V278" stroke="#e5e5e5"/>
 </svg>

@@ -59,14 +59,14 @@ print(c.read("jobs", ack.partition, ack.offset).value)
 
 ## Benchmarks
 
-Ranked search over 5,183 documents (SciFact) in an encrypted compartment: time for a new process to open the store and answer its first query. 24 processes per format, commit `fa15930c`, on shared machines, run by the project's own agents only. The chart shows macOS (Apple M4 Pro); Linux aarch64 is slower.
+Ranked search over 5,183 documents (SciFact) in an encrypted compartment: time for a new process to open the store and answer its first query. 24 processes per format, on shared machines, run by the project's own agents only. The chart shows macOS (Apple M4 Max, commit `6a1217d0`); Linux aarch64 (`fa15930c`) is slower.
 
 ![Median and 95th percentile time to open a compartment and answer the first query, default and paged formats](docs/img/ranked-open.svg)
 
 | Format | macOS median / p95 | Under 15 ms | Linux median / p95 | Under 15 ms |
 |---|---:|---:|---:|---:|
-| default | 25.0 / 25.5 ms | 0 of 24 | 77.8 / 95.1 ms | 0 of 24 |
-| paged (opt-in) | 14.8 / 15.3 ms | 14 of 24 | 30.9 / 37.8 ms | 0 of 24 |
+| default | 23.0 / 23.8 ms | 0 of 24 | 77.8 / 95.1 ms | 0 of 24 |
+| paged (opt-in) | 13.5 / 14.7 ms | 24 of 24 | 30.9 / 37.8 ms | 0 of 24 |
 
 The paged format is slower on the first pass over new queries. Compartments are a build feature (`sdk18`), not part of the published Python wheel. [Method, raw rows and how to reproduce](BENCHMARKS.md).
 

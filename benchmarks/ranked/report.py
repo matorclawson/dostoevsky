@@ -67,6 +67,10 @@ def main():
     for key in ("commit", "module", "dataset", "hits_sha256"):
         if main_run[key] != sweep[key]:
             sys.exit(f"the two runs differ in {key}: they are not of the same build on the same data")
+    # One venue labels both charts. Load differs from run to run and is recorded with each.
+    for key in ("system", "release", "machine", "cpu", "python"):
+        if main_run["venue"][key] != sweep["venue"][key]:
+            sys.exit(f"the two runs differ in {key}: they are not of the same machine")
     (DOCS / "benchmarks-public.json").write_text(
         json.dumps(dict(schema="dostoevsky.benchmarks/1", open_and_first_query=main_run, commit_count=sweep), indent=2)
         + "\n"

@@ -142,8 +142,8 @@ def summarize(readings):
     return out
 
 
-def sh(*command):
-    done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+def sh(*command, cwd=None):
+    done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, cwd=cwd)
     return done.stdout.strip()
 
 
@@ -156,7 +156,8 @@ def build(into):
     if changed:
         sys.exit(f"the checkout has changes, so no commit names what would be measured:\n{changed}")
     commit = sh("git", "-C", str(ROOT), "rev-parse", "HEAD")
-    rustc = sh("rustc", "--version")
+    # From rust/, as cargo is run: rust-toolchain.toml there picks the compiler.
+    rustc = sh("rustc", "--version", cwd=ROOT / "rust")
     if not commit or not rustc:
         sys.exit("run this in a git checkout with rustc on PATH: the result must name its commit and compiler")
     command = ["cargo", "build", "--locked", "--profile", "addon", "--features", "sdk18", "-p", "dostoevsky-py",

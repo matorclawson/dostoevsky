@@ -1500,6 +1500,9 @@ mod tests {
                 "anchor_sync",
                 "retired",
             ] {
+                // Shown when the test fails: a failed call returns an error that does not say where it came from.
+                let step = |name: &str| println!("STEP30,{at},{g},{name}");
+                step("create");
                 let (t, v) = fixture()?;
                 let mut c = v.create_new("a", K)?;
                 for _ in 0..2 {
@@ -1507,6 +1510,7 @@ mod tests {
                     c.flush()?;
                 }
                 drop(c);
+                step("child");
                 let s = std::process::Command::new(std::env::current_exe()?)
                     .args(["--exact", std::thread::current().name().unwrap()])
                     .env("DOST30_CHILD", &t.0)
@@ -1515,6 +1519,7 @@ mod tests {
                     .status()?;
                 assert_eq!(s.signal(), Some(9));
                 let before = snap(&t.0);
+                step("reopen");
                 let result = v.open_existing("a", K);
                 let observed = match at {
                     "torn_wal" | "torn_anchor" => {

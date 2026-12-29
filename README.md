@@ -66,7 +66,7 @@ Ranked search over 5,183 documents (SciFact) in an encrypted compartment: time f
 | Format | macOS median / p95 | Under 15 ms | Linux median / p95 | Under 15 ms |
 |---|---:|---:|---:|---:|
 | default | 23.0 / 23.8 ms | 0 of 24 | 77.8 / 95.1 ms | 0 of 24 |
-| paged (opt-in) | 13.5 / 14.7 ms | 24 of 24 | 30.9 / 37.8 ms | 0 of 24 |
+| paged (opt-in) | 13.5 / 14.6 ms | 24 of 24 | 30.9 / 37.8 ms | 0 of 24 |
 
 The paged format is slower on the first pass over new queries. Compartments are a build feature (`sdk18`), not part of the published Python wheel. [Method, raw rows and how to reproduce](BENCHMARKS.md).
 

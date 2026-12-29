@@ -13,7 +13,7 @@ SciFact, 5,183 documents in 104 commits, 24 new processes per format, alternatin
 | Format | Open + first query, median | p95 | Worst | Under 15 ms | Peak memory after first reply, MiB |
 |---|---:|---:|---:|---:|---:|
 | default | 23.0 | 23.8 | 24.1 | 0 of 24 | 56.0 |
-| paged (opt-in) | 13.5 | 14.7 | 14.7 | 24 of 24 | 38.7 |
+| paged (opt-in) | 13.5 | 14.6 | 14.7 | 24 of 24 | 38.7 |
 
 After the first query, per query, in ms. Each process computes its own p50 and p95 over its queries; the table gives the median of those across the 24 processes. These are not percentiles of all queries pooled, and not the p95 of start-up times above.
 
@@ -40,7 +40,7 @@ With 12 readings the p95 is the slowest one. Load was not recorded per row.
 
 ### Linux aarch64
 
-The same commit, data and returned hits, on a shared Linux aarch64 host. Times in ms.
+The same Rust sources, data and returned hits as the macOS table, on a shared Linux aarch64 host, at commit `fa15930c` (macOS: `6a1217d0`). Times in ms.
 
 | Format | Open + first query, median | p95 | Worst | Under 15 ms | Peak memory after first reply, MiB |
 |---|---:|---:|---:|---:|---:|

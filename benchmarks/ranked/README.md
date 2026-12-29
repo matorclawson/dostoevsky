@@ -20,6 +20,17 @@ python3 benchmarks/ranked/report.py .dev/bench-main/summary.json .dev/bench-swee
 
 Each output directory holds `summary.json` and one row per process in `readings.csv`. `summary.json` records the commit, the SHA-256 of the module built from it and of the three dataset files, the compiler and flags, the machine, and the one-minute load at the start and at the end of the run.
 
+## Measuring on another machine
+
+A machine of the same operating system and architecture can measure without Rust or a checkout. Build where the toolchain is, copy `bench.py`, the built directory and SciFact across, and measure there:
+
+```sh
+python3 benchmarks/ranked/bench.py --build-only .dev/bench-module
+python3 bench.py --prebuilt bench-module --scifact scifact --out bench-main --processes 24
+```
+
+`summary.json` carries the commit and compiler of the build and the machine that measured, and the run refuses a module whose SHA-256 differs from the one recorded at build time.
+
 ## What a reading is
 
 - A new process, on a store written and saved before. The operating system's file cache is not dropped, so this is not the cost of a cold disk.

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Time a ranked-only open and its queries on SciFact, with the default and the paged checkpoint.
 
-The script builds the module it measures, from the checkout it is in, and records its digest.
+The script builds the module it measures, from the checkout it is in, and records its digest. A machine without the
+toolchain can measure a module built elsewhere: `--build-only DIR` there, `--prebuilt DIR` here.
 
 Each reading is a fresh process on a store saved before the run. The operating system's file cache is not dropped, so
 this is the cost of a new process, not of a cold disk. See benchmarks/ranked/README.md."""
@@ -184,24 +185,54 @@ def build(into):
     )
 
 
+def cpu_name():
+    return sh("sysctl", "-n", "machdep.cpu.brand_string") if sys.platform == "darwin" else platform.processor()
+
+
+def prebuilt(directory):
+    """The module and the record `--build-only` left in `directory`, for a machine that only measures."""
+    record = json.loads((directory / "build.json").read_text())
+    found = hashlib.sha256((directory / "module" / "pydostoevsky.abi3.so").read_bytes()).hexdigest()
+    if found != record["module"]["sha256"]:
+        sys.exit(f"the module is not the one build.json names: {found}")
+    return record["commit"], record["module"]
+
+
 def main():
     if sys.argv[1:2] == ["--child"]:
         mode, arm, store, module, data, batch = sys.argv[2:]
         print(json.dumps(child(mode, arm, store, module, data, int(batch))))
         return
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--scifact", required=True, help="the BEIR SciFact directory")
-    p.add_argument("--out", required=True, help="a new directory for the results")
+    p.add_argument("--scifact", help="the BEIR SciFact directory")
+    p.add_argument("--out", help="a new directory for the results")
+    where = p.add_mutually_exclusive_group()
+    where.add_argument("--build-only", metavar="DIR", help="build the module into a new directory and measure nothing")
+    where.add_argument("--prebuilt", metavar="DIR", help="measure the module --build-only left in DIR")
     p.add_argument("--processes", type=int, default=24, help="readings per arm")
     p.add_argument("--batches", default="50", help="documents per commit; several, comma separated, for a sweep")
     args = p.parse_args()
+    if args.build_only:
+        into = Path(args.build_only).resolve()
+        into.mkdir(parents=True)
+        commit, module = build(into / "module")
+        record = dict(commit=commit, module=dict(module, built_on=cpu_name()))
+        (into / "build.json").write_text(json.dumps(record, indent=2) + "\n")
+        return
+    if not args.scifact or not args.out:
+        p.error("--scifact and --out are needed to measure")
     args.scifact = str(Path(args.scifact).resolve())
     out = Path(args.out)
     out.mkdir(parents=True)
     results, readings = [], []
     with tempfile.TemporaryDirectory() as scratch:
-        args.module = str(Path(scratch) / "module")
-        commit, module = build(Path(args.module))
+        if args.prebuilt:
+            directory = Path(args.prebuilt).resolve()
+            args.module = str(directory / "module")
+            commit, module = prebuilt(directory)
+        else:
+            args.module = str(Path(scratch) / "module")
+            commit, module = build(Path(args.module))
         load_before = os.getloadavg()
         for batch in (int(b) for b in args.batches.split(",")):
             written, got = measure(args, batch, scratch)
@@ -215,13 +246,12 @@ def main():
         w = csv.DictWriter(f, fieldnames=list(readings[0]))
         w.writeheader()
         w.writerows(readings)
-    cpu = sh("sysctl", "-n", "machdep.cpu.brand_string") if sys.platform == "darwin" else platform.processor()
     data = Path(args.scifact)
     summary = dict(
         commit=commit,
         module=module,
         date=time.strftime("%Y-%m-%d", time.gmtime()),
-        venue=dict(system=platform.system(), release=platform.release(), machine=platform.machine(), cpu=cpu,
+        venue=dict(system=platform.system(), release=platform.release(), machine=platform.machine(), cpu=cpu_name(),
                    python=platform.python_version(), load_before=load_before, load_after=os.getloadavg()),
         dataset={
             name: hashlib.sha256((data / name).read_bytes()).hexdigest()

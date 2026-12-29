@@ -1,0 +1,217 @@
+{
+  "schema": "dostoevsky.benchmarks/1",
+  "open_and_first_query": {
+    "commit": "6a1217d03e959d4281bb5eb802370712e3f61b4b",
+    "module": {
+      "sha256": "adeb1a41c0bcb3698d5377af6632084b71a1a0999f849f214078fdc9244816b0",
+      "command": "cargo build --locked --profile addon --features sdk18 -p dostoevsky-py",
+      "rustc": "rustc 1.97.0 (2d8144b78 2026-07-07)",
+      "cflags": null,
+      "rustflags": null,
+      "built_on": "Apple M4 Pro"
+    },
+    "date": "2026-12-29",
+    "venue": {
+      "system": "Darwin",
+      "release": "27.2.0",
+      "machine": "arm64",
+      "cpu": "Apple M4 Max",
+      "python": "3.14.10",
+      "load_before": [
+        3.96142578125,
+        5.9052734375,
+        5.67529296875
+      ],
+      "load_after": [
+        4.34033203125,
+        5.86279296875,
+        5.66455078125
+      ]
+    },
+    "dataset": {
+      "corpus.jsonl": "dec31c8182f3d744c7d2c09423756fd1d17cbef75808db13ba01cc0aab4d1ac6",
+      "queries.jsonl": "8ff84a7c903f722981cd8d595c022660140c51867b27608a6d4910db86080313",
+      "qrels/test.tsv": "0864bb985e0ca2367ba217977e72004d549054b2b06666ed9d4825ac7c21284c"
+    },
+    "hits_sha256": "77886ccc2d51398417cee6dc68f20af28ca981ec8ff9d5fc434561d937f15c06",
+    "results": [
+      {
+        "batch": 50,
+        "documents": 5183,
+        "commits": 104,
+        "arms": {
+          "default": {
+            "processes": 24,
+            "open_first_ms_p50": 22.966979000000002,
+            "open_first_ms_p95": 23.817791,
+            "open_first_ms_max": 24.114709,
+            "under_15_ms": 0,
+            "open_ms": 10.775271,
+            "first_query_ms": 12.2319375,
+            "first_pass_p50_ms": 0.290083,
+            "first_pass_p95_ms": 0.593729,
+            "repeat_p50_ms": 0.2808125,
+            "repeat_p95_ms": 0.575312,
+            "rss_first_mib": 55.9609375
+          },
+          "paged": {
+            "processes": 24,
+            "open_first_ms_p50": 13.513667,
+            "open_first_ms_p95": 14.647209,
+            "open_first_ms_max": 14.7015,
+            "under_15_ms": 24,
+            "open_ms": 10.754708,
+            "first_query_ms": 2.7956455,
+            "first_pass_p50_ms": 0.465104,
+            "first_pass_p95_ms": 0.9260205,
+            "repeat_p50_ms": 0.2876875,
+            "repeat_p95_ms": 0.585646,
+            "rss_first_mib": 38.734375
+          }
+        }
+      }
+    ]
+  },
+  "commit_count": {
+    "commit": "6a1217d03e959d4281bb5eb802370712e3f61b4b",
+    "module": {
+      "sha256": "adeb1a41c0bcb3698d5377af6632084b71a1a0999f849f214078fdc9244816b0",
+      "command": "cargo build --locked --profile addon --features sdk18 -p dostoevsky-py",
+      "rustc": "rustc 1.97.0 (2d8144b78 2026-07-07)",
+      "cflags": null,
+      "rustflags": null,
+      "built_on": "Apple M4 Pro"
+    },
+    "date": "2026-12-29",
+    "venue": {
+      "system": "Darwin",
+      "release": "27.2.0",
+      "machine": "arm64",
+      "cpu": "Apple M4 Max",
+      "python": "3.14.10",
+      "load_before": [
+        4.34033203125,
+        5.86279296875,
+        5.66455078125
+      ],
+      "load_after": [
+        3.677734375,
+        5.111328125,
+        5.39501953125
+      ]
+    },
+    "dataset": {
+      "corpus.jsonl": "dec31c8182f3d744c7d2c09423756fd1d17cbef75808db13ba01cc0aab4d1ac6",
+      "queries.jsonl": "8ff84a7c903f722981cd8d595c022660140c51867b27608a6d4910db86080313",
+      "qrels/test.tsv": "0864bb985e0ca2367ba217977e72004d549054b2b06666ed9d4825ac7c21284c"
+    },
+    "hits_sha256": "77886ccc2d51398417cee6dc68f20af28ca981ec8ff9d5fc434561d937f15c06",
+    "results": [
+      {
+        "batch": 50,
+        "documents": 5183,
+        "commits": 104,
+        "arms": {
+          "default": {
+            "processes": 12,
+            "open_first_ms_p50": 22.841625,
+            "open_first_ms_p95": 23.388583,
+            "open_first_ms_max": 23.388583,
+            "under_15_ms": 0,
+            "open_ms": 10.811583500000001,
+            "first_query_ms": 12.1027915,
+            "first_pass_p50_ms": 0.2898545,
+            "first_pass_p95_ms": 0.599,
+            "repeat_p50_ms": 0.27989600000000003,
+            "repeat_p95_ms": 0.5840624999999999,
+            "rss_first_mib": 56.0
+          },
+          "paged": {
+            "processes": 12,
+            "open_first_ms_p50": 13.526770500000001,
+            "open_first_ms_p95": 13.803375,
+            "open_first_ms_max": 13.803375,
+            "under_15_ms": 12,
+            "open_ms": 10.740167,
+            "first_query_ms": 2.777583,
+            "first_pass_p50_ms": 0.468438,
+            "first_pass_p95_ms": 0.9254169999999999,
+            "repeat_p50_ms": 0.28712499999999996,
+            "repeat_p95_ms": 0.5859165,
+            "rss_first_mib": 38.6953125
+          }
+        }
+      },
+      {
+        "batch": 10,
+        "documents": 5183,
+        "commits": 519,
+        "arms": {
+          "default": {
+            "processes": 12,
+            "open_first_ms_p50": 23.261083499999998,
+            "open_first_ms_p95": 23.517125,
+            "open_first_ms_max": 23.517125,
+            "under_15_ms": 0,
+            "open_ms": 11.0255835,
+            "first_query_ms": 12.272604,
+            "first_pass_p50_ms": 0.28770799999999996,
+            "first_pass_p95_ms": 0.5935625,
+            "repeat_p50_ms": 0.2802915,
+            "repeat_p95_ms": 0.580292,
+            "rss_first_mib": 56.09375
+          },
+          "paged": {
+            "processes": 12,
+            "open_first_ms_p50": 13.630063,
+            "open_first_ms_p95": 14.000375,
+            "open_first_ms_max": 14.000375,
+            "under_15_ms": 12,
+            "open_ms": 10.879625,
+            "first_query_ms": 2.757042,
+            "first_pass_p50_ms": 0.465125,
+            "first_pass_p95_ms": 0.920625,
+            "repeat_p50_ms": 0.28724950000000005,
+            "repeat_p95_ms": 0.5856045,
+            "rss_first_mib": 38.7734375
+          }
+        }
+      },
+      {
+        "batch": 1,
+        "documents": 5183,
+        "commits": 5183,
+        "arms": {
+          "default": {
+            "processes": 12,
+            "open_first_ms_p50": 28.631292000000002,
+            "open_first_ms_p95": 29.209959,
+            "open_first_ms_max": 29.209959,
+            "under_15_ms": 0,
+            "open_ms": 16.792354500000002,
+            "first_query_ms": 11.8776455,
+            "first_pass_p50_ms": 0.278104,
+            "first_pass_p95_ms": 0.5724579999999999,
+            "repeat_p50_ms": 0.27160399999999996,
+            "repeat_p95_ms": 0.557354,
+            "rss_first_mib": 55.9609375
+          },
+          "paged": {
+            "processes": 12,
+            "open_first_ms_p50": 19.472354,
+            "open_first_ms_p95": 20.205625,
+            "open_first_ms_max": 20.205625,
+            "under_15_ms": 0,
+            "open_ms": 16.812125,
+            "first_query_ms": 2.668271,
+            "first_pass_p50_ms": 0.44975,
+            "first_pass_p95_ms": 0.884,
+            "repeat_p50_ms": 0.27747900000000003,
+            "repeat_p95_ms": 0.560979,
+            "rss_first_mib": 38.7890625
+          }
+        }
+      }
+    ]
+  }
+}

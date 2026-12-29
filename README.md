@@ -57,6 +57,19 @@ ack = c.publish("jobs", b"paid", id="order-1")
 print(c.read("jobs", ack.partition, ack.offset).value)
 ```
 
+## Benchmarks
+
+Ranked search over 5,183 documents (SciFact) in an encrypted compartment: time for a new process to open the store and answer its first query. 24 processes per format, on shared machines, run by the project's own agents only. The chart shows macOS (Apple M4 Max, commit `6a1217d0`); Linux aarch64 (`fa15930c`) is slower.
+
+![Median and 95th percentile time to open a compartment and answer the first query, default and paged formats](docs/img/ranked-open.svg)
+
+| Format | macOS median / p95 | Under 15 ms | Linux median / p95 | Under 15 ms |
+|---|---:|---:|---:|---:|
+| default | 23.0 / 23.8 ms | 0 of 24 | 77.8 / 95.1 ms | 0 of 24 |
+| paged (opt-in) | 13.5 / 14.6 ms | 24 of 24 | 30.9 / 37.8 ms | 0 of 24 |
+
+The paged format is slower on the first pass over new queries. Compartments are a build feature (`sdk18`), not part of the published Python wheel. [Method, raw rows and how to reproduce](BENCHMARKS.md).
+
 ## Dostoevsky-mem for coding agents
 
 Dostoevsky Memory stores and searches records for coding agents, with a CLI and read-only MCP server. From the repository root, try a local store:
@@ -90,7 +103,7 @@ The example requires a new directory. Workers must make external effects idempot
 
 ## Rust streaming log documentation
 
-[Getting started](docs/getting-started.md) · [Clients](docs/clients.md) · [Operating](docs/operating.md) · [How it works](docs/how-it-works.md) · [Wire protocol](docs/wire-v1.md) · [Rust crates](rust/README.md) · [Benchmarks](docs/benchmarks.md) · [Changelog](CHANGELOG.md)
+[Getting started](docs/getting-started.md) · [Clients](docs/clients.md) · [Operating](docs/operating.md) · [How it works](docs/how-it-works.md) · [Wire protocol](docs/wire-v1.md) · [Rust crates](rust/README.md) · [Benchmarks](BENCHMARKS.md) · [Changelog](CHANGELOG.md)
 
 Run `make rust-check` for Rust formatting, linting and tests, or `make verify` for the complete checks. See the [conformance contracts](contracts/v1/README.md).
 

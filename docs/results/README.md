@@ -26,3 +26,7 @@ Dostoevsky server ran with segmented storage, which is opt-in and not the defaul
 the runs that include it use a one-line fix to the benchmark's Redis adapter. `boot_KiB` is the server
 process's resident memory (`VmRSS`) when ready. `peak_KiB` is its lifetime high-water mark (`VmHWM`) read at the end of that
 cell, so a later cell of the same trial can carry an earlier cell's peak.
+
+## Ranked search, 29 December 2026
+
+The `2026-12-29-ranked-*.csv` files (macOS arm64 and Linux aarch64) are not from the server described above. They are the per-process rows of [benchmarks/ranked](../../benchmarks/ranked/README.md) summarised in [BENCHMARKS.md](../../BENCHMARKS.md).

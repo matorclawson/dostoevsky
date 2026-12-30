@@ -17,5 +17,5 @@ One name for each thing. The documentation uses these words. Some identifiers an
 | retention floor | The offset below which records are removed. |
 | journal | The append-only file that holds a node's records and checkpoints. |
 | token | The bearer token. It grants access to every topic and operation. |
-| server | `dostoevsky-server`, which serves the [native wire protocol](wire-v1.md). |
-| gateway | `dostoevsky-gateway`, which serves the HTTP API of the [client guide](clients.md). |
+| server | `dostoevsky serve`, which serves the [native wire protocol](wire-v1.md). |
+| gateway | `dostoevsky gateway`, which serves the HTTP API of the [client guide](clients.md). |

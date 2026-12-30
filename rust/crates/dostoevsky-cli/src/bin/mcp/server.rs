@@ -261,7 +261,7 @@ fn tools_list_result() -> Value {
     let tools = vec![
         tool_def_with_one_of(
             "mem_search",
-            "Read-only search over current memory records using the persistent verified index. Pass either terms (single query) or queries (1..=8 caller-supplied phrasings fused by Reciprocal Rank Fusion, k=60, evaluating up to max(200, limit) hits per phrasing so ranking and candidate-pool total are invariant for limit<=200). Defaults to BM25 ranking and live_only=true (excluding superseded records).",
+            "Read-only search over current memory records using the persistent verified index. Pass either terms (single query) or queries (1..=8 caller-supplied phrasings fused by Reciprocal Rank Fusion, k=60, evaluating up to max(200, limit) hits per phrasing so ranking and candidate-pool total are invariant for limit<=200). Defaults to BM25 ranking and live_only=true (excluding superseded records). Each hit carries its log offset; pass it to mem_fetch_slice to read the record.",
             vec![
                 (
                     "terms".into(),
@@ -531,6 +531,7 @@ fn call_mem_search(
         .iter()
         .map(|hit| {
             let mut fields = vec![
+                ("offset".into(), Value::Number(hit.offset.to_string())),
                 ("key".into(), Value::text(&hit.key)),
                 ("revision_id".into(), Value::text(&hit.revision_id)),
                 ("order".into(), Value::Number(hit.order.to_string())),
@@ -883,6 +884,57 @@ mod tests {
     }
 
     #[test]
+    fn mcp_search_hit_offset_fetches_the_hit_record() {
+        crate::testing::limit();
+        let scratch = crate::temp_dir::TempDir::new("mcp-search-fetch");
+        let store = scratch.0.join("store");
+        let docs = scratch.0.join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        let node = memory::open(&store).unwrap();
+        // The wanted record sits between two others, so a fixed offset cannot pass by chance.
+        let wanted = "The tundra relay restarts at midnight.\n";
+        put_doc(&node, &docs, "ops/notes/first", "r1", 1, b"Unrelated first note.\n");
+        put_doc(&node, &docs, "ops/notes/relay", "r2", 2, wanted.as_bytes());
+        put_doc(&node, &docs, "ops/notes/last", "r3", 3, b"Unrelated last note.\n");
+        node.close().unwrap();
+
+        let payload = |req: String| -> Value {
+            let resps = rpc(&store, &req);
+            let (err, text) = extract_tool_payload(&resps[0]);
+            assert!(!err, "{text}");
+            parse(text.as_bytes()).unwrap()
+        };
+        let first_of = |v: &Value, key: &str| -> Vec<(String, Value)> {
+            let Value::Object(ref fields) = v else {
+                panic!("expected object");
+            };
+            let Some(Value::Array(items)) = get_field(fields, key) else {
+                panic!("expected {key} array");
+            };
+            assert_eq!(items.len(), 1);
+            let Value::Object(ref item) = items[0] else {
+                panic!("expected object in {key}");
+            };
+            item.clone()
+        };
+
+        let found = payload(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"mem_search\",\"arguments\":{\"terms\":[\"tundra\"]}}}\n"
+                .to_owned(),
+        );
+        let hit = first_of(&found, "results");
+        let Some(Value::Number(offset)) = get_field(&hit, "offset") else {
+            panic!("search hit has no offset");
+        };
+
+        let fetched = payload(format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"mem_fetch_slice\",\"arguments\":{{\"offsets\":[{offset}]}}}}}}\n"
+        ));
+        let item = first_of(&fetched, "items");
+        assert_eq!(get_str(&item, "content"), Some(wanted));
+    }
+
+    #[test]
     fn mcp_initialize_list_and_read_only_tools() {
         crate::testing::limit();
         let scratch = crate::temp_dir::TempDir::new("mcp-read-server");
@@ -960,6 +1012,8 @@ mod tests {
         assert!(!err, "{search_live}");
         assert!(search_live.contains("ops/policy/deploy-v2"));
         assert!(!search_live.contains("ops/policy/deploy-v1"));
+        // The hit names the offset that mem_fetch_slice reads (offset 1 is fetched below).
+        assert!(search_live.contains("\"offset\":1,"), "{search_live}");
 
         // mem_search with live_only=false returns both v1 and v2.
         let (err, search_all) = extract_tool_payload(&resps[4]);

@@ -9,7 +9,7 @@ import java.util.Arrays;
 import java.util.concurrent.ConcurrentSkipListSet;
 
 /**
- * The native client against a real dostoevsky-server. Skipped unless DOSTOEVSKY_SERVER (the binary) and
+ * The native client against a real `dostoevsky serve`. Skipped unless DOSTOEVSKY_SERVER (the dostoevsky binary) and
  * DOSTOEVSKY_WORK (a new empty directory with a short path) are set.
  */
 public final class NativeInteropTest {
@@ -37,7 +37,7 @@ public final class NativeInteropTest {
     }
 
     static Server serve(String binary, Path data, String flag, String where) throws Exception {
-        var builder = new ProcessBuilder(binary, "-data", data.toString(), flag, where)
+        var builder = new ProcessBuilder(binary, "serve", "-data", data.toString(), flag, where)
             .redirectError(ProcessBuilder.Redirect.INHERIT);
         builder.environment().put("DOSTOEVSKY_TOKEN", TOKEN);
         Process process = builder.start();

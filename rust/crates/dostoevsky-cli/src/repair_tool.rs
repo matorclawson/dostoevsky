@@ -1,10 +1,10 @@
 //! Mirrors `cmd/dost-repair/main.go`: inspects a data directory and, only when asked, repairs a damaged journal.
 //!
 //! ```text
-//! dost-repair -data DIR                                inspect; changes nothing
-//! dost-repair -data DIR -repair                        copy the bytes after the last good frame aside, then truncate
-//! dost-repair -data DIR -repair -discard-later-frames  also when good frames follow the damage (they are lost)
-//! dost-repair -data DIR -upgrade                       upgrade a journal written by 0.2.x (one way)
+//! dostoevsky repair -data DIR                                inspect; changes nothing
+//! dostoevsky repair -data DIR -repair                        copy the bytes after the last good frame aside, then truncate
+//! dostoevsky repair -data DIR -repair -discard-later-frames  also when good frames follow the damage (they are lost)
+//! dostoevsky repair -data DIR -upgrade                       upgrade a journal written by 0.2.x (one way)
 //! ```
 //!
 //! Run it on the host that holds DIR, as the user that owns it, with the application stopped. It needs no root.
@@ -32,7 +32,7 @@ fn line_with_path(to: &mut dyn Write, text: &str, path: &Path) {
 }
 
 pub fn run(args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
-    let mut flags = FlagSet::new(std::ffi::OsStr::new("dost-repair"));
+    let mut flags = FlagSet::new(std::ffi::OsStr::new("dostoevsky repair"));
     flags.text("data", "", "the data directory (required)");
     flags.bool(
         "repair",
@@ -58,7 +58,7 @@ pub fn run(args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     if dir.is_empty() || !flags.rest().is_empty() || (discard && !repair) || (upgrade && repair) {
         let _ = writeln!(
             err,
-            "usage: dost-repair -data DIR [-repair [-discard-later-frames] | -upgrade]"
+            "usage: dostoevsky repair -data DIR [-repair [-discard-later-frames] | -upgrade]"
         );
         return 2;
     }
@@ -67,14 +67,14 @@ pub fn run(args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         let (kept, outcome) = upgrade_journal(dir);
         match (outcome, kept) {
             (Err(e), Some(kept)) => {
-                let mut line = format!("dost-repair: {e}\nthe journal as it was is in ").into_bytes();
+                let mut line = format!("dostoevsky repair: {e}\nthe journal as it was is in ").into_bytes();
                 line.extend_from_slice(kept.as_os_str().as_bytes());
                 line.extend_from_slice(b"; inspect the directory before opening it\n");
                 let _ = err.write_all(&line);
                 return 2;
             }
             (Err(e), None) => {
-                let _ = writeln!(err, "dost-repair: {e}");
+                let _ = writeln!(err, "dostoevsky repair: {e}");
                 return 2;
             }
             (Ok(()), None) => {
@@ -105,14 +105,14 @@ pub fn run(args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     if let Err(e) = &outcome {
         if let Some(kept) = &report.quarantine {
             let mut line =
-                format!("dost-repair: failed after the copy: {e}\nthe removed bytes are kept in ").into_bytes();
+                format!("dostoevsky repair: failed after the copy: {e}\nthe removed bytes are kept in ").into_bytes();
             line.extend_from_slice(kept.as_os_str().as_bytes());
             line.extend_from_slice(b"; inspect again before opening\n");
             let _ = err.write_all(&line);
             return 2;
         }
         if !later && !not_repairable {
-            let _ = writeln!(err, "dost-repair: {e}");
+            let _ = writeln!(err, "dostoevsky repair: {e}");
             return 2;
         }
     }

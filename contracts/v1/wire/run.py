@@ -2,7 +2,7 @@
 """Sends the byte strings of vectors.json to one or more servers and checks what each does with them, from outside.
 Standard library only.
 
-    python3 contracts/v1/wire/run.py --server go=PATH/TO/dostoevsky-server [--server other="PATH serve"]
+    python3 contracts/v1/wire/run.py --server rust="PATH/TO/dostoevsky serve" [--server other=COMMAND]
 
 Every vector a client sends is covered: a valid one is answered with its reply type (the "hello" vector with a WELCOME
 that begins as the "welcome" vector does and offers windows the specification allows; the "commit" vector after its group

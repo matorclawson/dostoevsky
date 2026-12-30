@@ -1,8 +1,8 @@
 # Server contract cases
 
-    python3 contracts/v1/server/run.py --server go=PATH/TO/dostoevsky-server [--server other="PATH serve"] [--case NAME]
+    python3 contracts/v1/server/run.py --server rust="PATH/TO/dostoevsky serve" [--server other=COMMAND] [--case NAME]
 
-A server is a command that takes the flags of `dostoevsky-server` (`-listen`, `-unix`, `-data`, `-segmented`,
+A server is a command that takes the flags of `dostoevsky serve` (`-listen`, `-unix`, `-data`, `-segmented`,
 `-partitions`, `-tls-cert`, `-tls-key`, `-journal-cap`, `-read-tasks`), reads the token from `DOSTOEVSKY_TOKEN` and
 prints `listening ADDRESS (tls=BOOL)` once it accepts connections. Every run uses a new temporary directory. The cases
 need loopback and unix-domain sockets; `start-refusals-tls` also binds every address for a moment.

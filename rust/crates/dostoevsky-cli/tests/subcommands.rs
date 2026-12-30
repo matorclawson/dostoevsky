@@ -1,4 +1,4 @@
-//! Each subcommand of `dostoevsky` behaves as the program it replaces.
+//! The `serve`, `gateway`, `storage` and `repair` subcommands of `dostoevsky`.
 
 #[path = "../test-support/core_testing.rs"]
 mod testing;
@@ -15,23 +15,17 @@ fn run(program: &str, args: &[&str]) -> Output {
 }
 
 #[test]
-fn a_subcommand_ends_as_the_program_it_replaces_does() {
+fn a_subcommand_refuses_what_it_does_not_know_and_says_its_version() {
     testing::limit();
     let one = env!("CARGO_BIN_EXE_dostoevsky");
-    let pairs = [
-        ("serve", env!("CARGO_BIN_EXE_dostoevsky-server")),
-        ("gateway", env!("CARGO_BIN_EXE_dostoevsky-gateway")),
-        ("storage", env!("CARGO_BIN_EXE_dost-storage")),
-        ("repair", env!("CARGO_BIN_EXE_dost-repair")),
-    ];
-    for (name, old) in pairs {
-        // A flag nobody has: each program says so and starts nothing.
-        let was = run(old, &["-no-such-flag"]);
-        let is = run(one, &[name, "-no-such-flag"]);
-        assert_eq!(is.status.code(), was.status.code(), "{name}");
-        assert_ne!(is.status.code(), Some(0), "{name}");
-        assert_eq!(is.stdout, was.stdout, "{name}");
-        assert!(String::from_utf8_lossy(&is.stderr).contains("no-such-flag"), "{name}");
+    for name in ["serve", "gateway", "storage", "repair"] {
+        // A flag nobody has: the subcommand says so and starts nothing.
+        let refused = run(one, &[name, "-no-such-flag"]);
+        assert_eq!(refused.status.code(), Some(2), "{name}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("no-such-flag"),
+            "{name}"
+        );
 
         let version = run(one, &[name, "--version"]);
         assert!(version.status.success(), "{name}");

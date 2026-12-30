@@ -175,7 +175,7 @@ fn work(flags: &FlagSet, out: &mut dyn Write) -> Result<(), String> {
         ..Default::default()
     };
     if cfg.token.len() < 16 {
-        return Err("set DOSTOEVSKY_TOKEN to at least 16 bytes; make one with: dostoevsky-gateway -gen-token".into());
+        return Err("set DOSTOEVSKY_TOKEN to at least 16 bytes; make one with: dostoevsky gateway -gen-token".into());
     }
     if !cert.is_empty() {
         cfg.tls = Some(Tls::load(Path::new(cert), Path::new(key))?);

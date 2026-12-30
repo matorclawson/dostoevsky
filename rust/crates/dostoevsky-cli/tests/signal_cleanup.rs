@@ -1,4 +1,4 @@
-//! `dost-storage` stopped by a signal in the middle of a migration and of a backup: the work ends where it looks at
+//! `dostoevsky storage` stopped by a signal in the middle of a migration and of a backup: the work ends where it looks at
 //! its context, the tool ends with 1 and says the context was cancelled, and nothing of the destination is left,
 //! neither the directory nor the hidden one it is staged in. The tool is the built binary, in a process of its own,
 //! which the test stops and continues so that the signal reaches it while it is held in the middle of the work.
@@ -69,7 +69,8 @@ struct Tool {
 
 impl Tool {
     fn start(top: &Path, mode: &str, dest: &str) -> Tool {
-        let child = Command::new(env!("CARGO_BIN_EXE_dost-storage"))
+        let child = Command::new(env!("CARGO_BIN_EXE_dostoevsky"))
+            .arg("storage")
             .current_dir(top)
             .args(["-mode", mode, "-data", "store", "-config", "config.json", "-dest", dest])
             .stdin(Stdio::null())

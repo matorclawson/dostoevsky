@@ -3,8 +3,9 @@
 Maven coordinates `io.github.rodriveracom:dostoevsky-client` (not yet published); package `io.github.rodriveracom.dostoevsky`. No dependencies, Java 17 or newer (`java.net.http`). Thread-safe: reuse one `Client` per endpoint.
 
 ```sh
-export DOSTOEVSKY_TOKEN=$(go run ./cmd/dostoevsky-gateway -gen-token)   # a new random token; keep it secret
-go run ./cmd/dostoevsky-gateway &   # from the repository root
+make rust-build
+export DOSTOEVSKY_TOKEN=$(.dev/bin/dostoevsky-rust gateway -gen-token)   # a new random token; keep it secret
+.dev/bin/dostoevsky-rust gateway &   # from the repository root
 mkdir -p /tmp/dj && javac -d /tmp/dj clients/java/src/main/java/io/github/rodriveracom/dostoevsky/Client.java examples/clients/java/Worker.java
 java -cp /tmp/dj Worker
 ```

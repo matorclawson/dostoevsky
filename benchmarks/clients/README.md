@@ -4,7 +4,7 @@ Dostoevsky through its gateway, from each language's client, against that langua
 
 ### Native and batched comparisons
 
-Select `CLIENT_ENGINES="native nats kafka redis"` and point `BENCH_NATIVE_SERVER` at the Rust server built by `make rust-build` (`.dev/bin/dostoevsky-server-rust`). All four benchmark workers support `native`. Python opens one synchronous connection per worker. Java, Rust and JavaScript multiplex a shared connection. The TypeScript client uses the same runtime as JavaScript.
+Select `CLIENT_ENGINES="native nats kafka redis"` and point `BENCH_NATIVE_SERVER` at the Rust server built by `make rust-build` through `benchmarks/clients/native-server.sh`, which runs its `serve` subcommand. All four benchmark workers support `native`. Python opens one synchronous connection per worker. Java, Rust and JavaScript multiplex a shared connection. The TypeScript client uses the same runtime as JavaScript.
 
 For the JavaScript and Rust workers, set `BENCH_BATCH_SIZE=16` (1 to 256) to submit up to 16 records per producer turn; such a line carries `batch_size=16 latency_unit=batch`. Kafka sends one acknowledged record batch on partition zero. The other clients pipeline individual publications. The reported percentiles measure completion of a whole group. Group size 1 is the original per-record workload. Every successful acknowledgment remains subject to byte-for-byte readback.
 
@@ -33,7 +33,7 @@ sh benchmarks/clients/java/build.sh
 
 ```sh
 CLIENT_LANGS="python javascript java" CLIENT_ENGINES="dostoevsky kafka nats redis" \
-BENCH_NATS_SERVER=<path>/nats-server BENCH_REDIS_SERVER=<path>/redis-server BENCH_GATEWAY_SERVER=<path>/dostoevsky-gateway \
+BENCH_NATS_SERVER=<path>/nats-server BENCH_REDIS_SERVER=<path>/redis-server BENCH_GATEWAY_SERVER=$PWD/benchmarks/clients/gateway-server.sh \
 BENCH_KAFKA_HOME=<path>/kafka_2.13-4.4.0 BENCH_JAVA_HOME=<path>/jdk BENCH_TARGET=16000 BENCH_WINDOW=0 \
 sh benchmarks/clients/run.sh > receipt.log
 ```

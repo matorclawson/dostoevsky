@@ -445,9 +445,25 @@ def trace_engines(spec, env, results):
 
 
 # The kill tests of benchmarks/recovery, each with the Python module its client needs.
-RECOVERY = {"dostoevsky-native": (None, "kill_native.py"), "nats": ("nats", "kill_peers.py"),
-            "redis": ("redis", "kill_peers.py"), "kafka": ("confluent_kafka", "kill_peers.py")}
+RECOVERY = {"dostoevsky-native": (None, "kill_native.py"), "nats": ("nats-py", "kill_peers.py"),
+            "redis": ("redis", "kill_peers.py"), "kafka": ("confluent-kafka", "kill_peers.py")}
+RECOVERY_TIMEOUT = 900
 VERIFIED = re.compile(r"\backnowledged=(\d+) verified=(\d+)\b")
+
+
+def pinned_version(package):
+    text = (ROOT / "benchmarks/clients/python/requirements.txt").read_text()
+    found = re.search(rf"^{re.escape(package)}==([^\s\\]+)", text, re.M)
+    if not found:
+        raise Refused(f"requirements.txt pins no {package}")
+    return found[1]
+
+
+def installed_version(python, package):
+    """The version that interpreter would report, or None. It does not show which file was installed."""
+    done = subprocess.run([python, "-c", "import sys; from importlib.metadata import version; print(version(sys.argv[1]))", package],
+                          capture_output=True, text=True)
+    return None if done.returncode else done.stdout.strip()
 
 
 def recovery_cell(exit_code, output):
@@ -463,20 +479,32 @@ def recover_engines(spec, env, results, python):
     back. This is a process kill: the page cache survives it, so it says nothing about power loss."""
     cells = {}
     for name, engine in spec["engines"].items():
-        module, script = RECOVERY.get(name, (None, None))
+        package, script = RECOVERY.get(name, (None, None))
         if not engine["run"] or not script:
             cells[name] = {"status": "NOT RUN", "reason": engine.get("reason") or "no kill test"}
             continue
-        if module and subprocess.run([python, "-c", f"import {module}"], capture_output=True).returncode:
-            cells[name] = {"status": "NOT RUN", "reason": f"the pinned {module} client is not installed for {python}"}
-            continue
+        client = {}
+        if package:
+            want, have = pinned_version(package), installed_version(python, package)
+            if have != want:
+                cells[name] = {"status": "NOT RUN", "reason": f"{package} {want} is pinned; {python} has {have or 'none'}"}
+                continue
+            client = {"client": f"{package} {have}"}
         argument = env["BENCH_NATIVE_SERVER"] if script == "kill_native.py" else name
-        done = subprocess.run([python, str(ROOT / "benchmarks/recovery" / script), argument], cwd=ROOT, capture_output=True,
-                              text=True, timeout=900, env={**env, "PYTHONPATH": str(ROOT / "clients/python")})
-        (results / f"{name}.log").write_text(done.stdout + done.stderr)
-        cells[name] = {**recovery_cell(done.returncode, done.stdout + done.stderr),
+        try:
+            done = subprocess.run([python, str(ROOT / "benchmarks/recovery" / script), argument], cwd=ROOT, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True, errors="replace", timeout=RECOVERY_TIMEOUT,
+                                  env={**env, "PYTHONPATH": str(ROOT / "clients/python")})
+            code, output = done.returncode, done.stdout
+        except subprocess.TimeoutExpired as late:
+            partial = late.output or ""
+            partial = partial.decode(errors="replace") if isinstance(partial, bytes) else partial
+            code, output = 124, f"{partial}\ntimed out after {RECOVERY_TIMEOUT} s\n"
+        (results / f"{name}.log").write_text(output)
+        cells[name] = {**recovery_cell(code, output), **client,
                        "script_sha256": digest(ROOT / "benchmarks/recovery" / script, "sha256")}
     return {"complete": all(c["status"] == "ok" for c in cells.values()), "kind": "SIGKILL of the server process",
+            "publishable": False,
             "engines": cells}
 
 

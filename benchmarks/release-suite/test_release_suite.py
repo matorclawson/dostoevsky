@@ -240,9 +240,24 @@ class Recovery(unittest.TestCase):
         self.assertIn('format!("bench-serve-', driver)
         self.assertIn('glob("bench-serve-*")', (rs.ROOT / "benchmarks/recovery/kill_peers.py").read_text())
 
+    def test_a_hung_test_is_a_failed_cell_with_its_output_kept(self):
+        spec = {"engines": {"dostoevsky-native": {"run": "native"}}}
+        late = subprocess.TimeoutExpired("x", 900, output=b"started\n")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(rs.subprocess, "run", side_effect=late):
+            taken = rs.recover_engines(spec, {"BENCH_NATIVE_SERVER": "s"}, Path(d), "python3")
+            self.assertEqual((taken["engines"]["dostoevsky-native"]["status"], taken["publishable"]), ("FAILED", False))
+            self.assertIn("timed out", (Path(d) / "dostoevsky-native.log").read_text())
+
+    def test_another_client_version_is_not_run(self):
+        spec = {"engines": {"redis": {"run": "redis"}}}
+        with mock.patch.object(rs, "installed_version", return_value="0.0.1"):
+            cell = rs.recover_engines(spec, {}, Path("."), "python3")["engines"]["redis"]
+        self.assertEqual(cell["status"], "NOT RUN")
+        self.assertIn(rs.pinned_version("redis"), cell["reason"])
+
     def test_engines_without_a_client_or_a_test_are_not_run(self):
         spec = {"engines": {"kafka": {"run": "kafka"}, "dostoevsky-gateway": {"run": "dostoevsky"}}}
-        with mock.patch.object(rs.subprocess, "run", return_value=mock.Mock(returncode=1)):
+        with mock.patch.object(rs, "installed_version", return_value=None):
             taken = rs.recover_engines(spec, {}, Path("."), "python3")
         self.assertEqual((taken["complete"], {c["status"] for c in taken["engines"].values()}), (False, {"NOT RUN"}))
 

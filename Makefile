@@ -9,7 +9,7 @@ VERSION := $(shell cat VERSION)
 help: ## List development, release and deployment commands
 	@awk 'BEGIN {FS=":.*## "} /^[a-z][a-z-]*:.*## / {printf "  %-18s %s\n", $$1, $$2}' Makefile
 
-verify-fast: public-docs terms release-tools-test ## The quick lane of the zeo workflow: the public tree, retired terms and the release tools
+verify-fast: public-docs terms release-tools-test release-suite-test ## The quick lane of the zeo workflow: the public tree, retired terms, the release tools and the benchmark runner
 release-tools-test: ## Test the version plan and the version stamp of the release workflow (standard library only)
 	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) .github/release/test_release.py
 verify: public-docs terms release-tools-test syncproof-test release-suite-test release-archive-test rust-install-test bench-serve-test rust-verify ## Run Rust and contract checks without Go

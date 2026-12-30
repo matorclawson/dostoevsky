@@ -128,6 +128,8 @@
   }
  },
  "harness_files": {
+  "benchmarks/clients/gateway-server.sh": "c0bc362ab14ebb3116ed2086e4540cfcb3a1e3bfe1d62625ab7a9b45f0e2a330",
+  "benchmarks/clients/native-server.sh": "9a846103ec37c5328895a49006dc3963ada44b95ad6f14081f92f03364b0dd15",
   "benchmarks/clients/run.sh": "6e27f38cd26a6279024162b12799b52449c522f7366cefb48fc862d1688458a6",
   "benchmarks/clients/rust/Cargo.lock": "d447e238913cba51b3dbd159b47ea9871b24496a50cbcb91f95a1de42309a246",
   "benchmarks/clients/rust/Cargo.toml": "99e608c60de83e04cf13d4116c79df24b0a1dc00ec9bc8cbb480999d9396c499",

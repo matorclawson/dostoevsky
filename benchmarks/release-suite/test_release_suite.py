@@ -68,14 +68,11 @@ class Manifest(unittest.TestCase):
             if "target" not in path.parts:
                 self.assertIn(path.relative_to(rs.ROOT).as_posix(), pinned)
 
-    def test_server_programs_follow_the_tree(self):
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            self.assertTrue(rs.server_programs(root)["BENCH_NATIVE_SERVER"].endswith("dostoevsky-server-rust"))
-            (root / "benchmarks/clients").mkdir(parents=True)
-            for name in ("native", "gateway"):
-                (root / f"benchmarks/clients/{name}-server.sh").touch()
-            self.assertTrue(rs.server_programs(root)["BENCH_GATEWAY_SERVER"].endswith("gateway-server.sh"))
+    def test_server_programs_exist_and_are_pinned(self):
+        pinned = rs.load_manifest()["harness_files"]
+        for path in map(Path, rs.server_programs().values()):
+            self.assertTrue(path.is_file(), path)
+            self.assertIn(path.relative_to(rs.ROOT).as_posix(), pinned)
 
     def test_every_engine_runs_or_says_why_not(self):
         for name, engine in rs.load_manifest()["suites"]["streams"]["engines"].items():

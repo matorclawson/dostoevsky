@@ -298,11 +298,8 @@ def prepare_servers(archives, work):
 
 
 def server_programs(root=ROOT):
-    """One executable a server: the wrappers that run the one binary's subcommands when the tree has them, else the two binaries."""
-    native, gateway = (root / f"benchmarks/clients/{n}-server.sh" for n in ("native", "gateway"))
-    if native.exists() and gateway.exists():
-        return {"BENCH_NATIVE_SERVER": str(native), "BENCH_GATEWAY_SERVER": str(gateway)}
-    return {"BENCH_NATIVE_SERVER": str(root / ".dev/bin/dostoevsky-server-rust"), "BENCH_GATEWAY_SERVER": str(root / ".dev/bin/dostoevsky-gateway-rust")}
+    """One executable a server: the wrappers that run the one binary's subcommands."""
+    return {f"BENCH_{n.upper()}_SERVER": str(root / f"benchmarks/clients/{n}-server.sh") for n in ("native", "gateway")}
 
 
 def build_clients():

@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import statistics
 import subprocess
@@ -20,6 +21,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 METRICS = ("records/s", "p50_us", "p95_us", "p99_us", "p99_9_us", "total_rss_KiB")
 HIGHER_IS_BETTER = {"records/s"}
+VENUE_IDENTITY = ("host", "system", "cpus", "memory_kB", "device", "disks", "filesystem")
 METHODS = {
     "percentiles": "per trial, the upper edge of a 1% histogram bin; a cell is the median over its trials",
     "total_rss_KiB": "client peak plus the sum of each server process's sampled peak; the peaks can occur at different times",
@@ -105,8 +107,22 @@ def mount_of(path, mounts):
     return found
 
 
+def backing_disks(node):
+    """The physical names under one /sys/dev/block entry, through partitions and device-mapper or md members."""
+    node = Path(os.path.realpath(node))
+    if not node.is_dir():
+        raise Refused(f"{node}: no such block device")
+    members = sorted((node / "slaves").iterdir()) if (node / "slaves").is_dir() else []
+    if members:
+        return sorted({disk for m in members for disk in backing_disks(m)})
+    name = node.parent.name if (node / "partition").exists() else node.name
+    if not re.fullmatch(r"nvme\d+n\d+|sd[a-z]+|vd[a-z]+|xvd[a-z]+", name):
+        raise Refused(f"{name} is not a disk this suite accepts (loop, RAM and network devices are refused)")
+    return [name]
+
+
 def require_local_disk(path, mounts):
-    """ext4 on a block device; overlay, network and memory filesystems are refused. NVMe itself is not established."""
+    """ext4 on a block device; overlay, network and memory filesystems are refused."""
     device, kind = mount_of(path, mounts)
     if kind != "ext4" or not device.startswith("/dev/"):
         raise Refused(f"{path} is on {kind or 'an unknown filesystem'} ({device or 'no device'}), not ext4 on a block device")
@@ -158,8 +174,11 @@ def summarize(trials, spec):
 
 def differences(old, new):
     """Why two releases' figures cannot be compared at all; empty when they can."""
-    why = [f"venue {k}" for k in ("host", "system", "cpus", "memory_kB", "device", "filesystem") if old["venue"].get(k) != new["venue"].get(k)]
-    why += [name for name in ("workload", "harness", "methods") if old.get(name) != new.get(name)]
+    def differs(a, b, key):
+        return a.get(key) is None or a.get(key) != b.get(key)  # absent from both is not a match
+
+    why = [f"venue {k}" for k in VENUE_IDENTITY if differs(old["venue"], new["venue"], k)]
+    why += [name for name in ("workload", "harness", "methods") if differs(old, new, name)]
     if not (old.get("tag_exists") and new.get("tag_exists")):
         why.append("an untagged run")
     return why
@@ -183,7 +202,9 @@ def delta_table(old, new):
         prior = before.get((row["engine"], row["producers"]), {"status": "absent"})
         head = f"| {row['engine']} | {row['producers']} |"
         engine = row["engine"]
-        if why or old.get("versions", {}).get(engine) != new.get("versions", {}).get(engine):
+        was, now = old.get("versions", {}).get(engine), new.get("versions", {}).get(engine)
+        # Our own engines are what changes between releases; every other engine must name the same version twice.
+        if why or (not engine.startswith("dostoevsky-") and (was is None or was != now)):
             out.append(f"{head} all | {prior['status']} | {row['status']} | n/a (not comparable) |")
             continue
         if row["status"] != "ok" or prior["status"] != "ok":
@@ -268,6 +289,8 @@ def run_streams(manifest, tag, archives, work, results, untagged=False):
     spec = manifest["suites"]["streams"]
     source = source_identity(tag, untagged)
     device, filesystem = require_local_disk(work, Path("/proc/mounts").read_text())
+    number = os.stat(work).st_dev
+    disks = backing_disks(f"/sys/dev/block/{os.major(number)}:{os.minor(number)}")
     build_clients()
     servers = prepare_servers(archives, work)
     tmp = work / "tmp"
@@ -289,6 +312,8 @@ def run_streams(manifest, tag, archives, work, results, untagged=False):
         "system": f"{platform.system()} {platform.release()} {platform.machine()}",
         "cpus": os.cpu_count(),
         "device": device,
+        "disks": disks,
+        "nvme": all(d.startswith("nvme") for d in disks),
         "filesystem": filesystem,
         "memory_kB": int(Path("/proc/meminfo").read_text().split()[1]),
         "load_start": os.getloadavg()[0],

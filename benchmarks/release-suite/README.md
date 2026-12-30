@@ -28,7 +28,8 @@ archives are unpacked under `.dev/release-suite/work` and removed afterwards.
 
 - a pinned archive or harness file whose digest differs from `manifest.lock.json`;
 - a working tree with uncommitted changes, or a `HEAD` that is not the tag's commit when the tag exists;
-- a work directory that is not ext4 on a block device (whether the device is NVMe is not established);
+- a work directory that is not ext4 on a block device (partitions and device-mapper or md members are followed to the disks; loop, RAM and network
+  devices are refused; whether the disks are NVMe is recorded, not required, and a virtual disk can hide its host's storage);
 - a tag that does not exist, unless `ARGS=--untagged` marks the run as a rehearsal;
 - overwriting earlier results.
 

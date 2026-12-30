@@ -22,7 +22,9 @@ def receipt(*rates):
 
 
 def summary(tag, rows, host="h", **changed):
-    return {"tag": tag, "tag_exists": True, "venue": {"host": host}, "rows": rows, **changed}
+    venue = {**{k: "x" for k in rs.VENUE_IDENTITY}, "host": host}
+    same = {"workload": {"record_bytes": 512}, "harness": {"a": "a"}, "methods": {"b": "b"}, "versions": {"kafka": "kafka 1"}}
+    return {"tag": tag, "tag_exists": True, "venue": venue, "rows": rows, **same, **changed}
 
 
 class Manifest(unittest.TestCase):
@@ -86,6 +88,23 @@ class Pins(unittest.TestCase):
                 rs.require_local_disk(path, mounts)
 
 
+class Disks(unittest.TestCase):
+    def test_the_backing_chain_ends_on_a_real_disk(self):
+        with tempfile.TemporaryDirectory() as d:
+            sys_ = Path(d)
+            (sys_ / "nvme0n1/nvme0n1p2").mkdir(parents=True)
+            (sys_ / "nvme0n1/nvme0n1p2/partition").touch()
+            self.assertEqual(rs.backing_disks(sys_ / "nvme0n1/nvme0n1p2"), ["nvme0n1"])
+            (sys_ / "dm-0/slaves").mkdir(parents=True)
+            (sys_ / "dm-0/slaves/p").symlink_to(sys_ / "nvme0n1/nvme0n1p2")
+            self.assertEqual(rs.backing_disks(sys_ / "dm-0"), ["nvme0n1"])
+            (sys_ / "loop0").mkdir()
+            (sys_ / "dm-0/slaves/q").symlink_to(sys_ / "loop0")
+            for bad in ("dm-0", "loop0", "absent"):
+                with self.assertRaises(rs.Refused):
+                    rs.backing_disks(sys_ / bad)
+
+
 class Results(unittest.TestCase):
     def test_medians_and_engines_that_were_not_run(self):
         rows = rs.summarize(rs.parse_receipt(receipt(100, 200), SPEC["engines"]), SPEC)
@@ -106,11 +125,22 @@ class Results(unittest.TestCase):
 
     def test_delta_refuses_changed_workload_version_or_an_untagged_run(self):
         rows = rs.summarize(rs.parse_receipt(receipt(100, 100), SPEC["engines"]), SPEC)
-        for changed in ({"workload": {"record_bytes": 1}}, {"methods": {}, "harness": {"a": "b"}}, {"tag_exists": False},
-                        {"versions": {"dostoevsky-gateway": "2"}}):
+        for changed in ({"workload": {"record_bytes": 1}}, {"methods": {}, "harness": {"a": "b"}}, {"tag_exists": False}):
             table = rs.delta_table(summary("a", rows), summary("b", rows, **changed))
             self.assertIn("not comparable", table, changed)
             self.assertNotIn("%", table, changed)
+
+    def test_delta_refuses_identities_absent_from_both_runs(self):
+        rows = rs.summarize(rs.parse_receipt(receipt(100, 100), SPEC["engines"]), SPEC)
+        bare = summary("a", rows)
+        del bare["harness"]
+        self.assertNotIn("%", rs.delta_table(bare, bare))
+        competitor = [{**rows[0], "engine": "kafka"}]
+        unversioned = summary("a", competitor, versions={})
+        self.assertNotIn("%", rs.delta_table(unversioned, unversioned))
+        self.assertIn("%", rs.delta_table(summary("a", competitor), summary("b", competitor)))
+        upgraded = summary("b", competitor, versions={"kafka": "kafka 2"})
+        self.assertNotIn("%", rs.delta_table(summary("a", competitor), upgraded))
 
     def test_delta_marks_direction_and_refuses_failed_cells_and_other_venues(self):
         old = rs.summarize(rs.parse_receipt(receipt(100, 100), SPEC["engines"]), SPEC)

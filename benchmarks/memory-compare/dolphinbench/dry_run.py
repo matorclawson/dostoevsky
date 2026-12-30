@@ -42,7 +42,8 @@ def main(binary, root):
     if any(root.iterdir()):
         raise SystemExit(f"{root} is not empty")
     options = {"dostoevsky_bin": str(Path(binary).resolve()), "model": "scripted",
-               "prices_usd_per_million": {"input": 1.0, "output": 1.0}}
+               "prices_usd_per_million": {"input": 1.0, "output": 1.0},
+               "spend_cap_usd": 1.0, "max_call_usd": 0.01}
     harness = BenchmarkHarness(options, root)
 
     def run(phase, number, text, *calls):

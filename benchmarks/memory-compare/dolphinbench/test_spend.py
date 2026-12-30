@@ -1,0 +1,50 @@
+"""python3 test_spend.py"""
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from spend import Ledger, SpendRefused
+
+PRICES = {"input": 1.0, "output": 2.0}
+USAGE = {"input_tokens": 1_000_000, "output_tokens": 500_000}  # $2
+
+
+class Spend(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.ledger = Ledger(Path(self.tmp.name) / "usage.jsonl", PRICES, cap_usd=10, max_call_usd=3)
+
+    def call(self, usage=USAGE):
+        self.ledger.close_call(self.ledger.open_call(phase="tests"), usage)
+
+    def test_a_call_with_no_usage_blocks_the_total_until_reconciled(self):
+        self.call()
+        ident = self.ledger.open_call(phase="tests")
+        with self.assertRaisesRegex(SpendRefused, "reconcile"):
+            self.ledger.total("tests")
+        self.ledger.close_call(ident, USAGE)
+        self.assertEqual(self.ledger.total("tests"), 4.0)
+
+    def test_the_cap_counts_unresolved_calls_at_their_worst_case(self):
+        for _ in range(3):
+            self.ledger.open_call(phase="tests")
+        with self.assertRaisesRegex(SpendRefused, "spend cap"):
+            self.ledger.open_call(phase="tests")
+
+    def test_bad_usage_prices_and_an_oversized_call_are_refused(self):
+        for usage in (None, {"input_tokens": 1}, {"input_tokens": -1, "output_tokens": 0},
+                      {"input_tokens": 1.5, "output_tokens": 0}, {**USAGE, "cache_read_input_tokens": 1}):
+            with self.assertRaises(SpendRefused):
+                self.ledger.cost(usage)
+        for price in (None, 0, float("nan")):
+            with self.assertRaises(SpendRefused):
+                Ledger("x", {"input": price, "output": 1}, 1, 1)
+        with self.assertRaisesRegex(SpendRefused, "above max_call_usd"):
+            self.call({"input_tokens": 4_000_000, "output_tokens": 0})
+        self.assertEqual(self.ledger.total("tests"), 4.0)  # still charged
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -12,11 +12,11 @@ from the first message. During tests the agent gets the read-only memory server 
 import asyncio
 import hashlib
 import json
-import os
 from pathlib import Path
 
 from mcp_stdio import Stdio
 from memory_store import MemoryStores
+from spend import Ledger
 
 MAX_TURNS = 12
 # A search hit names a record but carries neither its text nor the offset mem_fetch_slice takes, so the driver adds this.
@@ -33,11 +33,12 @@ class BenchmarkHarness:
         self.work_dir = Path(work_dir)
         self.stores = MemoryStores(options["dostoevsky_bin"], self.work_dir / "memory")
         self.model = model
-        self.ledger = self.work_dir / "usage.jsonl"
+        self.ledger = Ledger(self.work_dir / "usage.jsonl", options["prices_usd_per_million"],
+                             options["spend_cap_usd"], options["max_call_usd"])
 
     def identity(self):
         return {"memory": "dostoevsky-mem", "binary_sha256": hashlib.sha256(Path(self.stores.bin).read_bytes()).hexdigest(),
-                "driver_tools": [GET],
+                "driver_tools": [GET], "spend_cap_usd": self.ledger.cap, "max_call_usd": self.ledger.max_call,
                 "model": self.options["model"], "prices_usd_per_million": self.options["prices_usd_per_million"],
                 "system_prompt": SYSTEM, "max_turns": MAX_TURNS}
 
@@ -69,8 +70,10 @@ class BenchmarkHarness:
                 raise RuntimeError("an app tool has the same name as a memory tool")
             messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": request.dated_message}]
             for _ in range(MAX_TURNS):
-                reply = self.model(messages, offered)
-                self._charge(request, reply["usage"])
+                call_id = self.ledger.open_call(phase=request.phase, persona=request.persona,
+                                                interaction_id=request.interaction_id)
+                reply = self.model(messages, offered)  # if this raises, the call stays open: it may have been billed
+                self.ledger.close_call(call_id, reply["usage"])
                 answer = {"role": "assistant", "content": reply.get("content") or "", "usage": reply["usage"]}
                 if reply.get("tool_calls"):
                     answer["tool_calls"] = reply["tool_calls"]
@@ -94,20 +97,5 @@ class BenchmarkHarness:
     def verify_checkpoint(self, persona, checkpoint):
         self.stores.verify_checkpoint(persona, checkpoint)
 
-    def _charge(self, request, usage):
-        """One durable line a model response, written before anything else can fail."""
-        row = {"phase": request.phase, "persona": request.persona, "interaction_id": request.interaction_id,
-               "input_tokens": usage["input_tokens"], "output_tokens": usage["output_tokens"]}
-        self.work_dir.mkdir(parents=True, exist_ok=True)
-        with open(self.ledger, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(row) + "\n")
-            fh.flush()
-            os.fsync(fh.fileno())
-
     def total_cost_usd(self, phase):
-        price = self.options["prices_usd_per_million"]
-        rows = [json.loads(line) for line in self.ledger.read_text().splitlines()]
-        mine = [r for r in rows if r["phase"] == phase]
-        if not mine:
-            raise RuntimeError(f"no usage recorded for phase {phase!r}")
-        return sum(r["input_tokens"] * price["input"] + r["output_tokens"] * price["output"] for r in mine) / 1e6
+        return self.ledger.total(phase)

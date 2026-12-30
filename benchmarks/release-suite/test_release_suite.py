@@ -2,6 +2,7 @@
 import copy
 import re
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -258,6 +259,16 @@ class Recovery(unittest.TestCase):
             self.assertEqual(code, 124)
             self.assertIn("started", output)
             self.assertFalse(mark.exists())
+
+    def test_a_child_in_its_own_group_that_ignores_term_is_stopped_too(self):
+        with tempfile.TemporaryDirectory() as d:
+            mark = Path(d) / "pid"
+            child = ("import os,signal,time; os.setpgrp(); signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                     f"open({str(mark)!r},'w').write(str(os.getpid())); time.sleep(60)")
+            parent = f"import subprocess,sys,time; subprocess.Popen([sys.executable,'-c',{child!r}], stdout=subprocess.DEVNULL); time.sleep(60)"
+            code, _ = rs.run_group([sys.executable, "-c", parent], timeout=2, grace=1)
+            self.assertEqual(code, 124)
+            self.assertNotIn(int(mark.read_text()), rs.living_processes())
 
     def test_another_client_version_is_not_run(self):
         spec = {"engines": {"redis": {"run": "redis"}}}

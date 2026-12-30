@@ -16,6 +16,7 @@ import statistics
 import subprocess
 import sys
 import tarfile
+import time
 import urllib.request
 from pathlib import Path
 
@@ -470,8 +471,23 @@ def installed_version(python, package):
 def signal_group(pid, number):
     try:
         os.killpg(pid, number)
-    except ProcessLookupError:
-        pass
+    except (ProcessLookupError, PermissionError):
+        pass  # gone, or (macOS) only zombies are left; survivors are looked for afterwards
+
+
+def living_processes():
+    """{pid: parent pid} of every process that is not a zombie."""
+    table = subprocess.check_output(["ps", "-A", "-o", "pid=,ppid=,stat="], text=True)
+    return {int(p): int(parent) for p, parent, state in (line.split()[:3] for line in table.splitlines()) if state[0] != "Z"}
+
+
+def descendants(root):
+    """Every process below root, whatever its process group: the server driver gives each engine a group of its own."""
+    parents = living_processes()
+    found = {root}
+    while more := {pid for pid, parent in parents.items() if parent in found} - found:
+        found |= more
+    return found - {root}
 
 
 def run_group(command, timeout, grace=90, **kw):
@@ -483,14 +499,27 @@ def run_group(command, timeout, grace=90, **kw):
         output = proc.communicate(timeout=timeout)[0]
         return proc.returncode, output
     except subprocess.TimeoutExpired:
+        below = descendants(proc.pid)  # listed now: once a parent exits, its children can no longer be traced to it
         signal_group(proc.pid, signal.SIGTERM)
         try:
             output = proc.communicate(timeout=grace)[0]
         except subprocess.TimeoutExpired:
             output = ""
         signal_group(proc.pid, signal.SIGKILL)  # whatever ignored the request, or outlived the command
+        for pid in below & set(living_processes()):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         if not output:
-            output = proc.communicate()[0]
+            output = proc.communicate(timeout=30)[0]
+        for _ in range(100):
+            left = below & set(living_processes())
+            if not left:
+                break
+            time.sleep(0.1)
+        else:
+            raise Refused(f"processes {sorted(left)} of a timed-out test are still running; nothing further is started")
         return 124, f"{output}\ntimed out after {timeout} s\n"
 
 

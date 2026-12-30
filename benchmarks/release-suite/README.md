@@ -48,6 +48,15 @@ that tool's README says; the runner does not judge them. Engines with no adapter
 trace run incomplete. An engine is marked
 incomplete when its trial run or a report fails or a trace is missing.
 
+## Recovery after SIGKILL
+
+`ARGS=--recovery` takes no timed trial. It runs `benchmarks/recovery` against each server: kill it with publishes in
+flight, restart it on the same files, read every acknowledged record back. A process kill leaves the page cache intact,
+so this says nothing about power loss. The clients come from a virtual environment holding
+`benchmarks/clients/python/requirements.txt`, installed with `--require-hashes`, at `.dev/release-suite/venv` (or
+`--python`). An engine whose client is absent is `NOT RUN`: on Python 3.14 the file pins no `confluent-kafka` wheel,
+so install its `nats-py` and `redis` entries alone. The gateway has no kill test yet.
+
 ## What it refuses
 
 - a pinned archive or harness file whose digest differs from `manifest.lock.json`;

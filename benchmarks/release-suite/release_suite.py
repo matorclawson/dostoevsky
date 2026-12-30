@@ -444,7 +444,43 @@ def trace_engines(spec, env, results):
     return {"complete": complete, "not_run": not_run, "records_a_trial": TRACE_RECORDS, "tool_sha256": digest(tool, "sha256"), "engines": traced}
 
 
-def run_streams(manifest, tag, archives, work, results, untagged=False, binary=None, trace=False):
+# The kill tests of benchmarks/recovery, each with the Python module its client needs.
+RECOVERY = {"dostoevsky-native": (None, "kill_native.py"), "nats": ("nats", "kill_peers.py"),
+            "redis": ("redis", "kill_peers.py"), "kafka": ("confluent_kafka", "kill_peers.py")}
+VERIFIED = re.compile(r"\backnowledged=(\d+) verified=(\d+)\b")
+
+
+def recovery_cell(exit_code, output):
+    """ok only for a clean exit whose own line says every acknowledged record was read back."""
+    found = VERIFIED.search(output)
+    if exit_code or not found or found[1] != found[2] or int(found[1]) == 0:
+        return {"status": "FAILED", "exit": exit_code, "line": output.strip().splitlines()[-1] if output.strip() else ""}
+    return {"status": "ok", "exit": 0, "acknowledged": int(found[1]), "verified": int(found[2])}
+
+
+def recover_engines(spec, env, results, python):
+    """SIGKILL each server with publishes in flight, restart it on the same files and read every acknowledged record
+    back. This is a process kill: the page cache survives it, so it says nothing about power loss."""
+    cells = {}
+    for name, engine in spec["engines"].items():
+        module, script = RECOVERY.get(name, (None, None))
+        if not engine["run"] or not script:
+            cells[name] = {"status": "NOT RUN", "reason": engine.get("reason") or "no kill test"}
+            continue
+        if module and subprocess.run([python, "-c", f"import {module}"], capture_output=True).returncode:
+            cells[name] = {"status": "NOT RUN", "reason": f"the pinned {module} client is not installed for {python}"}
+            continue
+        argument = env["BENCH_NATIVE_SERVER"] if script == "kill_native.py" else name
+        done = subprocess.run([python, str(ROOT / "benchmarks/recovery" / script), argument], cwd=ROOT, capture_output=True,
+                              text=True, timeout=900, env={**env, "PYTHONPATH": str(ROOT / "clients/python")})
+        (results / f"{name}.log").write_text(done.stdout + done.stderr)
+        cells[name] = {**recovery_cell(done.returncode, done.stdout + done.stderr),
+                       "script_sha256": digest(ROOT / "benchmarks/recovery" / script, "sha256")}
+    return {"complete": all(c["status"] == "ok" for c in cells.values()), "kind": "SIGKILL of the server process",
+            "engines": cells}
+
+
+def run_streams(manifest, tag, archives, work, results, untagged=False, binary=None, trace=False, recovery=None):
     spec = manifest["suites"]["streams"]
     source = source_identity(tag, untagged, released=binary is not None)
     device, filesystem = require_local_disk(work, Path("/proc/mounts").read_text())
@@ -470,6 +506,12 @@ def run_streams(manifest, tag, archives, work, results, untagged=False, binary=N
         BENCH_WINDOW=str(spec["window_seconds"]),
         BENCH_ROUNDS=str(spec["rounds"]),
     )
+    if recovery:
+        env["SERVE_BIN"] = str(ROOT / ".dev/clients/serve")
+        taken = recover_engines(spec, env, results, recovery)
+        if binary:
+            require_digest(staged, binary["sha256"])
+        return {"suite": "streams-recovery", "tag": tag, **source, "dostoevsky_binary": binary_identity(binary), **taken}
     if trace:
         taken = trace_engines(spec, env, results)
         if binary:
@@ -523,6 +565,9 @@ def main(argv=None):
     p.add_argument("--untagged", action="store_true", help="rehearse before the tag exists")
     p.add_argument("--binary", type=Path, help="measure this released dostoevsky program in place of a build")
     p.add_argument("--trace", action="store_true", help="take the sync traces instead of the timed trials")
+    p.add_argument("--recovery", action="store_true", help="run the SIGKILL recovery tests instead of the timed trials")
+    p.add_argument("--python", default=str(ROOT / ".dev/release-suite/venv/bin/python"),
+                   help="interpreter holding the hash-pinned clients, for --recovery")
     p.add_argument("--previous", help="earlier tag whose results to compare with")
     p.add_argument("--verify-pins", action="store_true", help="verify every pin of the suite and stop")
     p.add_argument("--cache", type=Path, default=ROOT / ".dev/release-suite/cache")
@@ -541,7 +586,11 @@ def main(argv=None):
     archives = verify_pins(manifest, "streams", key, a.cache)
     if a.verify_pins:
         return 0
-    name = "streams-trace" if a.trace else "streams"
+    if a.trace and a.recovery:
+        raise Refused("--trace and --recovery are separate runs")
+    if a.recovery and not os.access(a.python, os.X_OK):
+        raise Refused(f"{a.python} is not an interpreter (benchmarks/release-suite/README.md)")
+    name = "streams-trace" if a.trace else "streams-recovery" if a.recovery else "streams"
     results = a.results / a.tag / name
     if results.exists():
         raise Refused(f"{results} exists; results are never overwritten")
@@ -553,10 +602,14 @@ def main(argv=None):
     a.work.mkdir(parents=True)
     results.mkdir(parents=True)
     try:
-        summary = run_streams(manifest, a.tag, archives, a.work, results, a.untagged, binary, a.trace)
+        summary = run_streams(manifest, a.tag, archives, a.work, results, a.untagged, binary, a.trace, a.python if a.recovery else None)
     finally:
         shutil.rmtree(a.work)
     (a.results / a.tag / f"{name}.json").write_text(json.dumps(summary, indent=1) + "\n")
+    if a.recovery:
+        rest = [f"{n}: {c['status']}" for n, c in summary["engines"].items() if c["status"] != "ok"]
+        print(f"recovery under {results}" + (f"; incomplete: {', '.join(rest)}" if rest else ""))
+        return 0 if summary["complete"] else 1
     if a.trace:
         short = [f"{n} ({e['shortfall']})" for n, e in summary["engines"].items() if e["shortfall"]]
         why = [f"FAILED: {', '.join(short)}"] if short else []

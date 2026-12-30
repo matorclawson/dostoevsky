@@ -228,6 +228,20 @@ class TraceCompleteness(unittest.TestCase):
         self.assertEqual((taken["complete"], taken["not_run"], taken["engines"]), (False, ["iggy"], {}))
 
 
+class Recovery(unittest.TestCase):
+    def test_only_a_clean_exit_with_every_record_read_back_is_ok(self):
+        line = "engine=redis signal=SIGKILL producers=8 acknowledged=500 verified={} \n"
+        self.assertEqual(rs.recovery_cell(0, line.format(500))["status"], "ok")
+        for code, output in ((1, line.format(500)), (0, line.format(499)), (0, ""), (0, "acknowledged=0 verified=0")):
+            self.assertEqual(rs.recovery_cell(code, output)["status"], "FAILED")
+
+    def test_engines_without_a_client_or_a_test_are_not_run(self):
+        spec = {"engines": {"kafka": {"run": "kafka"}, "dostoevsky-gateway": {"run": "dostoevsky"}}}
+        with mock.patch.object(rs.subprocess, "run", return_value=mock.Mock(returncode=1)):
+            taken = rs.recover_engines(spec, {}, Path("."), "python3")
+        self.assertEqual((taken["complete"], {c["status"] for c in taken["engines"].values()}), (False, {"NOT RUN"}))
+
+
 class Space(unittest.TestCase):
     def test_a_nearly_full_disk_is_refused(self):
         with self.assertRaisesRegex(rs.Refused, "GiB free"):

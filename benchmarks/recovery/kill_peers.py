@@ -60,7 +60,7 @@ def run(engine):
                 raise RuntimeError("initial server start failed")
             fields = dict(item.split("=", 1) for item in ready[1:])
             addr, token, pid = fields["addr"], fields["token"], int(fields["pid"])
-            directory, = Path(tmp).glob("embedded-serve-*")
+            directory, = Path(tmp).glob("bench-serve-*")
             adapter = ENGINES[engine](addr, token, 8)
             if engine == "kafka":
                 adapter.delivery_timeout = 8

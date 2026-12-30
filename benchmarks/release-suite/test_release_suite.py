@@ -235,6 +235,11 @@ class Recovery(unittest.TestCase):
         for code, output in ((1, line.format(500)), (0, line.format(499)), (0, ""), (0, "acknowledged=0 verified=0")):
             self.assertEqual(rs.recovery_cell(code, output)["status"], "FAILED")
 
+    def test_the_kill_test_looks_for_the_directory_the_server_driver_makes(self):
+        driver = (rs.ROOT / "benchmarks/clients/rust/serve/src/main.rs").read_text()
+        self.assertIn('format!("bench-serve-', driver)
+        self.assertIn('glob("bench-serve-*")', (rs.ROOT / "benchmarks/recovery/kill_peers.py").read_text())
+
     def test_engines_without_a_client_or_a_test_are_not_run(self):
         spec = {"engines": {"kafka": {"run": "kafka"}, "dostoevsky-gateway": {"run": "dostoevsky"}}}
         with mock.patch.object(rs.subprocess, "run", return_value=mock.Mock(returncode=1)):

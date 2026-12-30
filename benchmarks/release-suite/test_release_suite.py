@@ -1,5 +1,6 @@
 """Offline tests: nothing is downloaded and no server is started."""
 import copy
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -120,6 +121,14 @@ class Disks(unittest.TestCase):
             for bad in ("dm-0", "loop0", "absent"):
                 with self.assertRaises(rs.Refused):
                     rs.backing_disks(sys_ / bad)
+
+
+class LockFiles(unittest.TestCase):
+    def test_worker_lock_names_the_local_client_at_its_current_version(self):
+        # The runner builds the worker with --locked, so a release that bumps the client alone stops every run.
+        version = re.search(r'^version = "([^"]+)"', (rs.ROOT / "clients/rust/Cargo.toml").read_text(), re.M)[1]
+        lock = (rs.ROOT / "benchmarks/clients/rust/worker/Cargo.lock").read_text()
+        self.assertIn(f'name = "dostoevsky-client"\nversion = "{version}"\n', lock)
 
 
 class Results(unittest.TestCase):

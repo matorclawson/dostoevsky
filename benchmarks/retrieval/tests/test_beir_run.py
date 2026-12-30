@@ -1,11 +1,11 @@
-"""python3 -m unittest test_fiqa_run (from this folder)"""
+"""python3 -m unittest test_beir_run (from this folder)"""
 import math
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from fiqa_run import score  # noqa: E402
+from beir_run import score  # noqa: E402
 
 
 class Score(unittest.TestCase):

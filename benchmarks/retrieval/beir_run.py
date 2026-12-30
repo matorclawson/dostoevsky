@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Ranking accuracy of dostoevsky-mem and SQLite FTS5 (with and without porter stemming), all BM25, on BEIR FiQA's test queries. No timing.
+"""Ranking accuracy of dostoevsky-mem and SQLite FTS5 (with and without porter stemming), all BM25, on a BEIR corpus's test queries. No timing.
 
-Usage: fiqa_run.py --zip fiqa.zip --bin dostoevsky --work EMPTY_DIR
+Usage: beir_run.py --corpus fiqa|scifact --zip CORPUS.zip --bin dostoevsky --work EMPTY_DIR
 
-The zip is refused unless it is the pinned one: the file at
-https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/fiqa.zip as downloaded on 2026-12-30. FTS5 and dostoevsky-mem tokenize differently (see fts5_run.py), so a
+The zip is refused unless it is the pinned one: the file of that name under
+https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/ as downloaded on 2026-12-30.
+FTS5 and dostoevsky-mem tokenize differently (see fts5_run.py), so a
 difference in the figures is a difference of the whole retrieval as shipped, not of BM25. As trec_eval does, scoring
 orders each query's documents by score, ties by document id descending, and ignores the run file's rank column.
 Standard library only."""
@@ -18,20 +19,21 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ZIP_SHA256 = "32c7df99ed21252fdfb2cf3f5673502a8d245ee0c44c4a133570d92ce2b3ad02"
+PINS = {"fiqa": "32c7df99ed21252fdfb2cf3f5673502a8d245ee0c44c4a133570d92ce2b3ad02",
+        "scifact": "536e14446a0ba56ed1398ab1055f39fe852686ecad24a6306c80c490fa8e0165"}
 MAX_BYTES = 1_000_000  # the memory store's file limit
 
 
-def prepare(zip_path, work):
+def prepare(zip_path, corpus_name, work):
     """docs/ID.txt, the put-many manifest, queries.tsv of the judged test queries, and the judgements."""
     with zipfile.ZipFile(zip_path) as z:
         qrels = {}
-        for line in z.read("fiqa/qrels/test.tsv").decode().splitlines()[1:]:
+        for line in z.read(f"{corpus_name}/qrels/test.tsv").decode().splitlines()[1:]:
             qid, docid, score = line.split("\t")
             qrels.setdefault(qid, {})[docid] = int(score)
         (work / "docs").mkdir()
         cut = empty = 0
-        with z.open("fiqa/corpus.jsonl") as corpus, open(work / "manifest.tsv", "w") as manifest:
+        with z.open(f"{corpus_name}/corpus.jsonl") as corpus, open(work / "manifest.tsv", "w") as manifest:
             for line in corpus:
                 d = json.loads(line)
                 docid = d["_id"]
@@ -46,7 +48,7 @@ def prepare(zip_path, work):
                     f.write(data)
                 sha = hashlib.sha256(data).hexdigest()
                 manifest.write(f"bcp/docs/{docid}/r1/{sha}\t{sha}\t{work}/docs/{docid}.txt\t1\tdocs/{docid}.txt\n")
-        with z.open("fiqa/queries.jsonl") as queries, open(work / "queries.tsv", "w") as out:
+        with z.open(f"{corpus_name}/queries.jsonl") as queries, open(work / "queries.tsv", "w") as out:
             for line in queries:
                 q = json.loads(line)
                 if q["_id"] in qrels:
@@ -78,18 +80,19 @@ def score(run, qrels):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--corpus", required=True, choices=sorted(PINS))
     p.add_argument("--zip", required=True, type=Path)
     p.add_argument("--bin", required=True, type=Path)
     p.add_argument("--work", required=True, type=Path)
     a = p.parse_args()
     got = hashlib.sha256(a.zip.read_bytes()).hexdigest()
-    if got != ZIP_SHA256:
-        raise SystemExit(f"{a.zip}: sha256 is {got}, not the pinned {ZIP_SHA256}")
+    if got != PINS[a.corpus]:
+        raise SystemExit(f"{a.zip}: sha256 is {got}, not the pinned {PINS[a.corpus]}")
     work = a.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     if any(work.iterdir()):
         raise SystemExit(f"{work} is not empty")
-    qrels, documents = prepare(a.zip, work)
+    qrels, documents = prepare(a.zip, a.corpus, work)
     binary, store = str(a.bin.resolve()), str(work / "store")
 
     def sh(*args):
@@ -105,7 +108,7 @@ def main():
     # FTS5 with its stemmer too: dostoevsky-mem folds suffixes, so the unstemmed run alone would handicap FTS5.
     sh(sys.executable, str(HERE / "fts5_run.py"), "--docs", str(work / "docs"), "--queries", queries, "--tokenizer",
        "porter unicode61", "--out", str(work / "fts5-porter.trec"), "--db", str(work / "fts5-porter.db"), "--limit", "100")
-    result = {"corpus": "BEIR FiQA", "zip_sha256": got, "queries": len(qrels), **documents,
+    result = {"corpus": f"BEIR {a.corpus}", "zip_sha256": got, "queries": len(qrels), **documents,
               "binary_sha256": hashlib.sha256(a.bin.read_bytes()).hexdigest(), "publishable": False,
               "systems": {name: score(read_run(work / f"{name}.trec"), qrels) for name in ("mem", "fts5", "fts5-porter")}}
     (work / "result.json").write_text(json.dumps(result, indent=1) + "\n")

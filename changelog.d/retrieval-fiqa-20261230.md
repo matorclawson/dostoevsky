@@ -1,3 +1,3 @@
 bump: patch
 
-Benchmarks: a FiQA ranking-accuracy run of dostoevsky-mem against SQLite FTS5 (`benchmarks/retrieval/fiqa_run.py`).
+Benchmarks: ranking accuracy of dostoevsky-mem against SQLite FTS5 on BEIR FiQA and SciFact (`benchmarks/retrieval/beir_run.py`).

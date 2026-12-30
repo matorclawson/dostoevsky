@@ -11,6 +11,7 @@ import platform
 import re
 import shlex
 import shutil
+import signal
 import statistics
 import subprocess
 import sys
@@ -466,6 +467,33 @@ def installed_version(python, package):
     return None if done.returncode else done.stdout.strip()
 
 
+def signal_group(pid, number):
+    try:
+        os.killpg(pid, number)
+    except ProcessLookupError:
+        pass
+
+
+def run_group(command, timeout, grace=90, **kw):
+    """(exit code, output) of a command in its own process group. On timeout the whole group is asked to stop, which lets
+    the server driver stop its engine, and is killed after `grace` seconds; 124 is returned with what it had printed."""
+    proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                            start_new_session=True, **kw)
+    try:
+        output = proc.communicate(timeout=timeout)[0]
+        return proc.returncode, output
+    except subprocess.TimeoutExpired:
+        signal_group(proc.pid, signal.SIGTERM)
+        try:
+            output = proc.communicate(timeout=grace)[0]
+        except subprocess.TimeoutExpired:
+            output = ""
+        signal_group(proc.pid, signal.SIGKILL)  # whatever ignored the request, or outlived the command
+        if not output:
+            output = proc.communicate()[0]
+        return 124, f"{output}\ntimed out after {timeout} s\n"
+
+
 def recovery_cell(exit_code, output):
     """ok only for a clean exit whose own line says every acknowledged record was read back."""
     found = VERIFIED.search(output)
@@ -491,15 +519,8 @@ def recover_engines(spec, env, results, python):
                 continue
             client = {"client": f"{package} {have}"}
         argument = env["BENCH_NATIVE_SERVER"] if script == "kill_native.py" else name
-        try:
-            done = subprocess.run([python, str(ROOT / "benchmarks/recovery" / script), argument], cwd=ROOT, stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT, text=True, errors="replace", timeout=RECOVERY_TIMEOUT,
-                                  env={**env, "PYTHONPATH": str(ROOT / "clients/python")})
-            code, output = done.returncode, done.stdout
-        except subprocess.TimeoutExpired as late:
-            partial = late.output or ""
-            partial = partial.decode(errors="replace") if isinstance(partial, bytes) else partial
-            code, output = 124, f"{partial}\ntimed out after {RECOVERY_TIMEOUT} s\n"
+        code, output = run_group([python, str(ROOT / "benchmarks/recovery" / script), argument], RECOVERY_TIMEOUT,
+                                 cwd=ROOT, env={**env, "PYTHONPATH": str(ROOT / "clients/python")})
         (results / f"{name}.log").write_text(output)
         cells[name] = {**recovery_cell(code, output), **client,
                        "script_sha256": digest(ROOT / "benchmarks/recovery" / script, "sha256")}

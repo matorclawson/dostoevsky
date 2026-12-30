@@ -4,6 +4,7 @@ import re
 import subprocess
 import tarfile
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -242,11 +243,21 @@ class Recovery(unittest.TestCase):
 
     def test_a_hung_test_is_a_failed_cell_with_its_output_kept(self):
         spec = {"engines": {"dostoevsky-native": {"run": "native"}}}
-        late = subprocess.TimeoutExpired("x", 900, output=b"started\n")
-        with tempfile.TemporaryDirectory() as d, mock.patch.object(rs.subprocess, "run", side_effect=late):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(rs, "run_group", return_value=(124, "started\ntimed out\n")):
             taken = rs.recover_engines(spec, {"BENCH_NATIVE_SERVER": "s"}, Path(d), "python3")
             self.assertEqual((taken["engines"]["dostoevsky-native"]["status"], taken["publishable"]), ("FAILED", False))
             self.assertIn("timed out", (Path(d) / "dostoevsky-native.log").read_text())
+
+    def test_a_timeout_stops_the_whole_process_group(self):
+        with tempfile.TemporaryDirectory() as d:
+            mark = Path(d) / "alive"
+            # a child that would write the mark after the parent's deadline if it survived
+            script = f"(sleep 2; : > '{mark}') & echo started; wait"
+            code, output = rs.run_group(["sh", "-c", script], timeout=0.5, grace=5)
+            time.sleep(2.5)
+            self.assertEqual(code, 124)
+            self.assertIn("started", output)
+            self.assertFalse(mark.exists())
 
     def test_another_client_version_is_not_run(self):
         spec = {"engines": {"redis": {"run": "redis"}}}

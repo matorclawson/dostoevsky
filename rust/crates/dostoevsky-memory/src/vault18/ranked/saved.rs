@@ -563,6 +563,27 @@ mod tests {
         assert_eq!(c.rank_status(), "rebuilt");
         Ok(())
     }
+    /// An unfinished word finds the same terms whether the view holds the whole dictionary or reads its pages.
+    #[test]
+    fn prefix_paged_parity() -> R<()> {
+        let (_t, v) = fixture()?;
+        let mut c = open_paged(&v)?;
+        many_terms(&mut c)?;
+        let q = |word: &str| format!(r#"{{"op":"rank","query":"{word}","analyzer":"unicode2","limit":50}}"#);
+        let words = ["only2", "only2699x", "n15", "ging", "zz", "absent"];
+        let mut rebuilt = vec![];
+        for word in words {
+            rebuilt.push(c.d0(&q(word))?);
+        }
+        c.flush_ranked("unicode2")?;
+        drop(c);
+        let mut c = open_paged(&v)?;
+        for (word, want) in words.iter().zip(rebuilt) {
+            assert_eq!(c.d0(&q(word))?, want, "{word}");
+        }
+        assert_eq!(c.rank_status(), "loaded");
+        Ok(())
+    }
     /// A loaded view answers every query exactly as a rebuilt one, page cursors included.
     #[test]
     fn saved_parity() -> R<()> {
@@ -579,6 +600,7 @@ mod tests {
             r#"{"op":"rank","query":"tea n7","limit":50}"#,
             r#"{"op":"rank","query":"ginger","analyzer":"ascii1"}"#,
             r#"{"op":"rank","query":"ginger","analyzer":"unicode2"}"#,
+            r#"{"op":"rank","query":"tea n1","analyzer":"unicode2"}"#,
         ];
         for q in queries {
             let analyzer = ["ascii1", "unicode2"]

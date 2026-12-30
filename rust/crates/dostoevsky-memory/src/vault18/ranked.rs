@@ -422,6 +422,8 @@ fn borrowed(text: &str, analyzer: Analyzer, mut f: impl FnMut(&str, usize, usize
         }
     }
 }
+/// The most dictionary terms an unfinished word stands for. A term never holds `*`, so `word*` names their union.
+const EXPAND: usize = 64;
 /// The first bytes every ranked hit is assured, and the most a hit below the third may take.
 const FLOOR: usize = 240;
 const TAIL: usize = 640;
@@ -757,14 +759,19 @@ impl View {
                 // Most words of a body are no query term: ask the map only about a word that shares its first
                 // byte and its length with one.
                 let mut shapes = [0u64; 256];
-                for term in w.keys() {
+                let open: Vec<(&str, &String, &f64)> = w
+                    .iter()
+                    .filter_map(|(term, weight)| term.strip_suffix('*').map(|start| (start, term, weight)))
+                    .collect();
+                for term in w.keys().filter(|term| !term.ends_with('*')) {
                     shapes[term.as_bytes()[0] as usize] |= 1 << term.len().min(63);
                 }
                 borrowed(&body, self.analyzer, |t, l, r| {
-                    if shapes[t.as_bytes()[0] as usize] & (1 << t.len().min(63)) == 0 {
-                        return;
-                    }
-                    if let Some((term, &weight)) = w.get_key_value(t) {
+                    let exact = (shapes[t.as_bytes()[0] as usize] & (1 << t.len().min(63)) != 0)
+                        .then(|| w.get_key_value(t))
+                        .flatten();
+                    let started = || open.iter().find(|x| t.starts_with(x.0)).map(|x| (x.1, x.2));
+                    if let Some((term, &weight)) = exact.or_else(started) {
                         if r - l <= limit {
                             hits.push((l, r, term, weight))
                         }
@@ -869,6 +876,48 @@ impl View {
         Ok(())
     }
     fn query(&mut self, q: &J, op: &str) -> R<J> {
+        let out = self.answer(q, op);
+        // The union made for an unfinished word belongs to this request, and must never reach a saved view.
+        self.post.retain(|term, _| !term.ends_with('*'));
+        out
+    }
+    /// Puts under `word*` the union of the postings of the terms starting with `word`. Returns whether there
+    /// were more than `EXPAND` of them.
+    fn expand(&mut self, word: &str) -> R<bool> {
+        let mut found: Vec<String> = match &self.lazy {
+            Some(lazy) => lazy
+                .prefixed(word, EXPAND + 1)
+                .inspect_err(|_| self.pages.damaged.set(true))?,
+            None => self
+                .post
+                .range(word.to_owned()..)
+                .map(|(term, _)| term)
+                .take_while(|term| term.starts_with(word))
+                .filter(|term| !term.ends_with('*'))
+                .take(EXPAND + 1)
+                .cloned()
+                .collect(),
+        };
+        let more = found.len() > EXPAND;
+        found.truncate(EXPAND);
+        self.need(found.iter())?;
+        let mut union = BTreeMap::<u32, u32>::new();
+        for term in &found {
+            for &(id, tf) in self.post.get(term).iter().flat_map(|l| &l.p) {
+                let sum = union.entry(id).or_default();
+                *sum = sum.saturating_add(tf);
+            }
+        }
+        if !union.is_empty() {
+            let mut list = List::default();
+            for (id, tf) in union {
+                list.push(id, tf, self.docs[id as usize].dl);
+            }
+            self.post.insert(format!("{word}*"), list);
+        }
+        Ok(more)
+    }
+    fn answer(&mut self, q: &J, op: &str) -> R<J> {
         let k = num(q, "limit", 10)?;
         let ranked = matches!(op, "rank" | "many");
         let bytes = |name: &str, camel: &str, default: u64| match option(q, name, camel) {
@@ -1034,6 +1083,19 @@ impl View {
                 for raw in queries {
                     let mut freq = BTreeMap::new();
                     tokens(raw, self.analyzer, |t, _, _| *freq.entry(t).or_insert(0u32) += 1);
+                    let unfinished = match self.analyzer {
+                        Analyzer::Unicode2 => unicode2::prefix(raw),
+                        _ => None,
+                    };
+                    if let Some(word) = &unfinished {
+                        if let Some(n) = freq.get_mut(word) {
+                            *n -= 1;
+                            if *n == 0 {
+                                freq.remove(word);
+                            }
+                        }
+                        *freq.entry(format!("{word}*")).or_insert(0) += 1;
+                    }
                     require(freq.len() <= 512, "D0_TERMS")?;
                     let phrases = match self.analyzer {
                         Analyzer::Unicode2 => unicode2::phrases(raw),
@@ -1046,6 +1108,9 @@ impl View {
                     terms.extend(freq.keys().cloned());
                     // Every later use of postings is for one of these terms.
                     self.need(freq.keys())?;
+                    if let Some(word) = &unfinished {
+                        truncated |= self.expand(word)?;
+                    }
                     // Dates and a strict mode narrow the candidates before any of them is scored.
                     let mut allow = dated.clone();
                     if mode == "and" {
@@ -1335,6 +1400,12 @@ mod tests {
         assert_eq!(found(&mut c, &q("STRASSE"))?, [false, false, true]);
         assert_eq!(found(&mut c, &q("東京都 budget"))?, [true, false, false]);
         assert_eq!(found(&mut c, r#"{"op":"rank","query":"東京"}"#)?, [false, false, false]);
+        assert_eq!(found(&mut c, &q("budg"))?, [false, false, true]);
+        assert_eq!(found(&mut c, &q("udget"))?, [false, false, false]);
+        assert_eq!(found(&mut c, &q("budg "))?, [false, false, false]);
+        let both = |query: &str| format!(r#"{{"op":"rank","query":"{query}","analyzer":"unicode2","mode":"and"}}"#);
+        assert_eq!(found(&mut c, &both("strasse bud"))?, [false, false, true]);
+        assert_eq!(found(&mut c, &both("bud strasse"))?, [false, false, false]);
         Ok(())
     }
     fn fixture() -> R<(Temp, Vault)> {

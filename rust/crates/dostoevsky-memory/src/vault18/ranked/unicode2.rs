@@ -1,7 +1,6 @@
 //! Term segmentation and case folding for the `unicode2` analyzer.
 //!
-//! Not done: NFC, so composed and decomposed text still give different terms; prefix matching of the last
-//! query word.
+//! Not done: NFC, so composed and decomposed text still give different terms.
 
 /// Calls `f` with each term of `text` and the byte range of `text` it came from.
 ///
@@ -39,6 +38,18 @@ pub(super) fn phrases(query: &str) -> Vec<String> {
         .filter(|run| run.chars().filter(|&c| !is_mark(c)).count() > 2)
         .map(str::to_owned)
         .collect()
+}
+
+/// The last word of `query`, folded, when the query ends inside it: the word a person may still be typing. A
+/// query that ends in a space or punctuation, or in Han or kana, has none.
+pub(super) fn prefix(query: &str) -> Option<String> {
+    let mut last = None;
+    terms(query, |t, l, r| {
+        if r == query.len() && !query[l..].starts_with(is_cjk) {
+            last = Some(t.to_owned());
+        }
+    });
+    last
 }
 
 fn bigrams(text: &str, run: &[usize], end: usize, f: &mut impl FnMut(&str, usize, usize)) {
@@ -122,6 +133,14 @@ mod tests {
         assert_eq!(phrases("東京 budget カレンダー"), ["カレンダー"]);
         assert_eq!(phrases("東京都の予算"), ["東京都の予算"]);
         assert!(phrases("か\u{3099}き annual").is_empty());
+    }
+
+    #[test]
+    fn only_an_unfinished_word_is_a_prefix() {
+        assert_eq!(prefix("Annual BUD").as_deref(), Some("bud"));
+        for query in ["bud ", "bud.", "東京", "annual 予算", ""] {
+            assert_eq!(prefix(query), None, "{query}");
+        }
     }
 
     #[test]

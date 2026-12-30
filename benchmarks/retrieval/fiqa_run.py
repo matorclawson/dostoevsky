@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ranking accuracy of dostoevsky-mem and SQLite FTS5, both BM25, on BEIR FiQA's test queries. No timing.
+"""Ranking accuracy of dostoevsky-mem and SQLite FTS5 (with and without porter stemming), all BM25, on BEIR FiQA's test queries. No timing.
 
 Usage: fiqa_run.py --zip fiqa.zip --bin dostoevsky --work EMPTY_DIR
 
@@ -100,9 +100,12 @@ def main():
        "--out", str(work / "mem.trec"), "--limit", "100")
     sh(sys.executable, str(HERE / "fts5_run.py"), "--docs", str(work / "docs"), "--queries", queries,
        "--out", str(work / "fts5.trec"), "--db", str(work / "fts5.db"), "--limit", "100")
+    # FTS5 with its stemmer too: dostoevsky-mem folds suffixes, so the unstemmed run alone would handicap FTS5.
+    sh(sys.executable, str(HERE / "fts5_run.py"), "--docs", str(work / "docs"), "--queries", queries, "--tokenizer",
+       "porter unicode61", "--out", str(work / "fts5-porter.trec"), "--db", str(work / "fts5-porter.db"), "--limit", "100")
     result = {"corpus": "BEIR FiQA", "zip_sha256": got, "queries": len(qrels), **documents,
               "binary_sha256": hashlib.sha256(a.bin.read_bytes()).hexdigest(), "publishable": False,
-              "systems": {name: score(read_run(work / f"{name}.trec"), qrels) for name in ("mem", "fts5")}}
+              "systems": {name: score(read_run(work / f"{name}.trec"), qrels) for name in ("mem", "fts5", "fts5-porter")}}
     (work / "result.json").write_text(json.dumps(result, indent=1) + "\n")
     print(json.dumps(result))
 

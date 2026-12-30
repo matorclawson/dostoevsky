@@ -164,6 +164,14 @@ class Released(unittest.TestCase):
             rs.source_identity("v1", untagged=True, released=True)
 
 
+class Incomplete(unittest.TestCase):
+    def test_the_reason_names_what_failed_and_what_did_not_run(self):
+        rows = [{"engine": "kafka", "status": "ok"}, {"engine": "iggy", "status": "NOT RUN"}]
+        self.assertEqual(rs.why_incomplete({"rows": rows, "driver_exit": 0}), "NOT RUN: iggy")
+        rows.append({"engine": "nats", "status": "FAILED"})
+        self.assertEqual(rs.why_incomplete({"rows": rows, "driver_exit": 3}), "FAILED: nats; NOT RUN: iggy; the harness exited 3")
+
+
 class Space(unittest.TestCase):
     def test_a_nearly_full_disk_is_refused(self):
         with self.assertRaisesRegex(rs.Refused, "GiB free"):

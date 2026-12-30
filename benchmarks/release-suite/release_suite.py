@@ -251,6 +251,15 @@ def output(args):
     return subprocess.check_output(args, cwd=ROOT, text=True).strip()
 
 
+def why_incomplete(summary):
+    """One line naming what keeps a run from being complete; empty when nothing does."""
+    cells = {status: sorted({r["engine"] for r in summary["rows"] if r["status"] == status}) for status in ("FAILED", "NOT RUN")}
+    why = [f"{status}: {', '.join(names)}" for status, names in cells.items() if names]
+    if summary["driver_exit"]:
+        why.append(f"the harness exited {summary['driver_exit']}")
+    return "; ".join(why)
+
+
 def publication_needs(manifest, host):
     """What a result still lacks, and the cited storage class of the runner's disk if the manifest has one."""
     needs = ["a one-record sync trace for every engine (benchmarks/syncproof)", "a disconnect fault test", "an independent audit"]
@@ -456,6 +465,8 @@ def main(argv=None):
     if previous:
         (a.results / a.tag / "streams-delta.md").write_text(delta_table(previous, summary))
     print(f"complete={summary['complete']} publishable={summary['publishable']} results={results.parent}")
+    if not summary["complete"]:
+        print(f"incomplete: {why_incomplete(summary)}", file=sys.stderr)
     return 0 if summary["complete"] else 1
 
 

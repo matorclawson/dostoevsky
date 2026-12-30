@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+"""Release benchmark suite: verify pins, run a suite, summarize it and compare it with an earlier release.
+
+Standard library only. Run it as `make bench-release SUITE=streams TAG=v0.6.0`; see README.md.
+"""
+import argparse
+import hashlib
+import json
+import os
+import platform
+import shutil
+import statistics
+import subprocess
+import sys
+import tarfile
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+METRICS = ("records/s", "p50_us", "p95_us", "p99_us", "p99_9_us", "total_rss_KiB")
+HIGHER_IS_BETTER = {"records/s"}
+
+
+class Refused(Exception):
+    """The run must not proceed."""
+
+
+def load_manifest(path=HERE / "manifest.lock.json"):
+    return json.loads(Path(path).read_text())
+
+
+def digest(path, algorithm):
+    h = hashlib.new(algorithm)
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def pin_of(entry):
+    for algorithm, length in (("sha256", 64), ("sha512", 128)):
+        value = entry.get(algorithm, "")
+        if len(value) == length and set(value) <= set("0123456789abcdef"):
+            return algorithm, value
+    raise Refused(f"{entry.get('url', '?')}: no usable checksum in the manifest")
+
+
+def verified_archive(entry, cache):
+    """The cached file for one pinned download, fetched if absent. A wrong digest is refused, never replaced."""
+    algorithm, want = pin_of(entry)
+    target = Path(cache) / want[:16] / entry["url"].rsplit("/", 1)[1]
+    if not target.exists():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        part = target.with_name(target.name + ".part")
+        request = urllib.request.Request(entry["url"], headers={"User-Agent": "benchmark-client"})
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response, open(part, "wb") as out:
+                shutil.copyfileobj(response, out)
+        except OSError as why:
+            raise Refused(f"{entry['url']}: download failed: {why}") from why
+        part.rename(target)
+    got = digest(target, algorithm)
+    if got != want:
+        raise Refused(f"{target}: {algorithm} is {got}, the manifest pins {want}")
+    return target
+
+
+def suite_artifacts(manifest, suite):
+    spec = manifest["suites"][suite]
+    if suite == "streams":
+        return sorted({a for e in spec["engines"].values() if e["run"] for a in e.get("artifacts", [])})
+    return spec.get("artifacts", [])
+
+
+def verify_pins(manifest, suite, key, cache, root=ROOT):
+    for name, want in manifest["harness_files"].items():
+        got = digest(root / name, "sha256")
+        if got != want:
+            raise Refused(f"{name} changed: sha256 is {got}, the manifest pins {want}")
+    found = {}
+    for name in suite_artifacts(manifest, suite):
+        entry = manifest["artifacts"][name]["platforms"].get(key)
+        if entry is None:
+            raise Refused(f"{name}: not pinned for {key}")
+        found[name] = verified_archive(entry, cache)
+        print(f"pin ok: {name} {manifest['artifacts'][name]['version']}", flush=True)
+    return found
+
+
+def filesystem_of(path, mounts):
+    """The filesystem type of the longest mount point that holds path (lines as in /proc/mounts)."""
+    path, best, kind = os.path.realpath(path), "", ""
+    for line in mounts.splitlines():
+        fields = line.split()
+        point = fields[1].replace("\\040", " ")
+        if (path == point or path.startswith(point.rstrip("/") + "/")) and len(point) >= len(best):
+            best, kind = point, fields[2]
+    return kind
+
+
+def parse_receipt(text, engines):
+    """Trial lines of benchmarks/clients/run.sh. A FAILED line is kept as a failed trial."""
+    names = {f"rust-{spec['run']}": name for name, spec in engines.items() if spec["run"]}
+    trials = []
+    for line in text.splitlines():
+        if not line.startswith("trial="):
+            continue
+        words = line.split()
+        fields = dict(w.split("=", 1) for w in words if "=" in w)
+        trial = {
+            "engine": names[fields["engine"]],
+            "producers": int(fields["workers"]),
+            "trial": int(fields["trial"]),
+            "ok": "FAILED" not in words and fields.get("result") == "ok",
+            "line": line,
+        }
+        if trial["ok"]:
+            trial.update({m: float(fields[m]) for m in METRICS})
+        trials.append(trial)
+    return trials
+
+
+def summarize(trials, spec):
+    """One row an engine and producer count, including engines that were not run and trials that are missing."""
+    rows = []
+    for name, engine in spec["engines"].items():
+        for producers in spec["producers"]:
+            row = {"engine": name, "producers": producers}
+            if not engine["run"]:
+                rows.append({**row, "status": "NOT RUN", "reason": engine["reason"]})
+                continue
+            mine = [t for t in trials if (t["engine"], t["producers"]) == (name, producers)]
+            good = [t for t in mine if t["ok"]]
+            row.update(ok=len(good), failed=len(mine) - len(good), missing=max(spec["rounds"] - len(mine), 0))
+            row["status"] = "ok" if len(good) == spec["rounds"] == len(mine) else "FAILED"
+            if good:
+                row["median"] = {m: statistics.median(t[m] for t in good) for m in METRICS}
+            rows.append(row)
+    return rows
+
+
+def delta_table(old, new):
+    """Markdown. A cell that is not ok on both sides is never given a percentage."""
+    before = {(r["engine"], r["producers"]): r for r in old["rows"]}
+    out = [
+        f"# {old['tag']} to {new['tag']}",
+        "",
+        f"Venues: {old['venue']['host']} and {new['venue']['host']}.",
+        "",
+        "| Engine | Producers | Metric | " + f"{old['tag']} | {new['tag']} | Change |",
+        "|---|---|---|---|---|---|",
+    ]
+    if old["venue"]["host"] != new["venue"]["host"]:
+        out.insert(3, "**Different venues: the two releases are not comparable.**")
+    for row in new["rows"]:
+        prior = before.get((row["engine"], row["producers"]), {"status": "absent"})
+        head = f"| {row['engine']} | {row['producers']} |"
+        if row["status"] != "ok" or prior["status"] != "ok" or old["venue"]["host"] != new["venue"]["host"]:
+            out.append(f"{head} all | {prior['status']} | {row['status']} | n/a |")
+            continue
+        for metric in METRICS:
+            a, b = prior["median"][metric], row["median"][metric]
+            change = "n/a"
+            if a:
+                percent = (b - a) / a * 100
+                word = "same" if percent == 0 else "better" if (percent > 0) == (metric in HIGHER_IS_BETTER) else "worse"
+                change = f"{percent:+.1f}% {word}"
+            out.append(f"{head} {metric} | {a:g} | {b:g} | {change} |")
+    return "\n".join(out) + "\n"
+
+
+def sh(args, **kw):
+    print("+", " ".join(map(str, args)), flush=True)
+    subprocess.run(args, check=True, **kw)
+
+
+def output(args):
+    return subprocess.check_output(args, cwd=ROOT, text=True).strip()
+
+
+def source_identity(tag):
+    if output(["git", "status", "--porcelain"]):
+        raise Refused("the working tree is not clean")
+    head = output(["git", "rev-parse", "HEAD"])
+    tagged = subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}"], cwd=ROOT, capture_output=True, text=True)
+    if tagged.returncode == 0 and tagged.stdout.strip() != head:
+        raise Refused(f"HEAD is not the commit of tag {tag}")
+    return {"commit": head, "tag_exists": tagged.returncode == 0}
+
+
+def prepare_servers(archives, work):
+    """Unpack the verified archives afresh and return the variables run.sh reads."""
+    dirs = {}
+    for name, archive in archives.items():
+        dirs[name] = work / name
+        with tarfile.open(archive) as tar:
+            tar.extractall(dirs[name], filter="data")
+
+    def one(name, pattern):
+        found = list(dirs[name].glob(pattern))
+        if len(found) != 1:
+            raise Refused(f"{name}: expected one {pattern} in the archive")
+        return found[0]
+
+    redis = one("redis", "redis-*")
+    sh(["make", "-C", redis, f"-j{os.cpu_count()}"])
+    return {
+        "BENCH_REDIS_SERVER": str(redis / "src" / "redis-server"),
+        "BENCH_NATS_SERVER": str(one("nats", "*/nats-server")),
+        "BENCH_KAFKA_HOME": str(one("kafka", "kafka_*")),
+        "BENCH_JAVA_HOME": str(one("jdk", "jdk-*")),
+    }
+
+
+def build_clients():
+    sh(["make", "rust-build"], cwd=ROOT)
+    target = ROOT / ".dev/clients/serve-target"
+    sh(["cargo", "build", "--release", "--offline", "--locked", "--manifest-path", "benchmarks/clients/rust/Cargo.toml", "--bin", "serve"],
+       cwd=ROOT, env={**os.environ, "CARGO_TARGET_DIR": str(target)})
+    shutil.copy2(target / "release/serve", ROOT / ".dev/clients/serve")
+    worker = {**os.environ}
+    worker.pop("CARGO_TARGET_DIR", None)  # run.sh expects the worker beside its own manifest
+    sh(["cargo", "build", "--release", "--offline", "--locked", "--manifest-path", "benchmarks/clients/rust/worker/Cargo.toml"], cwd=ROOT, env=worker)
+
+
+def run_streams(manifest, tag, archives, work, results):
+    spec = manifest["suites"]["streams"]
+    source = source_identity(tag)
+    if filesystem_of(work, Path("/proc/mounts").read_text()) in ("tmpfs", "ramfs", ""):
+        raise Refused(f"{work} is not on a disk filesystem")
+    build_clients()
+    servers = prepare_servers(archives, work)
+    tmp = work / "tmp"
+    tmp.mkdir()
+    keep = ("PATH", "HOME", "LANG", "USER")
+    env = {k: os.environ[k] for k in keep if k in os.environ}
+    env.update(servers)
+    env.update(
+        TMPDIR=str(tmp),
+        CLIENT_LANGS="rust",
+        CLIENT_ENGINES=" ".join(e["run"] for e in spec["engines"].values() if e["run"]),
+        BENCH_NATIVE_SERVER=str(ROOT / ".dev/bin/dostoevsky-server-rust"),
+        BENCH_GATEWAY_SERVER=str(ROOT / ".dev/bin/dostoevsky-gateway-rust"),
+        BENCH_TARGET=str(spec["target_records"]),
+        BENCH_WINDOW=str(spec["window_seconds"]),
+        BENCH_ROUNDS=str(spec["rounds"]),
+    )
+    venue = {
+        "host": platform.node(),
+        "system": f"{platform.system()} {platform.release()} {platform.machine()}",
+        "cpus": os.cpu_count(),
+        "filesystem": filesystem_of(work, Path("/proc/mounts").read_text()),
+        "load_start": os.getloadavg()[0],
+    }
+    with open(results / "receipt.log", "w") as out, open(results / "stderr.log", "w") as err:
+        code = subprocess.run(["sh", "benchmarks/clients/run.sh"], cwd=ROOT, env=env, stdout=out, stderr=err).returncode
+    venue["load_end"] = os.getloadavg()[0]
+    trials = parse_receipt((results / "receipt.log").read_text(), spec["engines"])
+    (results / "trials.jsonl").write_text("".join(json.dumps(t) + "\n" for t in trials))
+    rows = summarize(trials, spec)
+    return {
+        "suite": "streams",
+        "tag": tag,
+        **source,
+        "venue": venue,
+        "driver_exit": code,
+        "complete": code == 0 and all(r["status"] == "ok" for r in rows),
+        "publishable": False,
+        "publication_needs": ["a one-record sync trace for every engine (benchmarks/syncproof)", "an independent audit"],
+        "not_covered": spec["not_covered"],
+        "versions": {n: a["version"] for n, a in manifest["artifacts"].items() if n in archives},
+        "manifest_sha256": digest(HERE / "manifest.lock.json", "sha256"),
+        "rows": rows,
+    }
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--suite", required=True, choices=["all", "streams", "retrieval", "vector", "memory", "workflow"])
+    p.add_argument("--tag", required=True)
+    p.add_argument("--previous", help="earlier tag whose results to compare with")
+    p.add_argument("--verify-pins", action="store_true", help="verify every pin of the suite and stop")
+    p.add_argument("--cache", type=Path, default=ROOT / ".dev/release-suite/cache")
+    p.add_argument("--work", type=Path, default=ROOT / ".dev/release-suite/work")
+    p.add_argument("--results", type=Path, default=ROOT / ".dev/release-suite/results")
+    a = p.parse_args(argv)
+    manifest = load_manifest()
+    key = f"{platform.system().lower()}-{platform.machine().replace('arm64', 'aarch64').replace('AMD64', 'x86_64')}"
+    # A suite that does not exist yet fails the run: "all" must never pass by skipping.
+    suites = list(manifest["suites"]) if a.suite == "all" else [a.suite]
+    missing = [s for s in suites if manifest["suites"][s]["status"] != "runnable"]
+    if missing:
+        raise Refused(f"not implemented: {', '.join(missing)}")
+    archives = verify_pins(manifest, "streams", key, a.cache)
+    if a.verify_pins:
+        return 0
+    results = a.results / a.tag / "streams"
+    if results.exists():
+        raise Refused(f"{results} exists; results are never overwritten")
+    previous = None
+    if a.previous:
+        previous = json.loads((a.results / a.previous / "streams.json").read_text())
+    if a.work.exists():
+        raise Refused(f"{a.work} exists; remove it after looking at what is there")
+    a.work.mkdir(parents=True)
+    results.mkdir(parents=True)
+    try:
+        summary = run_streams(manifest, a.tag, archives, a.work, results)
+    finally:
+        shutil.rmtree(a.work)
+    (a.results / a.tag / "streams.json").write_text(json.dumps(summary, indent=1) + "\n")
+    if previous:
+        (a.results / a.tag / "streams-delta.md").write_text(delta_table(previous, summary))
+    print(f"complete={summary['complete']} publishable={summary['publishable']} results={results.parent}")
+    return 0 if summary["complete"] else 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Refused as why:
+        print(f"refused: {why}", file=sys.stderr)
+        sys.exit(2)

@@ -1,0 +1,98 @@
+"""Offline tests: nothing is downloaded and no server is started."""
+import copy
+import tempfile
+import unittest
+from pathlib import Path
+
+import release_suite as rs
+
+LINE = (
+    "trial={n} engine=rust-{e} workers={w} result=ok acked=10 verified=10 records/s={r} elapsed_s=1.00 p50_us=10 "
+    "p95_us=20 p99_us=30 p99_9_us=40 p99_99_us=50 quantiles=bin-upper-1pct total_rss_KiB=100"
+)
+SPEC = {
+    "rounds": 2,
+    "producers": [1],
+    "engines": {"dostoevsky-gateway": {"run": "dostoevsky"}, "iggy": {"run": None, "reason": "no adapter yet"}},
+}
+
+
+def receipt(*rates):
+    return "\n".join(LINE.format(n=i + 1, e="dostoevsky", w=1, r=r) for i, r in enumerate(rates))
+
+
+def summary(tag, rows, host="h"):
+    return {"tag": tag, "venue": {"host": host}, "rows": rows}
+
+
+class Manifest(unittest.TestCase):
+    def test_every_artifact_is_pinned_for_every_platform(self):
+        m = rs.load_manifest()
+        for name, artifact in m["artifacts"].items():
+            self.assertEqual(sorted(artifact["platforms"]), sorted(m["platforms"]), name)
+            for entry in artifact["platforms"].values():
+                rs.pin_of(entry)
+                self.assertTrue(entry["url"].startswith("https://"), name)
+
+    def test_harness_files_match_their_pins(self):
+        m = rs.load_manifest()
+        for name, want in m["harness_files"].items():
+            self.assertEqual(rs.digest(rs.ROOT / name, "sha256"), want, f"{name} changed: update the manifest")
+
+    def test_every_engine_runs_or_says_why_not(self):
+        for name, engine in rs.load_manifest()["suites"]["streams"]["engines"].items():
+            self.assertTrue(engine["run"] or engine["reason"], name)
+
+
+class Pins(unittest.TestCase):
+    def test_a_wrong_digest_is_refused_and_an_unpinned_entry_too(self):
+        with tempfile.TemporaryDirectory() as d:
+            source = Path(d) / "a.tar.gz"
+            source.write_bytes(b"data")
+            entry = {"url": source.as_uri(), "sha256": rs.digest(source, "sha256")}
+            cached = rs.verified_archive(entry, Path(d) / "cache")
+            cached.write_bytes(b"changed")
+            with self.assertRaises(rs.Refused):
+                rs.verified_archive(entry, Path(d) / "cache")
+            with self.assertRaises(rs.Refused):
+                rs.verified_archive({"url": source.as_uri()}, d)
+
+    def test_an_unimplemented_suite_fails_the_run(self):
+        for suite in ("all", "vector"):
+            with self.assertRaisesRegex(rs.Refused, "not implemented"):
+                rs.main(["--suite", suite, "--tag", "v0"])
+
+    def test_filesystem_is_that_of_the_longest_mount_point(self):
+        mounts = "d / ext4 rw 0 0\nt /scratch tmpfs rw 0 0\n"
+        self.assertEqual(rs.filesystem_of("/scratch/x", mounts), "tmpfs")
+        self.assertEqual(rs.filesystem_of("/scratchx", mounts), "ext4")
+
+
+class Results(unittest.TestCase):
+    def test_medians_and_engines_that_were_not_run(self):
+        rows = rs.summarize(rs.parse_receipt(receipt(100, 200), SPEC["engines"]), SPEC)
+        self.assertEqual((rows[0]["status"], rows[0]["median"]["records/s"]), ("ok", 150))
+        self.assertEqual(rows[1]["status"], "NOT RUN")
+
+    def test_a_failed_or_missing_trial_fails_the_cell(self):
+        failed = receipt(100) + "\ntrial=2 engine=rust-dostoevsky workers=1 FAILED worker_exit_1"
+        row = rs.summarize(rs.parse_receipt(failed, SPEC["engines"]), SPEC)[0]
+        self.assertEqual((row["status"], row["ok"], row["failed"]), ("FAILED", 1, 1))
+        row = rs.summarize(rs.parse_receipt(receipt(100), SPEC["engines"]), SPEC)[0]
+        self.assertEqual((row["status"], row["missing"]), ("FAILED", 1))
+
+    def test_delta_marks_direction_and_refuses_failed_cells_and_other_venues(self):
+        old = rs.summarize(rs.parse_receipt(receipt(100, 100), SPEC["engines"]), SPEC)
+        new = rs.summarize(rs.parse_receipt(receipt(50, 50), SPEC["engines"]), SPEC)
+        table = rs.delta_table(summary("a", old), summary("b", new))
+        self.assertIn("| records/s | 100 | 50 | -50.0% worse |", table)
+        broken = copy.deepcopy(new)
+        broken[0]["status"] = "FAILED"
+        self.assertIn("| all | ok | FAILED | n/a |", rs.delta_table(summary("a", old), summary("b", broken)))
+        other = rs.delta_table(summary("a", old), summary("b", new, host="other"))
+        self.assertIn("not comparable", other)
+        self.assertNotIn("%", other)
+
+
+if __name__ == "__main__":
+    unittest.main()

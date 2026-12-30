@@ -1,0 +1,50 @@
+# Release benchmark suite
+
+One manifest and one command, run for every release.
+
+```sh
+make bench-release SUITE=streams TAG=v0.6.0                      # verify pins, build, run, summarize
+make bench-release SUITE=streams TAG=v0.6.0 ARGS=--verify-pins   # only fetch and verify the pinned archives
+make bench-release SUITE=streams TAG=v0.6.1 ARGS="--previous v0.6.0"
+```
+
+## What is here
+
+| Suite | State |
+|---|---|
+| `streams` | Runs: Dostoevsky (native and gateway), Kafka, NATS JetStream and Redis Streams, through `benchmarks/clients` with the Rust worker. Iggy, Redpanda and Valkey are listed as `NOT RUN`. |
+| `retrieval`, `vector`, `memory`, `workflow` | Not implemented. Asking for one, or for `all`, fails. |
+
+**No run has been made with this runner yet.** Its parsing, summaries, delta table and refusals are tested offline
+(`make release-suite-test`). The download, build and server steps have not been run.
+
+## Requirements
+
+Linux (x86_64 or aarch64), Python 3.12 or later, the repository's Rust toolchain with the crates of both
+`benchmarks/clients/rust` workspaces already fetched, a C toolchain and `make`. Nothing is installed on the host:
+archives are unpacked under `.dev/release-suite/work` and removed afterwards.
+
+## What it refuses
+
+- a pinned archive or harness file whose digest differs from `manifest.lock.json`;
+- a working tree with uncommitted changes, or a `HEAD` that is not the tag's commit when the tag exists;
+- a work directory on `tmpfs`;
+- overwriting earlier results.
+
+A failed or missing trial makes its cell `FAILED`, stays in `receipt.log` and `trials.jsonl`, and is never retried.
+A delta table gives no percentage for a cell that is not `ok` in both releases, or across two hosts.
+
+## Publication
+
+Every result is written with `"publishable": false`. Publication needs a one-record sync trace for each engine
+(`benchmarks/syncproof`) and an independent audit of checksums, traces and recomputed medians. The runner does
+neither yet.
+
+The `streams` suite does not yet cover batched publishing, consumer catch-up, cold reopen or `SIGKILL` recovery.
+The manifest lists these under `not_covered` and every summary repeats them.
+
+## Changing a pin
+
+Take the digest from the vendor's checksum file, record that file's address as `checksum_source`, and update the
+manifest in a reviewed change. A change to `run.sh`, the server settings or the worker's lock file also needs its
+`harness_files` digest updated.

@@ -95,6 +95,14 @@ def randomization_p(a, b, rounds=ROUNDS, seed=SEED):
     return round((extreme + 1) / (rounds + 1), 4)
 
 
+def bootstrap_interval(a, b, rounds=ROUNDS, seed=SEED):
+    """Percentile bootstrap 95% interval of the mean difference, resampling queries."""
+    diffs = [x - y for x, y in zip(a, b, strict=True)]
+    rng = random.Random(seed)
+    means = sorted(sum(rng.choices(diffs, k=len(diffs))) / len(diffs) for _ in range(rounds))
+    return [round(means[int(rounds * 0.025)], 4), round(means[int(rounds * 0.975) - 1], 4)]
+
+
 def compare(runs, qrels):
     """dostoevsky-mem against each other system, query by query: mean difference (mem minus other) and p value."""
     values = {name: per_query(run, qrels) for name, run in runs.items()}
@@ -102,7 +110,8 @@ def compare(runs, qrels):
     for other in values:
         if other != "mem":
             out[other] = {m: {"difference": round(sum(values["mem"][m]) / len(qrels) - sum(values[other][m]) / len(qrels), 4),
-                              "p": randomization_p(values["mem"][m], values[other][m])} for m in values["mem"]}
+                              "p": randomization_p(values["mem"][m], values[other][m]),
+                              "interval_95": bootstrap_interval(values["mem"][m], values[other][m])} for m in values["mem"]}
     return out
 
 

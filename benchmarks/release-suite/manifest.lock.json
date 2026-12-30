@@ -249,12 +249,12 @@
  },
  "runners": {
   "zeo-internal-tests-04": {
-   "class": "Hetzner cax11, storage_type local",
-   "source": "hcloud server-type describe, storage_type; read by the fleet's host seat on 2026-12-30"
+   "class": "Hetzner CAX11 (type inferred from guest specs), storage_type local, drive listed as NVMe",
+   "source": "hcloud server-type describe (storage_type) and https://www.hetzner.com/cloud/cost-optimized (drive column), read 2026-12-30; the page does not say whether the disk is local or network-attached"
   },
   "zeo-internal-tests-06-x86": {
-   "class": "Hetzner cx23, storage_type local",
-   "source": "hcloud server-type describe, storage_type; read by the fleet's host seat on 2026-12-30"
+   "class": "Hetzner CX23 (type inferred from guest specs), storage_type local, drive listed as NVMe",
+   "source": "hcloud server-type describe (storage_type) and https://www.hetzner.com/cloud/cost-optimized (drive column), read 2026-12-30; the page does not say whether the disk is local or network-attached"
   }
  }
 }

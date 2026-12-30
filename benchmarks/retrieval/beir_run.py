@@ -13,6 +13,7 @@ import argparse
 import hashlib
 import json
 import math
+import random
 import subprocess
 import sys
 import zipfile
@@ -21,6 +22,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PINS = {"fiqa": "32c7df99ed21252fdfb2cf3f5673502a8d245ee0c44c4a133570d92ce2b3ad02",
         "scifact": "536e14446a0ba56ed1398ab1055f39fe852686ecad24a6306c80c490fa8e0165"}
+ROUNDS, SEED = 10_000, 20261230  # the randomization test
 MAX_BYTES = 1_000_000  # the memory store's file limit
 
 
@@ -65,17 +67,43 @@ def read_run(path):
     return {qid: [d for _, d in sorted(r, reverse=True)] for qid, r in rows.items()}
 
 
-def score(run, qrels):
-    """Means over every judged query; one with no results counts as zero. nDCG as trec_eval's ndcg_cut."""
-    ndcg = recall = 0.0
+def per_query(run, qrels):
+    """{metric: [value for each judged query]}; one with no results counts as zero. nDCG as trec_eval's ndcg_cut."""
+    values = {"ndcg_cut_10": [], "recall_100": []}
     for qid, judged in qrels.items():
         got = run.get(qid, [])
         dcg = sum(judged.get(d, 0) / math.log2(i + 2) for i, d in enumerate(got[:10]))
         ideal = sum(rel / math.log2(i + 2) for i, rel in enumerate(sorted(judged.values(), reverse=True)[:10]))
         relevant = {d for d, rel in judged.items() if rel > 0}
-        ndcg += dcg / ideal if ideal else 0.0
-        recall += len(relevant & set(got[:100])) / len(relevant) if relevant else 0.0
-    return {"ndcg_cut_10": round(ndcg / len(qrels), 4), "recall_100": round(recall / len(qrels), 4)}
+        values["ndcg_cut_10"].append(dcg / ideal if ideal else 0.0)
+        values["recall_100"].append(len(relevant & set(got[:100])) / len(relevant) if relevant else 0.0)
+    return values
+
+
+def score(run, qrels):
+    """Means over every judged query."""
+    return {metric: round(sum(v) / len(v), 4) for metric, v in per_query(run, qrels).items()}
+
+
+def randomization_p(a, b, rounds=ROUNDS, seed=SEED):
+    """Two-sided paired randomization test of the mean difference: under the null hypothesis each query's two values
+    are exchangeable. Not corrected for the number of comparisons."""
+    diffs = [x - y for x, y in zip(a, b, strict=True)]
+    observed = abs(sum(diffs))
+    rng = random.Random(seed)
+    extreme = sum(abs(sum(d if rng.random() < 0.5 else -d for d in diffs)) >= observed - 1e-12 for _ in range(rounds))
+    return round((extreme + 1) / (rounds + 1), 4)
+
+
+def compare(runs, qrels):
+    """dostoevsky-mem against each other system, query by query: mean difference (mem minus other) and p value."""
+    values = {name: per_query(run, qrels) for name, run in runs.items()}
+    out = {}
+    for other in values:
+        if other != "mem":
+            out[other] = {m: {"difference": round(sum(values["mem"][m]) / len(qrels) - sum(values[other][m]) / len(qrels), 4),
+                              "p": randomization_p(values["mem"][m], values[other][m])} for m in values["mem"]}
+    return out
 
 
 def main():
@@ -108,9 +136,11 @@ def main():
     # FTS5 with its stemmer too: dostoevsky-mem folds suffixes, so the unstemmed run alone would handicap FTS5.
     sh(sys.executable, str(HERE / "fts5_run.py"), "--docs", str(work / "docs"), "--queries", queries, "--tokenizer",
        "porter unicode61", "--out", str(work / "fts5-porter.trec"), "--db", str(work / "fts5-porter.db"), "--limit", "100")
+    runs = {name: read_run(work / f"{name}.trec") for name in ("mem", "fts5", "fts5-porter")}
     result = {"corpus": f"BEIR {a.corpus}", "zip_sha256": got, "queries": len(qrels), **documents,
               "binary_sha256": hashlib.sha256(a.bin.read_bytes()).hexdigest(), "publishable": False,
-              "systems": {name: score(read_run(work / f"{name}.trec"), qrels) for name in ("mem", "fts5", "fts5-porter")}}
+              "systems": {name: score(run, qrels) for name, run in runs.items()},
+              "mem_minus_other": compare(runs, qrels)}
     (work / "result.json").write_text(json.dumps(result, indent=1) + "\n")
     print(json.dumps(result))
 

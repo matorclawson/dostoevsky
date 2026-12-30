@@ -5,7 +5,13 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from beir_run import score  # noqa: E402
+from beir_run import randomization_p, score  # noqa: E402
+
+
+class Significance(unittest.TestCase):
+    def test_no_difference_gives_one_and_a_consistent_one_gives_a_small_p(self):
+        self.assertEqual(randomization_p([0.5] * 20, [0.5] * 20, rounds=200), 1.0)
+        self.assertLess(randomization_p([1.0] * 20, [0.0] * 20, rounds=2000), 0.01)
 
 
 class Score(unittest.TestCase):

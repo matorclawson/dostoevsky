@@ -16,7 +16,7 @@ Rules that apply when changing, testing and releasing this repository.
 ## Compartment engine constraints
 
 - One durability cycle takes at most 8 queued batches and never lingers to fill a group.
-- On a Linux VirtioFS or FUSE mount a sync reaches the guest's view only. The engine reports this as `guest_os_only_virtiofs`, and receipts from such a mount must say so.
+- On Linux the engine reports a FUSE filesystem type, which VirtioFS mounts also report, as `guest_os_only_virtiofs`. This is a conservative classification: it claims durability only as far as the guest's view. Receipts from such a mount must carry that scope.
 
 ## Retrieval changes
 
@@ -26,4 +26,5 @@ Rules that apply when changing, testing and releasing this repository.
 ## Languages and releases
 
 - Daemons, command-line tools and engines are written in Rust. Other languages appear only as bindings and clients.
-- The repository owner creates release tags and releases. Automation and contributors prepare the commands and notes, and do not tag.
+- The repository owner decides when to release. Contributors and coding assistants prepare the commands and notes, and do not create tags or releases by hand.
+- `.github/workflows/publish.yml` can tag, publish and create the GitHub release on a merge to `main`, but only while the repository variable `RELEASE_ENABLED` is `true`, which the owner controls. See [the release tooling](../.github/release/README.md).

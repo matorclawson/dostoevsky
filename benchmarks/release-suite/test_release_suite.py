@@ -21,8 +21,8 @@ def receipt(*rates):
     return "\n".join(LINE.format(n=i + 1, e="dostoevsky", w=1, r=r) for i, r in enumerate(rates))
 
 
-def summary(tag, rows, host="h"):
-    return {"tag": tag, "venue": {"host": host}, "rows": rows}
+def summary(tag, rows, host="h", **changed):
+    return {"tag": tag, "tag_exists": True, "venue": {"host": host}, "rows": rows, **changed}
 
 
 class Manifest(unittest.TestCase):
@@ -78,10 +78,12 @@ class Pins(unittest.TestCase):
             with self.assertRaisesRegex(rs.Refused, "not implemented"):
                 rs.main(["--suite", suite, "--tag", "v0"])
 
-    def test_filesystem_is_that_of_the_longest_mount_point(self):
-        mounts = "d / ext4 rw 0 0\nt /scratch tmpfs rw 0 0\n"
-        self.assertEqual(rs.filesystem_of("/scratch/x", mounts), "tmpfs")
-        self.assertEqual(rs.filesystem_of("/scratchx", mounts), "ext4")
+    def test_only_ext4_on_a_block_device_is_accepted(self):
+        mounts = "/dev/sda1 / ext4 rw 0 0\nt /scratch tmpfs rw 0 0\noverlay /o overlay rw 0 0\nh:/x /n nfs4 rw 0 0\n"
+        self.assertEqual(rs.require_local_disk("/work", mounts), ("/dev/sda1", "ext4"))
+        for path in ("/scratch/x", "/o/x", "/n/x"):
+            with self.assertRaises(rs.Refused):
+                rs.require_local_disk(path, mounts)
 
 
 class Results(unittest.TestCase):
@@ -96,6 +98,19 @@ class Results(unittest.TestCase):
         self.assertEqual((row["status"], row["ok"], row["failed"]), ("FAILED", 1, 1))
         row = rs.summarize(rs.parse_receipt(receipt(100), SPEC["engines"]), SPEC)[0]
         self.assertEqual((row["status"], row["missing"]), ("FAILED", 1))
+
+    def test_a_repeated_trial_id_does_not_stand_in_for_a_missing_round(self):
+        line = LINE.format(n=1, e="dostoevsky", w=1, r=100)
+        row = rs.summarize(rs.parse_receipt(line + "\n" + line, SPEC["engines"]), SPEC)[0]
+        self.assertEqual((row["status"], row["missing"]), ("FAILED", 1))
+
+    def test_delta_refuses_changed_workload_version_or_an_untagged_run(self):
+        rows = rs.summarize(rs.parse_receipt(receipt(100, 100), SPEC["engines"]), SPEC)
+        for changed in ({"workload": {"record_bytes": 1}}, {"methods": {}, "harness": {"a": "b"}}, {"tag_exists": False},
+                        {"versions": {"dostoevsky-gateway": "2"}}):
+            table = rs.delta_table(summary("a", rows), summary("b", rows, **changed))
+            self.assertIn("not comparable", table, changed)
+            self.assertNotIn("%", table, changed)
 
     def test_delta_marks_direction_and_refuses_failed_cells_and_other_venues(self):
         old = rs.summarize(rs.parse_receipt(receipt(100, 100), SPEC["engines"]), SPEC)

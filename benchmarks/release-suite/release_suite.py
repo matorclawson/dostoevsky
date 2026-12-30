@@ -94,15 +94,23 @@ def verify_pins(manifest, suite, key, cache, root=ROOT):
     return found
 
 
-def filesystem_of(path, mounts):
-    """The filesystem type of the longest mount point that holds path (lines as in /proc/mounts)."""
-    path, best, kind = os.path.realpath(path), "", ""
+def mount_of(path, mounts):
+    """(device, type) of the longest mount point that holds path (lines as in /proc/mounts)."""
+    path, best, found = os.path.realpath(path), "", ("", "")
     for line in mounts.splitlines():
         fields = line.split()
         point = fields[1].replace("\\040", " ")
         if (path == point or path.startswith(point.rstrip("/") + "/")) and len(point) >= len(best):
-            best, kind = point, fields[2]
-    return kind
+            best, found = point, (fields[0], fields[2])
+    return found
+
+
+def require_local_disk(path, mounts):
+    """ext4 on a block device; overlay, network and memory filesystems are refused. NVMe itself is not established."""
+    device, kind = mount_of(path, mounts)
+    if kind != "ext4" or not device.startswith("/dev/"):
+        raise Refused(f"{path} is on {kind or 'an unknown filesystem'} ({device or 'no device'}), not ext4 on a block device")
+    return device, kind
 
 
 def parse_receipt(text, engines):
@@ -139,16 +147,26 @@ def summarize(trials, spec):
                 continue
             mine = [t for t in trials if (t["engine"], t["producers"]) == (name, producers)]
             good = [t for t in mine if t["ok"]]
-            row.update(ok=len(good), failed=len(mine) - len(good), missing=max(spec["rounds"] - len(mine), 0))
-            row["status"] = "ok" if len(good) == spec["rounds"] == len(mine) else "FAILED"
+            row.update(ok=len(good), failed=len(mine) - len(good), missing=len(set(range(1, spec["rounds"] + 1)) - {t["trial"] for t in mine}))
+            complete = sorted(t["trial"] for t in mine) == list(range(1, spec["rounds"] + 1))
+            row["status"] = "ok" if complete and len(good) == spec["rounds"] else "FAILED"
             if good:
                 row["median"] = {m: statistics.median(t[m] for t in good) for m in METRICS}
             rows.append(row)
     return rows
 
 
+def differences(old, new):
+    """Why two releases' figures cannot be compared at all; empty when they can."""
+    why = [f"venue {k}" for k in ("host", "system", "cpus", "memory_kB", "device", "filesystem") if old["venue"].get(k) != new["venue"].get(k)]
+    why += [name for name in ("workload", "harness", "methods") if old.get(name) != new.get(name)]
+    if not (old.get("tag_exists") and new.get("tag_exists")):
+        why.append("an untagged run")
+    return why
+
+
 def delta_table(old, new):
-    """Markdown. A cell that is not ok on both sides is never given a percentage."""
+    """Markdown. A percentage is given only for a cell that is ok on both sides of comparable runs of one engine version."""
     before = {(r["engine"], r["producers"]): r for r in old["rows"]}
     out = [
         f"# {old['tag']} to {new['tag']}",
@@ -158,12 +176,17 @@ def delta_table(old, new):
         "| Engine | Producers | Metric | " + f"{old['tag']} | {new['tag']} | Change |",
         "|---|---|---|---|---|---|",
     ]
-    if old["venue"]["host"] != new["venue"]["host"]:
-        out.insert(3, "**Different venues: the two releases are not comparable.**")
+    why = differences(old, new)
+    if why:
+        out.insert(3, f"**The two runs are not comparable: {', '.join(why)} differ or are missing.**")
     for row in new["rows"]:
         prior = before.get((row["engine"], row["producers"]), {"status": "absent"})
         head = f"| {row['engine']} | {row['producers']} |"
-        if row["status"] != "ok" or prior["status"] != "ok" or old["venue"]["host"] != new["venue"]["host"]:
+        engine = row["engine"]
+        if why or old.get("versions", {}).get(engine) != new.get("versions", {}).get(engine):
+            out.append(f"{head} all | {prior['status']} | {row['status']} | n/a (not comparable) |")
+            continue
+        if row["status"] != "ok" or prior["status"] != "ok":
             out.append(f"{head} all | {prior['status']} | {row['status']} | n/a |")
             continue
         for metric in METRICS:
@@ -186,11 +209,13 @@ def output(args):
     return subprocess.check_output(args, cwd=ROOT, text=True).strip()
 
 
-def source_identity(tag):
+def source_identity(tag, untagged=False):
     if output(["git", "status", "--porcelain"]):
         raise Refused("the working tree is not clean")
     head = output(["git", "rev-parse", "HEAD"])
     tagged = subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}"], cwd=ROOT, capture_output=True, text=True)
+    if tagged.returncode != 0 and not untagged:
+        raise Refused(f"tag {tag} does not exist (ARGS=--untagged makes a rehearsal that is never compared)")
     if tagged.returncode == 0 and tagged.stdout.strip() != head:
         raise Refused(f"HEAD is not the commit of tag {tag}")
     return {"commit": head, "tag_exists": tagged.returncode == 0}
@@ -239,11 +264,10 @@ def build_clients():
     sh(["cargo", "build", "--release", "--offline", "--locked", "--manifest-path", "benchmarks/clients/rust/worker/Cargo.toml"], cwd=ROOT, env=worker)
 
 
-def run_streams(manifest, tag, archives, work, results):
+def run_streams(manifest, tag, archives, work, results, untagged=False):
     spec = manifest["suites"]["streams"]
-    source = source_identity(tag)
-    if filesystem_of(work, Path("/proc/mounts").read_text()) in ("tmpfs", "ramfs", ""):
-        raise Refused(f"{work} is not on a disk filesystem")
+    source = source_identity(tag, untagged)
+    device, filesystem = require_local_disk(work, Path("/proc/mounts").read_text())
     build_clients()
     servers = prepare_servers(archives, work)
     tmp = work / "tmp"
@@ -264,7 +288,9 @@ def run_streams(manifest, tag, archives, work, results):
         "host": platform.node(),
         "system": f"{platform.system()} {platform.release()} {platform.machine()}",
         "cpus": os.cpu_count(),
-        "filesystem": filesystem_of(work, Path("/proc/mounts").read_text()),
+        "device": device,
+        "filesystem": filesystem,
+        "memory_kB": int(Path("/proc/meminfo").read_text().split()[1]),
         "load_start": os.getloadavg()[0],
     }
     with open(results / "receipt.log", "w") as out, open(results / "stderr.log", "w") as err:
@@ -283,8 +309,10 @@ def run_streams(manifest, tag, archives, work, results):
         "publishable": False,
         "publication_needs": ["a one-record sync trace for every engine (benchmarks/syncproof)", "an independent audit"],
         "not_covered": spec["not_covered"],
+        "workload": {k: spec[k] for k in ("record_bytes", "producers", "rounds", "target_records", "window_seconds")},
+        "harness": manifest["harness_files"],
         "methods": METHODS,
-        "versions": {n: a["version"] for n, a in manifest["artifacts"].items() if n in archives},
+        "versions": {n: " ".join(f"{a} {manifest['artifacts'][a]['version']}" for a in e["artifacts"]) for n, e in spec["engines"].items() if e["run"] and "artifacts" in e},
         "manifest_sha256": digest(HERE / "manifest.lock.json", "sha256"),
         "rows": rows,
     }
@@ -294,6 +322,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--suite", required=True, choices=["all", "streams", "retrieval", "vector", "memory", "workflow"])
     p.add_argument("--tag", required=True)
+    p.add_argument("--untagged", action="store_true", help="rehearse before the tag exists")
     p.add_argument("--previous", help="earlier tag whose results to compare with")
     p.add_argument("--verify-pins", action="store_true", help="verify every pin of the suite and stop")
     p.add_argument("--cache", type=Path, default=ROOT / ".dev/release-suite/cache")
@@ -321,7 +350,7 @@ def main(argv=None):
     a.work.mkdir(parents=True)
     results.mkdir(parents=True)
     try:
-        summary = run_streams(manifest, a.tag, archives, a.work, results)
+        summary = run_streams(manifest, a.tag, archives, a.work, results, a.untagged)
     finally:
         shutil.rmtree(a.work)
     (a.results / a.tag / "streams.json").write_text(json.dumps(summary, indent=1) + "\n")

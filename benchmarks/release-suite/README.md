@@ -28,17 +28,22 @@ archives are unpacked under `.dev/release-suite/work` and removed afterwards.
 
 - a pinned archive or harness file whose digest differs from `manifest.lock.json`;
 - a working tree with uncommitted changes, or a `HEAD` that is not the tag's commit when the tag exists;
-- a work directory on `tmpfs`;
+- a work directory that is not ext4 on a block device (whether the device is NVMe is not established);
+- a tag that does not exist, unless `ARGS=--untagged` marks the run as a rehearsal;
 - overwriting earlier results.
 
 A failed or missing trial makes its cell `FAILED`, stays in `receipt.log` and `trials.jsonl`, and is never retried.
-A delta table gives no percentage for a cell that is not `ok` in both releases, or across two hosts.
+A delta table gives no percentage for a cell that is not `ok` in both releases, when the venue, workload, harness or
+methods differ, for an untagged run, or for a competitor whose version changed.
 
 ## What the figures mean
 
 Percentiles are per trial (the upper edge of a 1% histogram bin) and a cell is their median. Memory is the client's peak
 plus the sum of each server process's sampled peak. Every trial starts a new server process; the file cache is not dropped.
 A durability setting here is configured, not proven: no trace has tied an acknowledgment to the sync of its record.
+
+The NATS worker retries only its initial connection (`retry_on_initial_connect`), before the timed part and after the
+server has passed its readiness check. No publish is retried.
 
 ## Publication
 

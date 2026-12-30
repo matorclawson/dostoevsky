@@ -293,6 +293,7 @@ class Results(unittest.TestCase):
         new = rs.summarize(rs.parse_receipt(receipt(50, 50), SPEC["engines"]), SPEC)
         table = rs.delta_table(summary("a", old), summary("b", new))
         self.assertIn("| records/s | 100 | 50 | -50.0% worse |", table)
+        self.assertIn("client library and server together", table)
         broken = copy.deepcopy(new)
         broken[0]["status"] = "FAILED"
         self.assertIn("| all | ok | FAILED | n/a |", rs.delta_table(summary("a", old), summary("b", broken)))

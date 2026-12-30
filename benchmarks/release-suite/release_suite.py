@@ -219,6 +219,8 @@ def delta_table(old, new):
         "",
         f"Venues: {old['venue']['host']} and {new['venue']['host']}.",
         "",
+        "The dostoevsky rows compare each release as a whole, client library and server together, not the server alone.",
+        "",
         "| Engine | Producers | Metric | " + f"{old['tag']} | {new['tag']} | Change |",
         "|---|---|---|---|---|---|",
     ]

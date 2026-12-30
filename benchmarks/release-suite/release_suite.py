@@ -260,16 +260,34 @@ def publication_needs(manifest, host):
     return needs, storage
 
 
-def source_identity(tag, untagged=False):
+def source_identity(tag, untagged=False, released=False):
+    """The checkout that runs the suite. It must be the tag's commit unless a released binary is what gets measured,
+    and then the tag must exist: the suite can be newer than the release it measures."""
     if output(["git", "status", "--porcelain"]):
         raise Refused("the working tree is not clean")
     head = output(["git", "rev-parse", "HEAD"])
     tagged = subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}"], cwd=ROOT, capture_output=True, text=True)
-    if tagged.returncode != 0 and not untagged:
+    exists = tagged.returncode == 0
+    if not exists and (released or not untagged):
         raise Refused(f"tag {tag} does not exist (ARGS=--untagged makes a rehearsal that is never compared)")
-    if tagged.returncode == 0 and tagged.stdout.strip() != head:
-        raise Refused(f"HEAD is not the commit of tag {tag}")
-    return {"commit": head, "tag_exists": tagged.returncode == 0}
+    if exists and not released and tagged.stdout.strip() != head:
+        raise Refused(f"HEAD is not the commit of tag {tag} (ARGS='--binary … --binary-sha256 …' measures the released program)")
+    return {"commit": head, "tag_exists": exists, **({"tag_commit": tagged.stdout.strip()} if released else {})}
+
+
+def released_binary(path, sha256):
+    """The released dostoevsky program to measure, refused unless it is the file with the stated digest."""
+    if path is None and sha256 is None:
+        return None
+    if path is None or sha256 is None:
+        raise Refused("--binary and --binary-sha256 go together")
+    path = Path(path).resolve()
+    if not path.is_file() or not os.access(path, os.X_OK):
+        raise Refused(f"{path} is not an executable file")
+    got = digest(path, "sha256")
+    if got != sha256.lower():
+        raise Refused(f"{path}: sha256 is {got}, not {sha256}")
+    return {"path": str(path), "sha256": got}
 
 
 def prepare_servers(archives, work):
@@ -302,8 +320,9 @@ def server_programs(root=ROOT):
     return {f"BENCH_{n.upper()}_SERVER": str(root / f"benchmarks/clients/{n}-server.sh") for n in ("native", "gateway")}
 
 
-def build_clients():
-    sh(["make", "rust-build"], cwd=ROOT)
+def build_clients(server=True):
+    if server:
+        sh(["make", "rust-build"], cwd=ROOT)
     target = ROOT / ".dev/clients/serve-target"
     sh(["cargo", "build", "--release", "--offline", "--locked", "--manifest-path", "benchmarks/clients/rust/Cargo.toml", "--bin", "serve"],
        cwd=ROOT, env={**os.environ, "CARGO_TARGET_DIR": str(target)})
@@ -313,14 +332,14 @@ def build_clients():
     sh(["cargo", "build", "--release", "--offline", "--locked", "--manifest-path", "benchmarks/clients/rust/worker/Cargo.toml"], cwd=ROOT, env=worker)
 
 
-def run_streams(manifest, tag, archives, work, results, untagged=False):
+def run_streams(manifest, tag, archives, work, results, untagged=False, binary=None):
     spec = manifest["suites"]["streams"]
-    source = source_identity(tag, untagged)
+    source = source_identity(tag, untagged, released=binary is not None)
     device, filesystem = require_local_disk(work, Path("/proc/mounts").read_text())
     require_free_space(work)
     number = os.stat(work).st_dev
     disks = backing_disks(f"/sys/dev/block/{os.major(number)}:{os.minor(number)}")
-    build_clients()
+    build_clients(server=binary is None)
     servers = prepare_servers(archives, work)
     tmp = work / "tmp"
     tmp.mkdir()
@@ -328,6 +347,8 @@ def run_streams(manifest, tag, archives, work, results, untagged=False):
     env = {k: os.environ[k] for k in keep if k in os.environ}
     env.update(servers)
     env.update(server_programs())
+    if binary:
+        env["DOSTOEVSKY_BIN"] = binary["path"]
     env.update(
         TMPDIR=str(tmp),
         CLIENT_LANGS="rust",
@@ -358,6 +379,7 @@ def run_streams(manifest, tag, archives, work, results, untagged=False):
         "suite": "streams",
         "tag": tag,
         **source,
+        "dostoevsky_binary": {"sha256": binary["sha256"]} if binary else "built from the commit above",
         "venue": venue,
         "driver_exit": code,
         "complete": code == 0 and all(r["status"] == "ok" for r in rows),
@@ -378,6 +400,8 @@ def main(argv=None):
     p.add_argument("--suite", required=True, choices=["all", "streams", "retrieval", "vector", "memory", "workflow"])
     p.add_argument("--tag", required=True)
     p.add_argument("--untagged", action="store_true", help="rehearse before the tag exists")
+    p.add_argument("--binary", type=Path, help="measure this released dostoevsky program in place of a build")
+    p.add_argument("--binary-sha256", help="its digest, from the release's checksum file")
     p.add_argument("--previous", help="earlier tag whose results to compare with")
     p.add_argument("--verify-pins", action="store_true", help="verify every pin of the suite and stop")
     p.add_argument("--cache", type=Path, default=ROOT / ".dev/release-suite/cache")
@@ -392,6 +416,7 @@ def main(argv=None):
     if missing:
         raise Refused(f"not implemented: {', '.join(missing)}")
     require_driver_workload(manifest["suites"]["streams"])
+    binary = released_binary(a.binary, a.binary_sha256)
     archives = verify_pins(manifest, "streams", key, a.cache)
     if a.verify_pins:
         return 0
@@ -406,7 +431,7 @@ def main(argv=None):
     a.work.mkdir(parents=True)
     results.mkdir(parents=True)
     try:
-        summary = run_streams(manifest, a.tag, archives, a.work, results, a.untagged)
+        summary = run_streams(manifest, a.tag, archives, a.work, results, a.untagged, binary)
     finally:
         shutil.rmtree(a.work)
     (a.results / a.tag / "streams.json").write_text(json.dumps(summary, indent=1) + "\n")

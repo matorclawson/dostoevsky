@@ -8,6 +8,14 @@ make bench-release SUITE=streams TAG=v0.6.0 ARGS=--verify-pins   # only fetch an
 make bench-release SUITE=streams TAG=v0.6.1 ARGS="--previous v0.6.0"
 ```
 
+To measure a released program with a suite newer than the release, give the program and its published digest. The tag
+must exist; the checkout need not be it. The clients and the harness still come from the checkout, and the result records
+both commits and the program's digest.
+
+```sh
+make bench-release SUITE=streams TAG=v0.6.0 ARGS="--binary /path/to/dostoevsky --binary-sha256 <digest>"
+```
+
 ## What is here
 
 | Suite | State |
@@ -27,7 +35,7 @@ archives are unpacked under `.dev/release-suite/work` and removed afterwards.
 ## What it refuses
 
 - a pinned archive or harness file whose digest differs from `manifest.lock.json`;
-- a working tree with uncommitted changes, or a `HEAD` that is not the tag's commit when the tag exists;
+- a working tree with uncommitted changes, or a `HEAD` that is not the tag's commit when the tag exists (unless a released program is given);
 - a work directory that is not ext4 on a block device (partitions and device-mapper or md members are followed to the disks; loop, RAM and network
   devices are refused; whether the disks are NVMe is recorded, not required: virtual block disks are accepted on the designated runners, and
   `runners` in the manifest must cite each one's provider storage class, as `{"class": …, "source": …}` under its host name);

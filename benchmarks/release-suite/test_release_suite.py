@@ -130,6 +130,35 @@ class LockFiles(unittest.TestCase):
         self.assertIn(f'name = "dostoevsky-client"\nversion = "{version}"\n', lock)
 
 
+class Released(unittest.TestCase):
+    def test_only_the_binary_with_the_stated_digest_is_measured(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "dostoevsky"
+            path.write_bytes(b"program")
+            path.chmod(0o755)
+            want = rs.digest(path, "sha256")
+            self.assertIsNone(rs.released_binary(None, None))
+            self.assertEqual(rs.released_binary(path, want.upper())["sha256"], want)
+            for args in ((path, "0" * 64), (path, None), (None, want), (Path(d) / "absent", want)):
+                with self.assertRaises(rs.Refused):
+                    rs.released_binary(*args)
+
+    def test_a_released_binary_needs_the_tag_but_not_its_checkout(self):
+        def git(tag_code):
+            done = mock.Mock(returncode=tag_code, stdout="t" * 40 + "\n")
+            return mock.patch.object(rs, "output", side_effect=["", "h" * 40]), mock.patch.object(rs.subprocess, "run", return_value=done)
+
+        a, b = git(0)
+        with a, b:
+            self.assertEqual(rs.source_identity("v1", released=True)["tag_commit"], "t" * 40)
+        a, b = git(0)
+        with a, b, self.assertRaisesRegex(rs.Refused, "not the commit"):
+            rs.source_identity("v1")
+        a, b = git(1)
+        with a, b, self.assertRaisesRegex(rs.Refused, "does not exist"):
+            rs.source_identity("v1", untagged=True, released=True)
+
+
 class Space(unittest.TestCase):
     def test_a_nearly_full_disk_is_refused(self):
         with self.assertRaisesRegex(rs.Refused, "GiB free"):

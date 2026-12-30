@@ -246,5 +246,6 @@
     "persistence configuration"
    ]
   }
- }
+ },
+ "runners": {}
 }

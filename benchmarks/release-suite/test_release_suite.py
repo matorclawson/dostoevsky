@@ -41,6 +41,13 @@ class Manifest(unittest.TestCase):
         for name, want in m["harness_files"].items():
             self.assertEqual(rs.digest(rs.ROOT / name, "sha256"), want, f"{name} changed: update the manifest")
 
+    def test_an_unlisted_runner_cannot_be_published(self):
+        needs, storage = rs.publication_needs({"runners": {}}, "h")
+        self.assertIsNone(storage)
+        self.assertIn("storage class for h", needs[-1])
+        cited = {"class": "c", "source": "s"}
+        self.assertEqual(rs.publication_needs({"runners": {"h": cited}}, "h")[1], cited)
+
     def test_every_harness_source_is_pinned(self):
         pinned = rs.load_manifest()["harness_files"]
         base = rs.ROOT / "benchmarks/clients/rust"

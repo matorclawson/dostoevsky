@@ -231,6 +231,15 @@ def output(args):
     return subprocess.check_output(args, cwd=ROOT, text=True).strip()
 
 
+def publication_needs(manifest, host):
+    """What a result still lacks, and the cited storage class of the runner's disk if the manifest has one."""
+    needs = ["a one-record sync trace for every engine (benchmarks/syncproof)", "a disconnect fault test", "an independent audit"]
+    storage = manifest["runners"].get(host)
+    if not storage:
+        needs.append(f"the provider's storage class for {host}, with its source, in the manifest")
+    return needs, storage
+
+
 def source_identity(tag, untagged=False):
     if output(["git", "status", "--porcelain"]):
         raise Refused("the working tree is not clean")
@@ -322,6 +331,7 @@ def run_streams(manifest, tag, archives, work, results, untagged=False):
     with open(results / "receipt.log", "w") as out, open(results / "stderr.log", "w") as err:
         code = subprocess.run(["sh", "benchmarks/clients/run.sh"], cwd=ROOT, env=env, stdout=out, stderr=err).returncode
     venue["load_end"] = os.getloadavg()[0]
+    needs, venue["storage"] = publication_needs(manifest, venue["host"])
     trials = parse_receipt((results / "receipt.log").read_text(), spec["engines"])
     (results / "trials.jsonl").write_text("".join(json.dumps(t) + "\n" for t in trials))
     rows = summarize(trials, spec)
@@ -333,7 +343,7 @@ def run_streams(manifest, tag, archives, work, results, untagged=False):
         "driver_exit": code,
         "complete": code == 0 and all(r["status"] == "ok" for r in rows),
         "publishable": False,
-        "publication_needs": ["a one-record sync trace for every engine (benchmarks/syncproof)", "an independent audit"],
+        "publication_needs": needs,
         "not_covered": spec["not_covered"],
         "workload": {k: spec[k] for k in ("record_bytes", "producers", "rounds", "target_records", "window_seconds")},
         "harness": manifest["harness_files"],

@@ -34,6 +34,12 @@ archives are unpacked under `.dev/release-suite/work` and removed afterwards.
 A failed or missing trial makes its cell `FAILED`, stays in `receipt.log` and `trials.jsonl`, and is never retried.
 A delta table gives no percentage for a cell that is not `ok` in both releases, or across two hosts.
 
+## What the figures mean
+
+Percentiles are per trial (the upper edge of a 1% histogram bin) and a cell is their median. Memory is the client's peak
+plus the sum of each server process's sampled peak. Every trial starts a new server process; the file cache is not dropped.
+A durability setting here is configured, not proven: no trace has tied an acknowledgment to the sync of its record.
+
 ## Publication
 
 Every result is written with `"publishable": false`. Publication needs a one-record sync trace for each engine

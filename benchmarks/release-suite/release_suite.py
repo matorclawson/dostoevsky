@@ -20,6 +20,12 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 METRICS = ("records/s", "p50_us", "p95_us", "p99_us", "p99_9_us", "total_rss_KiB")
 HIGHER_IS_BETTER = {"records/s"}
+METHODS = {
+    "percentiles": "per trial, the upper edge of a 1% histogram bin; a cell is the median over its trials",
+    "total_rss_KiB": "client peak plus the sum of each server process's sampled peak; the peaks can occur at different times",
+    "cache": "a new server process each trial; the operating system's file cache is not dropped",
+    "durability": "one record a request, acknowledged after the engine's configured sync; configured, not traced",
+}
 
 
 class Refused(Exception):
@@ -117,6 +123,7 @@ def parse_receipt(text, engines):
         }
         if trial["ok"]:
             trial.update({m: float(fields[m]) for m in METRICS})
+            trial.update({k: fields[k] for k in ("client", "client_build") if k in fields})
         trials.append(trial)
     return trials
 
@@ -213,6 +220,14 @@ def prepare_servers(archives, work):
     }
 
 
+def server_programs(root=ROOT):
+    """One executable a server: the wrappers that run the one binary's subcommands when the tree has them, else the two binaries."""
+    native, gateway = (root / f"benchmarks/clients/{n}-server.sh" for n in ("native", "gateway"))
+    if native.exists() and gateway.exists():
+        return {"BENCH_NATIVE_SERVER": str(native), "BENCH_GATEWAY_SERVER": str(gateway)}
+    return {"BENCH_NATIVE_SERVER": str(root / ".dev/bin/dostoevsky-server-rust"), "BENCH_GATEWAY_SERVER": str(root / ".dev/bin/dostoevsky-gateway-rust")}
+
+
 def build_clients():
     sh(["make", "rust-build"], cwd=ROOT)
     target = ROOT / ".dev/clients/serve-target"
@@ -236,12 +251,11 @@ def run_streams(manifest, tag, archives, work, results):
     keep = ("PATH", "HOME", "LANG", "USER")
     env = {k: os.environ[k] for k in keep if k in os.environ}
     env.update(servers)
+    env.update(server_programs())
     env.update(
         TMPDIR=str(tmp),
         CLIENT_LANGS="rust",
         CLIENT_ENGINES=" ".join(e["run"] for e in spec["engines"].values() if e["run"]),
-        BENCH_NATIVE_SERVER=str(ROOT / ".dev/bin/dostoevsky-server-rust"),
-        BENCH_GATEWAY_SERVER=str(ROOT / ".dev/bin/dostoevsky-gateway-rust"),
         BENCH_TARGET=str(spec["target_records"]),
         BENCH_WINDOW=str(spec["window_seconds"]),
         BENCH_ROUNDS=str(spec["rounds"]),
@@ -269,6 +283,7 @@ def run_streams(manifest, tag, archives, work, results):
         "publishable": False,
         "publication_needs": ["a one-record sync trace for every engine (benchmarks/syncproof)", "an independent audit"],
         "not_covered": spec["not_covered"],
+        "methods": METHODS,
         "versions": {n: a["version"] for n, a in manifest["artifacts"].items() if n in archives},
         "manifest_sha256": digest(HERE / "manifest.lock.json", "sha256"),
         "rows": rows,

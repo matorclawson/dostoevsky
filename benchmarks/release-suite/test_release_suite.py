@@ -39,6 +39,22 @@ class Manifest(unittest.TestCase):
         for name, want in m["harness_files"].items():
             self.assertEqual(rs.digest(rs.ROOT / name, "sha256"), want, f"{name} changed: update the manifest")
 
+    def test_every_harness_source_is_pinned(self):
+        pinned = rs.load_manifest()["harness_files"]
+        base = rs.ROOT / "benchmarks/clients/rust"
+        for path in [*base.glob("*/src/**/*.rs"), *base.glob("**/Cargo.lock"), *base.glob("**/Cargo.toml")]:
+            if "target" not in path.parts:
+                self.assertIn(path.relative_to(rs.ROOT).as_posix(), pinned)
+
+    def test_server_programs_follow_the_tree(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self.assertTrue(rs.server_programs(root)["BENCH_NATIVE_SERVER"].endswith("dostoevsky-server-rust"))
+            (root / "benchmarks/clients").mkdir(parents=True)
+            for name in ("native", "gateway"):
+                (root / f"benchmarks/clients/{name}-server.sh").touch()
+            self.assertTrue(rs.server_programs(root)["BENCH_GATEWAY_SERVER"].endswith("gateway-server.sh"))
+
     def test_every_engine_runs_or_says_why_not(self):
         for name, engine in rs.load_manifest()["suites"]["streams"]["engines"].items():
             self.assertTrue(engine["run"] or engine["reason"], name)

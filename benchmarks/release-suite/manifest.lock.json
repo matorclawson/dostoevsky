@@ -129,9 +129,23 @@
  },
  "harness_files": {
   "benchmarks/clients/run.sh": "6e27f38cd26a6279024162b12799b52449c522f7366cefb48fc862d1688458a6",
-  "benchmarks/clients/rust/serve/src/servers.rs": "bb88972d69f3d26816663c8404831c3f6cf85717f11f178f70fd9e1c175b3b27",
+  "benchmarks/clients/rust/Cargo.lock": "d447e238913cba51b3dbd159b47ea9871b24496a50cbcb91f95a1de42309a246",
+  "benchmarks/clients/rust/Cargo.toml": "99e608c60de83e04cf13d4116c79df24b0a1dc00ec9bc8cbb480999d9396c499",
+  "benchmarks/clients/rust/core/Cargo.toml": "1fa536770d9674464d7636f1095cebceaeba2988704c6620164bc5888755e658",
+  "benchmarks/clients/rust/core/src/bin/panic_probe.rs": "7f8922ae28d52e86585d3c3d494430466c99474728733a89a46bce1cde896e6c",
+  "benchmarks/clients/rust/core/src/lib.rs": "86d96e68cdbc9fdecb45e48e65e3f07e72e902cacd2347391f3fcee51898b9f6",
+  "benchmarks/clients/rust/core/tests/core.rs": "ad87583571b4a14154b63dad2371221341be4842197b0c767a21d43fd71fdcb6",
+  "benchmarks/clients/rust/serve/Cargo.toml": "54941d5c3c63b890b217bb969c373a47cc306b296a380bbdab31db26ac56337b",
+  "benchmarks/clients/rust/serve/src/bin/stub.rs": "af0c12f9852f69952a9d7dba1b7f94001226c7b90f9d3aa303cb31a177312562",
   "benchmarks/clients/rust/serve/src/kafka.rs": "10dc445fd77bbbde7f7aae96e49e855c2723f7e5a98d8ebde5584dd683fce959",
-  "benchmarks/clients/rust/worker/Cargo.lock": "c93fe05dcbbf968a637b425e0132f8b094683ad32e782dd90545a0e68224c28d"
+  "benchmarks/clients/rust/serve/src/main.rs": "9ffa2347be49b195a711020c545d11898ba90422bc669271f648d70b993cb3ed",
+  "benchmarks/clients/rust/serve/src/proc.rs": "93423a7a2d7991dc44d54ac3996b915310469184e251e904ae39b5157e1b7eb9",
+  "benchmarks/clients/rust/serve/src/servers.rs": "bb88972d69f3d26816663c8404831c3f6cf85717f11f178f70fd9e1c175b3b27",
+  "benchmarks/clients/rust/serve/tests/serve.rs": "db636e3cdd8749a6ef8c33124b461deef94a1c133874bcd59bdce5cc0cb6493b",
+  "benchmarks/clients/rust/worker/Cargo.lock": "c93fe05dcbbf968a637b425e0132f8b094683ad32e782dd90545a0e68224c28d",
+  "benchmarks/clients/rust/worker/Cargo.toml": "fceb5a86d707aaa30f2fdebe9b15e65496237460210527c63329103398959c47",
+  "benchmarks/clients/rust/worker/src/adapters.rs": "71e3e4c03f565b77b7259bf9f1bca58caa4407886823e26678d385f8ec42ba03",
+  "benchmarks/clients/rust/worker/src/main.rs": "fda2c3b01d33f2a2ba1d06e7f51e1c8c80c0576c02364a969e8a913babcf55fc"
  },
  "suites": {
   "streams": {

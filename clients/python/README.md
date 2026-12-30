@@ -5,8 +5,9 @@ Install name `dostoevsky-client`, import name `dostoevsky_client`. (The bare nam
 A standard-library-only client for Dostoevsky's HTTP API. Python 3.10 or newer.
 
 ```sh
-export DOSTOEVSKY_TOKEN=$(go run ./cmd/dostoevsky-gateway -gen-token)   # a new random token; keep it secret
-go run ./cmd/dostoevsky-gateway &   # from the repository root
+make rust-build
+export DOSTOEVSKY_TOKEN=$(.dev/bin/dostoevsky-rust gateway -gen-token)   # a new random token; keep it secret
+.dev/bin/dostoevsky-rust gateway &   # from the repository root
 pip install ./clients/python                                                      # or: PYTHONPATH=clients/python
 python3 examples/clients/python/worker.py
 ```

@@ -1,7 +1,7 @@
-//! Term segmentation and case folding for the `unicode2` analyzer. No analyzer name selects it yet.
+//! Term segmentation and case folding for the `unicode2` analyzer.
 //!
-//! Not done here: NFC, so composed and decomposed text still give different terms; prefix matching of the
-//! last query word. A search must call `runs_occur` on each note its terms match.
+//! Not done: NFC, so composed and decomposed text still give different terms; prefix matching of the last
+//! query word.
 
 /// Calls `f` with each term of `text` and the byte range of `text` it came from.
 ///
@@ -31,10 +31,14 @@ pub(super) fn terms(text: &str, mut f: impl FnMut(&str, usize, usize)) {
     }
 }
 
-/// Whether each Han or kana run of `query` stands unbroken somewhere in `note`. A run of three or more
-/// characters gives several pairs, and a note can hold all of them apart from each other.
-pub(super) fn runs_occur(note: &str, query: &str) -> bool {
-    query.split(|c| !is_cjk(c) && !is_mark(c)).all(|run| note.contains(run))
+/// The Han and kana runs of `query` that give more than one pair. A note can hold all the pairs of such a run
+/// apart from each other, so the run itself is looked for too.
+pub(super) fn phrases(query: &str) -> Vec<String> {
+    query
+        .split(|c| !is_cjk(c) && !is_mark(c))
+        .filter(|run| run.chars().filter(|&c| !is_mark(c)).count() > 2)
+        .map(str::to_owned)
+        .collect()
 }
 
 fn bigrams(text: &str, run: &[usize], end: usize, f: &mut impl FnMut(&str, usize, usize)) {
@@ -114,13 +118,10 @@ mod tests {
     }
 
     #[test]
-    fn pairs_that_stand_apart_are_not_a_run() {
-        let note = "東京と京都";
-        assert!(holds(note, "東京都"));
-        assert!(!runs_occur(note, "東京都"));
-        assert!(runs_occur("東京都の予算", "東京都"));
-        assert!(runs_occur("予算は東京都", "東京都 予算"));
-        assert!(runs_occur("annual budget", "budget"));
+    fn only_a_long_run_is_a_phrase() {
+        assert_eq!(phrases("東京 budget カレンダー"), ["カレンダー"]);
+        assert_eq!(phrases("東京都の予算"), ["東京都の予算"]);
+        assert!(phrases("か\u{3099}き annual").is_empty());
     }
 
     #[test]

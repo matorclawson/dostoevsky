@@ -357,7 +357,7 @@ pub(super) struct View {
     sessions: BTreeMap<String, Vec<usize>>,
     by_version: BTreeMap<String, usize>,
     pages: Pages,
-    unicode: bool,
+    analyzer: Analyzer,
     hidden: Vec<String>,
     cut: u64,
     avg: f64,
@@ -365,10 +365,38 @@ pub(super) struct View {
     cursor: Key,
 }
 const STOP:&str=" a an and are as at be been before being but by can could did do does doing for from had has have having he her here hers herself him himself his how i if in into is it its itself just like make me more most my myself need no nor not now of off on once only or other our ours ourselves out over own please same she should so some such than that the their theirs them themselves then there these they this those through to too under until up very want was we were what when where which while who whom why will with would you your yours yourself yourselves about after again also because ";
-fn tokens(text: &str, unicode: bool, mut f: impl FnMut(String, usize, usize)) {
-    borrowed(text, unicode, |t, l, r| f(t.to_owned(), l, r))
+/// How text becomes terms. The number is part of a saved view's name and seal.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Analyzer {
+    Ascii1 = 0,
+    Unicode1 = 1,
+    Unicode2 = 2,
 }
-fn borrowed(text: &str, unicode: bool, mut f: impl FnMut(&str, usize, usize)) {
+impl Analyzer {
+    fn named(name: &str) -> R<Self> {
+        match name {
+            "ascii1" => Ok(Self::Ascii1),
+            "unicode1" => Ok(Self::Unicode1),
+            "unicode2" => Ok(Self::Unicode2),
+            _ => Err(invalid("D0_ANALYZER")),
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Ascii1 => "ascii1",
+            Self::Unicode1 => "unicode1",
+            Self::Unicode2 => "unicode2",
+        }
+    }
+}
+fn tokens(text: &str, analyzer: Analyzer, mut f: impl FnMut(String, usize, usize)) {
+    borrowed(text, analyzer, |t, l, r| f(t.to_owned(), l, r))
+}
+fn borrowed(text: &str, analyzer: Analyzer, mut f: impl FnMut(&str, usize, usize)) {
+    if analyzer == Analyzer::Unicode2 {
+        return unicode2::terms(text, f);
+    }
+    let unicode = analyzer == Analyzer::Unicode1;
     let mut scratch = String::new();
     let mut a = None;
     for (i, c) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
@@ -417,7 +445,7 @@ fn shares(lengths: &[usize], each: usize, total: usize) -> Vec<usize> {
 }
 impl View {
     #[allow(clippy::manual_is_multiple_of, clippy::unnecessary_sort_by)] // v42.30 code, kept as delivered
-    fn build(c: &Compartment, unicode: bool, hidden: Vec<String>) -> R<Self> {
+    fn build(c: &Compartment, analyzer: Analyzer, hidden: Vec<String>) -> R<Self> {
         let mut pages = Pages::new(c)?;
         let mut state = BTreeMap::<(bool, String), (u64, Vec<Doc>)>::new();
         let mut seq = 0;
@@ -486,7 +514,7 @@ impl View {
                 sessions.entry(d.r.session.clone()).or_default().push(i)
             }
             let mut counts = std::collections::HashMap::<String, u32>::with_capacity((d.len / 10).min(1024));
-            borrowed(&pages.range(d.pos, d.len)?, unicode, |t, _, _| {
+            borrowed(&pages.range(d.pos, d.len)?, analyzer, |t, _, _| {
                 if let Some(n) = counts.get_mut(t) {
                     *n += 1;
                 } else {
@@ -510,7 +538,7 @@ impl View {
             post: post.into_iter().collect(),
             lazy: None,
             pages,
-            unicode,
+            analyzer,
             hidden,
             cut: seq,
             avg,
@@ -732,7 +760,7 @@ impl View {
                 for term in w.keys() {
                     shapes[term.as_bytes()[0] as usize] |= 1 << term.len().min(63);
                 }
-                borrowed(&body, self.unicode, |t, l, r| {
+                borrowed(&body, self.analyzer, |t, l, r| {
                     if shapes[t.as_bytes()[0] as usize] & (1 << t.len().min(63)) == 0 {
                         return;
                     }
@@ -947,7 +975,13 @@ impl View {
                 bound = gojson::encode_line(&obj([
                     ("op", text(op)),
                     ("generation", J::Number(self.cut.to_string())),
-                    ("analyzer", J::Bool(self.unicode)),
+                    (
+                        "analyzer",
+                        match self.analyzer {
+                            Analyzer::Unicode2 => text("unicode2"),
+                            older => J::Bool(older == Analyzer::Unicode1),
+                        },
+                    ),
                     ("mode", text(mode)),
                     ("from", text(from.unwrap_or(""))),
                     ("to", text(to.unwrap_or(""))),
@@ -999,9 +1033,13 @@ impl View {
                 let mut reserved = vec![];
                 for raw in queries {
                     let mut freq = BTreeMap::new();
-                    tokens(raw, self.unicode, |t, _, _| *freq.entry(t).or_insert(0u32) += 1);
+                    tokens(raw, self.analyzer, |t, _, _| *freq.entry(t).or_insert(0u32) += 1);
                     require(freq.len() <= 512, "D0_TERMS")?;
-                    if freq.is_empty() || !seen.insert(freq.clone()) {
+                    let phrases = match self.analyzer {
+                        Analyzer::Unicode2 => unicode2::phrases(raw),
+                        _ => vec![],
+                    };
+                    if freq.is_empty() || !seen.insert((freq.clone(), phrases.clone())) {
                         continue;
                     }
                     variants += 1;
@@ -1022,6 +1060,13 @@ impl View {
                             *x &= held[i] == freq.len();
                         }
                     }
+                    // A long Han or kana run must stand unbroken: its pairs alone can all occur apart.
+                    if !phrases.is_empty() {
+                        let all = allow.get_or_insert_with(|| vec![true; self.docs.len()]);
+                        for phrase in &phrases {
+                            self.keep_phrase(phrase, all)?;
+                        }
+                    }
                     let mut weights = Weights::new();
                     for (t, c) in freq {
                         if let Some(l) = self.post.get(&t) {
@@ -1030,7 +1075,7 @@ impl View {
                             combined.insert(t.clone(), idf);
                             weights.insert(
                                 t,
-                                if self.unicode {
+                                if self.analyzer != Analyzer::Ascii1 {
                                     idf * (1. + (c as f64).ln())
                                 } else {
                                     idf
@@ -1133,7 +1178,7 @@ impl View {
             ("has_more", J::Bool(more)),
             ("next_cursor", next),
             ("generation", J::Number(self.cut.to_string())),
-            ("analyzer", J::text(if self.unicode { "unicode1" } else { "ascii1" })),
+            ("analyzer", J::text(self.analyzer.name())),
             ("hits", J::Array(hits)),
             ("variants", n(variants)),
             (
@@ -1146,25 +1191,44 @@ impl View {
         ]))
     }
 }
+impl View {
+    /// Clears from `allow` each note that does not hold `phrase` as written. Only a note indexed under every pair
+    /// of the phrase has its body read.
+    fn keep_phrase(&self, phrase: &str, allow: &mut [bool]) -> R<()> {
+        let mut pairs = BTreeSet::new();
+        unicode2::terms(phrase, |t, _, _| {
+            pairs.insert(t.to_owned());
+        });
+        let mut held = vec![0usize; self.docs.len()];
+        for t in &pairs {
+            for &(id, _) in self.post.get(t).iter().flat_map(|l| &l.p) {
+                held[id as usize] += 1;
+            }
+        }
+        for (i, keep) in allow.iter_mut().enumerate() {
+            if *keep {
+                let d = &self.docs[i];
+                *keep = held[i] == pairs.len() && self.pages.range(d.pos, d.len)?.contains(phrase);
+            }
+        }
+        Ok(())
+    }
+}
 impl Compartment {
-    /// Builds the unfiltered ranked view for `analyzer` ("unicode1" or "ascii1") if needed and saves it beside
+    /// Builds the unfiltered ranked view for `analyzer` ("unicode1", "unicode2" or "ascii1") if needed and saves it beside
     /// the WAL, so that a later open at the same commit loads it instead of rebuilding.
     pub fn flush_ranked(&mut self, analyzer: &str) -> R<()> {
         if self.failed {
             return Err(WalFault::WriterFenced.error());
         }
-        let unicode = match analyzer {
-            "unicode1" => true,
-            "ascii1" => false,
-            _ => return Err(invalid("D0_ANALYZER")),
-        };
+        let analyzer = Analyzer::named(analyzer)?;
         if !self
             .ranked
             .as_ref()
-            .is_some_and(|v| v.cut == self.state.seq && v.unicode == unicode && v.hidden.is_empty())
+            .is_some_and(|v| v.cut == self.state.seq && v.analyzer == analyzer && v.hidden.is_empty())
         {
             self.ranked = None;
-            self.ranked = Some(saved::mount(self, unicode, vec![])?);
+            self.ranked = Some(saved::mount(self, analyzer, vec![])?);
         }
         saved::save(self)
     }
@@ -1199,7 +1263,7 @@ impl Compartment {
     fn rebuild_ranked(&mut self) -> R<()> {
         let v = self.ranked.take().ok_or_else(bad)?;
         self.rank_status = "damaged";
-        self.ranked = Some(View::build(self, v.unicode, v.hidden)?);
+        self.ranked = Some(View::build(self, v.analyzer, v.hidden)?);
         Ok(())
     }
     /// JSON object contract shared by both language bindings. The caller owns this handle exclusively.
@@ -1219,20 +1283,16 @@ impl Compartment {
             let seq = self.commit_rows(&data)?;
             J::Number(seq.to_string())
         } else {
-            let unicode = match get(&q, "analyzer", "unicode1")? {
-                "ascii1" => false,
-                "unicode1" => true,
-                _ => return Err(invalid("D0_ANALYZER")),
-            };
+            let analyzer = Analyzer::named(get(&q, "analyzer", "unicode1")?)?;
             let hidden: Vec<_> = list(&q, "hide_sources")?.into_iter().map(str::to_owned).collect();
             require(hidden.len() <= 64, "D0_SOURCES")?;
             if !self
                 .ranked
                 .as_ref()
-                .is_some_and(|v| v.cut == self.state.seq && v.hidden == hidden && v.unicode == unicode)
+                .is_some_and(|v| v.cut == self.state.seq && v.hidden == hidden && v.analyzer == analyzer)
             {
                 self.ranked = None;
-                self.ranked = Some(saved::mount(self, unicode, hidden)?);
+                self.ranked = Some(saved::mount(self, analyzer, hidden)?);
             }
             let view = self.ranked.as_mut().ok_or_else(bad)?;
             match view.query(&q, op) {
@@ -1250,12 +1310,33 @@ impl Compartment {
 
 mod paged;
 mod saved;
-#[cfg_attr(not(test), allow(dead_code))]
 mod unicode2;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// `unicode2` through the request interface: case folding, words inside a Han or kana run, a long run only
+    /// where it stands unbroken, and `unicode1` still the default.
+    #[test]
+    fn unicode2_search() -> R<()> {
+        let (_t, v) = fixture()?;
+        let mut c = v.compartment_with_persistence("a", &[1; 32], Some(false))?;
+        c.d0(r#"{"op":"put","rows":[{"id":"lab/doc/city","text":"東京都の予算"},{"id":"lab/doc/apart","text":"東京と京都"},{"id":"lab/doc/road","text":"Straße budget"}]}"#)?;
+        let found = |c: &mut Compartment, q: &str| -> R<Vec<bool>> {
+            let out = c.d0(q)?;
+            Ok(["city", "apart", "road"]
+                .iter()
+                .map(|id| out.contains(&format!("lab/doc/{id}")))
+                .collect())
+        };
+        let q = |query: &str| format!(r#"{{"op":"rank","query":"{query}","analyzer":"unicode2"}}"#);
+        assert_eq!(found(&mut c, &q("東京"))?, [true, true, false]);
+        assert_eq!(found(&mut c, &q("東京都"))?, [true, false, false]);
+        assert_eq!(found(&mut c, &q("STRASSE"))?, [false, false, true]);
+        assert_eq!(found(&mut c, &q("東京都 budget"))?, [true, false, false]);
+        assert_eq!(found(&mut c, r#"{"op":"rank","query":"東京"}"#)?, [false, false, false]);
+        Ok(())
+    }
     fn fixture() -> R<(Temp, Vault)> {
         let path = std::env::temp_dir().join(format!("d029-{}", u(&random::<8>()?)));
         let v = Vault::open(&path)?;

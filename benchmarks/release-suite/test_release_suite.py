@@ -1,6 +1,7 @@
 """Offline tests: nothing is downloaded and no server is started."""
 import copy
 import re
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -185,6 +186,15 @@ class Trace(unittest.TestCase):
                 wrapper = Path(got[variable]) / "bin/java" if run == "kafka" else Path(got[variable])
                 text = wrapper.read_text()
                 self.assertIn(" -s 0 ", text)
+                # Run the wrapper with a stand-in for strace: it notes which processes are servers.
+                stub = Path(d) / "strace"
+                stub.write_text("#!/bin/sh\nexit 0\n")
+                stub.chmod(0o755)
+                for args in (["kafka.Kafka", "server.properties"], ["kafka.tools.StorageTool", "format"]):
+                    subprocess.run([str(wrapper), *args], check=True, env={"PATH": f"{d}:/bin:/usr/bin"})
+                log = (Path(d) / "starts.log").read_text()
+                self.assertNotIn("format", log)
+                self.assertEqual(len(rs.server_starts(log)), 1 if run == "kafka" else 2)
                 self.assertIn(f"'/opt/x y/{variable}" + ("/bin/java'" if run == "kafka" else "'"), text)
                 self.assertEqual((got["CLIENT_ENGINES"], got["BENCH_ROUNDS"], got["BENCH_WINDOW"]), (run, "1", "0"))
 
@@ -193,7 +203,7 @@ class TraceShortfall(unittest.TestCase):
     def test_a_failed_trial_report_or_missing_trace_is_incomplete(self):
         good = [{"tool_exit": 0}] * 3
         self.assertEqual(rs.trace_shortfall(0, good), "")
-        for code, reports, why in ((1, good, "harness exited 1"), (0, good[:2], "2 traces"), (0, good[:2] + [{"tool_exit": 1}], "syncproof failed")):
+        for code, reports, why in ((1, good, "harness exited 1"), (0, good[:2], "2 server traces"), (0, good + good[:1], "4 server traces"), (0, good[:2] + [{"tool_exit": 1}], "syncproof failed")):
             self.assertIn(why, rs.trace_shortfall(code, reports))
 
 

@@ -374,17 +374,26 @@ def traced_environment(env, run, directory):
     home = Path(directory) / "wrapper"
     wrapper = home / "bin" / "java" if run == "kafka" else home / "server"
     wrapper.parent.mkdir(parents=True)
-    wrapper.write_text(f'#!/bin/sh\nexec {STRACE} -o {shlex.quote(str(directory))}/server.$$.trace {shlex.quote(real)} "$@"\n')
+    # Each start is noted with its pid, which names its trace. Kafka also runs java for its storage tool: only the
+    # process given the broker's main class is a server. No argument is written down, as one could hold a token.
+    role = 'role=other\nfor a in "$@"; do [ "$a" = kafka.Kafka ] && role=server; done\n' if run == "kafka" else "role=server\n"
+    wrapper.write_text(f'#!/bin/sh\n{role}echo "$$ $role" >> {shlex.quote(str(directory))}/starts.log\n'
+                       f'exec {STRACE} -o {shlex.quote(str(directory))}/server.$$.trace {shlex.quote(real)} "$@"\n')
     wrapper.chmod(0o700)
     return {**env, variable: str(home if run == "kafka" else wrapper), "CLIENT_ENGINES": run, "BENCH_SKIP_SMOKE": "1",
             "BENCH_TARGET": str(TRACE_RECORDS), "BENCH_WINDOW": "0", "BENCH_ROUNDS": "1", "STOP_WAIT": "60"}
 
 
+def server_starts(log):
+    """The pids of the servers in the order they started: the harness runs the producer counts one after another."""
+    return [int(pid) for pid, role in (line.split() for line in log.splitlines()) if role == "server"]
+
+
 def trace_shortfall(harness_exit, reports):
     """Why one engine's traces do not show three good trials, one a producer count; empty when they can."""
     why = [f"the harness exited {harness_exit}"] if harness_exit else []
-    if len(reports) < len(DRIVER_WORKLOAD["producers"]):
-        why.append(f"{len(reports)} traces")
+    if len(reports) != len(DRIVER_WORKLOAD["producers"]):
+        why.append(f"{len(reports)} server traces, not one a producer count")
     if any(r["tool_exit"] for r in reports):
         why.append("syncproof failed on a trace")
     return "; ".join(why)
@@ -410,11 +419,16 @@ def trace_engines(spec, env, results):
             code = subprocess.run(["sh", "benchmarks/clients/run.sh"], cwd=ROOT, env=traced_environment(env, engine["run"], directory),
                                   stdout=out, stderr=err).returncode
         reports = []
-        for trace in sorted(directory.glob("server.*.trace"), key=lambda f: f.stat().st_mtime):
+        log = directory / "starts.log"
+        pids = server_starts(log.read_text()) if log.exists() else []
+        for number, pid in enumerate(pids):
+            trace = directory / f"server.{pid}.trace"
+            if not trace.exists():
+                continue
             done = subprocess.run([sys.executable, str(tool), str(trace)], capture_output=True, text=True)
             report = trace.with_suffix(".report.txt")
             report.write_text(done.stdout + done.stderr)
-            reports.append({"trace": trace.name, "sha256": digest(trace, "sha256"), "report": report.name, "tool_exit": done.returncode})
+            reports.append({"producers": (DRIVER_WORKLOAD["producers"] + [None] * number)[number], "trace": trace.name, "sha256": digest(trace, "sha256"), "report": report.name, "tool_exit": done.returncode})
         traced[name] = {"harness_exit": code, "traces": reports, "shortfall": trace_shortfall(code, reports)}
     return {"records_a_trial": TRACE_RECORDS, "tool_sha256": digest(tool, "sha256"), "engines": traced}
 

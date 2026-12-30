@@ -201,6 +201,11 @@ def differences(old, new):
 
     why = [f"venue {k}" for k in VENUE_IDENTITY if differs(old["venue"], new["venue"], k)]
     why += [name for name in ("workload", "harness", "methods") if differs(old, new, name)]
+    # A release built from its tag brings its own client. A released program measured from another checkout does not,
+    # so there a change of client would read as a change between releases.
+    released = any(isinstance(s.get("dostoevsky_binary"), dict) for s in (old, new))
+    if released and differs(old, new, "client_source"):
+        why.append("client_source")
     if not (old.get("tag_exists") and new.get("tag_exists")):
         why.append("an untagged run")
     return why
@@ -432,7 +437,9 @@ def trace_engines(spec, env, results):
             report.write_text(done.stdout + done.stderr)
             reports.append({"producers": (DRIVER_WORKLOAD["producers"] + [None] * number)[number], "trace": trace.name, "sha256": digest(trace, "sha256"), "report": report.name, "tool_exit": done.returncode})
         traced[name] = {"harness_exit": code, "traces": reports, "shortfall": trace_shortfall(code, len(pids), reports)}
-    return {"records_a_trial": TRACE_RECORDS, "tool_sha256": digest(tool, "sha256"), "engines": traced}
+    not_run = sorted(n for n, e in spec["engines"].items() if not e["run"])
+    complete = not not_run and not any(e["shortfall"] for e in traced.values())
+    return {"complete": complete, "not_run": not_run, "records_a_trial": TRACE_RECORDS, "tool_sha256": digest(tool, "sha256"), "engines": traced}
 
 
 def run_streams(manifest, tag, archives, work, results, untagged=False, binary=None, trace=False):
@@ -491,6 +498,7 @@ def run_streams(manifest, tag, archives, work, results, untagged=False, binary=N
         "tag": tag,
         **source,
         "dostoevsky_binary": binary_identity(binary),
+        "client_source": output(["git", "rev-parse", "HEAD:clients/rust"]),
         "venue": venue,
         "driver_exit": code,
         "complete": code == 0 and all(r["status"] == "ok" for r in rows),
@@ -549,8 +557,10 @@ def main(argv=None):
     (a.results / a.tag / f"{name}.json").write_text(json.dumps(summary, indent=1) + "\n")
     if a.trace:
         short = [f"{n} ({e['shortfall']})" for n, e in summary["engines"].items() if e["shortfall"]]
-        print(f"traces under {results}; read the reports" + (f"; INCOMPLETE: {', '.join(short)}" if short else ""))
-        return 1 if short else 0
+        why = [f"FAILED: {', '.join(short)}"] if short else []
+        why += [f"NOT RUN: {', '.join(summary['not_run'])}"] if summary["not_run"] else []
+        print(f"traces under {results}; read the reports" + (f"; incomplete: {'; '.join(why)}" if why else ""))
+        return 0 if summary["complete"] else 1
     if previous:
         (a.results / a.tag / "streams-delta.md").write_text(delta_table(previous, summary))
     print(f"complete={summary['complete']} publishable={summary['publishable']} results={results.parent}")

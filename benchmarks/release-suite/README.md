@@ -30,8 +30,9 @@ result records both commits, the digest and its source.
 | `streams` | Runs: Dostoevsky (native and gateway), Kafka, NATS JetStream and Redis Streams, through `benchmarks/clients` with the Rust worker. Iggy, Redpanda and Valkey are listed as `NOT RUN`. |
 | `retrieval`, `vector`, `memory`, `workflow` | Not implemented. Asking for one, or for `all`, fails. |
 
-**No run has been made with this runner yet.** Its parsing, summaries, delta table and refusals are tested offline
-(`make release-suite-test`). The download, build and server steps have not been run.
+**No publishable run exists.** Untagged rehearsals have run the timed trials on Linux aarch64 and x86_64, and the
+sync traces on x86_64. They show that the runner works; none of their figures describes a release. Parsing, summaries,
+the delta table and the refusals are also tested offline (`make release-suite-test`).
 
 ## Requirements
 
@@ -43,7 +44,8 @@ archives are unpacked under `.dev/release-suite/work` and removed afterwards.
 
 `ARGS=--trace` takes no timed trial. For each engine it starts the server under `strace`, runs one short trial at each
 producer count and saves `benchmarks/syncproof`'s report on every trace. Read the reports against the record count, as
-that tool's README says; the runner does not judge them. An engine is marked
+that tool's README says; the runner does not judge them. Engines with no adapter are listed as `NOT RUN` and keep the
+trace run incomplete. An engine is marked
 incomplete when its trial run or a report fails or a trace is missing.
 
 ## What it refuses
@@ -79,9 +81,9 @@ fills its connection pool during timed publishing. This counts against the gatew
 
 ## Publication
 
-Every result is written with `"publishable": false`. Publication needs a one-record sync trace for each engine
-(`benchmarks/syncproof`) and an independent audit of checksums, traces and recomputed medians. The runner does
-neither yet.
+Every result is written with `"publishable": false`. Publication needs a one-record sync proof for each engine, a
+disconnect fault test and an independent audit of checksums, traces and recomputed medians. `ARGS=--trace` collects
+traces; it does not show that an engine passed, and the runner does no audit.
 
 The `streams` suite does not yet cover batched publishing, consumer catch-up, cold reopen or `SIGKILL` recovery.
 The manifest lists these under `not_covered` and every summary repeats them.

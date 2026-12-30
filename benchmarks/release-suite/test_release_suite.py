@@ -209,6 +209,25 @@ class TraceShortfall(unittest.TestCase):
             self.assertIn(why, rs.trace_shortfall(code, starts, reports))
 
 
+class Comparable(unittest.TestCase):
+    def test_a_released_program_needs_the_same_client_on_both_sides(self):
+        released = {"dostoevsky_binary": {"sha256": "a"}}
+        old = summary("a", [], client_source="one", **released)
+        self.assertNotIn("client_source", rs.differences(old, summary("b", [], client_source="one", **released)))
+        for new in (summary("b", [], client_source="two", **released), summary("b", [], client_source="two"), summary("b", [])):
+            self.assertIn("client_source", rs.differences(old, new))
+        built = rs.differences(summary("a", [], client_source="one"), summary("b", [], client_source="two"))
+        self.assertNotIn("client_source", built)  # both built from their tags: the client is part of the release
+
+
+class TraceCompleteness(unittest.TestCase):
+    def test_engines_with_no_adapter_keep_a_trace_run_incomplete(self):
+        spec = {"engines": {"iggy": {"run": None, "reason": "no adapter yet"}}}
+        with mock.patch.object(rs.shutil, "which", return_value="/usr/bin/strace"):
+            taken = rs.trace_engines(spec, {}, Path("."))
+        self.assertEqual((taken["complete"], taken["not_run"], taken["engines"]), (False, ["iggy"], {}))
+
+
 class Space(unittest.TestCase):
     def test_a_nearly_full_disk_is_refused(self):
         with self.assertRaisesRegex(rs.Refused, "GiB free"):

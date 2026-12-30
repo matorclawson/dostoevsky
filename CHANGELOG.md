@@ -13,6 +13,7 @@ Dostoevsky is an MIT-licensed Rust engine for durable messaging and stream proce
 ### Added
 
 - **Paged saved ranked view (experimental, Rust, off by default).** `Compartment::experimental_paged_ranked` saves the ranked view in a second format, in files `<id>.d0.rankp.*`, and reads dictionary and posting pages for the terms a query asks for. The default format is unchanged.
+- **Log offsets in MCP search hits.** `dostoevsky mem mcp` returns each `mem_search` hit's log `offset`, so an MCP-only client can read the record with `mem_fetch_slice`.
 - **Group writer in Python and Node.** Builds with the compartment feature expose it.
 - **Release workflow.** A workflow that plans, builds, checks and publishes a release from `main`. It publishes nothing until releases are switched on for the repository.
 - **Benchmarks.** A compact reply for ranked retrieval in the benchmark harness, and a benchmark of compartment commits by batch size and by threads sharing a group writer.

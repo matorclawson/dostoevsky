@@ -247,5 +247,14 @@
    ]
   }
  },
- "runners": {}
+ "runners": {
+  "zeo-internal-tests-04": {
+   "class": "Hetzner cax11, storage_type local",
+   "source": "hcloud server-type describe, storage_type; read by the fleet's host seat on 2026-12-30"
+  },
+  "zeo-internal-tests-06-x86": {
+   "class": "Hetzner cx23, storage_type local",
+   "source": "hcloud server-type describe, storage_type; read by the fleet's host seat on 2026-12-30"
+  }
+ }
 }

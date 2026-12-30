@@ -26,6 +26,7 @@ syncproof-test: ## Check the syscall trace reader
 .PHONY: release-suite-test bench-release
 release-suite-test: ## Test the release benchmark runner (offline)
 	@cd benchmarks/release-suite && PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest -q test_release_suite.py
+	@cd benchmarks/memory-compare/dolphinbench && PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest -q test_spend.py
 bench-release: ## Run a release benchmark: SUITE=streams TAG=vX.Y.Z (benchmarks/release-suite/README.md)
 	@PYTHONDONTWRITEBYTECODE=1 $(PYTHON) benchmarks/release-suite/release_suite.py --suite "$(SUITE)" --tag "$(TAG)" $(ARGS)
 release-archive-test: ## Check source archive membership, determinism and refusals

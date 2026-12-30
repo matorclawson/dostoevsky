@@ -4,6 +4,8 @@ A line is written before each provider call and another when its usage is known.
 been billed: it holds `max_call_usd` against the cap, and no phase total is reported until it is reconciled by
 appending `{"id": ..., "input_tokens": ..., "output_tokens": ...}` from the provider's billing records."""
 
+import contextlib
+import fcntl
 import json
 import math
 import os
@@ -56,18 +58,28 @@ class Ledger:
             fh.flush()
             os.fsync(fh.fileno())
 
+    @contextlib.contextmanager
+    def _locked(self):
+        """One reservation at a time, across processes."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with open(f"{self.path}.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+
     def open_call(self, **where):
         """Call before the provider is called. Refuses if one more worst-case call could pass the cap."""
-        held = sum(self.max_call if usage is None else self.cost(usage) for _, usage in self._calls().values())
-        if held + self.max_call > self.cap:
-            raise SpendRefused(f"spend cap: ${held:.4f} spent or held, one more call of ${self.max_call} passes ${self.cap}")
-        ident = uuid.uuid4().hex
-        self._append({"id": ident, **where})
-        return ident
+        with self._locked():
+            held = sum(self.max_call if usage is None else self.cost(usage) for _, usage in self._calls().values())
+            if held + self.max_call > self.cap:
+                raise SpendRefused(f"spend cap: ${held:.4f} spent or held, one more call of ${self.max_call} passes ${self.cap}")
+            ident = uuid.uuid4().hex
+            self._append({"id": ident, **where})
+            return ident
 
     def close_call(self, ident, usage):
         cost = self.cost(usage)
-        self._append({"id": ident, **usage})
+        with self._locked():
+            self._append({"id": ident, **usage})
         if cost > self.max_call:
             raise SpendRefused(f"a call cost ${cost:.4f}, above max_call_usd ${self.max_call}: raise it before going on")
 

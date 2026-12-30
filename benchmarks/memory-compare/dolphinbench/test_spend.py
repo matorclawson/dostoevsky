@@ -2,12 +2,21 @@
 
 import tempfile
 import unittest
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from spend import Ledger, SpendRefused
 
 PRICES = {"input": 1.0, "output": 2.0}
 USAGE = {"input_tokens": 1_000_000, "output_tokens": 500_000}  # $2
+
+
+def reserve(path):
+    try:
+        Ledger(path, PRICES, cap_usd=10, max_call_usd=3).open_call(phase="tests")
+        return True
+    except SpendRefused:
+        return False
 
 
 class Spend(unittest.TestCase):
@@ -32,6 +41,11 @@ class Spend(unittest.TestCase):
             self.ledger.open_call(phase="tests")
         with self.assertRaisesRegex(SpendRefused, "spend cap"):
             self.ledger.open_call(phase="tests")
+
+    def test_concurrent_processes_cannot_reserve_past_the_cap(self):
+        with ProcessPoolExecutor(8) as pool:
+            granted = sum(pool.map(reserve, [str(self.ledger.path)] * 40))
+        self.assertEqual(granted, 3)
 
     def test_bad_usage_prices_and_an_oversized_call_are_refused(self):
         for usage in (None, {"input_tokens": 1}, {"input_tokens": -1, "output_tokens": 0},

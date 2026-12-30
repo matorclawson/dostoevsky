@@ -48,6 +48,16 @@ class Manifest(unittest.TestCase):
         cited = {"class": "c", "source": "s"}
         self.assertEqual(rs.publication_needs({"runners": {"h": cited}}, "h")[1], cited)
 
+    def test_the_stated_workload_is_the_one_the_drivers_run(self):
+        rs.require_driver_workload(rs.load_manifest()["suites"]["streams"])
+        for changed in ({"record_bytes": 1024, "producers": [1, 8, 32]}, {"record_bytes": 512, "producers": [1]}):
+            with self.assertRaises(rs.Refused):
+                rs.require_driver_workload(changed)
+        producers = " ".join(map(str, rs.DRIVER_WORKLOAD["producers"]))
+        self.assertIn(f"for w in {producers}; do", (rs.ROOT / "benchmarks/clients/run.sh").read_text())
+        core = (rs.ROOT / "benchmarks/clients/rust/core/src/lib.rs").read_text()
+        self.assertIn(f"RECORD_BYTES: usize = {rs.DRIVER_WORKLOAD['record_bytes']};", core)
+
     def test_every_harness_source_is_pinned(self):
         pinned = rs.load_manifest()["harness_files"]
         base = rs.ROOT / "benchmarks/clients/rust"

@@ -31,6 +31,10 @@ METHODS = {
 }
 
 
+# Fixed in the drivers (run.sh and the Rust core), not settable: the manifest may only state them.
+DRIVER_WORKLOAD = {"record_bytes": 512, "producers": [1, 8, 32]}
+
+
 class Refused(Exception):
     """The run must not proceed."""
 
@@ -80,6 +84,12 @@ def suite_artifacts(manifest, suite):
     if suite == "streams":
         return sorted({a for e in spec["engines"].values() if e["run"] for a in e.get("artifacts", [])})
     return spec.get("artifacts", [])
+
+
+def require_driver_workload(spec):
+    for key, fixed in DRIVER_WORKLOAD.items():
+        if spec.get(key) != fixed:
+            raise Refused(f"the manifest says {key} is {spec.get(key)}, but the drivers run {fixed}")
 
 
 def verify_pins(manifest, suite, key, cache, root=ROOT):
@@ -372,6 +382,7 @@ def main(argv=None):
     missing = [s for s in suites if manifest["suites"][s]["status"] != "runnable"]
     if missing:
         raise Refused(f"not implemented: {', '.join(missing)}")
+    require_driver_workload(manifest["suites"]["streams"])
     archives = verify_pins(manifest, "streams", key, a.cache)
     if a.verify_pins:
         return 0

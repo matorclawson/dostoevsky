@@ -23,6 +23,7 @@ METRICS = ("records/s", "p50_us", "p95_us", "p99_us", "p99_9_us", "total_rss_KiB
 HIGHER_IS_BETTER = {"records/s"}
 VENUE_IDENTITY = ("host", "system", "cpus", "memory_kB", "device", "disks", "filesystem")
 METHODS = {
+    "connections": "Kafka, NATS, Redis and native connect before timing; the gateway client opens its connections during timed publishing",
     "percentiles": "per trial, the upper edge of a 1% histogram bin; a cell is the median over its trials",
     "total_rss_KiB": "client peak plus the sum of each server process's sampled peak; the peaks can occur at different times",
     "cache": "a new server process each trial; the operating system's file cache is not dropped",

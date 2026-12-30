@@ -46,6 +46,9 @@ A durability setting here is configured, not proven: no trace has tied an acknow
 The NATS worker retries only its initial connection (`retry_on_initial_connect`), before the timed part and after the
 server has passed its readiness check. No publish is retried.
 
+Connection setup differs: the Kafka, NATS, Redis and native adapters connect before the timed part, while the gateway client
+fills its connection pool during timed publishing. This counts against the gateway rows; there is no steady-state band yet.
+
 ## Publication
 
 Every result is written with `"publishable": false`. Publication needs a one-record sync trace for each engine

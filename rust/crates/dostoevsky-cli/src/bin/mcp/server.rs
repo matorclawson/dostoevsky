@@ -884,6 +884,57 @@ mod tests {
     }
 
     #[test]
+    fn mcp_search_hit_offset_fetches_the_hit_record() {
+        crate::testing::limit();
+        let scratch = crate::temp_dir::TempDir::new("mcp-search-fetch");
+        let store = scratch.0.join("store");
+        let docs = scratch.0.join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        let node = memory::open(&store).unwrap();
+        // The wanted record sits between two others, so a fixed offset cannot pass by chance.
+        let wanted = "The tundra relay restarts at midnight.\n";
+        put_doc(&node, &docs, "ops/notes/first", "r1", 1, b"Unrelated first note.\n");
+        put_doc(&node, &docs, "ops/notes/relay", "r2", 2, wanted.as_bytes());
+        put_doc(&node, &docs, "ops/notes/last", "r3", 3, b"Unrelated last note.\n");
+        node.close().unwrap();
+
+        let payload = |req: String| -> Value {
+            let resps = rpc(&store, &req);
+            let (err, text) = extract_tool_payload(&resps[0]);
+            assert!(!err, "{text}");
+            parse(text.as_bytes()).unwrap()
+        };
+        let first_of = |v: &Value, key: &str| -> Vec<(String, Value)> {
+            let Value::Object(ref fields) = v else {
+                panic!("expected object");
+            };
+            let Some(Value::Array(items)) = get_field(fields, key) else {
+                panic!("expected {key} array");
+            };
+            assert_eq!(items.len(), 1);
+            let Value::Object(ref item) = items[0] else {
+                panic!("expected object in {key}");
+            };
+            item.clone()
+        };
+
+        let found = payload(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"mem_search\",\"arguments\":{\"terms\":[\"tundra\"]}}}\n"
+                .to_owned(),
+        );
+        let hit = first_of(&found, "results");
+        let Some(Value::Number(offset)) = get_field(&hit, "offset") else {
+            panic!("search hit has no offset");
+        };
+
+        let fetched = payload(format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"mem_fetch_slice\",\"arguments\":{{\"offsets\":[{offset}]}}}}}}\n"
+        ));
+        let item = first_of(&fetched, "items");
+        assert_eq!(get_str(&item, "content"), Some(wanted));
+    }
+
+    #[test]
     fn mcp_initialize_list_and_read_only_tools() {
         crate::testing::limit();
         let scratch = crate::temp_dir::TempDir::new("mcp-read-server");

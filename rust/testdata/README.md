@@ -3,7 +3,15 @@
 These historical vectors are retained for Rust tests. Regenerating the Go-derived vectors requires the pre-retirement source commit `fdb9f7f317f3f5b40b25c7390ee9df3c5628a56d`; the historical generator is not a current-tree gate.
 
 Each file here is the Go engine's own answer to a list of inputs, and a Rust test replays it line for line. None is
-edited by hand. `regenerate.sh` writes them all again.
+edited by hand. `regenerate.sh` writes them again, except `go-journal.v1` and `go-journal-go.txt`.
+
+Those two come from one run of `go_journal_vectors.go` in a checkout of commit `6f35c74be497`, with the program copied
+into it:
+
+    go run go_journal_vectors.go DIR > go-journal-go.txt   # DIR must not exist
+    cp DIR/journal.v1 go-journal.v1
+
+Record times are the writer's clock, so each run gives a new pair. Replace both files together.
 
 | File | Written by | Rows | Checks |
 | --- | --- | ---: | --- |

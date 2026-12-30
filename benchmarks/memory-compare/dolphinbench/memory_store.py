@@ -1,10 +1,9 @@
 """Memory-store half of a DolphinBench harness for dostoevsky-mem.
 
-Draft, untested: no model call and no build was made when this was written.
+Run against dostoevsky 0.6.0 by dry_run.py with a few invented messages; not yet on DolphinBench history.
 It covers what the benchmark asks the harness to own about memory: one store
 per persona, a durable checkpoint at freeze, and a verification that the saved
-store still matches it. The agent loop (`run_agent`) and cost accounting need a
-model and a budget decision and are not here.
+store still matches it. driver.py holds the agent loop and cost accounting.
 
 The CLI contract is from rust/crates/dostoevsky-memory/README.md:
 `dostoevsky mem snapshot --store DIR` prints `N:H`, where N counts stored events
@@ -44,8 +43,7 @@ class MemoryStores:
         [A-Za-z0-9._-] then the lowercase SHA-256 of the file bytes. The
         components here are dolphinbench / persona / date / msg. `index` (1-based
         position in the history) is the source order, so replaying the same
-        history is idempotent. Unverified against a real CLI: confirm on a gate
-        host before relying on it."""
+        history is idempotent."""
         store = self.store_dir(persona)  # refuses an unsafe name before any path is built from it
         if index < 1:
             raise ValueError("source order starts at 1")
@@ -112,6 +110,10 @@ class MemoryStores:
             raise RuntimeError("checkpoint is for another memory system")
         if now["events"] != checkpoint["events"] or now["chain_sha256"] != checkpoint["chain_sha256"]:
             raise RuntimeError(f"memory for {persona} changed since freeze: {now} != {checkpoint}")
+
+    def get(self, persona, revision_id, order):
+        """The stored text of one search hit (`mem get ID/ORDER`, read-only)."""
+        return self._run("mem", "get", f"{revision_id}/{int(order)}", "--store", str(self.store_dir(persona)))
 
     def mcp_server(self, persona):
         """The read-only server the agent gets during tests (it never writes)."""

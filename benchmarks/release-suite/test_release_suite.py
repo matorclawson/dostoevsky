@@ -189,6 +189,14 @@ class Trace(unittest.TestCase):
                 self.assertEqual((got["CLIENT_ENGINES"], got["BENCH_ROUNDS"], got["BENCH_WINDOW"]), (run, "1", "0"))
 
 
+class TraceShortfall(unittest.TestCase):
+    def test_a_failed_trial_report_or_missing_trace_is_incomplete(self):
+        good = [{"tool_exit": 0}] * 3
+        self.assertEqual(rs.trace_shortfall(0, good), "")
+        for code, reports, why in ((1, good, "harness exited 1"), (0, good[:2], "2 traces"), (0, good[:2] + [{"tool_exit": 1}], "syncproof failed")):
+            self.assertIn(why, rs.trace_shortfall(code, reports))
+
+
 class Space(unittest.TestCase):
     def test_a_nearly_full_disk_is_refused(self):
         with self.assertRaisesRegex(rs.Refused, "GiB free"):

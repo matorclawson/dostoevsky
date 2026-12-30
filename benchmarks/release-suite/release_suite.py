@@ -380,6 +380,20 @@ def traced_environment(env, run, directory):
             "BENCH_TARGET": str(TRACE_RECORDS), "BENCH_WINDOW": "0", "BENCH_ROUNDS": "1", "STOP_WAIT": "60"}
 
 
+def trace_shortfall(harness_exit, reports):
+    """Why one engine's traces do not show three good trials, one a producer count; empty when they can."""
+    why = [f"the harness exited {harness_exit}"] if harness_exit else []
+    if len(reports) < len(DRIVER_WORKLOAD["producers"]):
+        why.append(f"{len(reports)} traces")
+    if any(r["tool_exit"] for r in reports):
+        why.append("syncproof failed on a trace")
+    return "; ".join(why)
+
+
+def binary_identity(binary):
+    return {k: binary[k] for k in ("sha256", "checksum_source")} if binary else "built from the commit above"
+
+
 def trace_engines(spec, env, results):
     """One short traced trial an engine and producer count, apart from the timed trials, and syncproof's report on each
     server's trace. The reports are evidence to be read; nothing here decides that an engine passed."""
@@ -401,7 +415,7 @@ def trace_engines(spec, env, results):
             report = trace.with_suffix(".report.txt")
             report.write_text(done.stdout + done.stderr)
             reports.append({"trace": trace.name, "sha256": digest(trace, "sha256"), "report": report.name, "tool_exit": done.returncode})
-        traced[name] = {"harness_exit": code, "traces": reports}
+        traced[name] = {"harness_exit": code, "traces": reports, "shortfall": trace_shortfall(code, reports)}
     return {"records_a_trial": TRACE_RECORDS, "tool_sha256": digest(tool, "sha256"), "engines": traced}
 
 
@@ -432,7 +446,10 @@ def run_streams(manifest, tag, archives, work, results, untagged=False, binary=N
         BENCH_ROUNDS=str(spec["rounds"]),
     )
     if trace:
-        return {"suite": "streams-trace", "tag": tag, **source, **trace_engines(spec, env, results)}
+        taken = trace_engines(spec, env, results)
+        if binary:
+            require_digest(staged, binary["sha256"])
+        return {"suite": "streams-trace", "tag": tag, **source, "dostoevsky_binary": binary_identity(binary), **taken}
     venue = {
         "host": platform.node(),
         "system": f"{platform.system()} {platform.release()} {platform.machine()}",
@@ -457,7 +474,7 @@ def run_streams(manifest, tag, archives, work, results, untagged=False, binary=N
         "suite": "streams",
         "tag": tag,
         **source,
-        "dostoevsky_binary": {k: binary[k] for k in ("sha256", "checksum_source")} if binary else "built from the commit above",
+        "dostoevsky_binary": binary_identity(binary),
         "venue": venue,
         "driver_exit": code,
         "complete": code == 0 and all(r["status"] == "ok" for r in rows),
@@ -515,9 +532,9 @@ def main(argv=None):
         shutil.rmtree(a.work)
     (a.results / a.tag / f"{name}.json").write_text(json.dumps(summary, indent=1) + "\n")
     if a.trace:
-        missing = [n for n, e in summary["engines"].items() if not e["traces"]]
-        print(f"traces taken; read the reports under {results}" + (f"; NO TRACE: {', '.join(missing)}" if missing else ""))
-        return 1 if missing else 0
+        short = [f"{n} ({e['shortfall']})" for n, e in summary["engines"].items() if e["shortfall"]]
+        print(f"traces under {results}; read the reports" + (f"; INCOMPLETE: {', '.join(short)}" if short else ""))
+        return 1 if short else 0
     if previous:
         (a.results / a.tag / "streams-delta.md").write_text(delta_table(previous, summary))
     print(f"complete={summary['complete']} publishable={summary['publishable']} results={results.parent}")

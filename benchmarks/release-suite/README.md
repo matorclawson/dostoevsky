@@ -43,7 +43,8 @@ archives are unpacked under `.dev/release-suite/work` and removed afterwards.
 
 `ARGS=--trace` takes no timed trial. For each engine it starts the server under `strace`, runs one short trial at each
 producer count and saves `benchmarks/syncproof`'s report on every trace. Read the reports against the record count, as
-that tool's README says; the runner does not judge them.
+that tool's README says; the runner does not judge them. An engine is marked
+incomplete when its trial run or a report fails or a trace is missing.
 
 ## What it refuses
 

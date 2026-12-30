@@ -1,5 +1,6 @@
 """python3 test_spend.py"""
 
+import json
 import tempfile
 import unittest
 from concurrent.futures import ProcessPoolExecutor
@@ -57,6 +58,18 @@ class Spend(unittest.TestCase):
                     attempt()
         Ledger(self.ledger.path, PRICES, 10, 3).close_call(ident, USAGE)  # the same configuration resumes
         self.assertEqual(self.ledger.total("tests"), 2.0)
+
+    def test_a_call_is_closed_once(self):
+        ident = self.ledger.open_call(phase="tests")
+        self.ledger.close_call(ident, USAGE)
+        zero = {"input_tokens": 0, "output_tokens": 0}
+        with self.assertRaisesRegex(SpendRefused, "no open call"):
+            self.ledger.close_call(ident, zero)
+        self.assertEqual(self.ledger.total("tests"), 2.0)
+        with open(self.ledger.path, "a") as fh:  # a second reconciliation line written by hand
+            fh.write(json.dumps({"id": ident, **zero}) + "\n")
+        with self.assertRaisesRegex(SpendRefused, "not an open call"):
+            self.ledger.total("tests")
 
     def test_bad_usage_prices_and_an_oversized_call_are_refused(self):
         for usage in (None, {"input_tokens": 1}, {"input_tokens": -1, "output_tokens": 0},

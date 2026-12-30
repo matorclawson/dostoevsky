@@ -56,6 +56,8 @@ class Ledger:
                     calls[row["id"]] = (row, None)
                 else:
                     ident = row.pop("id")
+                    if ident not in calls or calls[ident][1] is not None:  # a second usage line would replace a charge
+                        raise SpendRefused(f"{self.path}: usage for {ident}, which is not an open call")
                     calls[ident] = (calls[ident][0], row)
         return calls
 
@@ -89,7 +91,8 @@ class Ledger:
     def close_call(self, ident, usage):
         cost = self.cost(usage)
         with self._locked():
-            if ident not in self._calls():  # also refuses a ledger started under another configuration
+            calls = self._calls()  # also refuses a ledger started under another configuration
+            if ident not in calls or calls[ident][1] is not None:
                 raise SpendRefused(f"no open call {ident}")
             self._append({"id": ident, **usage})
         if cost > self.max_call:

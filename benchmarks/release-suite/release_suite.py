@@ -277,7 +277,8 @@ def prepare_servers(archives, work):
         return found[0]
 
     redis = one("redis", "redis-*")
-    sh(["make", "-C", redis, f"-j{os.cpu_count()}"])
+    # The server alone: the top-level target also builds the optional modules, which streams do not use and which need more toolchain.
+    sh(["make", "-C", redis / "src", f"-j{os.cpu_count()}", "redis-server"])
     return {
         "BENCH_REDIS_SERVER": str(redis / "src" / "redis-server"),
         "BENCH_NATS_SERVER": str(one("nats", "*/nats-server")),

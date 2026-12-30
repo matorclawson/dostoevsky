@@ -1,9 +1,11 @@
 """Offline tests: nothing is downloaded and no server is started."""
 import copy
 import re
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import release_suite as rs
 
@@ -129,6 +131,22 @@ class LockFiles(unittest.TestCase):
         version = re.search(r'^version = "([^"]+)"', (rs.ROOT / "clients/rust/Cargo.toml").read_text(), re.M)[1]
         lock = (rs.ROOT / "benchmarks/clients/rust/worker/Cargo.lock").read_text()
         self.assertIn(f'name = "dostoevsky-client"\nversion = "{version}"\n', lock)
+
+
+class Build(unittest.TestCase):
+    def test_only_the_redis_server_is_built(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp) / "redis-1.0"
+            (top / "src").mkdir(parents=True)
+            archive = Path(tmp) / "redis.tar.gz"
+            with tarfile.open(archive, "w:gz") as tar:
+                tar.add(top, arcname="redis-1.0")
+            work = Path(tmp) / "work"
+            with mock.patch.object(rs, "sh") as sh:
+                with self.assertRaises(KeyError):  # only redis is given; the other servers are looked up after its build
+                    rs.prepare_servers({"redis": archive}, work)
+            args = sh.call_args.args[0]
+            self.assertEqual((args[2], args[-1]), (work / "redis/redis-1.0/src", "redis-server"))
 
 
 class Results(unittest.TestCase):

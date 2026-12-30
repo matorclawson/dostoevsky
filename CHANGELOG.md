@@ -6,10 +6,6 @@ Dostoevsky is an MIT-licensed Rust engine for durable messaging and stream proce
 
 ## Unreleased
 
-### Known issues
-
-- **Known issue, experimental compartments.** On Linux arm64 the test `process30` failed once with "no such file or directory". The cause is unknown; it did not recur in 17 diagnostic runs of an instrumented build (9 of the full suite, 8 of that test alone).
-
 ### Added
 
 - **Paged saved ranked view (experimental, Rust, off by default).** `Compartment::experimental_paged_ranked` saves the ranked view in a second format, in files `<id>.d0.rankp.*`, and reads dictionary and posting pages for the terms a query asks for. The default format is unchanged.
@@ -35,6 +31,10 @@ Dostoevsky is an MIT-licensed Rust engine for durable messaging and stream proce
 ### Removed
 
 - The standalone Go plotting tools, the Go workflow reference driver and the Go embedded benchmark. Published results and receipts stay.
+
+### Known issues
+
+- **Known issue, experimental compartments.** On Linux arm64 the test `process30` failed once with "no such file or directory". The cause is unknown; it did not recur in 17 diagnostic runs of an instrumented build (9 of the full suite, 8 of that test alone).
 
 ### Compartments (experimental)
 

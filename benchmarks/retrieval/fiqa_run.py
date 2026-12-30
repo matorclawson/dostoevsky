@@ -3,7 +3,8 @@
 
 Usage: fiqa_run.py --zip fiqa.zip --bin dostoevsky --work EMPTY_DIR
 
-The zip is refused unless it is the pinned one. FTS5 and dostoevsky-mem tokenize differently (see fts5_run.py), so a
+The zip is refused unless it is the pinned one: the file at
+https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/fiqa.zip as downloaded on 2026-12-30. FTS5 and dostoevsky-mem tokenize differently (see fts5_run.py), so a
 difference in the figures is a difference of the whole retrieval as shipped, not of BM25. Standard library only."""
 import argparse
 import hashlib

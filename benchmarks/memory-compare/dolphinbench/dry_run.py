@@ -60,8 +60,11 @@ def main(binary, root):
     harness.verify_checkpoint("morgan", checkpoint)
     record = run("tests", 3, "What colour is my bicycle?", ("mem_search", {"terms": ["bicycle"]}), ("notes_add", {}))
     hit = json.loads(json.loads(next(m["content"] for m in record.messages if m["role"] == "tool"))["content"][0]["text"])["results"][0]
-    record = run("tests", 4, "Read it back.", ("mem_get", {"revision_id": hit["revision_id"], "order": hit["order"]}))
-    text = json.loads(next(m["content"] for m in record.messages if m["role"] == "tool"))
+    if "offset" not in hit:
+        raise SystemExit("the search hit has no offset: build dostoevsky from main at or after 86867810")
+    record = run("tests", 4, "Read it back.", ("mem_fetch_slice", {"offsets": [hit["offset"]]}))
+    fetched = json.loads(json.loads(next(m["content"] for m in record.messages if m["role"] == "tool"))["content"][0]["text"])
+    text = fetched["items"][0]["content"]
     if "I bought a red bicycle." not in text:
         raise SystemExit(f"the stored message did not come back: {text[:300]}")
     harness.verify_checkpoint("morgan", checkpoint)

@@ -111,10 +111,6 @@ class MemoryStores:
         if now["events"] != checkpoint["events"] or now["chain_sha256"] != checkpoint["chain_sha256"]:
             raise RuntimeError(f"memory for {persona} changed since freeze: {now} != {checkpoint}")
 
-    def get(self, persona, revision_id, order):
-        """The stored text of one search hit (`mem get ID/ORDER`, read-only)."""
-        return self._run("mem", "get", f"{revision_id}/{int(order)}", "--store", str(self.store_dir(persona)))
-
     def mcp_server(self, persona):
         """The read-only server the agent gets during tests (it never writes)."""
         return {"command": self.bin, "args": ["mem", "mcp", "--store", str(self.store_dir(persona))]}

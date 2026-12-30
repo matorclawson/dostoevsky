@@ -21,10 +21,6 @@ from memory_store import MemoryStores
 from spend import Ledger
 
 MAX_TURNS = 12
-# A search hit names a record but carries neither its text nor the offset mem_fetch_slice takes, so the driver adds this.
-GET = {"name": "mem_get", "description": "Read the stored text of a mem_search result, by its revision_id and order.",
-       "parameters": {"type": "object", "properties": {"revision_id": {"type": "string"}, "order": {"type": "integer"}},
-                      "required": ["revision_id", "order"], "additionalProperties": False}}
 # The settings DolphinBench records that a caller may choose; the model and tools are filled in here.
 CHOSEN = {"reasoning_effort", "temperature", "top_p", "max_tokens", "max_completion_tokens", "max_output_tokens",
           "context_length", "response_format", "stop", "seed", "parallel_tool_calls"}
@@ -67,7 +63,7 @@ class BenchmarkHarness:
 
     def identity(self):
         return {"memory": "dostoevsky-mem", "binary_sha256": hashlib.sha256(Path(self.stores.bin).read_bytes()).hexdigest(),
-                "driver_tools": [GET], "spend_cap_usd": self.ledger.cap, "max_call_usd": self.ledger.max_call,
+                "driver_tools": [], "spend_cap_usd": self.ledger.cap, "max_call_usd": self.ledger.max_call,
                 "driver_sha256": {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                                   for p in sorted(Path(__file__).parent.glob("*.py"))},
                 "python": platform.python_version(), "packages": {name: _version(name) for name in ("mcp", "pydantic", "PyYAML")},
@@ -96,8 +92,7 @@ class BenchmarkHarness:
             offered = [{"name": t["name"], "description": t.get("description", ""), "parameters": t["inputSchema"]}
                        for t in memory_tools]
             offered += [{"name": t.name, "description": t.description or "", "parameters": t.inputSchema} for t in tools]
-            offered.append(GET)
-            names = {t["name"] for t in memory_tools} | {GET["name"]}
+            names = {t["name"] for t in memory_tools}
             if names & {t.name for t in tools}:
                 raise RuntimeError("an app tool has the same name as a memory tool")
             messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": request.dated_message}]
@@ -113,9 +108,7 @@ class BenchmarkHarness:
                 if not reply.get("tool_calls"):
                     return InteractionRecord({"model": self.options["model"], **self.settings, "tools": offered}, messages)
                 for call in reply["tool_calls"]:
-                    if call["name"] == GET["name"]:
-                        result = self.stores.get(request.persona, **call["arguments"])
-                    elif call["name"] in names:
+                    if call["name"] in names:
                         result = memory.request("tools/call", {"name": call["name"], "arguments": call["arguments"]})
                     else:
                         result = await call_app(call["name"], call["arguments"])

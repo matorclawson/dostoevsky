@@ -58,6 +58,10 @@ so this says nothing about power loss. The clients come from a virtual environme
 installed from is not, so the environment's hashes rest on whoever built it. An engine whose client is absent is `NOT RUN`: on Python 3.14 the file pins no `confluent-kafka` wheel,
 so install its `nats-py` and `redis` entries alone. The gateway has no kill test yet.
 
+After each kill test the runner kills whatever it left running, and keeps the work directory if it cannot confirm that
+nothing is left. On Linux it adopts orphans, so it can find them; on macOS one orphaned early is missed. A reused process
+id could be signalled in the moment between listing and killing.
+
 ## What it refuses
 
 - a pinned archive or harness file whose digest differs from `manifest.lock.json`;

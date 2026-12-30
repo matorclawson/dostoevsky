@@ -1,6 +1,8 @@
 """Offline tests: nothing is downloaded and no server is started."""
 import copy
+import os
 import re
+import signal
 import subprocess
 import sys
 import tarfile
@@ -269,6 +271,19 @@ class Recovery(unittest.TestCase):
             code, _ = rs.run_group([sys.executable, "-c", parent], timeout=2, grace=1)
             self.assertEqual(code, 124)
             self.assertNotIn(int(mark.read_text()), rs.living_processes())
+
+    def test_a_child_left_by_a_test_that_exited_is_stopped(self):
+        with tempfile.TemporaryDirectory() as d:
+            mark = Path(d) / "pid"
+            child = f"import os,time; os.setpgrp(); open({str(mark)!r},'w').write(str(os.getpid())); time.sleep(60)"
+            parent = ("import os,subprocess,sys,time; subprocess.Popen([sys.executable,'-c'," + repr(child) + "], stdout=subprocess.DEVNULL)\n"
+                      f"while not os.path.exists({str(mark)!r}) or not open({str(mark)!r}).read(): time.sleep(0.05)")
+            code, _ = rs.run_group([sys.executable, "-c", parent], timeout=30)
+            self.assertEqual(code, 0)
+            if sys.platform.startswith("linux"):  # macOS cannot adopt an orphan: see stop_leftovers
+                self.assertNotIn(int(mark.read_text()), rs.living_processes())
+            else:
+                os.kill(int(mark.read_text()), signal.SIGKILL)
 
     def test_another_client_version_is_not_run(self):
         spec = {"engines": {"redis": {"run": "redis"}}}

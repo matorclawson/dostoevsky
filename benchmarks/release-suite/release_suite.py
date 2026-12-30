@@ -4,6 +4,7 @@
 Standard library only. Run it as `make bench-release SUITE=streams TAG=v0.6.0`; see README.md.
 """
 import argparse
+import ctypes
 import hashlib
 import json
 import os
@@ -16,6 +17,7 @@ import statistics
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -44,6 +46,10 @@ MIN_FREE_BYTES = 3 << 30
 
 class Refused(Exception):
     """The run must not proceed."""
+
+
+class Unclean(Refused):
+    """Processes could not be shown to have stopped, so their files must not be removed."""
 
 
 def load_manifest(path=HERE / "manifest.lock.json"):
@@ -477,8 +483,12 @@ def signal_group(pid, number):
 
 def living_processes():
     """{pid: parent pid} of every process that is not a zombie."""
-    table = subprocess.check_output(["ps", "-A", "-o", "pid=,ppid=,stat="], text=True)
-    return {int(p): int(parent) for p, parent, state in (line.split()[:3] for line in table.splitlines()) if state[0] != "Z"}
+    ps = subprocess.Popen(["ps", "-A", "-o", "pid=,ppid=,stat="], stdout=subprocess.PIPE, text=True)
+    table = ps.communicate()[0]
+    if ps.returncode:
+        raise Unclean(f"ps exited {ps.returncode}: running processes cannot be listed")
+    rows = (line.split()[:3] for line in table.splitlines())
+    return {int(p): int(parent) for p, parent, state in rows if state[0] != "Z" and int(p) != ps.pid}  # ps lists itself
 
 
 def descendants(root):
@@ -490,37 +500,65 @@ def descendants(root):
     return found - {root}
 
 
-def run_group(command, timeout, grace=90, **kw):
-    """(exit code, output) of a command in its own process group. On timeout the whole group is asked to stop, which lets
-    the server driver stop its engine, and is killed after `grace` seconds; 124 is returned with what it had printed."""
-    proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
-                            start_new_session=True, **kw)
+def adopt_orphans():
+    """On Linux, processes orphaned below this one are handed to it rather than to init, so they stay findable."""
+    if sys.platform.startswith("linux") and ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0):  # SUBREAPER
+        raise Refused(f"cannot become a child subreaper: {os.strerror(ctypes.get_errno())}")
+
+
+def reap():
     try:
-        output = proc.communicate(timeout=timeout)[0]
-        return proc.returncode, output
-    except subprocess.TimeoutExpired:
-        below = descendants(proc.pid)  # listed now: once a parent exits, its children can no longer be traced to it
-        signal_group(proc.pid, signal.SIGTERM)
-        try:
-            output = proc.communicate(timeout=grace)[0]
-        except subprocess.TimeoutExpired:
-            output = ""
-        signal_group(proc.pid, signal.SIGKILL)  # whatever ignored the request, or outlived the command
-        for pid in below & set(living_processes()):
+        while os.waitpid(-1, os.WNOHANG)[0]:
+            pass
+    except ChildProcessError:
+        pass
+
+
+def stop_leftovers(seen, seconds=10):
+    """Kill, and look again, until nothing below this process (nor anything listed earlier) is alive. A process id could
+    be reused between the listing and the signal; macOS has no subreaper, so there a process orphaned before it was
+    listed is missed."""
+    deadline = time.monotonic() + seconds
+    while True:
+        reap()
+        left = descendants(os.getpid()) | (seen & set(living_processes()))
+        if not left:
+            return
+        if time.monotonic() > deadline:
+            raise Unclean(f"processes {sorted(left)} of a recovery test are still running; the work directory is kept")
+        for pid in left:
             try:
                 os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
                 pass
-        if not output:
-            output = proc.communicate(timeout=30)[0]
-        for _ in range(100):
-            left = below & set(living_processes())
-            if not left:
-                break
-            time.sleep(0.1)
-        else:
-            raise Refused(f"processes {sorted(left)} of a timed-out test are still running; nothing further is started")
-        return 124, f"{output}\ntimed out after {timeout} s\n"
+        time.sleep(0.05)
+
+
+def run_group(command, timeout, grace=90, **kw):
+    """(exit code, output) of a command in its own process group, with nothing it started left running. On timeout the
+    group is first asked to stop, which lets the server driver stop its engine; 124 is returned with what it had printed.
+    Output goes to a file, not a pipe: a leftover child holding a pipe would make a finished command look hung.
+    The caller must have no other child processes."""
+    adopt_orphans()
+    seen, late = set(), False
+    with tempfile.TemporaryFile() as out:
+        proc = subprocess.Popen(command, stdout=out, stderr=subprocess.STDOUT, start_new_session=True, **kw)
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            late = True
+            seen = descendants(proc.pid) | {proc.pid}
+            signal_group(proc.pid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=grace)
+            except subprocess.TimeoutExpired:
+                pass
+        signal_group(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=30)
+        stop_leftovers(seen)  # also after a normal exit: a test that crashed can leave its server behind
+        out.seek(0)
+        output = out.read().decode(errors="replace")
+    return (124, f"{output}\ntimed out after {timeout} s\n") if late else (proc.returncode, output)
 
 
 def recovery_cell(exit_code, output):
@@ -679,10 +717,15 @@ def main(argv=None):
         raise Refused(f"{a.work} exists; remove it after looking at what is there")
     a.work.mkdir(parents=True)
     results.mkdir(parents=True)
+    keep = False
     try:
         summary = run_streams(manifest, a.tag, archives, a.work, results, a.untagged, binary, a.trace, a.python if a.recovery else None)
+    except Unclean:
+        keep = True
+        raise
     finally:
-        shutil.rmtree(a.work)
+        if not keep:
+            shutil.rmtree(a.work)
     (a.results / a.tag / f"{name}.json").write_text(json.dumps(summary, indent=1) + "\n")
     if a.recovery:
         rest = [f"{n}: {c['status']}" for n, c in summary["engines"].items() if c["status"] != "ok"]

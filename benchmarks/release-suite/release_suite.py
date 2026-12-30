@@ -389,11 +389,13 @@ def server_starts(log):
     return [int(pid) for pid, role in (line.split() for line in log.splitlines()) if role == "server"]
 
 
-def trace_shortfall(harness_exit, reports):
+def trace_shortfall(harness_exit, starts, reports):
     """Why one engine's traces do not show three good trials, one a producer count; empty when they can."""
     why = [f"the harness exited {harness_exit}"] if harness_exit else []
-    if len(reports) != len(DRIVER_WORKLOAD["producers"]):
-        why.append(f"{len(reports)} server traces, not one a producer count")
+    wanted = len(DRIVER_WORKLOAD["producers"])
+    # An extra or missing start shifts which producer count each later trace belongs to.
+    if starts != wanted or len(reports) != wanted:
+        why.append(f"{starts} server starts and {len(reports)} traces, not one of each a producer count")
     if any(r["tool_exit"] for r in reports):
         why.append("syncproof failed on a trace")
     return "; ".join(why)
@@ -429,7 +431,7 @@ def trace_engines(spec, env, results):
             report = trace.with_suffix(".report.txt")
             report.write_text(done.stdout + done.stderr)
             reports.append({"producers": (DRIVER_WORKLOAD["producers"] + [None] * number)[number], "trace": trace.name, "sha256": digest(trace, "sha256"), "report": report.name, "tool_exit": done.returncode})
-        traced[name] = {"harness_exit": code, "traces": reports, "shortfall": trace_shortfall(code, reports)}
+        traced[name] = {"harness_exit": code, "traces": reports, "shortfall": trace_shortfall(code, len(pids), reports)}
     return {"records_a_trial": TRACE_RECORDS, "tool_sha256": digest(tool, "sha256"), "engines": traced}
 
 

@@ -202,9 +202,11 @@ class Trace(unittest.TestCase):
 class TraceShortfall(unittest.TestCase):
     def test_a_failed_trial_report_or_missing_trace_is_incomplete(self):
         good = [{"tool_exit": 0}] * 3
-        self.assertEqual(rs.trace_shortfall(0, good), "")
-        for code, reports, why in ((1, good, "harness exited 1"), (0, good[:2], "2 server traces"), (0, good + good[:1], "4 server traces"), (0, good[:2] + [{"tool_exit": 1}], "syncproof failed")):
-            self.assertIn(why, rs.trace_shortfall(code, reports))
+        self.assertEqual(rs.trace_shortfall(0, 3, good), "")
+        for code, starts, reports, why in ((1, 3, good, "harness exited 1"), (0, 3, good[:2], "3 server starts and 2 traces"),
+                                           (0, 4, good, "4 server starts and 3 traces"), (0, 2, good[:2], "2 server starts"),
+                                           (0, 3, good[:2] + [{"tool_exit": 1}], "syncproof failed")):
+            self.assertIn(why, rs.trace_shortfall(code, starts, reports))
 
 
 class Space(unittest.TestCase):

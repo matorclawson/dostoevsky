@@ -1250,6 +1250,8 @@ impl Compartment {
 
 mod paged;
 mod saved;
+#[cfg_attr(not(test), allow(dead_code))]
+mod unicode2;
 
 #[cfg(test)]
 mod tests {

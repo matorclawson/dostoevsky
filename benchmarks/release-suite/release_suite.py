@@ -271,7 +271,7 @@ def source_identity(tag, untagged=False, released=False):
     if not exists and (released or not untagged):
         raise Refused(f"tag {tag} does not exist (ARGS=--untagged makes a rehearsal that is never compared)")
     if exists and not released and tagged.stdout.strip() != head:
-        raise Refused(f"HEAD is not the commit of tag {tag} (ARGS='--binary … --binary-sha256 …' measures the released program)")
+        raise Refused(f"HEAD is not the commit of tag {tag} (ARGS='--binary …' measures the released program)")
     return {"commit": head, "tag_exists": exists, **({"tag_commit": tagged.stdout.strip()} if released else {})}
 
 

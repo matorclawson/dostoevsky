@@ -131,17 +131,22 @@ class LockFiles(unittest.TestCase):
 
 
 class Released(unittest.TestCase):
-    def test_only_the_binary_with_the_stated_digest_is_measured(self):
+    def test_only_the_program_the_manifest_records_for_that_tag_is_measured(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "dostoevsky"
             path.write_bytes(b"program")
-            path.chmod(0o755)
-            want = rs.digest(path, "sha256")
-            self.assertIsNone(rs.released_binary(None, None))
-            self.assertEqual(rs.released_binary(path, want.upper())["sha256"], want)
-            for args in ((path, "0" * 64), (path, None), (None, want), (Path(d) / "absent", want)):
-                with self.assertRaises(rs.Refused):
-                    rs.released_binary(*args)
+            entry = {"sha256": rs.digest(path, "sha256"), "checksum_source": "https://example.invalid/SHA256SUMS"}
+            manifest = {"releases": {"v1": {"linux-x86_64": entry}}}
+            self.assertIsNone(rs.released_binary(manifest, "v1", "linux-x86_64", None))
+            found = rs.released_binary(manifest, "v1", "linux-x86_64", path)
+            for tag, key in (("v2", "linux-x86_64"), ("v1", "linux-aarch64")):
+                with self.assertRaisesRegex(rs.Refused, "records no released program"):
+                    rs.released_binary(manifest, tag, key, path)
+            staged = rs.staged_copy(found, d)
+            path.write_bytes(b"another program")
+            rs.require_digest(staged, entry["sha256"])  # the copy does not follow the given path
+            with self.assertRaisesRegex(rs.Refused, "the manifest pins"):
+                rs.released_binary(manifest, "v1", "linux-x86_64", path)
 
     def test_a_released_binary_needs_the_tag_but_not_its_checkout(self):
         def git(tag_code):

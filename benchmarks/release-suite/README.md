@@ -8,13 +8,20 @@ make bench-release SUITE=streams TAG=v0.6.0 ARGS=--verify-pins   # only fetch an
 make bench-release SUITE=streams TAG=v0.6.1 ARGS="--previous v0.6.0"
 ```
 
-To measure a released program with a suite newer than the release, give the program and its published digest. The tag
-must exist; the checkout need not be it. The clients and the harness still come from the checkout, and the result records
-both commits and the program's digest.
+To measure a released program with a suite newer than the release, first record its digest in `manifest.lock.json`,
+under `releases`, taken from the release's published checksum file, in a reviewed change:
+
+```json
+"releases": {"v0.6.0": {"linux-x86_64": {"sha256": "…", "checksum_source": "https://…"}}}
+```
 
 ```sh
-make bench-release SUITE=streams TAG=v0.6.0 ARGS="--binary /path/to/dostoevsky --binary-sha256 <digest>"
+make bench-release SUITE=streams TAG=v0.6.0 ARGS="--binary /path/to/dostoevsky"
 ```
+
+The tag must exist; the checkout need not be it. A program that is not the recorded one is refused. The suite runs a
+private copy and checks it again after the trials. The clients and the harness still come from the checkout, and the
+result records both commits, the digest and its source.
 
 ## What is here
 

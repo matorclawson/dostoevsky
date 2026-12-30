@@ -47,6 +47,17 @@ class Spend(unittest.TestCase):
             granted = sum(pool.map(reserve, [str(self.ledger.path)] * 40))
         self.assertEqual(granted, 3)
 
+    def test_a_resume_with_another_configuration_is_refused(self):
+        ident = self.ledger.open_call(phase="tests")
+        for prices, cap, bound in ((PRICES, 10, 1), (PRICES, 100, 3), ({"input": 0.5, "output": 2.0}, 10, 3)):
+            other = Ledger(self.ledger.path, prices, cap, bound)
+            for attempt in (lambda: other.open_call(phase="tests"), lambda: other.close_call(ident, USAGE),
+                            lambda: other.total("tests")):
+                with self.assertRaisesRegex(SpendRefused, "was started with"):
+                    attempt()
+        Ledger(self.ledger.path, PRICES, 10, 3).close_call(ident, USAGE)  # the same configuration resumes
+        self.assertEqual(self.ledger.total("tests"), 2.0)
+
     def test_bad_usage_prices_and_an_oversized_call_are_refused(self):
         for usage in (None, {"input_tokens": 1}, {"input_tokens": -1, "output_tokens": 0},
                       {"input_tokens": 1.5, "output_tokens": 0}, {**USAGE, "cache_read_input_tokens": 1}):

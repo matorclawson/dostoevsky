@@ -2,7 +2,9 @@
 
 A line is written before each provider call and another when its usage is known. A call with no second line may have
 been billed: it holds `max_call_usd` against the cap, and no phase total is reported until it is reconciled by
-appending `{"id": ..., "input_tokens": ..., "output_tokens": ...}` from the provider's billing records."""
+appending `{"id": ..., "input_tokens": ..., "output_tokens": ...}` from the provider's billing records.
+
+The first line holds the prices, cap and per-call bound. A ledger is never read or added to under different ones."""
 
 import contextlib
 import fcntl
@@ -38,11 +40,17 @@ class Ledger:
             raise SpendRefused(f"token counts must be non-negative integers: {usage!r}")
         return (usage["input_tokens"] * self.price["input"] + usage["output_tokens"] * self.price["output"]) / 1e6
 
+    def _config(self):
+        return {"prices_usd_per_million": self.price, "spend_cap_usd": self.cap, "max_call_usd": self.max_call}
+
     def _calls(self):
         """{id: (call line, usage or None)}"""
         calls = {}
         if self.path.exists():
-            for line in self.path.read_text(encoding="utf-8").splitlines():
+            lines = self.path.read_text(encoding="utf-8").splitlines()
+            if lines and json.loads(lines[0]) != self._config():
+                raise SpendRefused(f"{self.path} was started with {lines[0]}, not {json.dumps(self._config())}")
+            for line in lines[1:]:
                 row = json.loads(line)
                 if "phase" in row:
                     calls[row["id"]] = (row, None)
@@ -72,6 +80,8 @@ class Ledger:
             held = sum(self.max_call if usage is None else self.cost(usage) for _, usage in self._calls().values())
             if held + self.max_call > self.cap:
                 raise SpendRefused(f"spend cap: ${held:.4f} spent or held, one more call of ${self.max_call} passes ${self.cap}")
+            if not self.path.exists() or not self.path.stat().st_size:
+                self._append(self._config())
             ident = uuid.uuid4().hex
             self._append({"id": ident, **where})
             return ident
@@ -79,6 +89,8 @@ class Ledger:
     def close_call(self, ident, usage):
         cost = self.cost(usage)
         with self._locked():
+            if ident not in self._calls():  # also refuses a ledger started under another configuration
+                raise SpendRefused(f"no open call {ident}")
             self._append({"id": ident, **usage})
         if cost > self.max_call:
             raise SpendRefused(f"a call cost ${cost:.4f}, above max_call_usd ${self.max_call}: raise it before going on")

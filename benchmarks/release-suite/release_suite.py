@@ -275,19 +275,35 @@ def source_identity(tag, untagged=False, released=False):
     return {"commit": head, "tag_exists": exists, **({"tag_commit": tagged.stdout.strip()} if released else {})}
 
 
-def released_binary(path, sha256):
-    """The released dostoevsky program to measure, refused unless it is the file with the stated digest."""
-    if path is None and sha256 is None:
+def released_binary(manifest, tag, key, path):
+    """The released dostoevsky program to measure. Its digest is not the caller's to say: it must be the one the manifest
+    records for this tag and platform, which is added in a reviewed change from the release's published checksum."""
+    if path is None:
         return None
-    if path is None or sha256 is None:
-        raise Refused("--binary and --binary-sha256 go together")
+    entry = manifest["releases"].get(tag, {}).get(key)
+    if not entry or not entry.get("checksum_source"):
+        raise Refused(f"the manifest records no released program, with its checksum source, for {tag} on {key}")
     path = Path(path).resolve()
-    if not path.is_file() or not os.access(path, os.X_OK):
-        raise Refused(f"{path} is not an executable file")
+    if not path.is_file():
+        raise Refused(f"{path} is not a file")
+    require_digest(path, entry["sha256"])
+    return {"path": str(path), "sha256": entry["sha256"], "checksum_source": entry["checksum_source"]}
+
+
+def require_digest(path, want):
     got = digest(path, "sha256")
-    if got != sha256.lower():
-        raise Refused(f"{path}: sha256 is {got}, not {sha256}")
-    return {"path": str(path), "sha256": got}
+    if got != want:
+        raise Refused(f"{path}: sha256 is {got}, the manifest pins {want}")
+
+
+def staged_copy(binary, work):
+    """A private copy, checked after copying, so that a later change to the given path cannot change what runs."""
+    copy = Path(work) / "released" / "dostoevsky"
+    copy.parent.mkdir(mode=0o700)
+    shutil.copyfile(binary["path"], copy)
+    copy.chmod(0o500)
+    require_digest(copy, binary["sha256"])
+    return copy
 
 
 def prepare_servers(archives, work):
@@ -348,7 +364,8 @@ def run_streams(manifest, tag, archives, work, results, untagged=False, binary=N
     env.update(servers)
     env.update(server_programs())
     if binary:
-        env["DOSTOEVSKY_BIN"] = binary["path"]
+        staged = staged_copy(binary, work)
+        env["DOSTOEVSKY_BIN"] = str(staged)
     env.update(
         TMPDIR=str(tmp),
         CLIENT_LANGS="rust",
@@ -371,6 +388,8 @@ def run_streams(manifest, tag, archives, work, results, untagged=False, binary=N
     with open(results / "receipt.log", "w") as out, open(results / "stderr.log", "w") as err:
         code = subprocess.run(["sh", "benchmarks/clients/run.sh"], cwd=ROOT, env=env, stdout=out, stderr=err).returncode
     venue["load_end"] = os.getloadavg()[0]
+    if binary:
+        require_digest(staged, binary["sha256"])  # changed during the run: the figures are not the release's
     needs, venue["storage"] = publication_needs(manifest, venue["host"])
     trials = parse_receipt((results / "receipt.log").read_text(), spec["engines"])
     (results / "trials.jsonl").write_text("".join(json.dumps(t) + "\n" for t in trials))
@@ -379,7 +398,7 @@ def run_streams(manifest, tag, archives, work, results, untagged=False, binary=N
         "suite": "streams",
         "tag": tag,
         **source,
-        "dostoevsky_binary": {"sha256": binary["sha256"]} if binary else "built from the commit above",
+        "dostoevsky_binary": {k: binary[k] for k in ("sha256", "checksum_source")} if binary else "built from the commit above",
         "venue": venue,
         "driver_exit": code,
         "complete": code == 0 and all(r["status"] == "ok" for r in rows),
@@ -401,7 +420,6 @@ def main(argv=None):
     p.add_argument("--tag", required=True)
     p.add_argument("--untagged", action="store_true", help="rehearse before the tag exists")
     p.add_argument("--binary", type=Path, help="measure this released dostoevsky program in place of a build")
-    p.add_argument("--binary-sha256", help="its digest, from the release's checksum file")
     p.add_argument("--previous", help="earlier tag whose results to compare with")
     p.add_argument("--verify-pins", action="store_true", help="verify every pin of the suite and stop")
     p.add_argument("--cache", type=Path, default=ROOT / ".dev/release-suite/cache")
@@ -416,7 +434,7 @@ def main(argv=None):
     if missing:
         raise Refused(f"not implemented: {', '.join(missing)}")
     require_driver_workload(manifest["suites"]["streams"])
-    binary = released_binary(a.binary, a.binary_sha256)
+    binary = released_binary(manifest, a.tag, key, a.binary)
     archives = verify_pins(manifest, "streams", key, a.cache)
     if a.verify_pins:
         return 0

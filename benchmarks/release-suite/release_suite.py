@@ -35,6 +35,10 @@ METHODS = {
 DRIVER_WORKLOAD = {"record_bytes": 512, "producers": [1, 8, 32]}
 
 
+# Room for the unpacked servers, the Redis build and the trials' data; a full disk can lose even the error message.
+MIN_FREE_BYTES = 3 << 30
+
+
 class Refused(Exception):
     """The run must not proceed."""
 
@@ -138,6 +142,12 @@ def require_local_disk(path, mounts):
     if kind != "ext4" or not device.startswith("/dev/"):
         raise Refused(f"{path} is on {kind or 'an unknown filesystem'} ({device or 'no device'}), not ext4 on a block device")
     return device, kind
+
+
+def require_free_space(path, free=None):
+    free = shutil.disk_usage(path).free if free is None else free
+    if free < MIN_FREE_BYTES:
+        raise Refused(f"{path} has {free / (1 << 30):.1f} GiB free; a run needs {MIN_FREE_BYTES >> 30} GiB")
 
 
 def parse_receipt(text, engines):
@@ -310,6 +320,7 @@ def run_streams(manifest, tag, archives, work, results, untagged=False):
     spec = manifest["suites"]["streams"]
     source = source_identity(tag, untagged)
     device, filesystem = require_local_disk(work, Path("/proc/mounts").read_text())
+    require_free_space(work)
     number = os.stat(work).st_dev
     disks = backing_disks(f"/sys/dev/block/{os.major(number)}:{os.minor(number)}")
     build_clients()

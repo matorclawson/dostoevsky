@@ -133,6 +133,13 @@ class LockFiles(unittest.TestCase):
         self.assertIn(f'name = "dostoevsky-client"\nversion = "{version}"\n', lock)
 
 
+class Space(unittest.TestCase):
+    def test_a_nearly_full_disk_is_refused(self):
+        with self.assertRaisesRegex(rs.Refused, "GiB free"):
+            rs.require_free_space(".", free=rs.MIN_FREE_BYTES - 1)
+        rs.require_free_space(".", free=rs.MIN_FREE_BYTES)
+
+
 class Build(unittest.TestCase):
     def test_only_the_redis_server_is_built(self):
         with tempfile.TemporaryDirectory() as tmp:

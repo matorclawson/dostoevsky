@@ -31,6 +31,7 @@ archives are unpacked under `.dev/release-suite/work` and removed afterwards.
 - a work directory that is not ext4 on a block device (partitions and device-mapper or md members are followed to the disks; loop, RAM and network
   devices are refused; whether the disks are NVMe is recorded, not required: virtual block disks are accepted on the designated runners, and
   `runners` in the manifest must cite each one's provider storage class, as `{"class": …, "source": …}` under its host name);
+- a work directory with less than 3 GiB free when the run starts (other jobs can still fill the disk during a run);
 - a tag that does not exist, unless `ARGS=--untagged` marks the run as a rehearsal;
 - overwriting earlier results.
 

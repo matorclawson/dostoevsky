@@ -6,6 +6,7 @@ import unittest
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
+from driver import check_settings_bound
 from spend import Ledger, SpendRefused
 
 PRICES = {"input": 1.0, "output": 2.0}
@@ -70,6 +71,15 @@ class Spend(unittest.TestCase):
             fh.write(json.dumps({"id": ident, **zero}) + "\n")
         with self.assertRaisesRegex(SpendRefused, "not an open call"):
             self.ledger.total("tests")
+
+    def test_the_per_call_bound_covers_a_full_window_and_output(self):
+        good = {"context_length": 1_000_000, "max_output_tokens": 500_000}
+        check_settings_bound(good, PRICES, 2.0)
+        for settings, bound in ((good, 1.99), ({"context_length": 10}, 9), ({**good, "max_tokens": 1}, 9),
+                                ({**good, "max_output_tokens": 0}, 9), ({**good, "context_length": "1"}, 9),
+                                ({**good, "model": "x"}, 9)):
+            with self.assertRaises(ValueError):
+                check_settings_bound(settings, PRICES, bound)
 
     def test_bad_usage_prices_and_an_oversized_call_are_refused(self):
         for usage in (None, {"input_tokens": 1}, {"input_tokens": -1, "output_tokens": 0},

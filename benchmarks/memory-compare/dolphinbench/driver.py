@@ -33,6 +33,20 @@ SYSTEM = ("You are an assistant with simulated apps and a long-term memory of th
           "Search the memory when the request depends on anything said before.")
 
 
+def check_settings_bound(settings, prices, max_call_usd):
+    """max_call_usd must cover a full context window in and a full output limit out, the most one call can bill at
+    these prices, so long as context_length is the model's real window and the adapter sends the limit."""
+    limits = OUTPUT_LIMITS & set(settings)
+    if set(settings) - CHOSEN or len(limits) != 1:
+        raise ValueError(f"model_settings must name exactly one output limit and only {sorted(CHOSEN)}")
+    window, output = settings.get("context_length"), settings[limits.pop()]
+    if any(type(n) is not int or n <= 0 for n in (window, output)):
+        raise ValueError("context_length and the output limit must be positive integers")
+    bound = (window * prices["input"] + output * prices["output"]) / 1e6
+    if not max_call_usd >= bound:
+        raise ValueError(f"max_call_usd {max_call_usd} is below ${bound:.6f}, the most one call can cost")
+
+
 def _version(package):
     try:
         return metadata.version(package)
@@ -47,8 +61,7 @@ class BenchmarkHarness:
         self.stores = MemoryStores(options["dostoevsky_bin"], self.work_dir / "memory")
         self.model = model
         self.settings = dict(options["model_settings"])
-        if set(self.settings) - CHOSEN or not OUTPUT_LIMITS & set(self.settings):
-            raise ValueError(f"model_settings must name an output limit and only {sorted(CHOSEN)}")
+        check_settings_bound(self.settings, options["prices_usd_per_million"], options["max_call_usd"])
         self.ledger = Ledger(self.work_dir / "usage.jsonl", options["prices_usd_per_million"],
                              options["spend_cap_usd"], options["max_call_usd"])
 

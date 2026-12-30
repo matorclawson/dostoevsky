@@ -9,6 +9,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import statistics
 import subprocess
@@ -357,7 +358,54 @@ def build_clients(server=True):
     sh(["cargo", "build", "--release", "--offline", "--locked", "--manifest-path", "benchmarks/clients/rust/worker/Cargo.toml"], cwd=ROOT, env=worker)
 
 
-def run_streams(manifest, tag, archives, work, results, untagged=False, binary=None):
+# The calls benchmarks/syncproof/README.md names; -s 0 keeps tokens and record bytes out of the trace.
+STRACE = ("strace -f -ttt -T -yy -s 0 -e trace=openat,read,readv,recvfrom,recvmsg,write,writev,pwrite64,pwritev,pwritev2,"
+          "sendto,sendmsg,sendmmsg,sendfile,fsync,fdatasync,sync_file_range,msync,sync,syncfs,io_uring_enter,io_submit")
+TRACE_RECORDS = 300
+SERVER_VARIABLE = {"native": "BENCH_NATIVE_SERVER", "dostoevsky": "BENCH_GATEWAY_SERVER", "nats": "BENCH_NATS_SERVER",
+                   "redis": "BENCH_REDIS_SERVER", "kafka": "BENCH_JAVA_HOME"}
+
+
+def traced_environment(env, run, directory):
+    """env with one engine's server started under strace, one trace file a server start. Kafka's program is the java
+    under BENCH_JAVA_HOME, so it gets a home whose bin/java traces the real one."""
+    variable = SERVER_VARIABLE[run]
+    real = env[variable] + ("/bin/java" if run == "kafka" else "")
+    home = Path(directory) / "wrapper"
+    wrapper = home / "bin" / "java" if run == "kafka" else home / "server"
+    wrapper.parent.mkdir(parents=True)
+    wrapper.write_text(f'#!/bin/sh\nexec {STRACE} -o {shlex.quote(str(directory))}/server.$$.trace {shlex.quote(real)} "$@"\n')
+    wrapper.chmod(0o700)
+    return {**env, variable: str(home if run == "kafka" else wrapper), "CLIENT_ENGINES": run, "BENCH_SKIP_SMOKE": "1",
+            "BENCH_TARGET": str(TRACE_RECORDS), "BENCH_WINDOW": "0", "BENCH_ROUNDS": "1", "STOP_WAIT": "60"}
+
+
+def trace_engines(spec, env, results):
+    """One short traced trial an engine and producer count, apart from the timed trials, and syncproof's report on each
+    server's trace. The reports are evidence to be read; nothing here decides that an engine passed."""
+    if not shutil.which("strace"):
+        raise Refused("strace is not installed")
+    tool = ROOT / "benchmarks/syncproof/sync_proof.py"
+    traced = {}
+    for name, engine in spec["engines"].items():
+        if not engine["run"]:
+            continue
+        directory = results / name
+        directory.mkdir()
+        with open(directory / "receipt.log", "w") as out, open(directory / "stderr.log", "w") as err:
+            code = subprocess.run(["sh", "benchmarks/clients/run.sh"], cwd=ROOT, env=traced_environment(env, engine["run"], directory),
+                                  stdout=out, stderr=err).returncode
+        reports = []
+        for trace in sorted(directory.glob("server.*.trace"), key=lambda f: f.stat().st_mtime):
+            done = subprocess.run([sys.executable, str(tool), str(trace)], capture_output=True, text=True)
+            report = trace.with_suffix(".report.txt")
+            report.write_text(done.stdout + done.stderr)
+            reports.append({"trace": trace.name, "sha256": digest(trace, "sha256"), "report": report.name, "tool_exit": done.returncode})
+        traced[name] = {"harness_exit": code, "traces": reports}
+    return {"records_a_trial": TRACE_RECORDS, "tool_sha256": digest(tool, "sha256"), "engines": traced}
+
+
+def run_streams(manifest, tag, archives, work, results, untagged=False, binary=None, trace=False):
     spec = manifest["suites"]["streams"]
     source = source_identity(tag, untagged, released=binary is not None)
     device, filesystem = require_local_disk(work, Path("/proc/mounts").read_text())
@@ -383,6 +431,8 @@ def run_streams(manifest, tag, archives, work, results, untagged=False, binary=N
         BENCH_WINDOW=str(spec["window_seconds"]),
         BENCH_ROUNDS=str(spec["rounds"]),
     )
+    if trace:
+        return {"suite": "streams-trace", "tag": tag, **source, **trace_engines(spec, env, results)}
     venue = {
         "host": platform.node(),
         "system": f"{platform.system()} {platform.release()} {platform.machine()}",
@@ -429,6 +479,7 @@ def main(argv=None):
     p.add_argument("--tag", required=True)
     p.add_argument("--untagged", action="store_true", help="rehearse before the tag exists")
     p.add_argument("--binary", type=Path, help="measure this released dostoevsky program in place of a build")
+    p.add_argument("--trace", action="store_true", help="take the sync traces instead of the timed trials")
     p.add_argument("--previous", help="earlier tag whose results to compare with")
     p.add_argument("--verify-pins", action="store_true", help="verify every pin of the suite and stop")
     p.add_argument("--cache", type=Path, default=ROOT / ".dev/release-suite/cache")
@@ -447,7 +498,8 @@ def main(argv=None):
     archives = verify_pins(manifest, "streams", key, a.cache)
     if a.verify_pins:
         return 0
-    results = a.results / a.tag / "streams"
+    name = "streams-trace" if a.trace else "streams"
+    results = a.results / a.tag / name
     if results.exists():
         raise Refused(f"{results} exists; results are never overwritten")
     previous = None
@@ -458,10 +510,14 @@ def main(argv=None):
     a.work.mkdir(parents=True)
     results.mkdir(parents=True)
     try:
-        summary = run_streams(manifest, a.tag, archives, a.work, results, a.untagged, binary)
+        summary = run_streams(manifest, a.tag, archives, a.work, results, a.untagged, binary, a.trace)
     finally:
         shutil.rmtree(a.work)
-    (a.results / a.tag / "streams.json").write_text(json.dumps(summary, indent=1) + "\n")
+    (a.results / a.tag / f"{name}.json").write_text(json.dumps(summary, indent=1) + "\n")
+    if a.trace:
+        missing = [n for n, e in summary["engines"].items() if not e["traces"]]
+        print(f"traces taken; read the reports under {results}" + (f"; NO TRACE: {', '.join(missing)}" if missing else ""))
+        return 1 if missing else 0
     if previous:
         (a.results / a.tag / "streams-delta.md").write_text(delta_table(previous, summary))
     print(f"complete={summary['complete']} publishable={summary['publishable']} results={results.parent}")

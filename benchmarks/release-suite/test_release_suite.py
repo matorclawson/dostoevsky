@@ -172,6 +172,23 @@ class Incomplete(unittest.TestCase):
         self.assertEqual(rs.why_incomplete({"rows": rows, "driver_exit": 3}), "FAILED: nats; NOT RUN: iggy; the harness exited 3")
 
 
+class Trace(unittest.TestCase):
+    def test_each_engine_is_started_under_strace_for_a_short_counted_trial(self):
+        env = {v: "/opt/x y/" + v for v in rs.SERVER_VARIABLE.values()}
+        for engine in rs.load_manifest()["suites"]["streams"]["engines"].values():
+            if not engine["run"]:
+                continue
+            with tempfile.TemporaryDirectory() as d:
+                run = engine["run"]
+                got = rs.traced_environment(env, run, d)
+                variable = rs.SERVER_VARIABLE[run]
+                wrapper = Path(got[variable]) / "bin/java" if run == "kafka" else Path(got[variable])
+                text = wrapper.read_text()
+                self.assertIn(" -s 0 ", text)
+                self.assertIn(f"'/opt/x y/{variable}" + ("/bin/java'" if run == "kafka" else "'"), text)
+                self.assertEqual((got["CLIENT_ENGINES"], got["BENCH_ROUNDS"], got["BENCH_WINDOW"]), (run, "1", "0"))
+
+
 class Space(unittest.TestCase):
     def test_a_nearly_full_disk_is_refused(self):
         with self.assertRaisesRegex(rs.Refused, "GiB free"):

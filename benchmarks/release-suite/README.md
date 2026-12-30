@@ -39,6 +39,12 @@ Linux (x86_64 or aarch64), Python 3.12 or later, the repository's Rust toolchain
 `benchmarks/clients/rust` workspaces already fetched, a C toolchain and `make`. Nothing is installed on the host:
 archives are unpacked under `.dev/release-suite/work` and removed afterwards.
 
+## Sync traces
+
+`ARGS=--trace` takes no timed trial. For each engine it starts the server under `strace`, runs one short trial at each
+producer count and saves `benchmarks/syncproof`'s report on every trace. Read the reports against the record count, as
+that tool's README says; the runner does not judge them.
+
 ## What it refuses
 
 - a pinned archive or harness file whose digest differs from `manifest.lock.json`;

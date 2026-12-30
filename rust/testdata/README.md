@@ -7,6 +7,7 @@ edited by hand. `regenerate.sh` writes them all again.
 
 | File | Written by | Rows | Checks |
 | --- | --- | ---: | --- |
+| `go-journal.v1`, `go-journal-go.txt` | `go_journal_vectors.go`, at commit `6f35c74be497` | 31 | a whole journal the Go engine wrote, with a retention floor and a consumer group, and what Go read back from it |
 | `gojson-strings.txt` | `gojson_vectors.go`, **Go 1.27.0** | 2,075 | `gojson::write_string`, with and without HTML escaping |
 | `gojson-reader.txt` | `gojson_reader_vectors.go`, **Go 1.27.0** | 1,595 | `gojson::parse`: what Go refuses, accepts and decodes |
 | `seam-go.txt` | `seam_vectors.go` | 64 | the fixed clock and random source against `internal/seam` |

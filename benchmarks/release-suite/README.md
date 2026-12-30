@@ -44,9 +44,9 @@ plus the sum of each server process's sampled peak. Every trial starts a new ser
 A durability setting here is configured, not proven: no trace has tied an acknowledgment to the sync of its record.
 
 The NATS worker retries only its initial connection (`retry_on_initial_connect`), before the timed part and after the
-server has passed its readiness check. No publish is retried: the adapter has no retry, and in the pinned `async-nats`
-0.52.0 source `send_publish` sends one request, and a reconnect builds a new connection and restores only subscriptions.
-This was read from the source, not tested by dropping a connection.
+server has passed its readiness check. The adapter code retries no publish, and `send_publish` in the pinned `async-nats`
+0.52.0 source sends one request with no retry loop. The library reconnects on its own; whether anything buffered is
+sent again after a disconnect during the timed part is unverified until it is tested or traced.
 
 Connection setup differs: the Kafka, NATS, Redis and native adapters connect before the timed part, while the gateway client
 fills its connection pool during timed publishing. This counts against the gateway rows; there is no steady-state band yet.

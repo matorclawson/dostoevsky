@@ -1,4 +1,4 @@
-//! Signals in `dost-storage`. The test is alone in this file so that it has a process of its own: the dispositions
+//! Signals in `dostoevsky storage`. The test is alone in this file so that it has a process of its own: the dispositions
 //! of signals belong to the process.
 
 #[path = "../test-support/core_testing.rs"]

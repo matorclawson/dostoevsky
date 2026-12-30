@@ -3,8 +3,9 @@
 No dependencies. Node 18 or newer (uses the built-in `fetch`). Types ship in `index.d.ts`. Offsets are `bigint`.
 
 ```sh
-export DOSTOEVSKY_TOKEN=$(go run ./cmd/dostoevsky-gateway -gen-token)   # a new random token; keep it secret
-go run ./cmd/dostoevsky-gateway &   # from the repository root
+make rust-build
+export DOSTOEVSKY_TOKEN=$(.dev/bin/dostoevsky-rust gateway -gen-token)   # a new random token; keep it secret
+.dev/bin/dostoevsky-rust gateway &   # from the repository root
 node examples/clients/javascript/worker.mjs
 # TypeScript: node --experimental-strip-types examples/clients/typescript/worker.mts   (Node 22.6+; on 24+ the flag is not needed)
 ```

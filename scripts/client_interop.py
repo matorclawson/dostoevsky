@@ -2,6 +2,7 @@
 import os
 import secrets
 import select
+import shlex
 import time
 import subprocess
 import sys
@@ -9,6 +10,9 @@ import tempfile
 from contextlib import contextmanager
 
 from dostoevsky_client import Client, ClientError
+
+# A command, so that it can name the subcommand.
+GATEWAY = shlex.split(os.environ.get("DOSTOEVSKY_TEST_GATEWAY", ".dev/bin/dostoevsky gateway"))
 
 
 def startup_line(proc, timeout=30.0):
@@ -37,7 +41,7 @@ def startup_line(proc, timeout=30.0):
 def gateway(directory, token):
     env = dict(os.environ, DOSTOEVSKY_TOKEN=token)
     with subprocess.Popen(
-        [os.environ.get("DOSTOEVSKY_TEST_GATEWAY", ".dev/bin/dostoevsky-gateway"), "-listen", "127.0.0.1:0", "-data", directory],
+        [*GATEWAY, "-listen", "127.0.0.1:0", "-data", directory],
         stdout=subprocess.PIPE, text=True, env=env,
     ) as proc:
         try:
@@ -72,7 +76,7 @@ def refuses_plaintext_off_loopback(token):
     """The gateway must not serve the whole-store token in plaintext beyond loopback."""
     with tempfile.TemporaryDirectory() as directory:  # removed when the check ends
         done = subprocess.run(
-            [os.environ.get("DOSTOEVSKY_TEST_GATEWAY", ".dev/bin/dostoevsky-gateway"), "-listen", "0.0.0.0:0", "-data", directory],
+            [*GATEWAY, "-listen", "0.0.0.0:0", "-data", directory],
             env=dict(os.environ, DOSTOEVSKY_TOKEN=token), capture_output=True, text=True, timeout=20,
         )
     assert done.returncode != 0 and "plaintext" in done.stderr, done

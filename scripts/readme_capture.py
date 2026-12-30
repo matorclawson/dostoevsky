@@ -29,7 +29,7 @@ PORT = 8787
 WIDTH = 92  # terminal columns; longer lines wrap as a terminal would
 
 BUILD_CMD = "make rust-build"
-GEN_TOKEN = ".dev/bin/dostoevsky-gateway-rust -gen-token"
+GEN_TOKEN = ".dev/bin/dostoevsky-rust gateway -gen-token"
 TOKEN_CMD = "export DOSTOEVSKY_TOKEN=$(%s)" % GEN_TOKEN
 SETUP = [
     "export PYTHONPATH=clients/python",

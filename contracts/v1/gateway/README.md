@@ -1,8 +1,8 @@
 # Gateway contract cases
 
-    python3 contracts/v1/gateway/run.py --gateway go=PATH/TO/dostoevsky-gateway [--gateway other=PATH] [--case NAME]
+    python3 contracts/v1/gateway/run.py --gateway rust="PATH/TO/dostoevsky gateway" [--gateway other=COMMAND] [--case NAME]
 
-A gateway is a command that takes the flags of `dostoevsky-gateway`, reads the token from `DOSTOEVSKY_TOKEN` and prints
+A gateway is a command that takes the flags of `dostoevsky gateway`, reads the token from `DOSTOEVSKY_TOKEN` and prints
 `listening ADDRESS (tls=BOOL)`. The cases cover starting and stopping, and what a gateway does with a listening socket
 handed to it, under the rules of the [server area](../server/README.md), with one difference: the gateway serves TCP only, so a unix socket
 refuses the start. Refusal cases use `stderr_contains` to require evidence of the named validation branch. These diagnostic fragments are part of those command cases. Its HTTP API has its own tests. A gateway without the feature is declared with `--lacks NAME=inherit`:

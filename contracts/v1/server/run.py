@@ -2,9 +2,9 @@
 """Runs the server contract cases against one or more servers, from outside. Standard library only, plus the openssl
 command for the cases that use TLS.
 
-    python3 contracts/v1/server/run.py --server go=PATH/TO/dostoevsky-server [--server other="PATH serve"] [--case NAME]
+    python3 contracts/v1/server/run.py --server rust="PATH/TO/dostoevsky serve" [--server other=COMMAND] [--case NAME]
 
-A server is a command that takes the flags of dostoevsky-server and prints "listening ADDRESS (tls=BOOL)" on standard
+A server is a command that takes the flags of `dostoevsky serve` and prints "listening ADDRESS (tls=BOOL)" on standard
 output once it accepts connections. A case with a "switch" step runs once per ordered pair (first, second) of servers on
 one store directory; every other case runs once per server. Each run is repeated per storage format the case lists.
 README.md beside the cases describes the steps.

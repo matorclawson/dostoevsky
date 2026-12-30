@@ -261,7 +261,7 @@ fn tools_list_result() -> Value {
     let tools = vec![
         tool_def_with_one_of(
             "mem_search",
-            "Read-only search over current memory records using the persistent verified index. Pass either terms (single query) or queries (1..=8 caller-supplied phrasings fused by Reciprocal Rank Fusion, k=60, evaluating up to max(200, limit) hits per phrasing so ranking and candidate-pool total are invariant for limit<=200). Defaults to BM25 ranking and live_only=true (excluding superseded records).",
+            "Read-only search over current memory records using the persistent verified index. Pass either terms (single query) or queries (1..=8 caller-supplied phrasings fused by Reciprocal Rank Fusion, k=60, evaluating up to max(200, limit) hits per phrasing so ranking and candidate-pool total are invariant for limit<=200). Defaults to BM25 ranking and live_only=true (excluding superseded records). Each hit carries its log offset; pass it to mem_fetch_slice to read the record.",
             vec![
                 (
                     "terms".into(),
@@ -531,6 +531,7 @@ fn call_mem_search(
         .iter()
         .map(|hit| {
             let mut fields = vec![
+                ("offset".into(), Value::Number(hit.offset.to_string())),
                 ("key".into(), Value::text(&hit.key)),
                 ("revision_id".into(), Value::text(&hit.revision_id)),
                 ("order".into(), Value::Number(hit.order.to_string())),
@@ -960,6 +961,8 @@ mod tests {
         assert!(!err, "{search_live}");
         assert!(search_live.contains("ops/policy/deploy-v2"));
         assert!(!search_live.contains("ops/policy/deploy-v1"));
+        // The hit names the offset that mem_fetch_slice reads (offset 1 is fetched below).
+        assert!(search_live.contains("\"offset\":1,"), "{search_live}");
 
         // mem_search with live_only=false returns both v1 and v2.
         let (err, search_all) = extract_tool_payload(&resps[4]);

@@ -1,7 +1,7 @@
 """DolphinBench harness for dostoevsky-mem: the five methods of docs/DRIVER_CONTRACT.md (dolphinbench 81cb6f8).
 
 Only a scripted model is wired in, so nothing here can spend money. A real model is one function,
-`model(messages, tools) -> {"content", "tool_calls": [{"id", "name", "arguments"}], "usage": {"input_tokens",
+`model(messages, tools, settings) -> {"content", "tool_calls": [{"id", "name", "arguments"}], "usage": {"input_tokens",
 "output_tokens"}}`, to be added once the configuration is chosen.
 
 Each dated history message is stored before its conversation starts, so the store and the memory tool list exist
@@ -12,6 +12,8 @@ from the first message. During tests the agent gets the read-only memory server 
 import asyncio
 import hashlib
 import json
+import platform
+from importlib import metadata
 from pathlib import Path
 
 from mcp_stdio import Stdio
@@ -23,8 +25,19 @@ MAX_TURNS = 12
 GET = {"name": "mem_get", "description": "Read the stored text of a mem_search result, by its revision_id and order.",
        "parameters": {"type": "object", "properties": {"revision_id": {"type": "string"}, "order": {"type": "integer"}},
                       "required": ["revision_id", "order"], "additionalProperties": False}}
+# The settings DolphinBench records that a caller may choose; the model and tools are filled in here.
+CHOSEN = {"reasoning_effort", "temperature", "top_p", "max_tokens", "max_completion_tokens", "max_output_tokens",
+          "context_length", "response_format", "stop", "seed", "parallel_tool_calls"}
+OUTPUT_LIMITS = {"max_tokens", "max_completion_tokens", "max_output_tokens"}
 SYSTEM = ("You are an assistant with simulated apps and a long-term memory of the user's earlier messages. "
           "Search the memory when the request depends on anything said before.")
+
+
+def _version(package):
+    try:
+        return metadata.version(package)
+    except metadata.PackageNotFoundError:
+        return None
 
 
 class BenchmarkHarness:
@@ -33,13 +46,19 @@ class BenchmarkHarness:
         self.work_dir = Path(work_dir)
         self.stores = MemoryStores(options["dostoevsky_bin"], self.work_dir / "memory")
         self.model = model
+        self.settings = dict(options["model_settings"])
+        if set(self.settings) - CHOSEN or not OUTPUT_LIMITS & set(self.settings):
+            raise ValueError(f"model_settings must name an output limit and only {sorted(CHOSEN)}")
         self.ledger = Ledger(self.work_dir / "usage.jsonl", options["prices_usd_per_million"],
                              options["spend_cap_usd"], options["max_call_usd"])
 
     def identity(self):
         return {"memory": "dostoevsky-mem", "binary_sha256": hashlib.sha256(Path(self.stores.bin).read_bytes()).hexdigest(),
                 "driver_tools": [GET], "spend_cap_usd": self.ledger.cap, "max_call_usd": self.ledger.max_call,
-                "model": self.options["model"], "prices_usd_per_million": self.options["prices_usd_per_million"],
+                "driver_sha256": {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                                  for p in sorted(Path(__file__).parent.glob("*.py"))},
+                "python": platform.python_version(), "packages": {name: _version(name) for name in ("mcp", "pydantic", "PyYAML")},
+                "model": self.options["model"], "model_settings": self.settings, "prices_usd_per_million": self.options["prices_usd_per_million"],
                 "system_prompt": SYSTEM, "max_turns": MAX_TURNS}
 
     def run_interaction(self, request):
@@ -72,14 +91,14 @@ class BenchmarkHarness:
             for _ in range(MAX_TURNS):
                 call_id = self.ledger.open_call(phase=request.phase, persona=request.persona,
                                                 interaction_id=request.interaction_id)
-                reply = self.model(messages, offered)  # if this raises, the call stays open: it may have been billed
+                reply = self.model(messages, offered, self.settings)  # if this raises, the call stays open: it may have been billed
                 self.ledger.close_call(call_id, reply["usage"])
                 answer = {"role": "assistant", "content": reply.get("content") or "", "usage": reply["usage"]}
                 if reply.get("tool_calls"):
                     answer["tool_calls"] = reply["tool_calls"]
                 messages.append(answer)
                 if not reply.get("tool_calls"):
-                    return InteractionRecord({"model": self.options["model"], "tools": offered}, messages)
+                    return InteractionRecord({"model": self.options["model"], **self.settings, "tools": offered}, messages)
                 for call in reply["tool_calls"]:
                     if call["name"] == GET["name"]:
                         result = self.stores.get(request.persona, **call["arguments"])

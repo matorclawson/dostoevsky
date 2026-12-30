@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 from driver import BenchmarkHarness
 from harness.adapter import Interaction
-from harness.submission import check_messages
+from harness.submission import check_messages, check_settings
 
 APP = SimpleNamespace(name="notes_add", description="Add a note", inputSchema={"type": "object"})
 
@@ -23,7 +23,7 @@ def scripted(*calls):
     """A model that makes these tool calls in turn, then answers."""
     queue = list(calls)
 
-    def model(messages, tools):
+    def model(messages, tools, settings):
         usage = {"input_tokens": 100, "output_tokens": 10}
         if queue:
             name, arguments = queue.pop(0)
@@ -43,7 +43,7 @@ def main(binary, root):
         raise SystemExit(f"{root} is not empty")
     options = {"dostoevsky_bin": str(Path(binary).resolve()), "model": "scripted",
                "prices_usd_per_million": {"input": 1.0, "output": 1.0},
-               "spend_cap_usd": 1.0, "max_call_usd": 0.01}
+               "model_settings": {"max_output_tokens": 256, "temperature": 0}, "spend_cap_usd": 1.0, "max_call_usd": 0.01}
     harness = BenchmarkHarness(options, root)
 
     def run(phase, number, text, *calls):
@@ -51,6 +51,7 @@ def main(binary, root):
         request = Interaction("morgan", phase, f"dry-{number}", text, "2026-01-0%d" % number + "T09:00:00", {}, root)
         record = asyncio.run(harness.run_agent(request, [APP], call_app))
         check_messages(record.messages, request.interaction_id)
+        check_settings(record.settings, request.interaction_id)
         return record
 
     run("ingestion", 1, "I bought a red bicycle.")

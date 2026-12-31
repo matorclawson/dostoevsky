@@ -18,7 +18,7 @@ import time
 from kill_peers import ENGINES, value
 
 SETTLE = 3.0  # for a retry the client might still send after it has reported the failure
-TRIGGER = 256  # a chunk this long after arming is the publish (records are 512 bytes); pings are far shorter
+TRIGGER = 512  # this many bytes on one connection after arming is the publish (its record alone); pings are far fewer
 
 
 class Proxy:
@@ -49,11 +49,13 @@ class Proxy:
                 threading.Thread(target=self._pump, args=(source, sink, upstream, doomed), daemon=True).start()
 
     def _pump(self, source, sink, upstream, doomed):
+        sent = 0  # bytes seen since arming: TCP may split the publish across any number of reads
         try:
             while data := source.recv(65536):
-                if upstream and len(data) >= TRIGGER:
+                if upstream and self.armed.is_set():
+                    sent += len(data)
                     with self.lock:
-                        if self.armed.is_set():
+                        if sent >= TRIGGER and self.armed.is_set():
                             self.armed.clear()
                             doomed.set()  # set before forwarding, so the reply cannot slip past
                 if not upstream and doomed.is_set():

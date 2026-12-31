@@ -208,6 +208,10 @@ def differences(old, new):
         return a.get(key) is None or a.get(key) != b.get(key)  # absent from both is not a match
 
     why = [f"venue {k}" for k in VENUE_IDENTITY if differs(old["venue"], new["venue"], k)]
+    # the same host and device name can be another kind of disk after a move
+    classes = [{"class": (s["venue"].get("storage") or {}).get("class")} for s in (old, new)]
+    if differs(*classes, "class"):
+        why.append("venue storage class")
     why += [name for name in ("workload", "harness", "methods") if differs(old, new, name)]
     # A release built from its tag brings its own client. A released program measured from another checkout does not,
     # so there a change of client would read as a change between releases.
@@ -483,22 +487,73 @@ def signal_group(pid, number):
 
 
 def living_processes():
-    """{pid: parent pid} of every process that is not a zombie."""
-    ps = subprocess.Popen(["ps", "-A", "-o", "pid=,ppid=,stat="], stdout=subprocess.PIPE, text=True)
+    """{pid: (parent pid, start time)} of every process that is not a zombie. A pid can be reused; a pid with its start
+    time names one process. Linux gives both from one read, in clock ticks; elsewhere ps gives whole seconds. The start
+    time is None where it cannot be read."""
+    found = {}
+    if sys.platform.startswith("linux"):
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            try:
+                # the command, in parentheses, may hold spaces: the numbered fields follow its last ")"
+                fields = Path(f"/proc/{entry}/stat").read_text(errors="replace").rsplit(")", 1)[1].split()
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            if fields[0] != "Z":
+                found[int(entry)] = (int(fields[1]), fields[19])
+        return found
+    ps = subprocess.Popen(["ps", "-A", "-o", "pid=,ppid=,stat=,lstart="], stdout=subprocess.PIPE, text=True)
     table = ps.communicate()[0]
     if ps.returncode:
         raise Unclean(f"ps exited {ps.returncode}: running processes cannot be listed")
-    rows = (line.split()[:3] for line in table.splitlines())
-    return {int(p): int(parent) for p, parent, state in rows if state[0] != "Z" and int(p) != ps.pid}  # ps lists itself
+    for line in table.splitlines():
+        pid, parent, state, *started = line.split()
+        if state[0] != "Z" and int(pid) != ps.pid:  # ps lists itself
+            found[int(pid)] = (int(parent), " ".join(started) or None)
+    return found
 
 
-def descendants(root):
-    """Every process below root, whatever its process group: the server driver gives each engine a group of its own."""
-    parents = living_processes()
+def descendants(root, table=None):
+    """(pid, start time) of every process below root, whatever its process group: the server driver gives each engine a
+    group of its own."""
+    table = living_processes() if table is None else table
     found = {root}
-    while more := {pid for pid, parent in parents.items() if parent in found} - found:
+    while more := {pid for pid, (parent, _) in table.items() if parent in found} - found:
         found |= more
-    return found - {root}
+    return {(pid, table[pid][1]) for pid in found - {root}}
+
+
+def kill_process(pid, started):
+    """SIGKILL the process that has this pid only if it started when the listed one did. On Linux a pidfd holds on to the
+    process that is checked; elsewhere the pid could be reused between the check and the signal."""
+    handle = None
+    try:
+        if hasattr(os, "pidfd_open"):
+            handle = os.pidfd_open(pid)
+        current = living_processes().get(pid)
+        if current is None or current[1] != started:
+            return
+        if handle is None:
+            os.kill(pid, signal.SIGKILL)
+        else:
+            signal.pidfd_send_signal(handle, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass  # gone, or not ours to signal; survivors are looked for afterwards
+    finally:
+        if handle is not None:
+            os.close(handle)
+
+
+def exited_unreaped(proc, timeout):
+    """True once proc has exited, without collecting it: until it is collected its pid, which is also its process group,
+    cannot be given to another process."""
+    deadline = time.monotonic() + timeout
+    while os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is None:
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.05)
+    return True
 
 
 def adopt_orphans():
@@ -516,22 +571,25 @@ def reap():
 
 
 def stop_leftovers(seen, seconds=10):
-    """Kill, and look again, until nothing below this process (nor anything listed earlier) is alive. A process id could
-    be reused between the listing and the signal; macOS has no subreaper, so there a process orphaned before it was
-    listed is missed."""
+    """Kill, and look again, until nothing below this process (nor anything listed earlier, as (pid, start time)) is
+    alive. A listed pid that now has another start time belongs to another process and is left alone. macOS has no
+    subreaper, so there a process orphaned before it was listed is missed."""
     deadline = time.monotonic() + seconds
     while True:
         reap()
-        left = descendants(os.getpid()) | (seen & set(living_processes()))
+        table = living_processes()
+        listed = seen | descendants(os.getpid(), table)
+        unknown = sorted(pid for pid, started in listed if pid in table and None in (started, table[pid][1]))
+        if unknown:
+            raise Unclean(f"processes {unknown} cannot be told from reused pids; the work directory is kept")
+        left = {(pid, started) for pid, started in listed if pid in table and table[pid][1] == started}
         if not left:
             return
         if time.monotonic() > deadline:
-            raise Unclean(f"processes {sorted(left)} of a recovery test are still running; the work directory is kept")
-        for pid in left:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
+            raise Unclean(f"processes {sorted(pid for pid, _ in left)} of a recovery test are still running; "
+                          "the work directory is kept")
+        for pid, started in left:
+            kill_process(pid, started)
         time.sleep(0.05)
 
 
@@ -545,17 +603,15 @@ def run_group(command, timeout, grace=90, **kw):
     with tempfile.TemporaryFile() as out:
         proc = subprocess.Popen(command, stdout=out, stderr=subprocess.STDOUT, start_new_session=True, **kw)
         try:
-            try:
-                proc.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
+            if not exited_unreaped(proc, timeout):
                 late = True
-                seen = descendants(proc.pid) | {proc.pid}
+                table = living_processes()
+                seen = descendants(proc.pid, table)
+                if proc.pid in table:
+                    seen.add((proc.pid, table[proc.pid][1]))
                 signal_group(proc.pid, signal.SIGTERM)
-                try:
-                    proc.wait(timeout=grace)
-                except subprocess.TimeoutExpired:
-                    pass
-            signal_group(proc.pid, signal.SIGKILL)
+                exited_unreaped(proc, grace)
+            signal_group(proc.pid, signal.SIGKILL)  # the leader is not collected yet, so the group is still its own
             proc.wait(timeout=30)
             stop_leftovers(seen)  # also after a normal exit: a test that crashed can leave its server behind
         except Unclean:

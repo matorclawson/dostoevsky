@@ -59,8 +59,9 @@ installed from is not, so the environment's hashes rest on whoever built it. An 
 so install its `nats-py` and `redis` entries alone.
 
 After each kill test the runner kills whatever it left running, and keeps the work directory if it cannot confirm that
-nothing is left. On Linux it adopts orphans, so it can find them; on macOS one orphaned early is missed. A reused process
-id could be signalled in the moment between listing and killing.
+nothing is left. On Linux it adopts orphans, so it can find them; on macOS one orphaned early is missed. A process is
+identified by its id and start time, so a reused id is left alone, and if a start time cannot be read the work directory
+is kept. On macOS start times are whole seconds and an id could be reused between the check and the signal.
 
 ## Warm reopen
 
@@ -86,7 +87,7 @@ environment as `--recovery`.
 
 A failed or missing trial makes its cell `FAILED`, stays in `receipt.log` and `trials.jsonl`, and is never retried.
 A delta table gives no percentage for a cell that is not `ok` in both releases, when the venue, workload, harness or
-methods differ, for an untagged run, or for a competitor whose version changed.
+methods differ, when the recorded storage class differs or is missing, for an untagged run, or for a competitor whose version changed.
 
 ## What the figures mean
 

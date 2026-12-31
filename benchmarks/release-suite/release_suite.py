@@ -453,7 +453,8 @@ def trace_engines(spec, env, results):
 
 
 # The kill tests of benchmarks/recovery, each with the Python module its client needs.
-RECOVERY = {"dostoevsky-native": (None, "kill_native.py"), "nats": ("nats-py", "kill_peers.py"),
+RECOVERY = {"dostoevsky-native": (None, "kill_native.py"), "dostoevsky-gateway": (None, "kill_peers.py"),
+            "nats": ("nats-py", "kill_peers.py"),
             "redis": ("redis", "kill_peers.py"), "kafka": ("confluent-kafka", "kill_peers.py")}
 RECOVERY_TIMEOUT = 900
 VERIFIED = re.compile(r"\backnowledged=(\d+) verified=(\d+)\b")
@@ -590,7 +591,7 @@ def recover_engines(spec, env, results, python):
                 cells[name] = {"status": "NOT RUN", "reason": f"{package} {want} is pinned; {python} has {have or 'none'}"}
                 continue
             client = {"client": f"{package} {have}"}
-        argument = env["BENCH_NATIVE_SERVER"] if script == "kill_native.py" else name
+        argument = env["BENCH_NATIVE_SERVER"] if script == "kill_native.py" else name.removeprefix("dostoevsky-")
         code, output = run_group([python, str(ROOT / "benchmarks/recovery" / script), argument], RECOVERY_TIMEOUT,
                                  cwd=ROOT, env={**env, "PYTHONPATH": str(ROOT / "clients/python")})
         (results / f"{name}.log").write_text(output)

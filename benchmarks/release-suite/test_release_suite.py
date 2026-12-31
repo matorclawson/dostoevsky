@@ -305,6 +305,14 @@ class Recovery(unittest.TestCase):
                         rs.main(argv)
                 self.assertEqual(work.exists(), kept)
 
+    def test_the_gateway_has_its_own_kill_test(self):
+        spec = {"engines": {"dostoevsky-gateway": {"run": "dostoevsky"}}}
+        line = "engine=gateway acknowledged=3 verified=3"
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(rs, "run_group", return_value=(0, line)) as run:
+            taken = rs.recover_engines(spec, {}, Path(d), "python3")
+        command = run.call_args.args[0]
+        self.assertEqual((command[1].rsplit("/", 1)[1], command[2], taken["complete"]), ("kill_peers.py", "gateway", True))
+
     def test_another_client_version_is_not_run(self):
         spec = {"engines": {"redis": {"run": "redis"}}}
         with mock.patch.object(rs, "installed_version", return_value="0.0.1"):
@@ -313,7 +321,7 @@ class Recovery(unittest.TestCase):
         self.assertIn(rs.pinned_version("redis"), cell["reason"])
 
     def test_engines_without_a_client_or_a_test_are_not_run(self):
-        spec = {"engines": {"kafka": {"run": "kafka"}, "dostoevsky-gateway": {"run": "dostoevsky"}}}
+        spec = {"engines": {"kafka": {"run": "kafka"}, "iggy": {"run": None, "reason": "no adapter yet"}}}
         with mock.patch.object(rs, "installed_version", return_value=None):
             taken = rs.recover_engines(spec, {}, Path("."), "python3")
         self.assertEqual((taken["complete"], {c["status"] for c in taken["engines"].values()}), (False, {"NOT RUN"}))

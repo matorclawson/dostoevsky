@@ -1,0 +1,11 @@
+[package]
+name="dostoevsky-timeline-wasm"
+version="0.1.0"
+edition="2021"
+[lib]
+crate-type=["cdylib"]
+[dependencies]
+aes-gcm-siv={version="0.11.1",default-features=false,features=["aes"]}
+hkdf="0.12"
+sha2={version="0.10",default-features=false}
+libm="0.2"

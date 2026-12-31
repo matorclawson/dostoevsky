@@ -1,0 +1,8 @@
+[workspace]
+resolver="2"
+members=["crates/dostoevsky-timeline-wasm","crates/writer"]
+[profile.release]
+opt-level="s"
+lto=true
+panic="abort"
+strip=true

@@ -37,6 +37,10 @@ Dostoevsky is an MIT-licensed Rust engine for durable messaging and stream proce
 
 - The standalone Go plotting tools, the Go workflow reference driver and the Go embedded benchmark. Published results and receipts stay.
 
+### Known issues
+
+- **Known issue, experimental compartments.** On Linux arm64 the test `process30` failed once with "no such file or directory". The cause is unknown; it did not recur in 17 diagnostic runs of an instrumented build (9 of the full suite, 8 of that test alone).
+
 ### Compartments (experimental)
 
 - **Creation that survives a stop.** The anchor is now written as `<id>.anchor.new` and renamed when complete, so a process stopped while creating a compartment leaves one that the next `compartment` or `create_new` completes, where it was refused before. A WAL longer than its initial length is never discarded; one damaged back to that length, with its anchor lost and a stray `<id>.anchor.new` present, cannot be told from an unfinished creation. Compartments already left refused by an earlier build are not changed.

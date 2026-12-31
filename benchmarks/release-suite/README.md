@@ -64,6 +64,13 @@ nothing is left. On Linux it adopts orphans, so it can find them; on macOS one o
 identified by its id and start time, so a reused id is left alone, and if a start time cannot be read the work directory
 is kept. On macOS start times are whole seconds and an id could be reused between the check and the signal.
 
+## Consumer catch-up
+
+`ARGS=--catchup` takes no timed trial. For each server it publishes the trial's record count, then times a new reader
+taking all of them from the first, five times, checking every value. Each engine reads the way its client offers:
+Kafka, NATS and Redis in batches of up to 500, Dostoevsky one request per record, since neither of its clients has a
+batched read. The report names the way beside each time.
+
 ## Warm reopen
 
 `ARGS=--reopen` takes no timed trial. For each engine it publishes the workload's record count, stops the server with
@@ -120,7 +127,7 @@ Every result is written with `"publishable": false`. Publication needs a one-rec
 disconnect fault test and an independent audit of checksums, traces and recomputed medians. `ARGS=--trace` collects
 traces; it does not show that an engine passed, and the runner does no audit.
 
-The `streams` suite does not yet cover batched publishing, consumer catch-up, cold reopen or `SIGKILL` recovery
+The `streams` suite does not yet cover batched publishing, cold reopen or `SIGKILL` recovery
 (the separate `--reopen` run times warm reopens only).
 The manifest lists these under `not_covered` and every summary repeats them.
 

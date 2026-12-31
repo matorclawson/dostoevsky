@@ -19,6 +19,7 @@ import release_suite as rs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "recovery"))
 import reopen
+import catchup
 import disconnect
 
 LINE = (
@@ -572,6 +573,27 @@ class Disconnect(unittest.TestCase):
         for publish, held in (("acknowledged", 1), ("acknowledged", 2), ("raised:X", 2), ("raised:X", 0)):
             self.assertEqual(rs.disconnect_cell(0, line.format(publish, held))["status"], "FAILED")
         self.assertEqual(rs.disconnect_cell(1, line.format("raised:X", 1))["status"], "FAILED")
+
+
+class CatchupTest(unittest.TestCase):
+    def test_every_value_is_checked_in_offset_order(self):
+        class Reader:
+            def __init__(self, held):
+                self.held = held
+
+            def read(self, offset):
+                return self.held[offset]
+
+        written = [(10, 0), (11, 1)]
+        catchup.drain(Reader({10: catchup.value(0), 11: catchup.value(1)}), written)
+        with self.assertRaises(ValueError):
+            catchup.drain(Reader({10: catchup.value(0), 11: catchup.value(0)}), written)
+
+    def test_a_cell_is_ok_only_with_a_time_for_every_pass(self):
+        line = "engine=nats records=10 passes={} median_s=0.1 min_s=0.1 max_s=0.2 seconds=0.1,0.2"
+        self.assertEqual(rs.catchup_cell(0, line.format(2))["status"], "ok")
+        self.assertEqual(rs.catchup_cell(0, line.format(3))["status"], "FAILED")
+        self.assertEqual(rs.catchup_cell(1, line.format(2))["status"], "FAILED")
 
 
 if __name__ == "__main__":

@@ -189,17 +189,35 @@ pub struct IntersectResult {
 
 /// Returns the separator byte length at `bytes[i]`, or `0` if `bytes[i]` is a term byte.
 ///
-/// Separators are every ASCII byte other than `[A-Za-z0-9_]`, U+00A0, U+00A1, U+00AB, U+00BB,
-/// U+00BF, U+2000..=U+206F, and CJK and fullwidth punctuation.
+/// Separators are every ASCII byte other than `[A-Za-z0-9_]`, U+00A0 (`C2 A0`),
+/// and U+2000..=U+206F (`E2 80 80..=BF`, `E2 81 80..=AF`).
 fn separator_len(bytes: &[u8], i: usize) -> usize {
     let b = bytes[i];
     if b < 0x80 {
-        return usize::from(!(b.is_ascii_alphanumeric() || b == b'_'));
+        if b.is_ascii_alphanumeric() || b == b'_' {
+            0
+        } else {
+            1
+        }
+    } else if b == 0xC2 && i + 1 < bytes.len() && bytes[i + 1] == 0xA0 {
+        2
+    } else if b == 0xE2
+        && i + 2 < bytes.len()
+        && ((bytes[i + 1] == 0x80 && (0x80..=0xBF).contains(&bytes[i + 2]))
+            || (bytes[i + 1] == 0x81 && (0x80..=0xAF).contains(&bytes[i + 2])))
+    {
+        3
+    } else {
+        0
     }
-    let len = match b {
+}
+
+/// [`separator_len`] for `mem search` text: also `¡ « » ¿` and CJK and fullwidth punctuation.
+fn text_separator_len(bytes: &[u8], i: usize) -> usize {
+    let len = match bytes[i] {
         0xC2 => 2,
-        0xE2 | 0xE3 | 0xEF => 3,
-        _ => return 0,
+        0xE3 | 0xEF => 3,
+        _ => return separator_len(bytes, i),
     };
     let Some(Ok(one)) = bytes.get(i..i + len).map(std::str::from_utf8) else {
         return 0;
@@ -207,7 +225,6 @@ fn separator_len(bytes: &[u8], i: usize) -> usize {
     match one.chars().next() {
         Some(
             '\u{a0}' | '\u{a1}' | '\u{ab}' | '\u{bb}' | '\u{bf}' // Latin punctuation
-            | '\u{2000}'..='\u{206f}'
             // CJK punctuation, leaving the iteration marks and numerals at U+3005..=U+3007 and U+3021..=U+302F.
             | '\u{3000}'..='\u{3004}' | '\u{3008}'..='\u{3020}' | '\u{3030}' | '\u{303d}'..='\u{303f}' | '\u{30fb}'
             // Fullwidth and halfwidth punctuation.
@@ -217,9 +234,9 @@ fn separator_len(bytes: &[u8], i: usize) -> usize {
     }
 }
 
-/// The form a term is indexed and queried under. Valid UTF-8 is lowercased, uppercased and
-/// lowercased again, so `Straße`, `STRASSE` and `STRAẞE` agree. There is no Unicode
-/// normalization: composed and decomposed accents stay different terms.
+/// The form a `mem search` term is indexed and queried under. Valid UTF-8 is lowercased,
+/// uppercased and lowercased again, so `Straße`, `STRASSE` and `STRAẞE` agree. There is no
+/// Unicode normalization: composed and decomposed accents stay different terms.
 fn fold_term(raw: &[u8]) -> Vec<u8> {
     match std::str::from_utf8(raw) {
         Ok(text) if !text.is_ascii() => text
@@ -233,18 +250,40 @@ fn fold_term(raw: &[u8]) -> Vec<u8> {
     }
 }
 
-/// Split document bytes into 1..=64-byte terms, folding case as [`fold_term`] does.
-/// Runs longer than 64 bytes are skipped without truncation.
-pub fn tokenize(bytes: &[u8], mut emit: impl FnMut(&[u8])) {
-    tokenize_raw(bytes, |raw| emit(&fold_term(raw)));
+/// The terms of `mem search` text: each as written and folded. Folding can lengthen a term,
+/// so the 64-byte limit holds for both forms; a longer one is skipped.
+fn text_terms(bytes: &[u8], mut emit: impl FnMut(&[u8], Vec<u8>)) {
+    split_terms(bytes, text_separator_len, |raw| {
+        let folded = fold_term(raw);
+        if folded.len() <= MAX_TERM_BYTES {
+            emit(raw, folded);
+        }
+    });
 }
 
-fn tokenize_raw(bytes: &[u8], mut emit: impl FnMut(&[u8])) {
+/// Split document bytes into the folded terms of `mem search`.
+/// Terms longer than 64 bytes are skipped without truncation.
+pub fn tokenize(bytes: &[u8], mut emit: impl FnMut(&[u8])) {
+    text_terms(bytes, |_, term| emit(&term));
+}
+
+/// The terms of the segmented indexes, as written; they fold ASCII case only.
+fn tokenize_raw(bytes: &[u8], emit: impl FnMut(&[u8])) {
+    split_terms(bytes, separator_len, emit);
+}
+
+/// The ASCII-folding form of [`tokenize`], for the disk-backed segmented index.
+#[cfg(feature = "disk-live")]
+fn tokenize_ascii(bytes: &[u8], mut emit: impl FnMut(&[u8])) {
+    tokenize_raw(bytes, |raw| emit(&raw.to_ascii_lowercase()));
+}
+
+fn split_terms(bytes: &[u8], separator: fn(&[u8], usize) -> usize, mut emit: impl FnMut(&[u8])) {
     let mut i = 0;
     let mut buf = Vec::with_capacity(MAX_TERM_BYTES);
     let mut overflow = false;
     while i < bytes.len() {
-        let sep = separator_len(bytes, i);
+        let sep = separator(bytes, i);
         if sep > 0 {
             if !overflow && !buf.is_empty() {
                 emit(&buf);
@@ -292,7 +331,11 @@ fn split_compound_parts(raw: &[u8]) -> Vec<Vec<u8>> {
     if !cur.is_empty() {
         parts.push(cur);
     }
-    parts.iter().map(|part| fold_term(part)).collect()
+    parts
+        .iter()
+        .map(|part| fold_term(part))
+        .filter(|part| part.len() <= MAX_TERM_BYTES)
+        .collect()
 }
 
 fn fold_english_suffix(word: &[u8]) -> Option<Vec<u8>> {
@@ -388,9 +431,8 @@ fn derived_key(term: &[u8]) -> Option<Vec<u8>> {
 fn collect_doc_terms(bytes: &[u8]) -> (u32, TermFreqs) {
     let mut term_freqs = TermFreqs::new();
     let mut doc_len = 0u32;
-    tokenize_raw(bytes, |raw| {
+    text_terms(bytes, |raw, exact| {
         doc_len = doc_len.saturating_add(1);
-        let exact = fold_term(raw);
         if let Some(cnt) = term_freqs.get_mut(&exact) {
             *cnt = cnt.saturating_add(1);
         } else {
@@ -427,8 +469,7 @@ struct GroupPostings {
 fn build_query_groups(raw_terms: &[&str]) -> Vec<QueryGroup> {
     let mut groups = BTreeMap::<Vec<u8>, BTreeSet<Vec<u8>>>::new();
     for raw_arg in raw_terms {
-        tokenize_raw(raw_arg.as_bytes(), |raw| {
-            let exact = fold_term(raw);
+        text_terms(raw_arg.as_bytes(), |raw, exact| {
             let entry = groups.entry(exact.clone()).or_default();
             if let Some(dkey) = derived_key(&exact) {
                 entry.insert(dkey);
@@ -455,6 +496,19 @@ fn build_query_groups(raw_terms: &[&str]) -> Vec<QueryGroup> {
 /// Parse and validate query `TERM` arguments. Each argument must split into one or more
 /// terms of 1..=64 bytes. Empty or over-long terms are rejected as invalid.
 pub fn parse_query_terms(raw_terms: &[&str]) -> Result<Vec<String>> {
+    query_terms(raw_terms, text_separator_len, fold_term)
+}
+
+/// [`parse_query_terms`] as the segmented indexes split and fold.
+fn parse_ascii_query_terms(raw_terms: &[&str]) -> Result<Vec<String>> {
+    query_terms(raw_terms, separator_len, <[u8]>::to_ascii_lowercase)
+}
+
+fn query_terms(
+    raw_terms: &[&str],
+    separator: fn(&[u8], usize) -> usize,
+    fold: fn(&[u8]) -> Vec<u8>,
+) -> Result<Vec<String>> {
     if raw_terms.is_empty() {
         return Err(invalid("expected at least one search term"));
     }
@@ -465,12 +519,10 @@ pub fn parse_query_terms(raw_terms: &[&str]) -> Result<Vec<String>> {
         let mut buf = Vec::with_capacity(MAX_TERM_BYTES);
         let mut count = 0usize;
         while i < bytes.len() {
-            let sep = separator_len(bytes, i);
+            let sep = separator(bytes, i);
             if sep > 0 {
                 if !buf.is_empty() {
-                    let term = String::from_utf8(fold_term(&std::mem::take(&mut buf)))
-                        .map_err(|_| invalid("search term must be valid UTF-8"))?;
-                    out.insert(term);
+                    out.insert(finished_term(&std::mem::take(&mut buf), fold)?);
                     count += 1;
                 }
                 i += sep;
@@ -483,8 +535,7 @@ pub fn parse_query_terms(raw_terms: &[&str]) -> Result<Vec<String>> {
             }
         }
         if !buf.is_empty() {
-            let term = String::from_utf8(fold_term(&buf)).map_err(|_| invalid("search term must be valid UTF-8"))?;
-            out.insert(term);
+            out.insert(finished_term(&buf, fold)?);
             count += 1;
         }
         if count == 0 {
@@ -492,6 +543,14 @@ pub fn parse_query_terms(raw_terms: &[&str]) -> Result<Vec<String>> {
         }
     }
     Ok(out.into_iter().collect())
+}
+
+fn finished_term(raw: &[u8], fold: fn(&[u8]) -> Vec<u8>) -> Result<String> {
+    let term = fold(raw);
+    if term.len() > MAX_TERM_BYTES {
+        return Err(invalid("search term exceeds 64 bytes"));
+    }
+    String::from_utf8(term).map_err(|_| invalid("search term must be valid UTF-8"))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1623,7 +1682,7 @@ fn write_hint_file(path: &Path, bytes: &[u8]) {
 }
 
 /// Ensure every sealed `seg-<16 hex>.log` under `store_dir` has companion
-/// `seg-<16 hex>.keys.bloom` and `seg-<16 hex>.terms.bloom` sidecars under
+/// `seg-<16 hex>.keys.bloom` and `seg-<16 hex>.terms.v3.bloom` sidecars under
 /// `<store>/.dostoevsky-memory/filters/`. Failures are ignored because sidecar
 /// filters are rebuildable hints.
 pub fn ensure_segment_filters(store_dir: &Path) {
@@ -1653,7 +1712,7 @@ pub fn ensure_segment_filters(store_dir: &Path) {
                 continue;
             }
             let keys_path = filters_dir.join(format!("seg-{seg_id:016x}.keys.bloom"));
-            let terms_path = filters_dir.join(format!("seg-{seg_id:016x}.terms.bloom"));
+            let terms_path = filters_dir.join(format!("seg-{seg_id:016x}.terms.v3.bloom"));
             if keys_path.is_file() && terms_path.is_file() {
                 continue;
             }
@@ -2276,9 +2335,8 @@ fn search_at_pinned_snapshot(
         let mut counts = TermFreqs::new();
         let mut doc_len = 0u32;
         if opts.rank == RankMode::Bm25 {
-            tokenize_raw(bytes, |raw| {
+            text_terms(bytes, |raw, exact| {
                 doc_len = doc_len.saturating_add(1);
-                let exact = fold_term(raw);
                 if wanted_bm25.contains(exact.as_slice()) {
                     *counts.entry(exact.clone()).or_insert(0) += 1;
                 }
@@ -3383,6 +3441,20 @@ mod tests {
             assert!(terms(text).contains(&wanted[0]), "{query} in {text}");
         }
         assert_eq!(terms("佐々木・太郎"), ["佐々木", "太郎"]);
+        // The segmented indexes hold ASCII-folded terms, so their queries stay that way.
+        assert_eq!(parse_ascii_query_terms(&["ÉCOLE"]).unwrap(), ["\u{c9}cole"]);
+        assert_eq!(parse_ascii_query_terms(&["¿Qué"]).unwrap(), ["¿qué"]);
+    }
+
+    #[test]
+    fn a_term_that_folding_lengthens_past_the_limit_is_left_out() {
+        // 32 × U+0130 is 64 bytes as written and 96 folded.
+        let long = "\u{130}".repeat(32);
+        let mut out = Vec::new();
+        tokenize(format!("{long} kept").as_bytes(), |t| out.push(t.to_vec()));
+        assert_eq!(out, [b"kept".to_vec()]);
+        assert!(parse_query_terms(&[&long]).is_err());
+        assert_eq!(collect_doc_terms(format!("{long} kept").as_bytes()).0, 1);
     }
 
     #[test]

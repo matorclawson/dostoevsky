@@ -58,7 +58,7 @@ impl<'a> LiveReader<'a> {
             view.check(self.node)?;
             return view.search(ctx, raw_terms, key_prefix, limit);
         }
-        let terms = parse_query_terms(raw_terms)?;
+        let terms = parse_ascii_query_terms(raw_terms)?;
         if terms.len() > 64 {
             return Err(dostoevsky_core::node::limit());
         }

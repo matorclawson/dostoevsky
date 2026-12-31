@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import select
 import signal
+import socket
 import statistics
 import subprocess
 import tempfile
@@ -44,13 +45,18 @@ def stop_server(pid, seconds=60):
 
 
 def first_read(client, addr, token, offset, process):
-    """(client, record) from the first attempt that succeeds; every failure before the deadline is a retry."""
+    """(client, record) from the first attempt that succeeds; every failure before the deadline is a retry.
+
+    No client is made until the port accepts: a client that sleeps after a refused connection (nats-py waits 2 s)
+    would be timed instead of the server."""
     deadline = time.monotonic() + READY_WAIT
+    host, port = addr.rsplit(":", 1)
     while True:
         if process.poll() is not None:
             raise RuntimeError(f"the reopened server exited {process.returncode}")
         reader = None
         try:
+            socket.create_connection((host, int(port)), timeout=1).close()
             reader = client(addr, token, 1)
             return reader, reader.read(offset)
         except Exception as why:

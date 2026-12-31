@@ -67,7 +67,8 @@ id could be signalled in the moment between listing and killing.
 `ARGS=--reopen` takes no timed trial. For each engine it publishes the workload's record count, stops the server with
 `SIGTERM`, then five times starts it on the same files and times from the start of the process to the first successful
 read of the last record (`benchmarks/recovery/reopen.py`). The operating system's file cache is not dropped, so these are
-not cold starts, and a client's own connection and retry behavior is part of each time. It uses the same client
+not cold starts. No client is made until the port accepts; from there, the client's own connection setup and its
+retries are part of each time. It uses the same client
 environment as `--recovery`.
 
 ## What it refuses

@@ -9,6 +9,7 @@ Dostoevsky is an MIT-licensed Rust engine for durable messaging and stream proce
 ### Fixed
 
 - **Two index readers in one process can update the index at the same time.** One of them used to fail to write it and report `index-not-written`. To ship after 0.6.0.
+- **An update to the index no longer mixes with another that happens at the same time.** A reader could combine files from two versions of the index, return the wrong records and save them. To ship after 0.6.0.
 
 ### Removed
 

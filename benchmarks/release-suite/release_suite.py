@@ -697,7 +697,7 @@ def reopen_engines(spec, env, results, python):
             "script_sha256": digest(script, "sha256"), "publishable": False, "engines": cells}
 
 
-CATCHUP_LINE = re.compile(r"^engine=\S+ records=(\d+) passes=(\d+) median_s=([0-9.]+) min_s=([0-9.]+) max_s=([0-9.]+) seconds=([0-9.,]+)$", re.M)
+CATCHUP_LINE = re.compile(r"^engine=\S+ records=(\d+) passes=(\d+) median_s=([0-9.]+) min_s=([0-9.]+) max_s=([0-9.]+) seconds=([0-9.,]+)(?: reads=(batch500))?$", re.M)
 # How each client reads a backlog: they are not the same request, so the report says which is which.
 CATCHUP_READS = {"native": "one request per record", "gateway": "one request per record",
                  "kafka": "consumer batches of up to 500", "nats": "pull consumer batches of up to 500",
@@ -710,8 +710,11 @@ def catchup_cell(exit_code, output):
     seconds = [float(s) for s in found[6].split(",")] if found else []
     if exit_code or not found or len(seconds) != int(found[2]):
         return {"status": "FAILED", "exit": exit_code, "line": output.strip().splitlines()[-1] if output.strip() else ""}
-    return {"status": "ok", "exit": 0, "records": int(found[1]), "seconds": seconds,
+    cell = {"status": "ok", "exit": 0, "records": int(found[1]), "seconds": seconds,
             "median_s": float(found[3]), "min_s": float(found[4]), "max_s": float(found[5])}
+    if found[7]:  # the script says it read another way than CATCHUP_READS has for this engine
+        cell["reads"] = "read_batch of up to 500, pipelined one request per record"
+    return cell
 
 
 # How each client publishes a batch of 500.
@@ -746,7 +749,7 @@ def catchup_engines(spec, env, results, python, program="catchup.py", ways=("rea
         code, output = run_group([python, str(script), run, "--records", str(spec["target_records"])], RECOVERY_TIMEOUT,
                                  cwd=ROOT, env={**env, "PYTHONPATH": str(ROOT / "clients/python")})
         (results / f"{name}.log").write_text(output)
-        cells[name] = {**catchup_cell(code, output), ways[0]: ways[1][run], **client}
+        cells[name] = {ways[0]: ways[1][run], **catchup_cell(code, output), **client}
     return {"complete": all(c["status"] == "ok" for c in cells.values()), "kind": kind,
             "script_sha256": digest(script, "sha256"), "publishable": False, "engines": cells}
 

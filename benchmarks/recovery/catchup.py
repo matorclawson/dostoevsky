@@ -57,9 +57,10 @@ def run(engine, records, passes):
                         start = time.monotonic()
                         drain(reader, written)
                         seconds.append(time.monotonic() - start)
+                    way = getattr(reader, "scan_way", None)
             print(f"engine={engine} records={records} passes={passes} "
                   f"median_s={statistics.median(seconds):.4f} min_s={min(seconds):.4f} max_s={max(seconds):.4f} "
-                  f"seconds={','.join(f'{s:.4f}' for s in seconds)}", flush=True)
+                  f"seconds={','.join(f'{s:.4f}' for s in seconds)}" + (f" reads={way}" if way else ""), flush=True)
         finally:
             driver.stdin.close()
             try:

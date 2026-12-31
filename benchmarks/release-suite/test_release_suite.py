@@ -658,6 +658,51 @@ class ScanTest(unittest.TestCase):
         self.assertEqual((batches, closed), ([], [True]))
 
 
+class NativeScan(unittest.TestCase):
+    def reader(self, count, batched=True, cap=1000):
+        import adapters
+        import types
+        record = lambda n: types.SimpleNamespace(offset=n, value=b"%d" % n)
+        asked = []
+
+        class Client:
+            def read(self, topic, partition, offset):
+                asked.append((offset, 1))
+                return record(offset)
+
+        if batched:
+            def read_batch(self, topic, partition, offset, limit):
+                asked.append((offset, limit))
+                return [record(n) for n in range(offset, min(offset + min(limit, cap), count))]
+            Client.read_batch = read_batch
+        reader = object.__new__(adapters.Native)
+        reader.clients = [Client()]
+        return reader, asked
+
+    def test_batches_cover_every_offset_once_including_short_replies(self):
+        reader, asked = self.reader(1201, cap=400)
+        self.assertEqual(list(reader.scan(list(range(1201)))), [b"%d" % n for n in range(1201)])
+        self.assertEqual(asked, [(0, 500), (400, 500), (800, 401), (1200, 1)])
+        self.assertEqual(reader.scan_way, "batch500")
+
+    def test_an_early_end_or_an_unexpected_offset_is_refused(self):
+        reader, _ = self.reader(3)
+        with self.assertRaises(LookupError):
+            list(reader.scan([0, 1, 2, 3]))
+        with self.assertRaises(LookupError):
+            list(reader.scan([0, 2]))
+
+    def test_a_client_without_read_batch_reads_one_at_a_time(self):
+        reader, asked = self.reader(3, batched=False)
+        self.assertEqual(list(reader.scan([0, 1, 2])), [b"0", b"1", b"2"])
+        self.assertEqual((asked, reader.scan_way), ([(0, 1), (1, 1), (2, 1)], None))
+
+    def test_the_report_names_the_batched_read(self):
+        line = "engine=native records=10 passes=2 median_s=0.1 min_s=0.1 max_s=0.2 seconds=0.1,0.2"
+        self.assertNotIn("reads", rs.catchup_cell(0, line))
+        self.assertIn("read_batch", rs.catchup_cell(0, line + " reads=batch500")["reads"])
+
+
 class BatchTest(unittest.TestCase):
     def test_records_are_sent_in_batches_and_returned_in_offset_order(self):
         sizes = []

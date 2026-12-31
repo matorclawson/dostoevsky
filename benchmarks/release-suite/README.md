@@ -68,8 +68,9 @@ is kept. On macOS start times are whole seconds and an id could be reused betwee
 
 `ARGS=--catchup` takes no timed trial. For each server it publishes the trial's record count, then times a new reader
 taking all of them from the first, five times, checking every value. Each engine reads the way its client offers:
-Kafka, NATS and Redis in batches of up to 500, Dostoevsky one request per record, since neither of its clients has a
-batched read. The report names the way beside each time.
+Kafka, NATS and Redis in batches of up to 500. Dostoevsky's native client does the same where it has `read_batch`
+(pipelined, one request per record on the wire), and otherwise reads one record per request, as the gateway client
+does. The report names the way beside each time.
 
 ## Batched publish
 

@@ -115,6 +115,27 @@ class Native:
             raise LookupError("offset is past the end")
         return record.value
 
+    @property
+    def scan_way(self):
+        """How scan reads, when it differs from one request per record: only a client with read_batch."""
+        return "batch500" if hasattr(self.clients[0], "read_batch") else None
+
+    def scan(self, offsets):
+        """The values at these offsets, which ascend. In batches of up to 500 where the client has read_batch."""
+        if not self.scan_way:
+            yield from map(self.read, offsets)
+            return
+        done = 0
+        while done < len(offsets):
+            records = self.clients[0].read_batch(TOPIC, 0, offsets[done], min(500, len(offsets) - done))
+            if not records:
+                raise LookupError("the partition ended early")
+            for record in records:
+                if record.offset != offsets[done]:
+                    raise LookupError(f"offset {record.offset} is not the one expected")
+                done += 1
+                yield record.value
+
     def close(self):
         for client in self.clients:
             client.close()

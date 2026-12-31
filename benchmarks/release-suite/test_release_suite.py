@@ -30,7 +30,7 @@ def receipt(*rates):
 
 
 def summary(tag, rows, host="h", **changed):
-    venue = {**{k: "x" for k in rs.VENUE_IDENTITY}, "host": host}
+    venue = {**{k: "x" for k in rs.VENUE_IDENTITY}, "host": host, "storage": {"class": "c", "source": "s"}}
     same = {"workload": {"record_bytes": 512}, "harness": {"a": "a"}, "methods": {"b": "b"}, "versions": {"kafka": "kafka 1"}}
     return {"tag": tag, "tag_exists": True, "venue": venue, "rows": rows, **same, **changed}
 
@@ -285,6 +285,31 @@ class Recovery(unittest.TestCase):
             else:
                 os.kill(int(mark.read_text()), signal.SIGKILL)
 
+    def test_a_listed_pid_that_was_reassigned_is_left_alone(self):
+        with mock.patch.object(rs, "living_processes", return_value={4242: (1, "later")}), \
+                mock.patch.object(rs, "kill_process") as kill:
+            rs.stop_leftovers({(4242, "earlier")})
+        kill.assert_not_called()
+
+    def test_a_pid_whose_identity_cannot_be_established_keeps_the_work_directory(self):
+        for listed, now in ((None, "x"), ("x", None)):
+            with self.subTest(listed=listed, now=now), mock.patch.object(rs, "kill_process") as kill, \
+                    mock.patch.object(rs, "living_processes", return_value={4242: (1, now)}):
+                with self.assertRaisesRegex(rs.Unclean, "work directory is kept"):
+                    rs.stop_leftovers({(4242, listed)})
+                kill.assert_not_called()
+
+    def test_a_process_is_signalled_only_with_its_own_start_time(self):
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        started = rs.living_processes()[proc.pid][1]
+        rs.kill_process(proc.pid, "another time")
+        with self.assertRaises(subprocess.TimeoutExpired):
+            proc.wait(timeout=0.3)
+        rs.kill_process(proc.pid, started)
+        self.assertEqual(proc.wait(timeout=10), -signal.SIGKILL)
+
     def test_a_cleanup_step_that_raises_is_unclean(self):
         failures = [("stop_leftovers", OSError("ps did not start")), ("stop_leftovers", ValueError("bad ps row")),
                     ("signal_group", subprocess.TimeoutExpired("test", 30))]
@@ -399,6 +424,20 @@ class Results(unittest.TestCase):
         other = rs.delta_table(summary("a", old), summary("b", new, host="other"))
         self.assertIn("not comparable", other)
         self.assertNotIn("%", other)
+
+
+class StorageClass(unittest.TestCase):
+    def test_a_change_or_absence_of_storage_class_withholds_the_delta_and_is_named(self):
+        def at(storage):
+            result = summary("v1", [])
+            result["venue"]["storage"] = storage
+            return result
+
+        local = {"class": "local", "source": "s"}
+        self.assertEqual(rs.differences(at(local), at({"class": "local", "source": "newer"})), [])
+        for other in ({"class": "network", "source": "s"}, None):
+            self.assertEqual(rs.differences(at(local), at(other)), ["venue storage class"])
+            self.assertIn("venue storage class", rs.delta_table(at(local), at(other)))
 
 
 if __name__ == "__main__":

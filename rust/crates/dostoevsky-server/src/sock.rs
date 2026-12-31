@@ -1301,6 +1301,7 @@ pub(crate) mod tests {
         let Accepted::Sock(sock) = listener.accept_or(&stop).unwrap() else {
             panic!("stopped")
         };
+        assert!(matches!(&sock, Sock::Tcp(s) if s.nodelay().unwrap()));
         (&client).write_all(b"x").unwrap();
         let mut got = [0];
         sock.read_full_by(&mut got, Instant::now() + Duration::from_secs(5))

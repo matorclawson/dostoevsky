@@ -55,8 +55,8 @@ flight, restart it on the same files, read every acknowledged record back. A pro
 so this says nothing about power loss. The clients come from a virtual environment holding
 `benchmarks/clients/python/requirements.txt`, installed with `--require-hashes`, at `.dev/release-suite/venv` (or
 `--python`). An engine whose client is not the pinned version is `NOT RUN`. The version is checked and recorded; which file it was
-installed from is not, so the environment's hashes rest on whoever built it. An engine whose client is absent is `NOT RUN`: on Python 3.14 the file pins no `confluent-kafka` wheel,
-so install its `nats-py` and `redis` entries alone.
+installed from is not, so the environment's hashes rest on whoever built it. An engine whose client is absent is `NOT RUN`. The file pins `confluent-kafka`
+wheels for CPython 3.12 and 3.14 only, on macOS arm64 and Linux x86_64 and aarch64.
 
 After each kill test the runner kills whatever it left running, and keeps the work directory if it cannot confirm that
 nothing is left. On Linux it adopts orphans, so it can find them; on macOS one orphaned early is missed. A process is

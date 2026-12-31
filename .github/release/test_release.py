@@ -1,10 +1,15 @@
 """Tests of plan.py and stamp.py: python3 .github/release/test_release.py (standard library only)."""
 
+import contextlib
+import importlib.util
+import io
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 PLAN = HERE / "plan.py"
@@ -124,6 +129,45 @@ class PlanTest(unittest.TestCase):
     def test_no_tag_fails(self):
         self.repo.git("tag", "-d", "v0.5.0")
         self.assertNotEqual(self.repo.plan().returncode, 0)
+
+
+class FirstPublishTest(unittest.TestCase):
+    """require_projects() against a stand-in for the registries; nothing is asked of the network."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("plan", PLAN)
+        self.plan = importlib.util.module_from_spec(spec)
+        with mock.patch.object(sys, "dont_write_bytecode", True):
+            spec.loader.exec_module(self.plan)
+
+    def check(self, absent):
+        """The error text when the URLs ending in `absent` answer 404, or None if it passes."""
+
+        def ask(url):
+            return (404, None) if url.endswith(absent) else (200, {})
+
+        said = io.StringIO()
+        with mock.patch.object(self.plan, "ask", ask), mock.patch.dict(
+            os.environ, {"NPM_PACKAGE": "@scope/name"}
+        ), contextlib.redirect_stderr(said):
+            try:
+                self.plan.require_projects()
+            except SystemExit:
+                return said.getvalue()
+        return None
+
+    def test_every_project_present_passes(self):
+        self.assertIsNone(self.check(("/nothing-is-absent",)))
+
+    def test_a_missing_crate_is_named(self):
+        said = self.check(("/crates/dostoevsky-wire",))
+        self.assertIn("crates.io dostoevsky-wire.", said)
+
+    def test_a_missing_npm_package_is_named(self):
+        self.assertIn("npm @scope/name", self.check(("/@scope%2Fname",)))
+
+    def test_a_missing_pypi_project_is_left_to_its_pending_publisher(self):
+        self.assertIsNone(self.check(("/pypi/pydostoevsky/json",)))
 
 
 ROOT = HERE.parent.parent

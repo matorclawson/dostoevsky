@@ -379,6 +379,21 @@ class Async(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([r.offset for r in await c.read_batch("events", 0, 2, 50)], list(range(2, 15)))
         await c.close()
 
+    async def test_the_clients_own_overload_is_not_a_short_batch(self):
+        fake = Fake(self, log_of(20))
+        c = await AsyncNativeClient.connect(fake.address, TOKEN)
+        read = c.read
+
+        async def full_after_the_first(topic, partition, offset, **kwargs):
+            if offset:
+                raise Overloaded()
+            return await read(topic, partition, offset, **kwargs)
+
+        c.read = full_after_the_first
+        with self.assertRaises(Overloaded):
+            await c.read_batch("events", 0, 0, 2)
+        await c.close()
+
     async def test_concurrent_publishes_share_the_connection(self):
         fake = Fake(self, reverse_three)
         async with await AsyncNativeClient.connect(fake.address, TOKEN) as c:

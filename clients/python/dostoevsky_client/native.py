@@ -624,7 +624,8 @@ class AsyncNativeClient:
 
         The reads are pipelined, one record each. Fewer records than asked for does not mean the end: the batch also
         stops growing near 8 MiB, and before an offset the server refuses (the next call raises that error). Read again
-        from the last offset plus one."""
+        from the last offset plus one. If this client's own ceiling leaves no room for a read, `Overloaded` is raised and
+        no records are returned."""
         _batch_size(max_records)
         first = await self.read(topic, partition, offset, wait_ms=wait_ms)
         if first is None:
@@ -639,7 +640,7 @@ class AsyncNativeClient:
             ended = False
             for record in replies:
                 if isinstance(record, BaseException) and (
-                        isinstance(record, ConnectionLost) or not isinstance(record, ClientError)):
+                        isinstance(record, (ConnectionLost, Overloaded)) or not isinstance(record, ClientError)):
                     raise record
                 ended = ended or record is None or isinstance(record, ClientError)
                 if not ended:

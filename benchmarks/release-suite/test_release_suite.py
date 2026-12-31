@@ -21,6 +21,7 @@ import release_suite as rs
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "recovery"))
 import reopen
 import catchup
+import batch
 import disconnect
 
 LINE = (
@@ -655,6 +656,30 @@ class ScanTest(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"nats": types.ModuleType("nats"), "nats.js": js}):
             self.assertEqual(list(reader.scan([1, 2, 3, 4, 5])), [b"1", b"2", b"3", b"4", b"5"])
         self.assertEqual((batches, closed), ([], [True]))
+
+
+class BatchTest(unittest.TestCase):
+    def test_records_are_sent_in_batches_and_returned_in_offset_order(self):
+        sizes = []
+
+        class Writer:
+            def publish_many(self, values):
+                sizes.append(len(values))
+                first = sum(sizes[:-1])
+                return list(range(first, first + len(values)))[::-1]
+
+        written = batch.send(Writer(), 1201)
+        self.assertEqual(sizes, [500, 500, 201])
+        self.assertEqual([offset for offset, _ in written], list(range(1201)))
+        self.assertEqual(written[0], (0, 499))
+
+    def test_a_client_without_a_batch_call_publishes_one_at_a_time_and_duplicates_are_refused(self):
+        class Writer:
+            def publish(self, data):
+                return 7
+
+        with self.assertRaises(ValueError):
+            batch.send(Writer(), 2)
 
 
 if __name__ == "__main__":

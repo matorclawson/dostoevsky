@@ -71,6 +71,13 @@ taking all of them from the first, five times, checking every value. Each engine
 Kafka, NATS and Redis in batches of up to 500, Dostoevsky one request per record, since neither of its clients has a
 batched read. The report names the way beside each time.
 
+## Batched publish
+
+`ARGS=--batch` takes no timed trial. For each server one producer publishes the trial's record count in batches of 500,
+five times, waiting for every acknowledgement of a batch before the next, then reads each record back untimed. Each
+client batches its own way (pipelining, a producer batch, or one request per record for the gateway client), and the
+report names it beside the time.
+
 ## Warm reopen
 
 `ARGS=--reopen` takes no timed trial. For each engine it publishes the workload's record count, stops the server with
@@ -127,7 +134,7 @@ Every result is written with `"publishable": false`. Publication needs a one-rec
 disconnect fault test and an independent audit of checksums, traces and recomputed medians. `ARGS=--trace` collects
 traces; it does not show that an engine passed, and the runner does no audit.
 
-The `streams` suite does not yet cover batched publishing, cold reopen or `SIGKILL` recovery
+The `streams` suite does not yet cover cold reopen or `SIGKILL` recovery
 (the separate `--reopen` run times warm reopens only).
 The manifest lists these under `not_covered` and every summary repeats them.
 

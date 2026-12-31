@@ -103,6 +103,12 @@ class Native:
         finally:
             self.available.put(client)
 
+    def publish_many(self, values):
+        """Pipelined on one connection: the client holds back only when the server's window is full."""
+        client = self.clients[0]
+        pending = [client.publish_nowait(TOPIC, value) for value in values]
+        return [request.result().offset for request in pending]
+
     def read(self, offset):
         record = self.clients[0].read(TOPIC, 0, offset)
         if record is None:
@@ -134,6 +140,7 @@ class Kafka:
         self._poller.start()
         self._consumer = None
         self._loaded = {}
+        self._batcher = None
 
     def _poll(self):
         while not self._stop.is_set():
@@ -159,6 +166,25 @@ class Kafka:
         if err is not None:
             raise RuntimeError("delivery failed")  # librdkafka's text is not copied into receipts
         return msg.offset()
+
+    def publish_many(self, values):
+        """A second producer, allowed to batch: the one publish() uses sends one message per batch."""
+        from confluent_kafka import Producer
+        if self._batcher is None:
+            self._batcher = Producer({
+                "bootstrap.servers": self._addr, "acks": "all", "enable.idempotence": False, "retries": 0,
+                "linger.ms": 5, "batch.num.messages": len(values), "queue.buffering.max.messages": 100000,
+            })
+        reports = [None] * len(values)
+        for n, value in enumerate(values):
+            self._batcher.produce(TOPIC, value=value,
+                                  on_delivery=lambda err, msg, n=n: reports.__setitem__(n, (err, msg.offset())))
+        if self._batcher.flush(self.delivery_timeout):
+            self._batcher.purge()
+            raise AmbiguousOutcome("no delivery report before the deadline")
+        if any(report is None or report[0] is not None for report in reports):
+            raise RuntimeError("delivery failed")
+        return [offset for _, offset in reports]
 
     def read(self, offset):
         import time
@@ -208,6 +234,13 @@ class Nats:
 
     def publish(self, data, msg_id=None):
         return self._run(self._js.publish(TOPIC, data, timeout=60, headers={"Nats-Msg-Id": msg_id} if msg_id else None)).seq
+
+    def publish_many(self, values):
+        """All sent before any answer is awaited, on the one connection."""
+        async def send():
+            return await asyncio.gather(*(self._js.publish(TOPIC, value, timeout=60) for value in values))
+
+        return [ack.seq for ack in self._run(send())]
 
     def read(self, offset):
         return self._run(self._js.get_msg("EVENTS", seq=offset)).data
@@ -260,6 +293,13 @@ class Redis:
 
     def publish(self, data):
         return pack_id(self._r.xadd(TOPIC, {"d": data}))
+
+    def publish_many(self, values):
+        """One pipeline, not a transaction."""
+        pipe = self._r.pipeline(transaction=False)
+        for value in values:
+            pipe.xadd(TOPIC, {"d": value})
+        return [pack_id(stream_id) for stream_id in pipe.execute()]
 
     def read(self, offset):
         rows = self._r.xrange(TOPIC, unpack_id(offset), unpack_id(offset))

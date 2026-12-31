@@ -1,4 +1,5 @@
 """Offline tests: nothing is downloaded and no server is started."""
+import asyncio
 import copy
 import threading
 import socket
@@ -594,6 +595,66 @@ class CatchupTest(unittest.TestCase):
         self.assertEqual(rs.catchup_cell(0, line.format(2))["status"], "ok")
         self.assertEqual(rs.catchup_cell(0, line.format(3))["status"], "FAILED")
         self.assertEqual(rs.catchup_cell(1, line.format(2))["status"], "FAILED")
+
+
+class ScanTest(unittest.TestCase):
+    """The paging in the Redis and NATS scans, without a broker."""
+
+    def redis(self, count):
+        import adapters
+        rows = [(b"7-%d" % n, {b"d": b"%d" % n}) for n in range(count)]
+        asked = []
+
+        class Stream:
+            def xrange(self, topic, start, end, count):
+                asked.append(start)
+                after = start.startswith("(")
+                first = adapters.pack_id(start.lstrip("("))
+                return [r for r in rows if adapters.pack_id(r[0]) > first - (not after)][:count]
+
+        reader = object.__new__(adapters.Redis)
+        reader._r = Stream()
+        return reader, [adapters.pack_id(r[0]) for r in rows], asked
+
+    def test_redis_pages_past_500_without_repeating_or_skipping(self):
+        reader, offsets, asked = self.redis(1201)
+        self.assertEqual(list(reader.scan(offsets)), [b"%d" % n for n in range(1201)])
+        self.assertEqual(asked, ["7-0", "(7-499", "(7-999", "(7-1200"])
+
+    def test_redis_refuses_a_missing_or_unexpected_record(self):
+        reader, offsets, _ = self.redis(3)
+        with self.assertRaises(LookupError):
+            list(reader.scan(offsets + [offsets[-1] + 1]))
+        with self.assertRaises(LookupError):
+            list(reader.scan([offsets[0], offsets[2]]))
+
+    def test_nats_fetches_batches_until_every_sequence_arrived_and_unsubscribes(self):
+        import adapters
+        import types
+        js = types.ModuleType("nats.js")
+        js.api = types.SimpleNamespace(ConsumerConfig=lambda **kw: kw, AckPolicy=types.SimpleNamespace(NONE="none"))
+        message = lambda n: types.SimpleNamespace(data=b"%d" % n, metadata=types.SimpleNamespace(
+            sequence=types.SimpleNamespace(stream=n)))
+        batches = [[message(n) for n in (1, 2)], [message(n) for n in (3, 4, 5)]]
+        closed = []
+
+        class Consumer:
+            async def fetch(self, batch, timeout):
+                return batches.pop(0)
+
+            async def unsubscribe(self):
+                closed.append(True)
+
+        class Stream:
+            async def pull_subscribe(self, subject, config):
+                return Consumer()
+
+        reader = object.__new__(adapters.Nats)
+        reader._js = Stream()
+        reader._run = asyncio.run
+        with mock.patch.dict(sys.modules, {"nats": types.ModuleType("nats"), "nats.js": js}):
+            self.assertEqual(list(reader.scan([1, 2, 3, 4, 5])), [b"1", b"2", b"3", b"4", b"5"])
+        self.assertEqual((batches, closed), ([], [True]))
 
 
 if __name__ == "__main__":

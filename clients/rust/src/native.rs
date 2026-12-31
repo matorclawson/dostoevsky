@@ -187,6 +187,15 @@ fn read_frame(topic: &str, partition: u16, offset: i64, wait: Duration) -> Resul
 }
 
 /// How many offsets after `last` one step of `read_batch` asks for: none past the largest offset.
+/// How many more records of the mean size so far bring `bytes` (under the bound) to it, so that
+/// large ones are not read only to be discarded.
+fn reads_left(records: usize, bytes: usize) -> usize {
+    let room = (BATCH_BYTES - bytes) as u64;
+    (room * records as u64)
+        .checked_next_multiple_of(bytes as u64)
+        .map_or(BATCH_PIPELINE, |n| (n / bytes as u64) as usize)
+}
+
 fn next_reads(last: i64, wanted: usize) -> i64 {
     (BATCH_PIPELINE.min(wanted) as i64).min(i64::MAX - last)
 }
@@ -963,7 +972,8 @@ impl NativeClient {
         let mut out = vec![first];
         while out.len() < max_records && bytes < BATCH_BYTES {
             let last = offset + (out.len() as i64 - 1);
-            let count = next_reads(last, max_records - out.len());
+            let wanted = (max_records - out.len()).min(reads_left(out.len(), bytes));
+            let count = next_reads(last, wanted);
             if count == 0 {
                 break;
             }
@@ -1267,8 +1277,9 @@ mod tests {
     #[test]
     fn a_batch_of_large_records_stops_at_the_byte_limit() {
         let (address, server) = scripted(WELCOME, |conn| {
-            // The first read alone, then one whole step of pipelined reads.
-            for offset in 0..1 + BATCH_PIPELINE as u64 {
+            // The first read alone, then only the seven more that reach the byte limit. An eighth
+            // would be left unanswered and fail the batch.
+            for offset in 0..8u64 {
                 let (_, id) = next_frame(conn);
                 let mut reply = frame(REPLY | READ, 23 + (1 << 20));
                 reply.push(1);

@@ -44,6 +44,12 @@ class ConnectionLost(ClientError):
         self.sent = sent
 
 
+def _reads_left(records: int, size: int) -> int:
+    """How many more records of the mean size so far bring `size` to the byte bound, so that large ones are not
+    read only to be discarded."""
+    return ((_BATCH_BYTES - size) * records + size - 1) // size if size else _BATCH_PIPELINE
+
+
 def _batch_size(max_records: int) -> None:
     if max_records < 1:
         raise ClientError(400, "invalid")
@@ -390,7 +396,7 @@ class NativeClient:
         out, size = [first], len(first.value)
         while len(out) < max_records and size < _BATCH_BYTES and offset + len(out) <= _MAX_OFFSET:
             start = offset + len(out)
-            count = min(_BATCH_PIPELINE, max_records - len(out), _MAX_OFFSET - start + 1)
+            count = min(_BATCH_PIPELINE, max_records - len(out), _reads_left(len(out), size), _MAX_OFFSET - start + 1)
             pending = [self._submit(_wire.READ, _build(_wire.read, topic, partition, at, 0))
                        for at in range(start, start + count)]
             ended, failed = False, None
@@ -638,7 +644,8 @@ class AsyncNativeClient:
         while len(out) < max_records and size < _BATCH_BYTES and offset + len(out) <= _MAX_OFFSET:
             start = offset + len(out)
             room = max(self._max_requests - self._calls, 1)  # this client's own ceiling on unanswered calls
-            count = min(_BATCH_PIPELINE, max_records - len(out), room, _MAX_OFFSET - start + 1)
+            count = min(_BATCH_PIPELINE, max_records - len(out), _reads_left(len(out), size), room,
+                        _MAX_OFFSET - start + 1)
             replies = await asyncio.gather(*(self.read(topic, partition, at) for at in range(start, start + count)),
                                            return_exceptions=True)
             ended = False

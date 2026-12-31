@@ -361,6 +361,12 @@ class Batch(unittest.TestCase):
         self.assertEqual(self.read(answer, 0, 100), list(range(8)))  # 8 MiB of values
         self.assertEqual(self.read(answer, 8, 100), list(range(8, 16)))
 
+    def test_large_records_are_not_read_only_to_be_discarded(self):
+        fake = Fake(self, log_of(100, value=bytes(1 << 20)))
+        with NativeClient(fake.address, TOKEN) as c:
+            self.assertEqual(len(c.read_batch("events", 0, 0, 100)), 8)
+        self.assertEqual(len(fake.frames), 8)
+
     def test_the_record_count_is_bounded(self):
         fake = Fake(self)
         with NativeClient(fake.address, TOKEN) as c:
@@ -378,6 +384,13 @@ class Async(unittest.IsolatedAsyncioTestCase):
             got = await c.read_batch("events", 0, start, 100)
             self.assertEqual([r.offset for r in got], list(range(start, start + 8)))
             self.assertEqual(sum(len(r.value) for r in got), 8 << 20)
+        await c.close()
+
+    async def test_an_async_batch_does_not_read_large_records_to_discard_them(self):
+        fake = Fake(self, log_of(100, value=bytes(1 << 20)))
+        c = await AsyncNativeClient.connect(fake.address, TOKEN)
+        self.assertEqual(len(await c.read_batch("events", 0, 0, 100)), 8)
+        self.assertEqual(len(fake.frames), 8)
         await c.close()
 
     async def test_an_async_batch_stops_at_the_largest_offset(self):

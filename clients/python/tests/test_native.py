@@ -311,13 +311,13 @@ class Sync(unittest.TestCase):
                 NativeClient((host, 8788), TOKEN)
 
 
-def log_of(count, value=b"v", refuse=None):
-    """Answers READ from a log of `count` records; offset `refuse` and later get ERROR expired."""
+def log_of(count, value=b"v", refuse=None, code="expired"):
+    """Answers READ from a log of `count` records; offset `refuse` and later get ERROR `code`."""
     def answer(fake, conn, kind, request_id, body):
         n = 1 + body[0]
         offset = struct.unpack_from("<Q", body, n + 2)[0]
         if refuse is not None and offset >= refuse:
-            conn.sendall(frame(0xFF, request_id, bytes([next(k for k, v in _wire.CODES.items() if v[0] == "expired")])))
+            conn.sendall(frame(0xFF, request_id, bytes([next(k for k, v in _wire.CODES.items() if v[0] == code)])))
         elif offset >= count:
             conn.sendall(frame(0x82, request_id, b"\0"))
         else:
@@ -351,6 +351,11 @@ class Batch(unittest.TestCase):
         with self.assertRaisesRegex(ClientError, "expired"):
             self.read(log_of(100, refuse=5), 5, 70)
 
+    def test_an_error_that_may_not_recur_is_raised(self):
+        for code in ("timeout", "storage_failure"):
+            with self.assertRaisesRegex(ClientError, code):
+                self.read(log_of(100, refuse=5, code=code), 0, 70)
+
     def test_a_batch_of_large_records_stops_growing(self):
         got = self.read(log_of(100, value=bytes(1 << 20)), 0, 100)
         self.assertEqual(got, list(range(len(got))))
@@ -377,6 +382,13 @@ class Async(unittest.IsolatedAsyncioTestCase):
         fake = Fake(self, log_of(20, refuse=15))
         c = await AsyncNativeClient.connect(fake.address, TOKEN, max_requests=3)
         self.assertEqual([r.offset for r in await c.read_batch("events", 0, 2, 50)], list(range(2, 15)))
+        await c.close()
+
+    async def test_an_async_error_that_may_not_recur_is_raised(self):
+        fake = Fake(self, log_of(100, refuse=5, code="storage_failure"))
+        c = await AsyncNativeClient.connect(fake.address, TOKEN)
+        with self.assertRaisesRegex(ClientError, "storage_failure"):
+            await c.read_batch("events", 0, 0, 70)
         await c.close()
 
     async def test_the_clients_own_overload_is_not_a_short_batch(self):

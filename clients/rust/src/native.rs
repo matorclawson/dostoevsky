@@ -939,8 +939,9 @@ impl NativeClient {
     /// reached, after waiting at most `wait` for the first record; the others are not waited for.
     ///
     /// The reads are pipelined, one record each. Fewer records than asked for does not mean the
-    /// end: the batch also stops growing near 8 MiB, and before an offset the server refuses (the
-    /// next call returns that error). Read again from the last offset plus one.
+    /// end: the batch also stops growing near 8 MiB, and before an `expired` offset (the next call
+    /// returns that error). Read again from the last offset plus one. Any other error before the
+    /// end is returned and no records are.
     pub fn read_batch(
         &self,
         topic: &str,
@@ -973,17 +974,27 @@ impl NativeClient {
                 })
                 .collect::<Result<Vec<_>>>()?;
             // Every reply is taken, so that nothing of this batch is left unanswered.
-            let mut ended = false;
+            let (mut ended, mut failed) = (false, None);
             for reply in pending {
                 match reply.wait() {
                     Ok(Reply::Read(Some(record))) if !ended => {
                         bytes += record.value.len();
                         out.push(record);
                     }
-                    Ok(Reply::Read(_)) | Err(NativeError::Api(..)) => ended = true,
+                    Ok(Reply::Read(_)) | Err(NativeError::Api(410, _)) => ended = true,
+                    // It may not recur, so it cannot be left to the next call.
+                    Err(error @ NativeError::Api(..)) => {
+                        if !ended {
+                            failed = Some(error);
+                        }
+                        ended = true;
+                    }
                     Err(error) => return Err(error),
                     Ok(_) => return Err(PROTOCOL),
                 }
+            }
+            if let Some(error) = failed {
+                return Err(error);
             }
             if ended {
                 break;
@@ -1213,6 +1224,43 @@ mod tests {
     fn drain(conn: &mut TcpStream) {
         let mut sink = [0; 1024];
         while matches!(conn.read(&mut sink), Ok(n) if n > 0) {}
+    }
+
+    #[test]
+    fn a_batch_ends_before_an_expired_offset_and_returns_any_other_error() {
+        for (code, ends) in [(5, true), (8, false), (10, false)] {
+            let (address, server) = scripted(WELCOME, move |conn| {
+                for offset in 0..3u64 {
+                    let (_, id) = next_frame(conn);
+                    let reply = if offset == 1 {
+                        let mut out = frame(0xFF, 1);
+                        out.push(code);
+                        out
+                    } else {
+                        let mut out = frame(REPLY | READ, 24);
+                        out.push(1);
+                        out.extend_from_slice(&0u16.to_le_bytes());
+                        out.extend_from_slice(&offset.to_le_bytes());
+                        out.extend_from_slice(&[0; 12]); // time, key and id lengths
+                        out.push(b'v');
+                        out
+                    };
+                    conn.write_all(&with_id(finish_frame(reply).unwrap(), id))
+                        .unwrap();
+                }
+                drain(conn);
+            });
+            let client = NativeClient::connect(&address, TOKEN).unwrap();
+            let got = client.read_batch("t", 0, 0, 3, Duration::ZERO);
+            match got {
+                Ok(records) => {
+                    assert!(ends && records.len() == 1 && records[0].receipt.offset == 0)
+                }
+                Err(error) => assert!(!ends && Some(error) == failure(code)),
+            }
+            drop(client);
+            server.join().unwrap();
+        }
     }
 
     #[test]

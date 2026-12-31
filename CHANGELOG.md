@@ -53,7 +53,7 @@ Dostoevsky is an MIT-licensed Rust engine for durable messaging and stream proce
 
 ### The Rust server and gateway
 
-- **One program.** `dostoevsky serve`, `gateway`, `storage` and `repair` run what `dostoevsky-server`, `dostoevsky-gateway`, `dost-storage` and `dost-repair` run. The older names are still built.
+- **One program.** `dostoevsky serve`, `gateway`, `storage` and `repair` run what `dostoevsky-server`, `dostoevsky-gateway`, `dost-storage` and `dost-repair` run.
 - **TLS.** The Rust server and gateway now speak TLS, using `rustls` with `ring`; `rust/DEPS.md` lists the outside crates this adds. A P-256 or P-384 private key whose scalar is written short, or with extra leading zeros, is read, as Go reads it. New TLS sessions are agreed on a thread of their own, so opening connections does not stop the ones being served.
 - **One loop for every connection.** The wire server waits on all its connections from one loop, with `epoll` or `kqueue`, where each connection had threads of its own. A lone publish is applied by the thread that read it. On Linux the server turns transparent huge pages off for its process, and a TLS session keeps no extra buffer for a reader that keeps up.
 

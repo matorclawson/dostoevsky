@@ -43,6 +43,10 @@ const MAX_IN_FLIGHT_BYTES: usize = 4 << 20;
 const HANDSHAKE_TIME: Duration = Duration::from_secs(5);
 const REQUEST_TIME: Duration = Duration::from_secs(40);
 const CHUNK: usize = 65536;
+/// The most records one `read_batch` returns.
+pub const MAX_BATCH_RECORDS: usize = 1000;
+const BATCH_PIPELINE: usize = 32; // reads `read_batch` keeps unanswered
+const BATCH_BYTES: usize = 8 << 20; // `read_batch` asks for no more once it holds this much
 const TICK: Duration = Duration::from_secs(1); // how often an idle connection checks deadlines
 const KEEP_BUFFER: usize = 2 * CHUNK; // a larger receive buffer is given back once empty
 
@@ -924,6 +928,60 @@ impl NativeClient {
             Reply::Read(record) => Ok(record),
             _ => Err(PROTOCOL),
         }
+    }
+
+    /// Up to `max_records` consecutive records from `offset`, in order. Empty if the end was
+    /// reached, after waiting at most `wait` for the first record; the others are not waited for.
+    ///
+    /// The reads are pipelined, one record each. Fewer records than asked for does not mean the
+    /// end: the batch also stops growing near 8 MiB, and before an offset the server refuses (the
+    /// next call returns that error). Read again from the last offset plus one.
+    pub fn read_batch(
+        &self,
+        topic: &str,
+        partition: u16,
+        offset: i64,
+        max_records: usize,
+        wait: Duration,
+    ) -> Result<Vec<Record>> {
+        if max_records == 0 {
+            return Err(INVALID);
+        }
+        if max_records > MAX_BATCH_RECORDS {
+            return Err(LIMIT);
+        }
+        let Some(first) = self.read(topic, partition, offset, wait)? else {
+            return Ok(Vec::new());
+        };
+        let mut bytes = first.value.len();
+        let mut out = vec![first];
+        while out.len() < max_records && bytes < BATCH_BYTES {
+            let count = BATCH_PIPELINE.min(max_records - out.len());
+            let next = offset.saturating_add(out.len() as i64);
+            let pending = (0..count as i64)
+                .map(|i| {
+                    let at = next.saturating_add(i);
+                    self.submit(read_frame(topic, partition, at, Duration::ZERO)?)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            // Every reply is taken, so that nothing of this batch is left unanswered.
+            let mut ended = false;
+            for reply in pending {
+                match reply.wait() {
+                    Ok(Reply::Read(Some(record))) if !ended => {
+                        bytes += record.value.len();
+                        out.push(record);
+                    }
+                    Ok(Reply::Read(_)) | Err(NativeError::Api(..)) => ended = true,
+                    Err(error) => return Err(error),
+                    Ok(_) => return Err(PROTOCOL),
+                }
+            }
+            if ended {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     pub fn position(&self, topic: &str, partition: u16, group: &str) -> Result<Position> {

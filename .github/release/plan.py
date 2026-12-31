@@ -7,7 +7,9 @@ version is the highest `vX.Y.Z` tag reachable from HEAD (or the newest version a
 registry already holds, if that is higher) plus one increment. The increment is
 the highest `bump:` of the changelog.d fragments added since that tag; with no
 fragment it is a patch. A fragment changed or deleted since the tag fails the
-run, and so does a computed version that any registry already has. A commit that
+run, and so does a computed version that any registry already has, or a crate or
+npm package that does not exist yet: trusted publishing cannot make a project's
+first publish, so the run would tag and then fail there. A commit that
 already carries a release tag fails the plan: resume that release with "Re-run failed jobs"
 of the run that tagged it, which reuses the original artifacts.
 
@@ -121,6 +123,23 @@ def published_versions():
     return sorted(held)
 
 
+def require_projects():
+    """Refuse to plan while a crate or the npm package has never been published.
+
+    PyPI is left out: a pending publisher there can create the project.
+    """
+    missing = [
+        label
+        for label, url in registry_urls()
+        if not label.startswith("PyPI ") and ask(url)[0] == 404
+    ]
+    if missing:
+        fail(
+            f"not on its registry yet: {', '.join(missing)}. Publish each once by hand "
+            "and add its trusted publisher before releasing"
+        )
+
+
 def main():
     notes_path = Path(sys.argv[1])
     here = versions(git("tag", "--points-at", "HEAD", "--list", PREFIX + "*"))
@@ -185,6 +204,8 @@ def main():
         )
     else:
         last = earlier[-1]
+        if CHECKS:
+            require_projects()
         held = published_versions() if CHECKS else []
         major, minor, patch = max(last, held[-1] if held else last)
         version = {

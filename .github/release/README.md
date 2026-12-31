@@ -2,7 +2,7 @@
 
 Every merge to `main` can be a release (`.github/workflows/publish.yml`). These files are the executor:
 
-- `plan.py` computes the version from the `vX.Y.Z` tags and the `changelog.d` fragments (see `changelog.d/README.md`) and refuses a version that crates.io, PyPI or npm already has.
+- `plan.py` computes the version from the `vX.Y.Z` tags and the `changelog.d` fragments (see `changelog.d/README.md`) and refuses a version that crates.io, PyPI or npm already has. It also refuses to plan while a crate or the npm package has never been published, because trusted publishing cannot create one.
 - `stamp.py` writes that version into `VERSION`, `rust/Cargo.toml`, `rust/Cargo.lock` and the two Node package manifests; every build and publish job runs it first. The client packages under `clients/` are versioned on their own.
 - `event.py` writes `release-event.json`, the record of a release: tag, commit, tree, notes digest and the digest of every artifact. The workflow attests the uploaded file.
 - `test_release.py` tests the plan and the stamp: `make release-tools-test`.

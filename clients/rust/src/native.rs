@@ -46,7 +46,7 @@ const CHUNK: usize = 65536;
 /// The most records one `read_batch` returns.
 pub const MAX_BATCH_RECORDS: usize = 1000;
 const BATCH_PIPELINE: usize = 32; // reads `read_batch` keeps unanswered
-const BATCH_BYTES: usize = 8 << 20; // `read_batch` asks for no more once it holds this much
+const BATCH_BYTES: usize = 8 << 20; // `read_batch` adds and asks for no more once its values reach this
 const TICK: Duration = Duration::from_secs(1); // how often an idle connection checks deadlines
 const KEEP_BUFFER: usize = 2 * CHUNK; // a larger receive buffer is given back once empty
 
@@ -939,8 +939,8 @@ impl NativeClient {
     /// reached, after waiting at most `wait` for the first record; the others are not waited for.
     ///
     /// The reads are pipelined, one record each. Fewer records than asked for does not mean the
-    /// end: the batch also stops growing near 8 MiB, and before an `expired` offset (the next call
-    /// returns that error). Read again from the last offset plus one. Any other error before the
+    /// end: the batch also stops after the record that brings the values to 8 MiB, and before an
+    /// `expired` offset (the next call returns that error). Read again from the last offset plus one. Any other error before the
     /// end is returned and no records are.
     pub fn read_batch(
         &self,
@@ -977,10 +977,11 @@ impl NativeClient {
             let (mut ended, mut failed) = (false, None);
             for reply in pending {
                 match reply.wait() {
-                    Ok(Reply::Read(Some(record))) if !ended => {
+                    Ok(Reply::Read(Some(record))) if !ended && bytes < BATCH_BYTES => {
                         bytes += record.value.len();
                         out.push(record);
                     }
+                    Ok(Reply::Read(Some(_))) if !ended => {} // full: the next call reads it
                     Ok(Reply::Read(_)) | Err(NativeError::Api(410, _)) => ended = true,
                     // It may not recur, so it cannot be left to the next call.
                     Err(error @ NativeError::Api(..)) => {
@@ -1261,6 +1262,31 @@ mod tests {
             drop(client);
             server.join().unwrap();
         }
+    }
+
+    #[test]
+    fn a_batch_of_large_records_stops_at_the_byte_limit() {
+        let (address, server) = scripted(WELCOME, |conn| {
+            // The first read alone, then one whole step of pipelined reads.
+            for offset in 0..1 + BATCH_PIPELINE as u64 {
+                let (_, id) = next_frame(conn);
+                let mut reply = frame(REPLY | READ, 23 + (1 << 20));
+                reply.push(1);
+                reply.extend_from_slice(&0u16.to_le_bytes());
+                reply.extend_from_slice(&offset.to_le_bytes());
+                reply.extend_from_slice(&[0; 12]); // time, key and id lengths
+                reply.resize(reply.len() + (1 << 20), b'v');
+                conn.write_all(&with_id(finish_frame(reply).unwrap(), id))
+                    .unwrap();
+            }
+            drain(conn);
+        });
+        let client = NativeClient::connect(&address, TOKEN).unwrap();
+        let got = client.read_batch("t", 0, 0, 100, Duration::ZERO).unwrap();
+        let offsets: Vec<_> = got.iter().map(|r| r.receipt.offset).collect();
+        assert_eq!(offsets, (0..8).collect::<Vec<_>>());
+        drop(client);
+        server.join().unwrap();
     }
 
     #[test]

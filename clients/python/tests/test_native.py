@@ -357,9 +357,9 @@ class Batch(unittest.TestCase):
                 self.read(log_of(100, refuse=5, code=code), 0, 70)
 
     def test_a_batch_of_large_records_stops_growing(self):
-        got = self.read(log_of(100, value=bytes(1 << 20)), 0, 100)
-        self.assertEqual(got, list(range(len(got))))
-        self.assertTrue(8 <= len(got) <= 33, len(got))
+        answer = log_of(100, value=bytes(1 << 20))
+        self.assertEqual(self.read(answer, 0, 100), list(range(8)))  # 8 MiB of values
+        self.assertEqual(self.read(answer, 8, 100), list(range(8, 16)))
 
     def test_the_record_count_is_bounded(self):
         fake = Fake(self)
@@ -371,6 +371,15 @@ class Batch(unittest.TestCase):
 
 
 class Async(unittest.IsolatedAsyncioTestCase):
+    async def test_an_async_batch_of_large_records_stops_growing(self):
+        fake = Fake(self, log_of(100, value=bytes(1 << 20)))
+        c = await AsyncNativeClient.connect(fake.address, TOKEN)
+        for start in (0, 8):
+            got = await c.read_batch("events", 0, start, 100)
+            self.assertEqual([r.offset for r in got], list(range(start, start + 8)))
+            self.assertEqual(sum(len(r.value) for r in got), 8 << 20)
+        await c.close()
+
     async def test_an_async_batch_stops_at_the_largest_offset(self):
         top = (1 << 63) - 1
         fake = Fake(self, log_of(1 << 63))

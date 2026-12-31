@@ -33,7 +33,7 @@ _CHUNK = 65536
 _MAX_OFFSET = (1 << 63) - 1
 MAX_BATCH_RECORDS = 1000  # the most records one read_batch returns
 _BATCH_PIPELINE = 32  # reads read_batch keeps unanswered
-_BATCH_BYTES = 8 << 20  # read_batch asks for no more once it holds this much
+_BATCH_BYTES = 8 << 20  # read_batch adds and asks for no more once its values reach this
 
 
 class ConnectionLost(ClientError):
@@ -381,7 +381,7 @@ class NativeClient:
         at most `wait_ms` for the first record; the others are not waited for.
 
         The reads are pipelined, one record each. Fewer records than asked for does not mean the end: the batch also
-        stops growing near 8 MiB, and before an `expired` offset (the next call raises that error). Read again from the
+        stops after the record that brings the values to 8 MiB, and before an `expired` offset (the next call raises that error). Read again from the
         last offset plus one. Any other error before the end is raised and no records are returned."""
         _batch_size(max_records)
         first = self.read(topic, partition, offset, wait_ms=wait_ms)
@@ -405,7 +405,7 @@ class NativeClient:
                     ended = True
                     continue
                 ended = ended or record is None
-                if not ended:
+                if not ended and size < _BATCH_BYTES:
                     out.append(record)
                     size += len(record.value)
             if failed is not None:
@@ -627,7 +627,7 @@ class AsyncNativeClient:
         at most `wait_ms` for the first record; the others are not waited for.
 
         The reads are pipelined, one record each. Fewer records than asked for does not mean the end: the batch also
-        stops growing near 8 MiB, and before an `expired` offset (the next call raises that error). Read again from the
+        stops after the record that brings the values to 8 MiB, and before an `expired` offset (the next call raises that error). Read again from the
         last offset plus one. Any other error before the end is raised and no records are returned. That includes `Overloaded`,
         when this client's own ceiling leaves no room for a read."""
         _batch_size(max_records)
@@ -649,7 +649,7 @@ class AsyncNativeClient:
                 if not ended and isinstance(record, ClientError) and record.code != "expired":
                     raise record  # it may not recur, so it cannot be left to the next call
                 ended = ended or record is None or isinstance(record, ClientError)
-                if not ended:
+                if not ended and size < _BATCH_BYTES:
                     out.append(record)
                     size += len(record.value)
             if ended:

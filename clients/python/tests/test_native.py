@@ -339,6 +339,13 @@ class Batch(unittest.TestCase):
         self.assertEqual(self.read(log_of(40), 3, 70), list(range(3, 40)))
         self.assertEqual(self.read(log_of(40), 40, 70), [])
 
+    def test_a_batch_stops_at_the_largest_offset(self):
+        top = (1 << 63) - 1
+        fake = Fake(self, log_of(1 << 63))
+        with NativeClient(fake.address, TOKEN) as c:
+            for start in (top - 2, top):
+                self.assertEqual([r.offset for r in c.read_batch("events", 0, start, 10)], list(range(start, top + 1)))
+
     def test_a_refused_offset_ends_the_batch_and_is_raised_when_asked_for_first(self):
         self.assertEqual(self.read(log_of(100, refuse=5), 0, 70), [0, 1, 2, 3, 4])
         with self.assertRaisesRegex(ClientError, "expired"):
@@ -359,6 +366,13 @@ class Batch(unittest.TestCase):
 
 
 class Async(unittest.IsolatedAsyncioTestCase):
+    async def test_an_async_batch_stops_at_the_largest_offset(self):
+        top = (1 << 63) - 1
+        fake = Fake(self, log_of(1 << 63))
+        c = await AsyncNativeClient.connect(fake.address, TOKEN)
+        self.assertEqual([r.offset for r in await c.read_batch("events", 0, top - 2, 10)], [top - 2, top - 1, top])
+        await c.close()
+
     async def test_a_batch_stays_under_the_clients_own_ceiling(self):
         fake = Fake(self, log_of(20, refuse=15))
         c = await AsyncNativeClient.connect(fake.address, TOKEN, max_requests=3)

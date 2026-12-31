@@ -186,6 +186,11 @@ fn read_frame(topic: &str, partition: u16, offset: i64, wait: Duration) -> Resul
     finish_frame(out)
 }
 
+/// How many offsets after `last` one step of `read_batch` asks for: none past the largest offset.
+fn next_reads(last: i64, wanted: usize) -> i64 {
+    (BATCH_PIPELINE.min(wanted) as i64).min(i64::MAX - last)
+}
+
 fn position_frame(topic: &str, partition: u16, group: &str) -> Result<Vec<u8>> {
     let mut out = frame(POSITION, 4 + topic.len() + group.len());
     str8(&mut out, topic)?;
@@ -956,11 +961,14 @@ impl NativeClient {
         let mut bytes = first.value.len();
         let mut out = vec![first];
         while out.len() < max_records && bytes < BATCH_BYTES {
-            let count = BATCH_PIPELINE.min(max_records - out.len());
-            let next = offset.saturating_add(out.len() as i64);
-            let pending = (0..count as i64)
+            let last = offset + (out.len() as i64 - 1);
+            let count = next_reads(last, max_records - out.len());
+            if count == 0 {
+                break;
+            }
+            let pending = (1..=count)
                 .map(|i| {
-                    let at = next.saturating_add(i);
+                    let at = last + i;
                     self.submit(read_frame(topic, partition, at, Duration::ZERO)?)
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -1044,6 +1052,14 @@ mod tests {
     }
 
     // The byte strings below are from contracts/v1/wire/vectors.json.
+    #[test]
+    fn a_batch_asks_for_no_offset_past_the_largest() {
+        assert_eq!(next_reads(0, 1000), 32);
+        assert_eq!(next_reads(0, 5), 5);
+        assert_eq!(next_reads(i64::MAX - 2, 5), 2);
+        assert_eq!(next_reads(i64::MAX, 5), 0);
+    }
+
     #[test]
     fn encodes_the_vectors() {
         assert_eq!(

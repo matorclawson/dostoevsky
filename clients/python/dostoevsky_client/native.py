@@ -30,6 +30,7 @@ _MAX_IN_FLIGHT_BYTES = 4 << 20
 _HANDSHAKE_SECONDS = 5.0
 _REQUEST_SECONDS = 40.0
 _CHUNK = 65536
+_MAX_OFFSET = (1 << 63) - 1
 MAX_BATCH_RECORDS = 1000  # the most records one read_batch returns
 _BATCH_PIPELINE = 32  # reads read_batch keeps unanswered
 _BATCH_BYTES = 8 << 20  # read_batch asks for no more once it holds this much
@@ -387,9 +388,9 @@ class NativeClient:
         if first is None:
             return []
         out, size = [first], len(first.value)
-        while len(out) < max_records and size < _BATCH_BYTES:
+        while len(out) < max_records and size < _BATCH_BYTES and offset + len(out) <= _MAX_OFFSET:
             start = offset + len(out)
-            count = min(_BATCH_PIPELINE, max_records - len(out))
+            count = min(_BATCH_PIPELINE, max_records - len(out), _MAX_OFFSET - start + 1)
             pending = [self._submit(_wire.READ, _build(_wire.read, topic, partition, at, 0))
                        for at in range(start, start + count)]
             ended = False
@@ -629,10 +630,10 @@ class AsyncNativeClient:
         if first is None:
             return []
         out, size = [first], len(first.value)
-        while len(out) < max_records and size < _BATCH_BYTES:
+        while len(out) < max_records and size < _BATCH_BYTES and offset + len(out) <= _MAX_OFFSET:
             start = offset + len(out)
             room = max(self._max_requests - self._calls, 1)  # this client's own ceiling on unanswered calls
-            count = min(_BATCH_PIPELINE, max_records - len(out), room)
+            count = min(_BATCH_PIPELINE, max_records - len(out), room, _MAX_OFFSET - start + 1)
             replies = await asyncio.gather(*(self.read(topic, partition, at) for at in range(start, start + count)),
                                            return_exceptions=True)
             ended = False

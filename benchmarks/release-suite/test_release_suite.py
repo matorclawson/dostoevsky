@@ -14,6 +14,9 @@ from unittest import mock
 
 import release_suite as rs
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "recovery"))
+import reopen
+
 LINE = (
     "trial={n} engine=rust-{e} workers={w} result=ok acked=10 verified=10 records/s={r} elapsed_s=1.00 p50_us=10 "
     "p95_us=20 p99_us=30 p99_9_us=40 p99_99_us=50 quantiles=bin-upper-1pct total_rss_KiB=100"
@@ -412,6 +415,52 @@ class Reopen(unittest.TestCase):
         self.assertEqual(rs.reopen_cell(1, self.LINE)["status"], "FAILED")
         self.assertEqual(rs.reopen_cell(0, self.LINE.replace(",0.0200", ""))["status"], "FAILED")
         self.assertEqual(rs.reopen_cell(0, "")["status"], "FAILED")
+
+
+class ReopenShutdown(unittest.TestCase):
+    def child(self, body):
+        process = subprocess.Popen([sys.executable, "-c", f"import signal, sys, time\n{body}"], stdout=subprocess.PIPE)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process
+
+    def waiting(self, on_term):
+        process = self.child(f"{on_term}\nprint(flush=True)\ntime.sleep(60)")
+        process.stdout.readline()
+        return process
+
+    def test_a_server_that_stops_when_asked_passes(self):
+        reopen.stop_child(self.waiting("signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))"))
+        reopen.stop_child(self.waiting("pass"))
+
+    def test_a_server_that_already_exited_fails_even_with_status_zero(self):
+        for status in (0, 3):
+            process = self.child(f"sys.exit({status})")
+            process.wait()
+            with self.assertRaisesRegex(RuntimeError, "already exited"):
+                reopen.stop_child(process)
+
+    def test_an_uncollected_first_server_that_already_exited_fails(self):
+        process = self.child("pass")
+        process.stdout.read()
+        deadline = time.monotonic() + 10
+        while reopen.running(process.pid) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        with self.assertRaisesRegex(RuntimeError, "already exited"):
+            reopen.stop_server(process.pid)
+
+    def test_an_error_status_on_sigterm_fails(self):
+        with self.assertRaisesRegex(RuntimeError, "exited 3"):
+            reopen.stop_child(self.waiting("signal.signal(signal.SIGTERM, lambda *_: sys.exit(3))"))
+
+    def test_a_hung_block_is_interrupted_past_an_except_exception(self):
+        with self.assertRaises(reopen.Stalled):
+            with reopen.time_limit(0.05):
+                try:
+                    time.sleep(10)
+                except Exception:
+                    pass
 
 
 if __name__ == "__main__":

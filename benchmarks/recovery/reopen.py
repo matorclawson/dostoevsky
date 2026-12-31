@@ -21,6 +21,28 @@ from kill_peers import ENGINES, restart_command, value
 
 READY_WAIT = 90
 POLL = 0.002
+# How a server asked to stop with SIGTERM may end: a clean exit, the signal itself, or the JVM's 128+15 (Kafka).
+STOPPED = (0, -signal.SIGTERM, 128 + signal.SIGTERM)
+
+
+class Stalled(BaseException):
+    """Not an Exception, so neither the retry loop nor a client library's own handler can swallow it."""
+
+
+@contextlib.contextmanager
+def time_limit(seconds):
+    """Bound a block that may hang inside a client. A C call that never returns to Python is not interrupted; the
+    release suite's own timeout covers that."""
+    def expire(*_):
+        raise Stalled(f"no progress within {seconds} s")
+
+    previous = signal.signal(signal.SIGALRM, expire)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def command(engine, directory, addr):
@@ -36,12 +58,25 @@ def running(pid):
 
 
 def stop_server(pid, seconds=60):
+    """Stop the first server, which is the driver's child: its exit status cannot be read from here."""
+    if not running(pid):
+        raise RuntimeError("the server had already exited before it was asked to stop")
     os.kill(pid, signal.SIGTERM)
     deadline = time.monotonic() + seconds
     while running(pid):
         if time.monotonic() > deadline:
             raise TimeoutError(f"the server did not stop within {seconds} s of SIGTERM")
         time.sleep(0.02)
+
+
+def stop_child(process, seconds=60):
+    """Stop a server this script started; one that had already exited, or ends any other way, is a failure."""
+    if process.poll() is not None:
+        raise RuntimeError(f"the reopened server had already exited {process.returncode}")
+    process.terminate()
+    code = process.wait(timeout=seconds)
+    if code not in STOPPED:
+        raise RuntimeError(f"the reopened server exited {code} on SIGTERM")
 
 
 def first_read(client, addr, token, offset, process):
@@ -102,18 +137,18 @@ def run(engine, records, reopens):
                 start = time.monotonic()
                 server = subprocess.Popen(command(engine, directory, addr), env={**env, **secret},
                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                reader, record = first_read(client, addr, token, last_offset, server)
-                seconds.append(time.monotonic() - start)
-                with contextlib.closing(reader):
-                    if record != value(last_number):
-                        raise ValueError(f"{engine}: readback differs for {last_offset}")
-                # A fresh reader: the Kafka adapter reads forward only.
-                with contextlib.closing(client(addr, token, 1)) as reader:
-                    for offset, number in samples:
-                        if reader.read(offset) != value(number):
-                            raise ValueError(f"{engine}: readback differs for {offset}")
-                stop_server(server.pid)
-                server.wait(timeout=30)
+                with time_limit(READY_WAIT):
+                    reader, record = first_read(client, addr, token, last_offset, server)
+                    seconds.append(time.monotonic() - start)
+                    with contextlib.closing(reader):
+                        if record != value(last_number):
+                            raise ValueError(f"{engine}: readback differs for {last_offset}")
+                    # A fresh reader: the Kafka adapter reads forward only.
+                    with contextlib.closing(client(addr, token, 1)) as reader:
+                        for offset, number in samples:
+                            if reader.read(offset) != value(number):
+                                raise ValueError(f"{engine}: readback differs for {offset}")
+                stop_child(server)
                 server = None
             print(f"engine={engine} records={records} reopens={reopens} cache=warm "
                   f"median_s={statistics.median(seconds):.4f} min_s={min(seconds):.4f} max_s={max(seconds):.4f} "

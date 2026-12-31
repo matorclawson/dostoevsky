@@ -393,6 +393,8 @@ impl Listener {
             Listener::Tcp(l) => {
                 let (s, _) = l.accept()?;
                 s.set_nonblocking(false)?;
+                // Or a reply to a pipelined request waits for the client's delayed ACK of the one before.
+                let _ = s.set_nodelay(true);
                 Ok(Sock::Tcp(s))
             }
             Listener::Unix(l) => {

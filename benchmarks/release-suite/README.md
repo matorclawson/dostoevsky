@@ -107,8 +107,8 @@ The NATS worker retries only its initial connection (`retry_on_initial_connect`)
 server has passed its readiness check. The adapter code retries no publish, and `send_publish` in the pinned `async-nats`
 0.52.0 source sends one request with no retry loop; its reconnect restores subscriptions and replays no publish it had
 already processed. A publish still queued inside the library can be sent for the first time after a reconnect, and the
-outcome of one in flight can be ambiguous. Neither has been fault-tested: do not claim zero silent retries, or publish,
-until a disconnect test has run.
+outcome of one in flight can be ambiguous. `ARGS=--disconnect` tests one case, a reply lost after the server answered;
+neither of those two is covered, so do not claim zero silent retries from it.
 
 Connection setup differs: the Kafka, NATS, Redis and native adapters connect before the timed part, while the gateway client
 fills its connection pool during timed publishing. This counts against the gateway rows; there is no steady-state band yet.

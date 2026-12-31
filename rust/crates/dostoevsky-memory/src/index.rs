@@ -22,6 +22,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 const INDEX_REL: &str = ".dostoevsky-memory/index";
@@ -1083,8 +1085,10 @@ fn write_index_dir(store_dir: &Path, built: &BuiltIndex) -> std::io::Result<u64>
     let parent = target.parent().expect("index dir has parent");
     goos::mkdir_all(parent)?;
 
-    let pid = std::process::id();
-    let stage = parent.join(format!("index.staging-{pid}"));
+    // Readers on other threads share the process ID, so each write needs its own names.
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let unique = format!("{}-{}", std::process::id(), SEQUENCE.fetch_add(1, Ordering::Relaxed));
+    let stage = parent.join(format!("index.staging-{unique}"));
     if stage.exists() {
         goos::remove_all(&stage)?;
     }
@@ -1130,7 +1134,10 @@ fn write_index_dir(store_dir: &Path, built: &BuiltIndex) -> std::io::Result<u64>
         }
     };
 
-    let backup = parent.join(format!("index.old-{pid}"));
+    // One swap at a time: two threads moving the old index aside would fail each other.
+    static SWAP: Mutex<()> = Mutex::new(());
+    let _swap = SWAP.lock().unwrap_or_else(PoisonError::into_inner);
+    let backup = parent.join(format!("index.old-{unique}"));
     if backup.exists() {
         let _ = goos::remove_all(&backup);
     }

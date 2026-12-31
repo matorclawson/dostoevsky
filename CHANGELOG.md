@@ -6,6 +6,10 @@ Dostoevsky is an MIT-licensed Rust engine for durable messaging and stream proce
 
 ## Unreleased
 
+### Fixed
+
+- **Two index readers in one process can update the index at the same time.** One of them used to fail to write it and report `index-not-written`. To ship after 0.6.0.
+
 ### Removed
 
 - **Breaking: the separate server and tool programs.** `dostoevsky-server`, `dostoevsky-gateway`, `dost-storage` and `dost-repair` are no longer built; use `dostoevsky serve`, `gateway`, `storage` and `repair`, with the same flags.

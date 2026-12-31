@@ -62,6 +62,14 @@ After each kill test the runner kills whatever it left running, and keeps the wo
 nothing is left. On Linux it adopts orphans, so it can find them; on macOS one orphaned early is missed. A reused process
 id could be signalled in the moment between listing and killing.
 
+## Warm reopen
+
+`ARGS=--reopen` takes no timed trial. For each engine it publishes the workload's record count, stops the server with
+`SIGTERM`, then five times starts it on the same files and times from the start of the process to the first successful
+read of the last record (`benchmarks/recovery/reopen.py`). The operating system's file cache is not dropped, so these are
+not cold starts, and a client's own connection and retry behavior is part of each time. It uses the same client
+environment as `--recovery`.
+
 ## What it refuses
 
 - a pinned archive or harness file whose digest differs from `manifest.lock.json`;
@@ -99,7 +107,8 @@ Every result is written with `"publishable": false`. Publication needs a one-rec
 disconnect fault test and an independent audit of checksums, traces and recomputed medians. `ARGS=--trace` collects
 traces; it does not show that an engine passed, and the runner does no audit.
 
-The `streams` suite does not yet cover batched publishing, consumer catch-up, cold reopen or `SIGKILL` recovery.
+The `streams` suite does not yet cover batched publishing, consumer catch-up, cold reopen or `SIGKILL` recovery
+(the separate `--reopen` run times warm reopens only).
 The manifest lists these under `not_covered` and every summary repeats them.
 
 ## Changing a pin

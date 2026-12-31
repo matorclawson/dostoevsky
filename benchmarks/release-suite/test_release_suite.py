@@ -401,5 +401,18 @@ class Results(unittest.TestCase):
         self.assertNotIn("%", other)
 
 
+class Reopen(unittest.TestCase):
+    LINE = "engine=redis records=10 reopens=2 cache=warm median_s=0.0150 min_s=0.0100 max_s=0.0200 seconds=0.0100,0.0200"
+
+    def test_a_complete_line_is_read(self):
+        cell = rs.reopen_cell(0, "noise\n" + self.LINE + "\n")
+        self.assertEqual((cell["status"], cell["records"], cell["seconds"]), ("ok", 10, [0.01, 0.02]))
+
+    def test_a_failed_exit_or_a_missing_time_fails_the_cell(self):
+        self.assertEqual(rs.reopen_cell(1, self.LINE)["status"], "FAILED")
+        self.assertEqual(rs.reopen_cell(0, self.LINE.replace(",0.0200", ""))["status"], "FAILED")
+        self.assertEqual(rs.reopen_cell(0, "")["status"], "FAILED")
+
+
 if __name__ == "__main__":
     unittest.main()

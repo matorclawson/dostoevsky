@@ -1,0 +1,135 @@
+"""Warm reopen: stop each server cleanly after N acknowledged records, start it again on the same files and time
+how long until the last record can be read.
+
+Run from the repository root with the same Python environment and SERVE_BIN and BENCH_*_SERVER/HOME variables as
+kill_peers.py. The operating system's file cache is not dropped, so this is not a cold start.
+"""
+import argparse
+import concurrent.futures
+import contextlib
+import os
+from pathlib import Path
+import select
+import signal
+import statistics
+import subprocess
+import tempfile
+import time
+
+from kill_peers import ENGINES, restart_command, value
+
+READY_WAIT = 90
+POLL = 0.002
+
+
+def command(engine, directory, addr):
+    if engine == "native":  # like the gateway: address and data as arguments, token from the environment
+        return [os.environ["BENCH_NATIVE_SERVER"], "-listen", addr, "-data", str(directory / "data")]
+    return restart_command(engine, directory, addr)
+
+
+def running(pid):
+    """False once the process has exited, including while its parent has not yet collected it."""
+    done = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    return done.returncode == 0 and not done.stdout.strip().startswith("Z")
+
+
+def stop_server(pid, seconds=60):
+    os.kill(pid, signal.SIGTERM)
+    deadline = time.monotonic() + seconds
+    while running(pid):
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"the server did not stop within {seconds} s of SIGTERM")
+        time.sleep(0.02)
+
+
+def first_read(client, addr, token, offset, process):
+    """(client, record) from the first attempt that succeeds; every failure before the deadline is a retry."""
+    deadline = time.monotonic() + READY_WAIT
+    while True:
+        if process.poll() is not None:
+            raise RuntimeError(f"the reopened server exited {process.returncode}")
+        reader = None
+        try:
+            reader = client(addr, token, 1)
+            return reader, reader.read(offset)
+        except Exception as why:
+            if reader is not None:
+                with contextlib.suppress(Exception):
+                    reader.close()
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"no read within {READY_WAIT} s: {type(why).__name__}") from why
+            time.sleep(POLL)
+
+
+def run(engine, records, reopens):
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {**os.environ, "TMPDIR": str(Path(tmp).resolve())}
+        driver = subprocess.Popen([env["SERVE_BIN"], "-engine", engine], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env)
+        server = None
+        try:
+            if not select.select([driver.stdout], [], [], READY_WAIT)[0]:
+                raise TimeoutError("initial readiness")
+            ready = driver.stdout.readline().split()
+            if ready[:1] != ["READY"]:
+                raise RuntimeError("initial server start failed")
+            fields = dict(item.split("=", 1) for item in ready[1:])
+            addr, token, pid = fields["addr"], fields["token"], int(fields["pid"])
+            directory, = Path(tmp).glob("bench-serve-*")
+            client = ENGINES["dostoevsky" if engine == "gateway" else engine]
+
+            workers = 8
+            with contextlib.closing(client(addr, token, workers)) as writer:
+                with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+                    written = list(zip(pool.map(lambda n: writer.publish(value(n)), range(records)), range(records)))
+            written.sort()
+            if len({offset for offset, _ in written}) != records:
+                raise ValueError("duplicate acknowledged offset")
+            samples = [written[0], written[records // 2], written[-1]]
+            last_offset, last_number = written[-1]
+
+            secret = {"DOSTOEVSKY_TOKEN": token} if engine in ("native", "gateway") else {}
+            seconds = []
+            stop_server(pid)
+            for _ in range(reopens):
+                start = time.monotonic()
+                server = subprocess.Popen(command(engine, directory, addr), env={**env, **secret},
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                reader, record = first_read(client, addr, token, last_offset, server)
+                seconds.append(time.monotonic() - start)
+                with contextlib.closing(reader):
+                    if record != value(last_number):
+                        raise ValueError(f"{engine}: readback differs for {last_offset}")
+                # A fresh reader: the Kafka adapter reads forward only.
+                with contextlib.closing(client(addr, token, 1)) as reader:
+                    for offset, number in samples:
+                        if reader.read(offset) != value(number):
+                            raise ValueError(f"{engine}: readback differs for {offset}")
+                stop_server(server.pid)
+                server.wait(timeout=30)
+                server = None
+            print(f"engine={engine} records={records} reopens={reopens} cache=warm "
+                  f"median_s={statistics.median(seconds):.4f} min_s={min(seconds):.4f} max_s={max(seconds):.4f} "
+                  f"seconds={','.join(f'{s:.4f}' for s in seconds)}", flush=True)
+        finally:
+            if server is not None and server.poll() is None:
+                server.kill()
+                server.wait()
+            driver.stdin.close()
+            try:
+                driver.wait(timeout=65)
+            except subprocess.TimeoutExpired:
+                driver.kill()
+                driver.wait()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("engine", choices=["native", "gateway", "nats", "redis", "kafka"])
+    parser.add_argument("--records", type=int, default=16000)
+    parser.add_argument("--reopens", type=int, default=5)
+    args = parser.parse_args()
+    if args.records < 1 or args.reopens < 1:
+        parser.error("--records and --reopens must be positive")
+    run(args.engine, args.records, args.reopens)

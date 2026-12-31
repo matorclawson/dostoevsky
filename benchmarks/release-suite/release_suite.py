@@ -602,7 +602,46 @@ def recover_engines(spec, env, results, python):
             "engines": cells}
 
 
-def run_streams(manifest, tag, archives, work, results, untagged=False, binary=None, trace=False, recovery=None):
+REOPEN_LINE = re.compile(r"^engine=\S+ records=(\d+) reopens=(\d+) cache=warm median_s=([0-9.]+) min_s=([0-9.]+) max_s=([0-9.]+) seconds=([0-9.,]+)$", re.M)
+
+
+def reopen_cell(exit_code, output):
+    """ok only for a clean exit whose own line carries one time for every reopen it claims."""
+    found = REOPEN_LINE.search(output)
+    seconds = [float(s) for s in found[6].split(",")] if found else []
+    if exit_code or not found or len(seconds) != int(found[2]):
+        return {"status": "FAILED", "exit": exit_code, "line": output.strip().splitlines()[-1] if output.strip() else ""}
+    return {"status": "ok", "exit": 0, "records": int(found[1]), "seconds": seconds,
+            "median_s": float(found[3]), "min_s": float(found[4]), "max_s": float(found[5])}
+
+
+def reopen_engines(spec, env, results, python):
+    """Stop each server cleanly after the trial's record count, restart it on the same files and time the first read of
+    the last record. The file cache is not dropped, so these are warm reopens."""
+    cells = {}
+    script = ROOT / "benchmarks/recovery/reopen.py"
+    for name, engine in spec["engines"].items():
+        if not engine["run"]:
+            cells[name] = {"status": "NOT RUN", "reason": engine["reason"]}
+            continue
+        package = RECOVERY.get(name, (None, None))[0]
+        client = {}
+        if package:
+            want, have = pinned_version(package), installed_version(python, package)
+            if have != want:
+                cells[name] = {"status": "NOT RUN", "reason": f"{package} {want} is pinned; {python} has {have or 'none'}"}
+                continue
+            client = {"client": f"{package} {have}"}
+        run = "gateway" if engine["run"] == "dostoevsky" else engine["run"]
+        code, output = run_group([python, str(script), run, "--records", str(spec["target_records"])], RECOVERY_TIMEOUT,
+                                 cwd=ROOT, env={**env, "PYTHONPATH": str(ROOT / "clients/python")})
+        (results / f"{name}.log").write_text(output)
+        cells[name] = {**reopen_cell(code, output), **client}
+    return {"complete": all(c["status"] == "ok" for c in cells.values()), "kind": "warm reopen after SIGTERM",
+            "script_sha256": digest(script, "sha256"), "publishable": False, "engines": cells}
+
+
+def run_streams(manifest, tag, archives, work, results, untagged=False, binary=None, trace=False, recovery=None, reopen=None):
     spec = manifest["suites"]["streams"]
     source = source_identity(tag, untagged, released=binary is not None)
     device, filesystem = require_local_disk(work, Path("/proc/mounts").read_text())
@@ -634,6 +673,12 @@ def run_streams(manifest, tag, archives, work, results, untagged=False, binary=N
         if binary:
             require_digest(staged, binary["sha256"])
         return {"suite": "streams-recovery", "tag": tag, **source, "dostoevsky_binary": binary_identity(binary), **taken}
+    if reopen:
+        env["SERVE_BIN"] = str(ROOT / ".dev/clients/serve")
+        taken = reopen_engines(spec, env, results, reopen)
+        if binary:
+            require_digest(staged, binary["sha256"])
+        return {"suite": "streams-reopen", "tag": tag, **source, "dostoevsky_binary": binary_identity(binary), **taken}
     if trace:
         taken = trace_engines(spec, env, results)
         if binary:
@@ -688,8 +733,9 @@ def main(argv=None):
     p.add_argument("--binary", type=Path, help="measure this released dostoevsky program in place of a build")
     p.add_argument("--trace", action="store_true", help="take the sync traces instead of the timed trials")
     p.add_argument("--recovery", action="store_true", help="run the SIGKILL recovery tests instead of the timed trials")
+    p.add_argument("--reopen", action="store_true", help="time warm reopens instead of the timed trials")
     p.add_argument("--python", default=str(ROOT / ".dev/release-suite/venv/bin/python"),
-                   help="interpreter holding the hash-pinned clients, for --recovery")
+                   help="interpreter holding the hash-pinned clients, for --recovery and --reopen")
     p.add_argument("--previous", help="earlier tag whose results to compare with")
     p.add_argument("--verify-pins", action="store_true", help="verify every pin of the suite and stop")
     p.add_argument("--cache", type=Path, default=ROOT / ".dev/release-suite/cache")
@@ -708,11 +754,11 @@ def main(argv=None):
     archives = verify_pins(manifest, "streams", key, a.cache)
     if a.verify_pins:
         return 0
-    if a.trace and a.recovery:
-        raise Refused("--trace and --recovery are separate runs")
-    if a.recovery and not os.access(a.python, os.X_OK):
+    if a.trace + a.recovery + a.reopen > 1:
+        raise Refused("--trace, --recovery and --reopen are separate runs")
+    if (a.recovery or a.reopen) and not os.access(a.python, os.X_OK):
         raise Refused(f"{a.python} is not an interpreter (benchmarks/release-suite/README.md)")
-    name = "streams-trace" if a.trace else "streams-recovery" if a.recovery else "streams"
+    name = "streams-trace" if a.trace else "streams-recovery" if a.recovery else "streams-reopen" if a.reopen else "streams"
     results = a.results / a.tag / name
     if results.exists():
         raise Refused(f"{results} exists; results are never overwritten")
@@ -725,7 +771,8 @@ def main(argv=None):
     results.mkdir(parents=True)
     keep = False
     try:
-        summary = run_streams(manifest, a.tag, archives, a.work, results, a.untagged, binary, a.trace, a.python if a.recovery else None)
+        summary = run_streams(manifest, a.tag, archives, a.work, results, a.untagged, binary, a.trace, a.python if a.recovery else None,
+                              a.python if a.reopen else None)
     except Unclean:
         keep = True
         raise
@@ -733,9 +780,9 @@ def main(argv=None):
         if not keep:
             shutil.rmtree(a.work)
     (a.results / a.tag / f"{name}.json").write_text(json.dumps(summary, indent=1) + "\n")
-    if a.recovery:
+    if a.recovery or a.reopen:
         rest = [f"{n}: {c['status']}" for n, c in summary["engines"].items() if c["status"] != "ok"]
-        print(f"recovery under {results}" + (f"; incomplete: {', '.join(rest)}" if rest else ""))
+        print(f"{name.removeprefix('streams-')} under {results}" + (f"; incomplete: {', '.join(rest)}" if rest else ""))
         return 0 if summary["complete"] else 1
     if a.trace:
         short = [f"{n} ({e['shortfall']})" for n, e in summary["engines"].items() if e["shortfall"]]

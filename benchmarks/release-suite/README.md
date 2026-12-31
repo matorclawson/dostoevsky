@@ -75,8 +75,8 @@ batched read. The report names the way beside each time.
 
 `ARGS=--batch` takes no timed trial. For each server one producer publishes the trial's record count in batches of 500,
 five times, waiting for every acknowledgement of a batch before the next, then reads each record back untimed. Each
-client batches its own way (pipelining, a producer batch, or one request per record for the gateway client), and the
-report names it beside the time.
+client batches its own way (pipelining, queued publishes with producer batching on, or one request per record for the gateway client), and the
+report names it beside the time. How many batches the Kafka client really sends is not measured.
 
 ## Warm reopen
 

@@ -716,7 +716,7 @@ def catchup_cell(exit_code, output):
 
 # How each client publishes a batch of 500.
 BATCH_WRITES = {"native": "pipelined, up to the server's window in flight", "gateway": "one request per record",
-                "kafka": "one producer batch, linger 5 ms", "nats": "500 publishes awaited together",
+                "kafka": "publishes queued with batching on, linger 5 ms", "nats": "500 publishes awaited together",
                 "redis": "one pipeline of XADD"}
 
 

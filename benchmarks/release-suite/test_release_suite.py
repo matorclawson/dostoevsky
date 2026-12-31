@@ -285,6 +285,26 @@ class Recovery(unittest.TestCase):
             else:
                 os.kill(int(mark.read_text()), signal.SIGKILL)
 
+    def test_a_cleanup_step_that_raises_is_unclean(self):
+        failures = [("stop_leftovers", OSError("ps did not start")), ("stop_leftovers", ValueError("bad ps row")),
+                    ("signal_group", subprocess.TimeoutExpired("test", 30))]
+        for step, failure in failures:
+            with self.subTest(failure=failure), mock.patch.object(rs, step, side_effect=failure):
+                with self.assertRaisesRegex(rs.Unclean, "work directory is kept"):
+                    rs.run_group(["true"], timeout=5)
+
+    def test_the_work_directory_is_removed_unless_cleanup_is_unconfirmed(self):
+        for failure, kept in ((rs.Unclean("survivor"), True), (rs.Refused("other"), False)):
+            with self.subTest(kept=kept), tempfile.TemporaryDirectory() as d:
+                work = Path(d) / "work"
+                argv = ["--suite", "streams", "--tag", "v0.0.0", "--work", str(work), "--results", str(Path(d) / "results")]
+                with mock.patch.object(rs, "verify_pins"), mock.patch.object(rs, "released_binary", return_value=None), \
+                        mock.patch.object(rs, "require_driver_workload"), \
+                        mock.patch.object(rs, "run_streams", side_effect=failure):
+                    with self.assertRaises(type(failure)):
+                        rs.main(argv)
+                self.assertEqual(work.exists(), kept)
+
     def test_another_client_version_is_not_run(self):
         spec = {"engines": {"redis": {"run": "redis"}}}
         with mock.patch.object(rs, "installed_version", return_value="0.0.1"):

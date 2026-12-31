@@ -544,18 +544,23 @@ def run_group(command, timeout, grace=90, **kw):
     with tempfile.TemporaryFile() as out:
         proc = subprocess.Popen(command, stdout=out, stderr=subprocess.STDOUT, start_new_session=True, **kw)
         try:
-            proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            late = True
-            seen = descendants(proc.pid) | {proc.pid}
-            signal_group(proc.pid, signal.SIGTERM)
             try:
-                proc.wait(timeout=grace)
+                proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
-                pass
-        signal_group(proc.pid, signal.SIGKILL)
-        proc.wait(timeout=30)
-        stop_leftovers(seen)  # also after a normal exit: a test that crashed can leave its server behind
+                late = True
+                seen = descendants(proc.pid) | {proc.pid}
+                signal_group(proc.pid, signal.SIGTERM)
+                try:
+                    proc.wait(timeout=grace)
+                except subprocess.TimeoutExpired:
+                    pass
+            signal_group(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=30)
+            stop_leftovers(seen)  # also after a normal exit: a test that crashed can leave its server behind
+        except Unclean:
+            raise
+        except BaseException as why:  # any other failure here leaves the cleanup unconfirmed
+            raise Unclean(f"cleanup of a recovery test failed ({why!r}); the work directory is kept") from why
         out.seek(0)
         output = out.read().decode(errors="replace")
     return (124, f"{output}\ntimed out after {timeout} s\n") if late else (proc.returncode, output)

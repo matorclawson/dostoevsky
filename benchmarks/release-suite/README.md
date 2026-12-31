@@ -74,6 +74,14 @@ retries are part of each time. A reopened server that exits before it is asked t
 checked. It uses the same client
 environment as `--recovery`.
 
+## Disconnect fault
+
+`ARGS=--disconnect` takes no timed trial. For each engine a proxy delivers one publish to the server, drops the reply
+and cuts the connection (`benchmarks/recovery/disconnect.py`). A cell is `ok` only if the client reports that publish as
+failed and the server holds exactly one copy afterwards. It is one publish on one connection, cut after the server has
+answered: it does not cover a cut before the request arrives, a stalled connection, or Kafka, whose client reconnects
+around the proxy.
+
 ## What it refuses
 
 - a pinned archive or harness file whose digest differs from `manifest.lock.json`;

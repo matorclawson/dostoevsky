@@ -697,7 +697,46 @@ def reopen_engines(spec, env, results, python):
             "script_sha256": digest(script, "sha256"), "publishable": False, "engines": cells}
 
 
-def run_streams(manifest, tag, archives, work, results, untagged=False, binary=None, trace=False, recovery=None, reopen=None):
+DISCONNECT_LINE = re.compile(r"^engine=\S+ publish=(acknowledged|raised:\w+) copies=(\d+)$", re.M)
+
+
+def disconnect_cell(exit_code, output):
+    """ok only if the client reported the publish as failed and the server holds it exactly once."""
+    found = DISCONNECT_LINE.search(output)
+    if exit_code or not found:
+        return {"status": "FAILED", "exit": exit_code, "line": output.strip().splitlines()[-1] if output.strip() else ""}
+    ok = found[1] != "acknowledged" and found[2] == "1"
+    return {"status": "ok" if ok else "FAILED", "exit": 0, "publish": found[1], "copies": int(found[2])}
+
+
+def disconnect_engines(spec, env, results, python):
+    """Deliver one publish to each server, drop the reply and cut the connection, then count the copies it holds."""
+    cells = {}
+    script = ROOT / "benchmarks/recovery/disconnect.py"
+    for name, engine in spec["engines"].items():
+        if not engine["run"] or engine["run"] == "kafka":
+            cells[name] = {"status": "NOT RUN",
+                           "reason": engine.get("reason") or "the client reconnects around the fault proxy"}
+            continue
+        package = RECOVERY.get(name, (None, None))[0]
+        client = {}
+        if package:
+            want, have = pinned_version(package), installed_version(python, package)
+            if have != want:
+                cells[name] = {"status": "NOT RUN", "reason": f"{package} {want} is pinned; {python} has {have or 'none'}"}
+                continue
+            client = {"client": f"{package} {have}"}
+        run = "gateway" if engine["run"] == "dostoevsky" else engine["run"]
+        code, output = run_group([python, str(script), run], RECOVERY_TIMEOUT, cwd=ROOT,
+                                 env={**env, "PYTHONPATH": str(ROOT / "clients/python")})
+        (results / f"{name}.log").write_text(output)
+        cells[name] = {**disconnect_cell(code, output), **client}
+    return {"complete": all(c["status"] == "ok" for c in cells.values()), "kind": "reply dropped and connection cut",
+            "script_sha256": digest(script, "sha256"), "publishable": False, "engines": cells}
+
+
+def run_streams(manifest, tag, archives, work, results, untagged=False, binary=None, trace=False, recovery=None, reopen=None,
+                disconnect=None):
     spec = manifest["suites"]["streams"]
     source = source_identity(tag, untagged, released=binary is not None)
     device, filesystem = require_local_disk(work, Path("/proc/mounts").read_text())
@@ -729,6 +768,12 @@ def run_streams(manifest, tag, archives, work, results, untagged=False, binary=N
         if binary:
             require_digest(staged, binary["sha256"])
         return {"suite": "streams-recovery", "tag": tag, **source, "dostoevsky_binary": binary_identity(binary), **taken}
+    if disconnect:
+        env["SERVE_BIN"] = str(ROOT / ".dev/clients/serve")
+        taken = disconnect_engines(spec, env, results, disconnect)
+        if binary:
+            require_digest(staged, binary["sha256"])
+        return {"suite": "streams-disconnect", "tag": tag, **source, "dostoevsky_binary": binary_identity(binary), **taken}
     if reopen:
         env["SERVE_BIN"] = str(ROOT / ".dev/clients/serve")
         taken = reopen_engines(spec, env, results, reopen)
@@ -790,8 +835,9 @@ def main(argv=None):
     p.add_argument("--trace", action="store_true", help="take the sync traces instead of the timed trials")
     p.add_argument("--recovery", action="store_true", help="run the SIGKILL recovery tests instead of the timed trials")
     p.add_argument("--reopen", action="store_true", help="time warm reopens instead of the timed trials")
+    p.add_argument("--disconnect", action="store_true", help="run the disconnect fault test instead of the timed trials")
     p.add_argument("--python", default=str(ROOT / ".dev/release-suite/venv/bin/python"),
-                   help="interpreter holding the hash-pinned clients, for --recovery and --reopen")
+                   help="interpreter holding the hash-pinned clients, for --recovery, --reopen and --disconnect")
     p.add_argument("--previous", help="earlier tag whose results to compare with")
     p.add_argument("--verify-pins", action="store_true", help="verify every pin of the suite and stop")
     p.add_argument("--cache", type=Path, default=ROOT / ".dev/release-suite/cache")
@@ -810,11 +856,11 @@ def main(argv=None):
     archives = verify_pins(manifest, "streams", key, a.cache)
     if a.verify_pins:
         return 0
-    if a.trace + a.recovery + a.reopen > 1:
-        raise Refused("--trace, --recovery and --reopen are separate runs")
-    if (a.recovery or a.reopen) and not os.access(a.python, os.X_OK):
+    if a.trace + a.recovery + a.reopen + a.disconnect > 1:
+        raise Refused("--trace, --recovery, --reopen and --disconnect are separate runs")
+    if (a.recovery or a.reopen or a.disconnect) and not os.access(a.python, os.X_OK):
         raise Refused(f"{a.python} is not an interpreter (benchmarks/release-suite/README.md)")
-    name = "streams-trace" if a.trace else "streams-recovery" if a.recovery else "streams-reopen" if a.reopen else "streams"
+    name = "streams-trace" if a.trace else "streams-recovery" if a.recovery else "streams-reopen" if a.reopen else "streams-disconnect" if a.disconnect else "streams"
     results = a.results / a.tag / name
     if results.exists():
         raise Refused(f"{results} exists; results are never overwritten")
@@ -828,7 +874,7 @@ def main(argv=None):
     keep = False
     try:
         summary = run_streams(manifest, a.tag, archives, a.work, results, a.untagged, binary, a.trace, a.python if a.recovery else None,
-                              a.python if a.reopen else None)
+                              a.python if a.reopen else None, a.python if a.disconnect else None)
     except Unclean:
         keep = True
         raise
@@ -836,7 +882,7 @@ def main(argv=None):
         if not keep:
             shutil.rmtree(a.work)
     (a.results / a.tag / f"{name}.json").write_text(json.dumps(summary, indent=1) + "\n")
-    if a.recovery or a.reopen:
+    if a.recovery or a.reopen or a.disconnect:
         rest = [f"{n}: {c['status']}" for n, c in summary["engines"].items() if c["status"] != "ok"]
         print(f"{name.removeprefix('streams-')} under {results}" + (f"; incomplete: {', '.join(rest)}" if rest else ""))
         return 0 if summary["complete"] else 1

@@ -1,5 +1,8 @@
 """Offline tests: nothing is downloaded and no server is started."""
 import copy
+import threading
+import socket
+import contextlib
 import os
 import re
 import signal
@@ -16,6 +19,7 @@ import release_suite as rs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "recovery"))
 import reopen
+import disconnect
 
 LINE = (
     "trial={n} engine=rust-{e} workers={w} result=ok acked=10 verified=10 records/s={r} elapsed_s=1.00 p50_us=10 "
@@ -500,6 +504,74 @@ class StorageClass(unittest.TestCase):
         for other in ({"class": "network", "source": "s"}, None):
             self.assertEqual(rs.differences(at(local), at(other)), ["venue storage class"])
             self.assertIn("venue storage class", rs.delta_table(at(local), at(other)))
+
+
+class FakeStore:
+    """A length-free line server: each 512-byte record sent is stored and answered with its offset."""
+
+    def __init__(self):
+        self.records = []
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.addr = "127.0.0.1:%d" % self.listener.getsockname()[1]
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        with contextlib.suppress(OSError):
+            while True:
+                threading.Thread(target=self.serve, args=(self.listener.accept()[0],), daemon=True).start()
+
+    def serve(self, connection):
+        with connection, contextlib.suppress(OSError):
+            while record := connection.recv(512, socket.MSG_WAITALL):
+                self.records.append(record)
+                connection.sendall(b"%d\n" % (len(self.records) - 1))
+
+    def client(self, retries):
+        store = self
+
+        class Client:
+            def __init__(self, addr, token, workers):
+                host, port = addr.rsplit(":", 1)
+                self.addr, self.socket = (host, int(port)), None
+
+            def publish(self, data):
+                for attempt in range(retries + 1):
+                    self.socket = self.socket or socket.create_connection(self.addr, timeout=10)
+                    self.socket.sendall(data)
+                    if reply := self.socket.recv(64):
+                        return int(reply)
+                    self.close()
+                raise ConnectionError("no reply")
+
+            def read(self, offset):
+                return store.records[offset]
+
+            def close(self):
+                if self.socket:
+                    self.socket.close()
+                    self.socket = None
+
+        return Client
+
+
+class Disconnect(unittest.TestCase):
+    def probe(self, retries):
+        store = FakeStore()
+        self.addCleanup(store.listener.close)
+        return disconnect.probe("fake", store.client(retries), store.addr, "", settle=0.1)
+
+    def test_a_client_that_reports_the_cut_leaves_one_copy(self):
+        self.assertEqual(self.probe(0), ("raised ConnectionError", 1))
+
+    def test_a_client_that_retries_silently_is_caught(self):
+        self.assertEqual(self.probe(1), ("acknowledged", 2))
+
+    def test_only_a_reported_failure_with_one_copy_is_ok(self):
+        line = "engine=redis publish={} copies={}"
+        self.assertEqual(rs.disconnect_cell(0, line.format("raised:ConnectionError", 1))["status"], "ok")
+        for publish, held in (("acknowledged", 1), ("acknowledged", 2), ("raised:X", 2), ("raised:X", 0)):
+            self.assertEqual(rs.disconnect_cell(0, line.format(publish, held))["status"], "FAILED")
+        self.assertEqual(rs.disconnect_cell(1, line.format("raised:X", 1))["status"], "FAILED")
 
 
 if __name__ == "__main__":

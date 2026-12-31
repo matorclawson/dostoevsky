@@ -34,7 +34,7 @@ const STATE_FILE: &str = "state.bin";
 const TAGS_FILE: &str = "tags.bin";
 
 const CATALOG_MAGIC: &[u8; 8] = b"DMICAT06";
-const DICT_MAGIC: &[u8; 8] = b"DMIDIC02";
+const DICT_MAGIC: &[u8; 8] = b"DMIDIC03";
 const POSTINGS_MAGIC: &[u8; 8] = b"DMIPST02";
 const TAGS_MAGIC: &[u8; 8] = b"DMITAG01";
 
@@ -189,36 +189,54 @@ pub struct IntersectResult {
 
 /// Returns the separator byte length at `bytes[i]`, or `0` if `bytes[i]` is a term byte.
 ///
-/// Separators are every ASCII byte other than `[A-Za-z0-9_]`, U+00A0 (`C2 A0`),
-/// and U+2000..=U+206F (`E2 80 80..=BF`, `E2 81 80..=AF`).
+/// Separators are every ASCII byte other than `[A-Za-z0-9_]`, U+00A0, U+00A1, U+00AB, U+00BB,
+/// U+00BF, U+2000..=U+206F, and CJK and fullwidth punctuation.
 fn separator_len(bytes: &[u8], i: usize) -> usize {
     let b = bytes[i];
     if b < 0x80 {
-        if b.is_ascii_alphanumeric() || b == b'_' {
-            0
-        } else {
-            1
-        }
-    } else if b == 0xC2 && i + 1 < bytes.len() && bytes[i + 1] == 0xA0 {
-        2
-    } else if b == 0xE2
-        && i + 2 < bytes.len()
-        && ((bytes[i + 1] == 0x80 && (0x80..=0xBF).contains(&bytes[i + 2]))
-            || (bytes[i + 1] == 0x81 && (0x80..=0xAF).contains(&bytes[i + 2])))
-    {
-        3
-    } else {
-        0
+        return usize::from(!(b.is_ascii_alphanumeric() || b == b'_'));
+    }
+    let len = match b {
+        0xC2 => 2,
+        0xE2 | 0xE3 | 0xEF => 3,
+        _ => return 0,
+    };
+    let Some(Ok(one)) = bytes.get(i..i + len).map(std::str::from_utf8) else {
+        return 0;
+    };
+    match one.chars().next() {
+        Some(
+            '\u{a0}' | '\u{a1}' | '\u{ab}' | '\u{bb}' | '\u{bf}' // Latin punctuation
+            | '\u{2000}'..='\u{206f}'
+            // CJK punctuation, leaving the iteration marks and numerals at U+3005..=U+3007 and U+3021..=U+302F.
+            | '\u{3000}'..='\u{3004}' | '\u{3008}'..='\u{3020}' | '\u{3030}' | '\u{303d}'..='\u{303f}' | '\u{30fb}'
+            // Fullwidth and halfwidth punctuation.
+            | '\u{ff01}'..='\u{ff0f}' | '\u{ff1a}'..='\u{ff20}' | '\u{ff3b}'..='\u{ff40}' | '\u{ff5b}'..='\u{ff65}',
+        ) => len,
+        _ => 0,
     }
 }
 
-/// Split document bytes into 1..=64-byte terms, folding only ASCII uppercase letters.
+/// The form a term is indexed and queried under. Valid UTF-8 is lowercased, uppercased and
+/// lowercased again, so `Straße`, `STRASSE` and `STRAẞE` agree. There is no Unicode
+/// normalization: composed and decomposed accents stay different terms.
+fn fold_term(raw: &[u8]) -> Vec<u8> {
+    match std::str::from_utf8(raw) {
+        Ok(text) if !text.is_ascii() => text
+            .chars()
+            .flat_map(char::to_lowercase)
+            .flat_map(char::to_uppercase)
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+            .into_bytes(),
+        _ => raw.to_ascii_lowercase(),
+    }
+}
+
+/// Split document bytes into 1..=64-byte terms, folding case as [`fold_term`] does.
 /// Runs longer than 64 bytes are skipped without truncation.
 pub fn tokenize(bytes: &[u8], mut emit: impl FnMut(&[u8])) {
-    tokenize_raw(bytes, |raw| {
-        let lowered: Vec<u8> = raw.iter().map(u8::to_ascii_lowercase).collect();
-        emit(&lowered);
-    });
+    tokenize_raw(bytes, |raw| emit(&fold_term(raw)));
 }
 
 fn tokenize_raw(bytes: &[u8], mut emit: impl FnMut(&[u8])) {
@@ -274,7 +292,7 @@ fn split_compound_parts(raw: &[u8]) -> Vec<Vec<u8>> {
     if !cur.is_empty() {
         parts.push(cur);
     }
-    parts
+    parts.iter().map(|part| fold_term(part)).collect()
 }
 
 fn fold_english_suffix(word: &[u8]) -> Option<Vec<u8>> {
@@ -372,7 +390,7 @@ fn collect_doc_terms(bytes: &[u8]) -> (u32, TermFreqs) {
     let mut doc_len = 0u32;
     tokenize_raw(bytes, |raw| {
         doc_len = doc_len.saturating_add(1);
-        let exact: Vec<u8> = raw.iter().map(u8::to_ascii_lowercase).collect();
+        let exact = fold_term(raw);
         if let Some(cnt) = term_freqs.get_mut(&exact) {
             *cnt = cnt.saturating_add(1);
         } else {
@@ -410,7 +428,7 @@ fn build_query_groups(raw_terms: &[&str]) -> Vec<QueryGroup> {
     let mut groups = BTreeMap::<Vec<u8>, BTreeSet<Vec<u8>>>::new();
     for raw_arg in raw_terms {
         tokenize_raw(raw_arg.as_bytes(), |raw| {
-            let exact: Vec<u8> = raw.iter().map(u8::to_ascii_lowercase).collect();
+            let exact = fold_term(raw);
             let entry = groups.entry(exact.clone()).or_default();
             if let Some(dkey) = derived_key(&exact) {
                 entry.insert(dkey);
@@ -450,7 +468,7 @@ pub fn parse_query_terms(raw_terms: &[&str]) -> Result<Vec<String>> {
             let sep = separator_len(bytes, i);
             if sep > 0 {
                 if !buf.is_empty() {
-                    let term = String::from_utf8(std::mem::take(&mut buf))
+                    let term = String::from_utf8(fold_term(&std::mem::take(&mut buf)))
                         .map_err(|_| invalid("search term must be valid UTF-8"))?;
                     out.insert(term);
                     count += 1;
@@ -460,12 +478,12 @@ pub fn parse_query_terms(raw_terms: &[&str]) -> Result<Vec<String>> {
                 if buf.len() >= MAX_TERM_BYTES {
                     return Err(invalid("search term exceeds 64 bytes"));
                 }
-                buf.push(bytes[i].to_ascii_lowercase());
+                buf.push(bytes[i]);
                 i += 1;
             }
         }
         if !buf.is_empty() {
-            let term = String::from_utf8(buf).map_err(|_| invalid("search term must be valid UTF-8"))?;
+            let term = String::from_utf8(fold_term(&buf)).map_err(|_| invalid("search term must be valid UTF-8"))?;
             out.insert(term);
             count += 1;
         }
@@ -2260,7 +2278,7 @@ fn search_at_pinned_snapshot(
         if opts.rank == RankMode::Bm25 {
             tokenize_raw(bytes, |raw| {
                 doc_len = doc_len.saturating_add(1);
-                let exact: Vec<u8> = raw.iter().map(u8::to_ascii_lowercase).collect();
+                let exact = fold_term(raw);
                 if wanted_bm25.contains(exact.as_slice()) {
                     *counts.entry(exact.clone()).or_insert(0) += 1;
                 }
@@ -3344,16 +3362,40 @@ mod tests {
     }
 
     #[test]
+    fn folds_case_and_splits_latin_and_cjk_punctuation() {
+        let terms = |text: &str| {
+            let mut out = Vec::new();
+            tokenize(text.as_bytes(), |t| out.push(String::from_utf8_lossy(t).into_owned()));
+            out
+        };
+        for (query, text) in [
+            ("BUDGET", "budget"),
+            ("école", "ÉCOLE"),
+            ("año", "AÑO"),
+            ("strasse", "Straße"),
+            ("STRAẞE", "strasse"),
+            ("cómo", "¿Cómo?"),
+            ("über", "«Über»"),
+            ("東京", "会議。東京、大阪"),
+            ("東京", "（東京）！"),
+        ] {
+            let wanted = parse_query_terms(&[query]).unwrap();
+            assert!(terms(text).contains(&wanted[0]), "{query} in {text}");
+        }
+        assert_eq!(terms("佐々木・太郎"), ["佐々木", "太郎"]);
+    }
+
+    #[test]
     fn tokenizes_ascii_and_unicode_separators() {
         assert_eq!(collect_terms("foo-bar"), vec!["foo", "bar"]);
         assert_eq!(collect_terms("en\u{2013}dash"), vec!["en", "dash"]);
         assert_eq!(collect_terms("\u{201c}quoted\u{201d}"), vec!["quoted"]);
         assert_eq!(collect_terms("nbsp\u{00a0}joined"), vec!["nbsp", "joined"]);
-        assert_eq!(collect_terms("wide\u{3000}kept"), vec!["wide\u{3000}kept"]);
+        assert_eq!(collect_terms("wide\u{3000}split"), vec!["wide", "split"]);
         assert_eq!(collect_terms("snake_case 42x"), vec!["snake_case", "42x"]);
         assert_eq!(
             collect_terms("MixedCase \u{00c9}CLAIR"),
-            vec!["mixedcase", "\u{00c9}clair"]
+            vec!["mixedcase", "\u{00e9}clair"]
         );
     }
 
@@ -4151,11 +4193,11 @@ mod tests {
         assert_eq!(retry_res.results[1].key, "eng/morph/d02");
         assert!(retry_res.results[0].score.unwrap() > retry_res.results[1].score.unwrap());
 
-        // 4. Legacy DMIDIC01 magic is rejected even with matching MANIFEST and triggers clean rebuild to DMIDIC02.
+        // 4. Legacy DMIDIC01 magic is rejected even with matching MANIFEST and triggers clean rebuild to the current magic.
         let idx_dir = index_dir_path(&dir);
         let dict_path = idx_dir.join(DICT_FILE);
         let mut dict_bytes = fs::read(&dict_path).unwrap();
-        assert_eq!(&dict_bytes[..8], b"DMIDIC02");
+        assert_eq!(&dict_bytes[..8], DICT_MAGIC);
         dict_bytes[..8].copy_from_slice(b"DMIDIC01");
         fs::write(&dict_path, &dict_bytes).unwrap();
         let mut names = vec![CATALOG_FILE, DICT_FILE, POSTINGS_FILE, STATE_FILE, TAGS_FILE];
@@ -4169,7 +4211,7 @@ mod tests {
 
         let rebuilt = search_ranked(&node, &dir, &["heartbeat", "timeout"], None, "", 10, RankMode::Bm25).unwrap();
         assert_eq!(rebuilt.results[0].key, "eng/comp/d01");
-        assert_eq!(&fs::read(&dict_path).unwrap()[..8], b"DMIDIC02");
+        assert_eq!(&fs::read(&dict_path).unwrap()[..8], DICT_MAGIC);
 
         // 5. Incremental catch-up indexes derived tokens for newly appended records too.
         put_doc(

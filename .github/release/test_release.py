@@ -147,9 +147,11 @@ class FirstPublishTest(unittest.TestCase):
             return (404, None) if url.endswith(absent) else (200, {})
 
         said = io.StringIO()
-        with mock.patch.object(self.plan, "ask", ask), mock.patch.dict(
-            os.environ, {"NPM_PACKAGE": "@scope/name"}
-        ), contextlib.redirect_stderr(said):
+        with (
+            mock.patch.object(self.plan, "ask", ask),
+            mock.patch.dict(os.environ, {"NPM_PACKAGE": "@scope/name"}),
+            contextlib.redirect_stderr(said),
+        ):
             try:
                 self.plan.require_projects()
             except SystemExit:

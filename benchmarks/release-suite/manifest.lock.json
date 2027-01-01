@@ -125,6 +125,36 @@
      "checksum_source": "GitHub release asset digest, https://api.github.com/repos/asg017/sqlite-vec/releases/tags/v0.1.9"
     }
    }
+  },
+  "beir-fiqa": {
+   "version": "download of 2026-12-30",
+   "platforms": {
+    "linux-x86_64": {
+     "url": "https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/fiqa.zip",
+     "sha256": "32c7df99ed21252fdfb2cf3f5673502a8d245ee0c44c4a133570d92ce2b3ad02",
+     "checksum_source": "computed from the download of 2026-12-30; BEIR publishes no sha256"
+    },
+    "linux-aarch64": {
+     "url": "https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/fiqa.zip",
+     "sha256": "32c7df99ed21252fdfb2cf3f5673502a8d245ee0c44c4a133570d92ce2b3ad02",
+     "checksum_source": "computed from the download of 2026-12-30; BEIR publishes no sha256"
+    }
+   }
+  },
+  "beir-scifact": {
+   "version": "download of 2026-12-30",
+   "platforms": {
+    "linux-x86_64": {
+     "url": "https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip",
+     "sha256": "536e14446a0ba56ed1398ab1055f39fe852686ecad24a6306c80c490fa8e0165",
+     "checksum_source": "computed from the download of 2026-12-30; BEIR publishes no sha256"
+    },
+    "linux-aarch64": {
+     "url": "https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip",
+     "sha256": "536e14446a0ba56ed1398ab1055f39fe852686ecad24a6306c80c490fa8e0165",
+     "checksum_source": "computed from the download of 2026-12-30; BEIR publishes no sha256"
+    }
+   }
   }
  },
  "releases": {},
@@ -148,7 +178,10 @@
   "benchmarks/clients/rust/worker/Cargo.lock": "65d1fc599d52eefad80fa2dd28775874ec18308a72326184ce08144b9921ae25",
   "benchmarks/clients/rust/worker/Cargo.toml": "fceb5a86d707aaa30f2fdebe9b15e65496237460210527c63329103398959c47",
   "benchmarks/clients/rust/worker/src/adapters.rs": "71e3e4c03f565b77b7259bf9f1bca58caa4407886823e26678d385f8ec42ba03",
-  "benchmarks/clients/rust/worker/src/main.rs": "fda2c3b01d33f2a2ba1d06e7f51e1c8c80c0576c02364a969e8a913babcf55fc"
+  "benchmarks/clients/rust/worker/src/main.rs": "fda2c3b01d33f2a2ba1d06e7f51e1c8c80c0576c02364a969e8a913babcf55fc",
+  "benchmarks/retrieval/beir_run.py": "5da51e14ca85fa9fd9c4dfe5e972c3007e25db3e276a9541da10803691f77be4",
+  "benchmarks/retrieval/make_run.py": "0606bcddaf845580a3d1c27fc60ec466aa5cf6d9212599af986754491a0a4053",
+  "benchmarks/retrieval/fts5_run.py": "a0e5f53df94780db4d32e1fb352474441a3c9cda4826a8eceaa10877ff0f0c2e"
  },
  "suites": {
   "streams": {
@@ -220,7 +253,20 @@
    ]
   },
   "retrieval": {
-   "status": "not implemented"
+   "status": "runnable",
+   "artifacts": [
+    "beir-fiqa",
+    "beir-scifact"
+   ],
+   "corpora": {
+    "fiqa": "beir-fiqa",
+    "scifact": "beir-scifact"
+   },
+   "not_covered": [
+    "timing and memory",
+    "BrowseComp-Plus and the Lucene comparison",
+    "engines other than SQLite FTS5"
+   ]
   },
   "vector": {
    "status": "not implemented",

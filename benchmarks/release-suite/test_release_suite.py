@@ -145,6 +145,37 @@ class LockFiles(unittest.TestCase):
         self.assertIn(f'name = "dostoevsky-client"\nversion = "{version}"\n', lock)
 
 
+class Retrieval(unittest.TestCase):
+    def test_the_manifest_and_the_script_pin_the_same_corpora(self):
+        m = rs.load_manifest()
+        for platform in m["platforms"]:
+            rs.require_corpus_pins(m, platform)
+        m["artifacts"]["beir-fiqa"]["platforms"]["linux-x86_64"] = {"url": "https://x/fiqa.zip", "sha256": "0" * 64}
+        with self.assertRaisesRegex(rs.Refused, "beir-fiqa"):
+            rs.require_corpus_pins(m, "linux-x86_64")
+
+    def test_its_scripts_are_pinned_and_it_takes_no_streams_options(self):
+        pinned = rs.load_manifest()["harness_files"]
+        for name in ("beir_run.py", "make_run.py", "fts5_run.py"):
+            self.assertIn(f"benchmarks/retrieval/{name}", pinned)
+        with self.assertRaisesRegex(rs.Refused, "streams suite"):
+            rs.main(["--suite", "retrieval", "--tag", "v0", "--trace"])
+
+    def test_a_change_is_given_only_for_comparable_runs_and_one_sqlite(self):
+        def run(tag, value, sqlite="3.50", **changed):
+            systems = {name: {"ndcg_cut_10": value} for name in ("mem", "fts5")}
+            return {"tag": tag, "tag_exists": True, "harness": {"a": "a"}, "sqlite": sqlite,
+                    "corpora": {"fiqa": {"systems": systems}}, **changed}
+
+        table = rs.accuracy_delta_table(run("v1", 0.4), run("v2", 0.5, sqlite="3.51"))
+        self.assertIn("| fiqa | mem | ndcg_cut_10 | 0.4 | 0.5 | +0.1000 |", table)
+        self.assertIn("| fiqa | fts5 | ndcg_cut_10 | 0.4 | 0.5 | n/a |", table)
+        self.assertIn("difference of the rounded means", table)
+        table = rs.accuracy_delta_table(run("v1", 0.4), run("v2", 0.5, tag_exists=False))
+        self.assertIn("not comparable", table)
+        self.assertNotIn("+0.1000", table)
+
+
 class Released(unittest.TestCase):
     def test_only_the_program_the_manifest_records_for_that_tag_is_measured(self):
         with tempfile.TemporaryDirectory() as d:

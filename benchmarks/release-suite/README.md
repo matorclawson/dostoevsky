@@ -28,7 +28,8 @@ result records both commits, the digest and its source.
 | Suite | State |
 |---|---|
 | `streams` | Runs: Dostoevsky (native and gateway), Kafka, NATS JetStream and Redis Streams, through `benchmarks/clients` with the Rust worker. Iggy, Redpanda and Valkey are listed as `NOT RUN`. |
-| `retrieval`, `vector`, `memory`, `workflow` | Not implemented. Asking for one, or for `all`, fails. |
+| `retrieval` | Runs: ranking accuracy (nDCG@10, recall@100) of `dostoevsky mem` and SQLite FTS5, with and without porter stemming, on the pinned BEIR FiQA and SciFact test queries, through `benchmarks/retrieval/beir_run.py`. Nothing is timed. |
+| `vector`, `memory`, `workflow` | Not implemented. Asking for one, or for `all`, fails. |
 
 **No publishable run exists.** Untagged rehearsals have run the timed trials on Linux aarch64 and x86_64, and the
 sync traces on x86_64. They show that the runner works; none of their figures describes a release. Parsing, summaries,
@@ -39,6 +40,14 @@ the delta table and the refusals are also tested offline (`make release-suite-te
 Linux (x86_64 or aarch64), Python 3.12 or later, the repository's Rust toolchain with the crates of both
 `benchmarks/clients/rust` workspaces already fetched, a C toolchain and `make`. Nothing is installed on the host:
 archives are unpacked under `.dev/release-suite/work` and removed afterwards.
+
+## Retrieval
+
+`SUITE=retrieval` takes the same tag and `--binary` rules as `streams`. It needs no disk check, because it times
+nothing. Each corpus's result, three run files and log are kept. A run with `--previous` writes `retrieval-delta.md`
+with differences of the means; none is given when either run is untagged or the harness differs, and none for FTS5
+when the SQLite version differs (the comparator is whatever the interpreter links). The BEIR archives have no
+publisher sha256: the pins are digests of the download of 2026-12-30.
 
 ## Sync traces
 

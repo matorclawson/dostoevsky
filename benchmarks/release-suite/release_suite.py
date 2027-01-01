@@ -842,7 +842,11 @@ def main(argv=None):
     else:
         # Listed by what other suites take, so an option added for streams is never silently ignored.
         shared = {"suite", "tag", "untagged", "binary", "previous", "verify_pins", "cache", "work", "results"}
-        extra = sorted(f"--{k.replace('_', '-')}" for k, v in vars(a).items() if k not in shared and v != p.get_default(k))
+        # Parsed again over a marker: argparse leaves it in place unless the option was supplied, even at its default.
+        absent = object()
+        others = [k for k in vars(a) if k not in shared]
+        given = p.parse_args(argv, argparse.Namespace(**dict.fromkeys(others, absent)))
+        extra = sorted(f"--{k.replace('_', '-')}" for k in others if getattr(given, k) is not absent)
         if extra:
             raise Refused(f"{', '.join(extra)}: only the streams suite takes this, not {suite}")
     binary = released_binary(manifest, a.tag, key, a.binary)

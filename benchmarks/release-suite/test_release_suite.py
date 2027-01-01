@@ -148,7 +148,8 @@ class Retrieval(unittest.TestCase):
         pinned = rs.load_manifest()["harness_files"]
         for name in ("beir_run.py", "make_run.py", "fts5_run.py"):
             self.assertIn(f"benchmarks/retrieval/{name}", pinned)
-        for option in (["--trace"], ["--recovery"], ["--python", "elsewhere"]):
+        for option in (["--trace"], ["--recovery"], ["--python", "elsewhere"],
+                       ["--python", str(rs.ROOT / ".dev/release-suite/venv/bin/python")]):
             with self.assertRaisesRegex(rs.Refused, f"{option[0]}: only the streams suite"):
                 rs.main(["--suite", "retrieval", "--tag", "v0", *option])
 

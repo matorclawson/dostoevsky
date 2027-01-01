@@ -12,7 +12,10 @@ try{
  const key=randomBytes(32).toString('hex'),keyFile=path.join(d,'key'),src=path.join(d,'in'),out=path.join(d,'out')
  fs.writeFileSync(keyFile,key,{mode:0o600})
  fs.writeFileSync(src,JSON.stringify({now_ts:1800000000,lanes:[{slug:'a',group:'G',commits:[],sessions:[]}],proof_packets:[{schema:'zeo.proof-packet/v1',project:'demo/task',task_id:'case',status:'HELD',staged_at:'2026-12-30T00:00:00Z',summary:'needle'}]}))
- execFileSync('python3',['-IB','pack.py',src,out,'--key-file',keyFile])
+ // Set DOST_SEAL to exercise a specific native writer; otherwise test pack.py.
+ const writer=process.env.DOST_SEAL
+ if(writer) execFileSync(writer,['pack',src,out,'--key-file',keyFile])
+ else execFileSync('python3',['-IB','pack.py',src,out,'--key-file',keyFile])
  const good=fs.readFileSync(out),H=28,P=16384
  const open=(bytes,k=key)=>{const v=new Reader(new Blob([bytes]));return v.unlock(k).then(r=>[v,r])}
  const readAll=async bytes=>{const [v,r]=await open(bytes);for await(const row of v.events(1,r.lo,r.hi+1))void row;await v.search('needle');v.close()}

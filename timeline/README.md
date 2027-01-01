@@ -15,8 +15,12 @@ Use Rust with wasm32-unknown-unknown installed, a C/C++ toolchain, CMake, Python
     python3 -IB stress.py > "$evidence/stress.csv"
     bash test-history.sh
     python3 -IB stream-test.py
+    node reject-test.mjs
+    DOST_SEAL="$PWD/dost-seal" node reject-test.mjs
 
 Build outputs are local. The two pinned HTML fixtures in fleet/ are compatibility controls. The generated ZEO-Progress-Timeline-LIVE.html embeds the current Wasm reader. Use trusted inputs in a private directory with sufficient scratch space.
+
+The two reject-test runs exercise the Python and native writers respectively with synthetic data. They check wrong-key and selected corruption failures in Node; they do not qualify browser or deployment behavior.
 
     umask 077
     ./dost-seal pack /private/inventory.json /private/new.dost --new-key /private/new.key

@@ -10,11 +10,13 @@ with tempfile.TemporaryDirectory() as tmp:
   out=d/name
   subprocess.run(cmd+[src,out,'--key-file',key],check=True,capture_output=True)
   subprocess.run(['node','integers-test.mjs',out,key,json.dumps([str(i) for i in INTS])],check=True)
-  for bad in [str(2**64),str(-(2**63)-1),'1e400','NaN']:
+  for bad in [str(2**64),str(-(2**63)-1),'1e400','-1e400','1e-400','-0.'+'0'*400+'1','NaN','Infinity']:
    text=src.read_text().replace('0.125',bad)
    (d/'bad').write_text(text);(d/'bad.json').write_text(json.dumps(packet).replace('0.125',bad))
    for i,args in enumerate([[d/'bad'],[src,'--proof',d/'bad.json']]):
     refused=d/f'{name}-refused-{i}'
     assert subprocess.run(cmd+[args[0],refused,'--key-file',key,*args[1:]],capture_output=True).returncode!=0,(name,bad,i)
     assert not refused.exists()
+  src.write_text(src.read_text().replace('0.125','[0.0,-0.0,0e-400,5e-324,0.125]',1))
+  subprocess.run(cmd+[src,d/f'{name}-zeros','--key-file',key],check=True,capture_output=True)
   print(name,'PASS')

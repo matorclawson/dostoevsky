@@ -22,9 +22,10 @@ fn req(ok: bool) -> Result<()> {
         Err(err("invalid or oversized timeline field"))
     }
 }
-// serde_json rounds an integer beyond i64/u64 to f64 without an error, so refuse it.
+// serde_json rounds an integer beyond i64/u64 to f64, and a tiny non-zero number to zero, without
+// an error, so refuse both.
 // Call only on text that has already parsed as JSON.
-fn exact_integers(json: &[u8]) -> Result<()> {
+fn exact_numbers(json: &[u8]) -> Result<()> {
     let mut i = 0;
     while i < json.len() {
         match json[i] {
@@ -41,8 +42,14 @@ fn exact_integers(json: &[u8]) -> Result<()> {
                     i += 1;
                 }
                 let t = std::str::from_utf8(&json[start..i]).map_err(|_| err("invalid number"))?;
-                if !t.contains(['.', 'e', 'E']) && t.parse::<i64>().is_err() && t.parse::<u64>().is_err() {
-                    return Err(err("integer outside -2^63..2^64-1"));
+                if !t.contains(['.', 'e', 'E']) {
+                    if t.parse::<i64>().is_err() && t.parse::<u64>().is_err() {
+                        return Err(err("integer outside -2^63..2^64-1"));
+                    }
+                } else if t.parse::<f64>() == Ok(0.0)
+                    && t.split(['e', 'E']).next().is_some_and(|m| m.contains(|c| matches!(c, '1'..='9')))
+                {
+                    return Err(err("number underflows to zero"));
                 }
             }
             _ => i += 1,
@@ -52,7 +59,7 @@ fn exact_integers(json: &[u8]) -> Result<()> {
 }
 fn parse(json: &[u8]) -> Result<V> {
     let v = serde_json::from_slice(json)?;
-    exact_integers(json)?;
+    exact_numbers(json)?;
     Ok(v)
 }
 fn strv(v: &V) -> Result<&str> {
@@ -922,7 +929,7 @@ pub fn run() -> Result<()> {
     };
     let mut stream = serde_json::Deserializer::from_str(text).into_iter::<V>();
     let mut x = stream.next().ok_or(err("missing data"))??;
-    exact_integers(&text.as_bytes()[..stream.byte_offset()])?;
+    exact_numbers(&text.as_bytes()[..stream.byte_offset()])?;
     req(x.is_object())?;
     if x["proof_packets"].is_null() {
         x["proof_packets"] = json!([])

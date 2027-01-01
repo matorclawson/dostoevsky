@@ -10,7 +10,7 @@ def integer(s):
  return n
 def finite(s):
  n=float(s)
- if not math.isfinite(n):raise ValueError('number out of range')
+ if not math.isfinite(n) or not n and re.search('[1-9]',re.split('[eE]',s)[0]):raise ValueError('number out of range')
  return n
 def constant(s):raise ValueError('not a JSON number')
 STRICT=dict(parse_int=integer,parse_float=finite,parse_constant=constant)

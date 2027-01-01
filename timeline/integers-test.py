@@ -6,7 +6,9 @@ with tempfile.TemporaryDirectory() as tmp:
  d=P(tmp);key=d/'key';key.write_text(os.urandom(32).hex());key.chmod(0o600)
  packet=dict(schema='zeo.proof-packet/v1',project='demo/task',task_id='case',status='HELD',staged_at='2026-12-30T00:00:00Z',extra={'nested':[INTS,0.125,'9007199254740993']})
  src=d/'in';src.write_text(json.dumps(dict(now_ts=1800000000,lanes=[dict(slug='a',group='G',commits=[],sessions=[])],proof_packets=[packet])))
+ original=src.read_text()
  for name,cmd in [('native',['./dost-seal','pack']),('python',[sys.executable,'-IB','pack.py'])]:
+  src.write_text(original)
   out=d/name
   subprocess.run(cmd+[src,out,'--key-file',key],check=True,capture_output=True)
   subprocess.run(['node','integers-test.mjs',out,key,json.dumps([str(i) for i in INTS])],check=True)

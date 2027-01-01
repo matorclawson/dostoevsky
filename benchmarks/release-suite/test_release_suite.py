@@ -1,5 +1,9 @@
 """Offline tests: nothing is downloaded and no server is started."""
+import asyncio
 import copy
+import threading
+import socket
+import contextlib
 import os
 import re
 import signal
@@ -13,6 +17,12 @@ from pathlib import Path
 from unittest import mock
 
 import release_suite as rs
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "recovery"))
+import reopen
+import catchup
+import batch
+import disconnect
 
 LINE = (
     "trial={n} engine=rust-{e} workers={w} result=ok acked=10 verified=10 records/s={r} elapsed_s=1.00 p50_us=10 "
@@ -426,6 +436,65 @@ class Results(unittest.TestCase):
         self.assertNotIn("%", other)
 
 
+class Reopen(unittest.TestCase):
+    LINE = "engine=redis records=10 reopens=2 cache=warm median_s=0.0150 min_s=0.0100 max_s=0.0200 seconds=0.0100,0.0200"
+
+    def test_a_complete_line_is_read(self):
+        cell = rs.reopen_cell(0, "noise\n" + self.LINE + "\n")
+        self.assertEqual((cell["status"], cell["records"], cell["seconds"]), ("ok", 10, [0.01, 0.02]))
+
+    def test_a_failed_exit_or_a_missing_time_fails_the_cell(self):
+        self.assertEqual(rs.reopen_cell(1, self.LINE)["status"], "FAILED")
+        self.assertEqual(rs.reopen_cell(0, self.LINE.replace(",0.0200", ""))["status"], "FAILED")
+        self.assertEqual(rs.reopen_cell(0, "")["status"], "FAILED")
+
+
+class ReopenShutdown(unittest.TestCase):
+    def child(self, body):
+        process = subprocess.Popen([sys.executable, "-c", f"import signal, sys, time\n{body}"], stdout=subprocess.PIPE)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process
+
+    def waiting(self, on_term):
+        process = self.child(f"{on_term}\nprint(flush=True)\ntime.sleep(60)")
+        process.stdout.readline()
+        return process
+
+    def test_a_server_that_stops_when_asked_passes(self):
+        reopen.stop_child(self.waiting("signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))"))
+        reopen.stop_child(self.waiting("pass"))
+
+    def test_a_server_that_already_exited_fails_even_with_status_zero(self):
+        for status in (0, 3):
+            process = self.child(f"sys.exit({status})")
+            process.wait()
+            with self.assertRaisesRegex(RuntimeError, "already exited"):
+                reopen.stop_child(process)
+
+    def test_an_uncollected_first_server_that_already_exited_fails(self):
+        process = self.child("pass")
+        process.stdout.read()
+        deadline = time.monotonic() + 10
+        while reopen.running(process.pid) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        with self.assertRaisesRegex(RuntimeError, "already exited"):
+            reopen.stop_server(process.pid)
+
+    def test_an_error_status_on_sigterm_fails(self):
+        with self.assertRaisesRegex(RuntimeError, "exited 3"):
+            reopen.stop_child(self.waiting("signal.signal(signal.SIGTERM, lambda *_: sys.exit(3))"))
+
+    def test_a_hung_block_is_interrupted_past_an_except_exception(self):
+        with self.assertRaises(reopen.Stalled):
+            with reopen.time_limit(0.05):
+                try:
+                    time.sleep(10)
+                except Exception:
+                    pass
+
+
 class StorageClass(unittest.TestCase):
     def test_a_change_or_absence_of_storage_class_withholds_the_delta_and_is_named(self):
         def at(storage):
@@ -438,6 +507,224 @@ class StorageClass(unittest.TestCase):
         for other in ({"class": "network", "source": "s"}, None):
             self.assertEqual(rs.differences(at(local), at(other)), ["venue storage class"])
             self.assertIn("venue storage class", rs.delta_table(at(local), at(other)))
+
+
+class FakeStore:
+    """A length-free line server: each 512-byte record sent is stored and answered with its offset."""
+
+    def __init__(self):
+        self.records = []
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.addr = "127.0.0.1:%d" % self.listener.getsockname()[1]
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        with contextlib.suppress(OSError):
+            while True:
+                threading.Thread(target=self.serve, args=(self.listener.accept()[0],), daemon=True).start()
+
+    def serve(self, connection):
+        with connection, contextlib.suppress(OSError):
+            while record := connection.recv(512, socket.MSG_WAITALL):
+                self.records.append(record)
+                connection.sendall(b"%d\n" % (len(self.records) - 1))
+
+    def client(self, retries):
+        store = self
+
+        class Client:
+            def __init__(self, addr, token, workers):
+                host, port = addr.rsplit(":", 1)
+                self.addr, self.socket = (host, int(port)), None
+
+            def publish(self, data):
+                for attempt in range(retries + 1):
+                    self.socket = self.socket or socket.create_connection(self.addr, timeout=10)
+                    self.socket.sendall(data)
+                    if reply := self.socket.recv(64):
+                        return int(reply)
+                    self.close()
+                raise ConnectionError("no reply")
+
+            def read(self, offset):
+                return store.records[offset]
+
+            def close(self):
+                if self.socket:
+                    self.socket.close()
+                    self.socket = None
+
+        return Client
+
+
+class Disconnect(unittest.TestCase):
+    def probe(self, retries):
+        store = FakeStore()
+        self.addCleanup(store.listener.close)
+        return disconnect.probe("fake", store.client(retries), store.addr, "", settle=0.1)
+
+    def test_a_client_that_reports_the_cut_leaves_one_copy(self):
+        self.assertEqual(self.probe(0), ("raised ConnectionError", 1))
+
+    def test_a_client_that_retries_silently_is_caught(self):
+        self.assertEqual(self.probe(1), ("acknowledged", 2))
+
+    def test_only_a_reported_failure_with_one_copy_is_ok(self):
+        line = "engine=redis publish={} copies={}"
+        self.assertEqual(rs.disconnect_cell(0, line.format("raised:ConnectionError", 1))["status"], "ok")
+        for publish, held in (("acknowledged", 1), ("acknowledged", 2), ("raised:X", 2), ("raised:X", 0)):
+            self.assertEqual(rs.disconnect_cell(0, line.format(publish, held))["status"], "FAILED")
+        self.assertEqual(rs.disconnect_cell(1, line.format("raised:X", 1))["status"], "FAILED")
+
+
+class CatchupTest(unittest.TestCase):
+    def test_every_value_is_checked_in_offset_order(self):
+        class Reader:
+            def __init__(self, held):
+                self.held = held
+
+            def read(self, offset):
+                return self.held[offset]
+
+        written = [(10, 0), (11, 1)]
+        catchup.drain(Reader({10: catchup.value(0), 11: catchup.value(1)}), written)
+        with self.assertRaises(ValueError):
+            catchup.drain(Reader({10: catchup.value(0), 11: catchup.value(0)}), written)
+
+    def test_a_cell_is_ok_only_with_a_time_for_every_pass(self):
+        line = "engine=nats records=10 passes={} median_s=0.1 min_s=0.1 max_s=0.2 seconds=0.1,0.2"
+        self.assertEqual(rs.catchup_cell(0, line.format(2))["status"], "ok")
+        self.assertEqual(rs.catchup_cell(0, line.format(3))["status"], "FAILED")
+        self.assertEqual(rs.catchup_cell(1, line.format(2))["status"], "FAILED")
+
+
+class ScanTest(unittest.TestCase):
+    """The paging in the Redis and NATS scans, without a broker."""
+
+    def redis(self, count):
+        import adapters
+        rows = [(b"7-%d" % n, {b"d": b"%d" % n}) for n in range(count)]
+        asked = []
+
+        class Stream:
+            def xrange(self, topic, start, end, count):
+                asked.append(start)
+                after = start.startswith("(")
+                first = adapters.pack_id(start.lstrip("("))
+                return [r for r in rows if adapters.pack_id(r[0]) > first - (not after)][:count]
+
+        reader = object.__new__(adapters.Redis)
+        reader._r = Stream()
+        return reader, [adapters.pack_id(r[0]) for r in rows], asked
+
+    def test_redis_pages_past_500_without_repeating_or_skipping(self):
+        reader, offsets, asked = self.redis(1201)
+        self.assertEqual(list(reader.scan(offsets)), [b"%d" % n for n in range(1201)])
+        self.assertEqual(asked, ["7-0", "(7-499", "(7-999", "(7-1200"])
+
+    def test_redis_refuses_a_missing_or_unexpected_record(self):
+        reader, offsets, _ = self.redis(3)
+        with self.assertRaises(LookupError):
+            list(reader.scan(offsets + [offsets[-1] + 1]))
+        with self.assertRaises(LookupError):
+            list(reader.scan([offsets[0], offsets[2]]))
+
+    def test_nats_fetches_batches_until_every_sequence_arrived_and_unsubscribes(self):
+        import adapters
+        import types
+        js = types.ModuleType("nats.js")
+        js.api = types.SimpleNamespace(ConsumerConfig=lambda **kw: kw, AckPolicy=types.SimpleNamespace(NONE="none"))
+        message = lambda n: types.SimpleNamespace(data=b"%d" % n, metadata=types.SimpleNamespace(
+            sequence=types.SimpleNamespace(stream=n)))
+        batches = [[message(n) for n in (1, 2)], [message(n) for n in (3, 4, 5)]]
+        closed = []
+
+        class Consumer:
+            async def fetch(self, batch, timeout):
+                return batches.pop(0)
+
+            async def unsubscribe(self):
+                closed.append(True)
+
+        class Stream:
+            async def pull_subscribe(self, subject, config):
+                return Consumer()
+
+        reader = object.__new__(adapters.Nats)
+        reader._js = Stream()
+        reader._run = asyncio.run
+        with mock.patch.dict(sys.modules, {"nats": types.ModuleType("nats"), "nats.js": js}):
+            self.assertEqual(list(reader.scan([1, 2, 3, 4, 5])), [b"1", b"2", b"3", b"4", b"5"])
+        self.assertEqual((batches, closed), ([], [True]))
+
+
+class NativeScan(unittest.TestCase):
+    def reader(self, count, batched=True, cap=1000):
+        import adapters
+        import types
+        record = lambda n: types.SimpleNamespace(offset=n, value=b"%d" % n)
+        asked = []
+
+        class Client:
+            def read(self, topic, partition, offset):
+                asked.append((offset, 1))
+                return record(offset)
+
+        if batched:
+            def read_batch(self, topic, partition, offset, limit):
+                asked.append((offset, limit))
+                return [record(n) for n in range(offset, min(offset + min(limit, cap), count))]
+            Client.read_batch = read_batch
+        reader = object.__new__(adapters.Native)
+        reader.clients = [Client()]
+        return reader, asked
+
+    def test_batches_cover_every_offset_once_including_short_replies(self):
+        reader, asked = self.reader(1201, cap=400)
+        self.assertEqual(list(reader.scan(list(range(1201)))), [b"%d" % n for n in range(1201)])
+        self.assertEqual(asked, [(0, 500), (400, 500), (800, 401), (1200, 1)])
+        self.assertEqual(reader.scan_way, "batch500")
+
+    def test_an_early_end_or_an_unexpected_offset_is_refused(self):
+        reader, _ = self.reader(3)
+        with self.assertRaises(LookupError):
+            list(reader.scan([0, 1, 2, 3]))
+        with self.assertRaises(LookupError):
+            list(reader.scan([0, 2]))
+
+    def test_a_client_without_read_batch_reads_one_at_a_time(self):
+        reader, asked = self.reader(3, batched=False)
+        self.assertEqual(list(reader.scan([0, 1, 2])), [b"0", b"1", b"2"])
+        self.assertEqual((asked, reader.scan_way), ([(0, 1), (1, 1), (2, 1)], None))
+
+    def test_the_report_names_the_batched_read(self):
+        line = "engine=native records=10 passes=2 median_s=0.1 min_s=0.1 max_s=0.2 seconds=0.1,0.2"
+        self.assertNotIn("reads", rs.catchup_cell(0, line))
+        self.assertIn("read_batch", rs.catchup_cell(0, line + " reads=batch500")["reads"])
+
+
+class BatchTest(unittest.TestCase):
+    def test_records_are_sent_in_batches_and_returned_in_offset_order(self):
+        sizes = []
+
+        class Writer:
+            def publish_many(self, values):
+                sizes.append(len(values))
+                first = sum(sizes[:-1])
+                return list(range(first, first + len(values)))[::-1]
+
+        written = batch.send(Writer(), 1201)
+        self.assertEqual(sizes, [500, 500, 201])
+        self.assertEqual([offset for offset, _ in written], list(range(1201)))
+        self.assertEqual(written[0], (0, 499))
+
+    def test_a_client_without_a_batch_call_publishes_one_at_a_time_and_duplicates_are_refused(self):
+        class Writer:
+            def publish(self, data):
+                return 7
+
+        with self.assertRaises(ValueError):
+            batch.send(Writer(), 2)
 
 
 if __name__ == "__main__":

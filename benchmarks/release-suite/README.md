@@ -55,13 +55,48 @@ flight, restart it on the same files, read every acknowledged record back. A pro
 so this says nothing about power loss. The clients come from a virtual environment holding
 `benchmarks/clients/python/requirements.txt`, installed with `--require-hashes`, at `.dev/release-suite/venv` (or
 `--python`). An engine whose client is not the pinned version is `NOT RUN`. The version is checked and recorded; which file it was
-installed from is not, so the environment's hashes rest on whoever built it. An engine whose client is absent is `NOT RUN`: on Python 3.14 the file pins no `confluent-kafka` wheel,
-so install its `nats-py` and `redis` entries alone.
+installed from is not, so the environment's hashes rest on whoever built it. An engine whose client is absent is `NOT RUN`. The file pins `confluent-kafka`
+wheels for CPython 3.12 and 3.14 only, on macOS arm64 (11.0 or later for 3.12, 13.0 or later
+for 3.14) and on Linux x86_64 and aarch64 (glibc 2.28 or later).
 
 After each kill test the runner kills whatever it left running, and keeps the work directory if it cannot confirm that
 nothing is left. On Linux it adopts orphans, so it can find them; on macOS one orphaned early is missed. A process is
 identified by its id and start time, so a reused id is left alone, and if a start time cannot be read the work directory
 is kept. On macOS start times are whole seconds and an id could be reused between the check and the signal.
+
+## Consumer catch-up
+
+`ARGS=--catchup` takes no timed trial. For each server it publishes the trial's record count, then times a new reader
+taking all of them from the first, five times, checking every value. Each engine reads the way its client offers:
+Kafka, NATS and Redis in batches of up to 500. Dostoevsky's native client does the same where it has `read_batch`
+(pipelined, one request per record on the wire), and otherwise reads one record per request, as the gateway client
+does. The report names the way beside each time.
+
+## Batched publish
+
+`ARGS=--batch` takes no timed trial. For each server one producer publishes the trial's record count in batches of 500,
+five times, waiting for every acknowledgement of a batch before the next, then reads each record back untimed. Each
+client batches its own way (pipelining, queued publishes with producer batching on, or one request per record for the gateway client), and the
+report names it beside the time. How many batches the Kafka client really sends is not measured.
+
+## Warm reopen
+
+`ARGS=--reopen` takes no timed trial. For each engine it publishes the workload's record count, stops the server with
+`SIGTERM`, then five times starts it on the same files and times from the start of the process to the first successful
+read of the last record (`benchmarks/recovery/reopen.py`). The operating system's file cache is not dropped, so these are
+not cold starts. No client is made until the port accepts; from there, the client's own connection setup and its
+retries are part of each time. A reopened server that exits before it is asked to, or ends with an error on
+`SIGTERM`, fails its engine. The first server belongs to the server driver, so only that it is still running is
+checked. It uses the same client
+environment as `--recovery`.
+
+## Disconnect fault
+
+`ARGS=--disconnect` takes no timed trial. For each engine a proxy delivers one publish to the server, drops the reply
+and cuts the connection (`benchmarks/recovery/disconnect.py`). A cell is `ok` only if the client reports that publish as
+failed and the server holds exactly one copy afterwards. It is one publish on one connection, cut after the server has
+answered: it does not cover a cut before the request arrives, a stalled connection, or Kafka, whose client reconnects
+around the proxy.
 
 ## What it refuses
 
@@ -88,8 +123,8 @@ The NATS worker retries only its initial connection (`retry_on_initial_connect`)
 server has passed its readiness check. The adapter code retries no publish, and `send_publish` in the pinned `async-nats`
 0.52.0 source sends one request with no retry loop; its reconnect restores subscriptions and replays no publish it had
 already processed. A publish still queued inside the library can be sent for the first time after a reconnect, and the
-outcome of one in flight can be ambiguous. Neither has been fault-tested: do not claim zero silent retries, or publish,
-until a disconnect test has run.
+outcome of one in flight can be ambiguous. `ARGS=--disconnect` tests one case, a reply lost after the server answered;
+neither of those two is covered, so do not claim zero silent retries from it.
 
 Connection setup differs: the Kafka, NATS, Redis and native adapters connect before the timed part, while the gateway client
 fills its connection pool during timed publishing. This counts against the gateway rows; there is no steady-state band yet.
@@ -100,7 +135,8 @@ Every result is written with `"publishable": false`. Publication needs a one-rec
 disconnect fault test and an independent audit of checksums, traces and recomputed medians. `ARGS=--trace` collects
 traces; it does not show that an engine passed, and the runner does no audit.
 
-The `streams` suite does not yet cover batched publishing, consumer catch-up, cold reopen or `SIGKILL` recovery.
+The `streams` suite does not yet cover cold reopen or `SIGKILL` recovery
+(the separate `--reopen` run times warm reopens only).
 The manifest lists these under `not_covered` and every summary repeats them.
 
 ## Changing a pin

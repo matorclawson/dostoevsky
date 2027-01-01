@@ -13,6 +13,7 @@ import re
 import shlex
 import shutil
 import signal
+import sqlite3
 import statistics
 import subprocess
 import sys
@@ -658,6 +659,78 @@ def recover_engines(spec, env, results, python):
             "engines": cells}
 
 
+def require_corpus_pins(manifest, key, root=ROOT):
+    """The accuracy script refuses a zip other than its own pin, so the manifest must name the same one."""
+    script = (root / "benchmarks/retrieval/beir_run.py").read_text()
+    for corpus, artifact in manifest["suites"]["retrieval"]["corpora"].items():
+        want = manifest["artifacts"][artifact]["platforms"].get(key, {}).get("sha256")
+        if not want or f'"{corpus}": "{want}"' not in script:
+            raise Refused(f"{artifact}: the manifest's sha256 for {key} is not the one beir_run.py pins")
+
+
+def run_retrieval(manifest, tag, archives, work, results, untagged=False, binary=None):
+    """Ranking accuracy only: nothing is timed, so the venue's disk is not checked."""
+    spec = manifest["suites"]["retrieval"]
+    source = source_identity(tag, untagged, released=binary is not None)
+    if binary:
+        program = staged_copy(binary, work)
+    else:
+        sh(["make", "rust-build"], cwd=ROOT)
+        program = ROOT / ".dev/bin/dostoevsky-rust"
+    corpora, failed = {}, {}
+    for corpus, artifact in spec["corpora"].items():
+        out = work / corpus
+        command = [sys.executable, str(ROOT / "benchmarks/retrieval/beir_run.py"), "--corpus", corpus,
+                   "--zip", str(archives[artifact]), "--bin", str(program), "--work", str(out)]
+        with open(results / f"{corpus}.log", "w") as log:
+            code = subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT).returncode
+        if code:
+            failed[corpus] = f"beir_run.py exited {code}"
+            continue
+        corpora[corpus] = json.loads((out / "result.json").read_text())
+        for name in ("result.json", "mem.trec", "fts5.trec", "fts5-porter.trec"):
+            shutil.copyfile(out / name, results / f"{corpus}-{name}")
+    if binary:
+        require_digest(program, binary["sha256"])
+    return {
+        "suite": "retrieval",
+        "tag": tag,
+        **source,
+        "dostoevsky_binary": binary_identity(binary),
+        "harness": manifest["harness_files"],
+        "sqlite": sqlite3.sqlite_version,  # the comparator is whatever this interpreter links
+        "python": platform.python_version(),
+        "complete": not failed,
+        "failed": failed,
+        "publishable": False,
+        "publication_needs": ["an independent recompute from the run files"],
+        "not_covered": spec["not_covered"],
+        "corpora": corpora,
+        "manifest_sha256": digest(HERE / "manifest.lock.json", "sha256"),
+    }
+
+
+def accuracy_delta_table(old, new):
+    """Markdown. The change is the difference of the two means; none is given when the runs do not compare."""
+    why = [name for name in ("harness",) if old.get(name) is None or old.get(name) != new.get(name)]
+    if not (old.get("tag_exists") and new.get("tag_exists")):
+        why.append("an untagged run")
+    out = [f"# {old['tag']} to {new['tag']}", ""]
+    if why:
+        out += [f"**The two runs are not comparable: {', '.join(why)} differ or are missing.**", ""]
+    out += ["| Corpus | System | Metric | " + f"{old['tag']} | {new['tag']} | Change |", "|---|---|---|---|---|---|"]
+    for corpus, run in new["corpora"].items():
+        prior = old["corpora"].get(corpus)
+        for system, metrics in run["systems"].items():
+            for metric, now in metrics.items():
+                was = prior["systems"][system][metric] if prior else None
+                # FTS5 is the linked SQLite's: another version of it is another system.
+                other_sqlite = system != "mem" and old.get("sqlite") != new.get("sqlite")
+                change = "n/a" if why or was is None or other_sqlite else f"{now - was:+.4f}"
+                out.append(f"| {corpus} | {system} | {metric} | {'n/a' if was is None else was} | {now} | {change} |")
+    return "\n".join(out) + "\n"
+
+
 def run_streams(manifest, tag, archives, work, results, untagged=False, binary=None, trace=False, recovery=None):
     spec = manifest["suites"]["streams"]
     source = source_identity(tag, untagged, released=binary is not None)
@@ -759,29 +832,40 @@ def main(argv=None):
     missing = [s for s in suites if manifest["suites"][s]["status"] != "runnable"]
     if missing:
         raise Refused(f"not implemented: {', '.join(missing)}")
-    require_driver_workload(manifest["suites"]["streams"])
+    if len(suites) != 1:
+        raise Refused("run one suite at a time")
+    suite = suites[0]
+    if suite == "streams":
+        require_driver_workload(manifest["suites"]["streams"])
+    elif a.trace or a.recovery:
+        raise Refused(f"--trace and --recovery belong to the streams suite, not {suite}")
     binary = released_binary(manifest, a.tag, key, a.binary)
-    archives = verify_pins(manifest, "streams", key, a.cache)
+    if suite == "retrieval":
+        require_corpus_pins(manifest, key)
+    archives = verify_pins(manifest, suite, key, a.cache)
     if a.verify_pins:
         return 0
     if a.trace and a.recovery:
         raise Refused("--trace and --recovery are separate runs")
     if a.recovery and not os.access(a.python, os.X_OK):
         raise Refused(f"{a.python} is not an interpreter (benchmarks/release-suite/README.md)")
-    name = "streams-trace" if a.trace else "streams-recovery" if a.recovery else "streams"
+    name = "streams-trace" if a.trace else "streams-recovery" if a.recovery else suite
     results = a.results / a.tag / name
     if results.exists():
         raise Refused(f"{results} exists; results are never overwritten")
     previous = None
     if a.previous:
-        previous = json.loads((a.results / a.previous / "streams.json").read_text())
+        previous = json.loads((a.results / a.previous / f"{suite}.json").read_text())
     if a.work.exists():
         raise Refused(f"{a.work} exists; remove it after looking at what is there")
     a.work.mkdir(parents=True)
     results.mkdir(parents=True)
     keep = False
     try:
-        summary = run_streams(manifest, a.tag, archives, a.work, results, a.untagged, binary, a.trace, a.python if a.recovery else None)
+        if suite == "retrieval":
+            summary = run_retrieval(manifest, a.tag, archives, a.work.resolve(), results, a.untagged, binary)
+        else:
+            summary = run_streams(manifest, a.tag, archives, a.work, results, a.untagged, binary, a.trace, a.python if a.recovery else None)
     except Unclean:
         keep = True
         raise
@@ -789,6 +873,13 @@ def main(argv=None):
         if not keep:
             shutil.rmtree(a.work)
     (a.results / a.tag / f"{name}.json").write_text(json.dumps(summary, indent=1) + "\n")
+    if suite == "retrieval":
+        if previous:
+            (a.results / a.tag / "retrieval-delta.md").write_text(accuracy_delta_table(previous, summary))
+        print(f"complete={summary['complete']} publishable={summary['publishable']} results={results.parent}")
+        if not summary["complete"]:
+            print("incomplete: " + "; ".join(f"{c}: {w}" for c, w in summary["failed"].items()), file=sys.stderr)
+        return 0 if summary["complete"] else 1
     if a.recovery:
         rest = [f"{n}: {c['status']}" for n, c in summary["engines"].items() if c["status"] != "ok"]
         print(f"recovery under {results}" + (f"; incomplete: {', '.join(rest)}" if rest else ""))

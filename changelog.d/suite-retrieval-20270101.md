@@ -1,0 +1,1 @@
+- Benchmarks: the release suite's `retrieval` suite runs the pinned BEIR accuracy comparison.

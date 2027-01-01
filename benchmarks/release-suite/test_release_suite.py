@@ -766,6 +766,27 @@ class BatchTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             batch.send(Writer(), 2)
 
+    def test_a_later_pass_that_repeats_earlier_acknowledgments_fails_its_read_back(self):
+        stored = []
+
+        class Client:
+            calls = 0
+
+            def publish(self, data):
+                offset = self.calls % 3
+                self.calls += 1
+                if len(stored) < 3:
+                    stored.append(data)
+                return offset
+
+            def read(self, offset):
+                return stored[offset]
+
+        client = Client()
+        catchup.drain(client, batch.send(client, 3))
+        with self.assertRaisesRegex(ValueError, "readback differs"):
+            catchup.drain(client, batch.send(client, 3, first=3))
+
 
 if __name__ == "__main__":
     unittest.main()

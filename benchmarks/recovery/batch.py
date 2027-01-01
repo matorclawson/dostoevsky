@@ -21,14 +21,14 @@ BATCH = 500
 PASS_WAIT = 300
 
 
-def send(writer, records, batch=BATCH):
-    """Publish records 0..records-1 and return (offset, number) in offset order."""
+def send(writer, records, batch=BATCH, first=0):
+    """Publish records first..first+records-1 and return (offset, number) in offset order."""
     many = getattr(writer, "publish_many", None)
     written = []
-    for first in range(0, records, batch):
-        values = [value(n) for n in range(first, min(first + batch, records))]
+    for start in range(first, first + records, batch):
+        values = [value(n) for n in range(start, min(start + batch, first + records))]
         offsets = many(values) if many else [writer.publish(v) for v in values]
-        written += zip(offsets, range(first, first + len(values)), strict=True)
+        written += zip(offsets, range(start, start + len(values)), strict=True)
     if len({offset for offset, _ in written}) != records:
         raise ValueError("duplicate acknowledged offset")
     return sorted(written)
@@ -48,11 +48,12 @@ def run(engine, records, passes):
             fields = dict(item.split("=", 1) for item in ready[1:])
             client = ENGINES["dostoevsky" if engine == "gateway" else engine]
             seconds = []
-            for _ in range(passes):
+            for number in range(passes):
                 with contextlib.closing(client(fields["addr"], fields["token"], 1)) as writer:
                     with time_limit(PASS_WAIT):
                         start = time.monotonic()
-                        written = send(writer, records)
+                        # Payloads differ between passes, so an earlier pass's offsets cannot pass this read-back.
+                        written = send(writer, records, first=number * records)
                         seconds.append(time.monotonic() - start)
                 with contextlib.closing(client(fields["addr"], fields["token"], 1)) as reader:
                     with time_limit(PASS_WAIT):

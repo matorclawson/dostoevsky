@@ -1,8 +1,19 @@
 #!/usr/bin/env python3
-import argparse,base64,collections,datetime as dt,getpass,hashlib,json,os,pathlib,re,secrets,struct,subprocess,tempfile,unicodedata
+import argparse,base64,collections,datetime as dt,getpass,hashlib,json,math,os,pathlib,re,secrets,struct,subprocess,tempfile,unicodedata
 P=pathlib.Path
 def enc(x):return json.dumps(x,separators=(',',':'),ensure_ascii=False,allow_nan=False).encode()
 def tokens(s):return re.findall(r'[^\W_]+',unicodedata.normalize('NFKC',s).lower())
+# Input numbers are kept exactly or refused, with the same bounds as the native writer.
+def integer(s):
+ n=int(s)
+ if not -2**63<=n<2**64:raise ValueError('integer outside -2^63..2^64-1')
+ return n
+def finite(s):
+ n=float(s)
+ if not math.isfinite(n):raise ValueError('number out of range')
+ return n
+def constant(s):raise ValueError('not a JSON number')
+STRICT=dict(parse_int=integer,parse_float=finite,parse_constant=constant)
 def readkey(path):
  s=P(path).read_text().strip()
  k=bytes.fromhex(s) if re.fullmatch('[0-9A-Fa-f]{64}',s) else base64.b64decode(s+'='*(-len(s)%4),altchars=b'-_',validate=True)
@@ -10,14 +21,14 @@ def readkey(path):
  return k
 def load(path,repos=(),extra=(),proof=(),assets=None):
  s=P(path).read_text()
- x=json.JSONDecoder().raw_decode(s.split('const DATA = ',1)[1] if 'const DATA = ' in s else s.lstrip())[0]
+ x=json.JSONDecoder(**STRICT).raw_decode(s.split('const DATA = ',1)[1] if 'const DATA = ' in s else s.lstrip())[0]
  x.setdefault('open_cards',[]);x.setdefault('source_texts',{})
  if not s.lstrip().startswith('{'):
   for a in x.get('proof_packets',[]):
    if 'schema' not in a:
     if not all(isinstance(a.get(k),str) and a[k].strip() for k in ('project','task_id','status')):raise ValueError('invalid embedded proof')
     a.update(schema='zeo.proof-packet/v1',schema_inferred=True)
- x.setdefault('proof_packets',[]).extend(json.loads(P(f).read_text()) for f in proof)
+ x.setdefault('proof_packets',[]).extend(json.loads(P(f).read_text(),**STRICT) for f in proof)
  for a in x['proof_packets']:
   if a.get('schema')!='zeo.proof-packet/v1' or not all(isinstance(a.get(k),str) and a[k].strip() for k in ('project','task_id')):raise ValueError('invalid proof')
  for name in sorted({a['project'].split('/')[0] for a in x['proof_packets']}-{l['slug'] for l in x['lanes']}):
@@ -45,7 +56,7 @@ def load(path,repos=(),extra=(),proof=(),assets=None):
   l['commits']=found
  for path in extra:
   for s in P(path).read_text().splitlines():
-   r=json.loads(s);kind=r['kind'];v=r['value']
+   r=json.loads(s,**STRICT);kind=r['kind'];v=r['value']
    if kind=='session':lanes[r['lane']]['sessions'].append(v)
    elif kind=='card':x['open_cards'].append(v);lanes[r['lane']].setdefault('open_card_ids',[]).append(v['hex6'])
    elif kind=='proof':x['proof_packets'].append(v)

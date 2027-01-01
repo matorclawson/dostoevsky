@@ -22,6 +22,39 @@ fn req(ok: bool) -> Result<()> {
         Err(err("invalid or oversized timeline field"))
     }
 }
+// serde_json rounds an integer beyond i64/u64 to f64 without an error, so refuse it.
+// Call only on text that has already parsed as JSON.
+fn exact_integers(json: &[u8]) -> Result<()> {
+    let mut i = 0;
+    while i < json.len() {
+        match json[i] {
+            b'"' => {
+                i += 1;
+                while json[i] != b'"' {
+                    i += if json[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            b'-' | b'0'..=b'9' => {
+                let start = i;
+                while i < json.len() && matches!(json[i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') {
+                    i += 1;
+                }
+                let t = std::str::from_utf8(&json[start..i]).map_err(|_| err("invalid number"))?;
+                if !t.contains(['.', 'e', 'E']) && t.parse::<i64>().is_err() && t.parse::<u64>().is_err() {
+                    return Err(err("integer outside -2^63..2^64-1"));
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    Ok(())
+}
+fn parse(json: &[u8]) -> Result<V> {
+    let v = serde_json::from_slice(json)?;
+    exact_integers(json)?;
+    Ok(v)
+}
 fn strv(v: &V) -> Result<&str> {
     v.as_str().ok_or(err("missing string"))
 }
@@ -588,7 +621,7 @@ fn export(
                     line.clear();
                     if r.by_ref().take(65537).read_until(b'\n', &mut line)? > 0 {
                         req(line.len() <= 65536)?;
-                        let item: V = serde_json::from_slice(&line)?;
+                        let item = parse(&line)?;
                         let ts = int(&item["ts"])?;
                         req(ts <= previous && to_vec(&item)?.len() <= 12900)?;
                         previous = ts;
@@ -887,10 +920,9 @@ pub fn run() -> Result<()> {
             .ok_or(err("missing DATA"))?
             .1
     };
-    let mut x = serde_json::Deserializer::from_str(text)
-        .into_iter::<V>()
-        .next()
-        .ok_or(err("missing data"))??;
+    let mut stream = serde_json::Deserializer::from_str(text).into_iter::<V>();
+    let mut x = stream.next().ok_or(err("missing data"))??;
+    exact_integers(&text.as_bytes()[..stream.byte_offset()])?;
     req(x.is_object())?;
     if x["proof_packets"].is_null() {
         x["proof_packets"] = json!([])
@@ -950,7 +982,7 @@ pub fn run() -> Result<()> {
             "--proof" => x["proof_packets"]
                 .as_array_mut()
                 .unwrap()
-                .push(serde_json::from_slice(&fs::read(path)?)?),
+                .push(parse(&fs::read(path)?)?),
             "--repo" => {
                 let (slug, lane) = import_repo(&mut x, path.to_str().ok_or(err("repo path"))?)?;
                 req(repos.insert(slug, lane).is_none())?;

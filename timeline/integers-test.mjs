@@ -8,6 +8,15 @@ const [ints,float,text]=(await v.events(1,r.lo,r.hi+1).next()).value[3].extra.ne
 assert.deepEqual(ints.map(String),JSON.parse(process.argv[4]))
 assert.equal(typeof ints[0],'number')
 assert.equal(typeof ints[1],'bigint')
-assert.equal(float,0.125)
+if (process.argv[5] === 'zeros') {
+  assert.equal(float.length, 5)
+  assert.equal(float[0], 0)
+  assert.ok(Object.is(float[1], -0))
+  assert.equal(float[2], 0)
+  assert.equal(float[3], Number.MIN_VALUE)
+  assert.equal(float[4], 0.125)
+} else {
+  assert.equal(float,0.125)
+}
 assert.equal(text,'9007199254740993')
 v.close()

@@ -21,4 +21,5 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not refused.exists()
   src.write_text(src.read_text().replace('0.125','[0.0,-0.0,0e-400,5e-324,0.125]',1))
   subprocess.run(cmd+[src,d/f'{name}-zeros','--key-file',key],check=True,capture_output=True)
+  subprocess.run(['node','integers-test.mjs',d/f'{name}-zeros',key,json.dumps([str(i) for i in INTS]),'zeros'],check=True)
   print(name,'PASS')

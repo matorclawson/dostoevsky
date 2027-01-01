@@ -6,7 +6,10 @@ const src=fs.readFileSync('reader.js','utf8'),code=src.slice(src.indexOf('const 
 const load=json=>vm.runInNewContext(code,{JSON:json,Error,Number,BigInt})
 const real=JSON,old={parse:(t,f)=>real.parse(t,f&&((k,v)=>f(k,v)))}
 const safe='{"id":"1234567890123456","weight":0.5,"n":9007199254740991}'
-assert.equal(load(real)('{"n":9007199254740993}').n,9007199254740993n)
+let hasSource=false
+real.parse('1',(_k,_v,c)=>{hasSource=typeof c?.source==='string'})
+if(hasSource)assert.equal(load(real)('{"n":9007199254740993}').n,9007199254740993n)
+else assert.throws(()=>load(real)('{"n":9007199254740993}'),/cannot read large integers/)
 for(const json of [real,old])assert.equal(real.stringify(load(json)(safe)),safe)
 assert.throws(()=>load(old)('{"n":9007199254740993}'),/cannot read large integers/)
 console.log('PASS parseExact')

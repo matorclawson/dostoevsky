@@ -7,11 +7,11 @@ with tempfile.TemporaryDirectory() as tmp:
  packet=dict(schema='zeo.proof-packet/v1',project='demo/task',task_id='case',status='HELD',staged_at='2026-12-30T00:00:00Z',extra={'nested':[INTS,0.125,'9007199254740993']})
  src=d/'in';src.write_text(json.dumps(dict(now_ts=1800000000,lanes=[dict(slug='a',group='G',commits=[],sessions=[])],proof_packets=[packet])))
  original=src.read_text()
- for name,cmd in [('native',['./dost-seal','pack']),('python',[sys.executable,'-IB','pack.py'])]:
+ for name,cmd in [('native',[os.environ.get('DOST_SEAL','./dost-seal'),'pack']),('python',[sys.executable,'-IB','pack.py'])]:
   src.write_text(original)
   out=d/name
   subprocess.run(cmd+[src,out,'--key-file',key],check=True,capture_output=True)
-  subprocess.run(['node','integers-test.mjs',out,key,json.dumps([str(i) for i in INTS])],check=True)
+  subprocess.run([os.environ.get('NODE','node'),'integers-test.mjs',out,key,json.dumps([str(i) for i in INTS])],check=True)
   for bad in [str(2**64),str(-(2**63)-1),'1e400','-1e400','1e-400','-0.'+'0'*400+'1','NaN','Infinity']:
    text=src.read_text().replace('0.125',bad)
    (d/'bad').write_text(text);(d/'bad.json').write_text(json.dumps(packet).replace('0.125',bad))
@@ -21,5 +21,5 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not refused.exists()
   src.write_text(src.read_text().replace('0.125','[0.0,-0.0,0e-400,5e-324,0.125]',1))
   subprocess.run(cmd+[src,d/f'{name}-zeros','--key-file',key],check=True,capture_output=True)
-  subprocess.run(['node','integers-test.mjs',d/f'{name}-zeros',key,json.dumps([str(i) for i in INTS]),'zeros'],check=True)
+  subprocess.run([os.environ.get('NODE','node'),'integers-test.mjs',d/f'{name}-zeros',key,json.dumps([str(i) for i in INTS]),'zeros'],check=True)
   print(name,'PASS')

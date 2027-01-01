@@ -103,6 +103,12 @@ def first_read(client, addr, token, offset, process):
             time.sleep(POLL)
 
 
+def sample_offsets(written):
+    """The first, middle and last of the offset-ordered records, each once: a forward-only reader such as Kafka's
+    cannot read an offset a second time, and one or two records make the three coincide."""
+    return list(dict.fromkeys([written[0], written[len(written) // 2], written[-1]]))
+
+
 def run(engine, records, reopens):
     with tempfile.TemporaryDirectory() as tmp:
         env = {**os.environ, "TMPDIR": str(Path(tmp).resolve())}
@@ -127,7 +133,7 @@ def run(engine, records, reopens):
             written.sort()
             if len({offset for offset, _ in written}) != records:
                 raise ValueError("duplicate acknowledged offset")
-            samples = [written[0], written[records // 2], written[-1]]
+            samples = sample_offsets(written)
             last_offset, last_number = written[-1]
 
             secret = {"DOSTOEVSKY_TOKEN": token} if engine in ("native", "gateway") else {}

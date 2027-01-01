@@ -69,7 +69,9 @@ is kept. On macOS start times are whole seconds and an id could be reused betwee
 `SIGTERM`, then five times starts it on the same files and times from the start of the process to the first successful
 read of the last record (`benchmarks/recovery/reopen.py`). The operating system's file cache is not dropped, so these are
 not cold starts. No client is made until the port accepts; from there, the client's own connection setup and its
-retries are part of each time. A reopened server that exits before it is asked to, or ends with an error on
+retries are part of each time. The Kafka client's consumer starts at the first offset, so its time also includes reading
+the whole backlog up to the last record, which the other clients fetch directly; do not compare it with them as the same
+operation. A reopened server that exits before it is asked to, or ends with an error on
 `SIGTERM`, fails its engine. The first server belongs to the server driver, so only that it is still running is
 checked. It uses the same client
 environment as `--recovery`.

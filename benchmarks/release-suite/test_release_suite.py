@@ -442,6 +442,13 @@ class Reopen(unittest.TestCase):
         self.assertEqual(rs.reopen_cell(0, "")["status"], "FAILED")
 
 
+class ReopenSamples(unittest.TestCase):
+    def test_small_workloads_sample_each_offset_once_in_order(self):
+        self.assertEqual(reopen.sample_offsets([(5, 0)]), [(5, 0)])
+        self.assertEqual(reopen.sample_offsets([(5, 1), (6, 0)]), [(5, 1), (6, 0)])
+        self.assertEqual(reopen.sample_offsets([(5, 0), (6, 1), (7, 2), (8, 3)]), [(5, 0), (7, 2), (8, 3)])
+
+
 class ReopenShutdown(unittest.TestCase):
     def child(self, body):
         process = subprocess.Popen([sys.executable, "-c", f"import signal, sys, time\n{body}"], stdout=subprocess.PIPE)

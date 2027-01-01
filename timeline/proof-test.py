@@ -3,7 +3,7 @@ from pathlib import Path as P
 with tempfile.TemporaryDirectory() as tmp:
  d=P(tmp);src=d/'input';key=d/'key';key.write_text(os.urandom(32).hex());key.chmod(0o600)
  w=csv.writer(sys.stdout);w.writerow(['writer','case','expected','result'])
- for name,cmd in [('native',['./dost-seal','pack']),('python',[sys.executable,'-IB','pack.py'])]:
+ for name,cmd in [('native',[os.environ.get('DOST_SEAL','./dost-seal'),'pack']),('python',[sys.executable,'-IB','pack.py'])]:
   for case in ['legacy','explicit','foreign','empty','null','external','raw','time']:
    packet=dict(project='demo/task',task_id='case',status='HELD',staged_at='2026-12-30T00:00Z',summary='needlelegacy')
    if case=='explicit':packet['schema']='zeo.proof-packet/v1'
@@ -19,5 +19,5 @@ with tempfile.TemporaryDirectory() as tmp:
    good=case in ('legacy','explicit','time')
    assert (r.returncode==0)==good and dst.exists()==good,(case,name,r.stderr)
    if good:
-    subprocess.run(['node','proof-test.mjs',dst,key,case],check=True)
+    subprocess.run([os.environ.get('NODE','node'),'proof-test.mjs',dst,key,case],check=True)
    w.writerow([name,case,'accept' if good else 'reject','PASS'])

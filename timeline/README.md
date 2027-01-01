@@ -22,6 +22,8 @@ Build outputs are local. The two pinned HTML fixtures in fleet/ are compatibilit
 
 The two reject-test runs exercise the Python and native writers respectively with synthetic data. They check wrong-key and selected corruption failures in Node; they do not qualify browser or deployment behavior.
 
+To run the proof-packet controls against specific builds, set `DOST_SEAL` to the native writer path and `NODE` to the Node executable before running `python3 -IB proof-test.py`. Without those variables the test uses `./dost-seal` and `node` from PATH.
+
     umask 077
     ./dost-seal pack /private/inventory.json /private/new.dost --new-key /private/new.key
 

@@ -229,6 +229,7 @@ fn restore(c: &Compartment, analyzer: Analyzer, h: Header) -> R<View> {
     Ok(View {
         docs,
         post: post.into_iter().collect(),
+        expanded: BTreeMap::new(),
         lazy,
         sessions,
         by_version,

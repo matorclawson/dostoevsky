@@ -353,6 +353,8 @@ pub(super) struct View {
     docs: Vec<Doc>,
     /// Every term, or in a paged view the terms queries have asked for so far.
     post: BTreeMap<String, List>,
+    /// For the length of one request, the dictionary terms each `word*` stands for.
+    expanded: BTreeMap<String, Vec<String>>,
     lazy: Option<paged::Lazy>,
     sessions: BTreeMap<String, Vec<usize>>,
     by_version: BTreeMap<String, usize>,
@@ -538,6 +540,7 @@ impl View {
             sessions,
             by_version,
             post: post.into_iter().collect(),
+            expanded: BTreeMap::new(),
             lazy: None,
             pages,
             analyzer,
@@ -759,9 +762,10 @@ impl View {
                 // Most words of a body are no query term: ask the map only about a word that shares its first
                 // byte and its length with one.
                 let mut shapes = [0u64; 256];
-                let open: Vec<(&str, &String, &f64)> = w
+                // An unfinished word stands only for the terms that were ranked, not for every word it starts.
+                let open: Vec<(&Vec<String>, &String, &f64)> = w
                     .iter()
-                    .filter_map(|(term, weight)| term.strip_suffix('*').map(|start| (start, term, weight)))
+                    .filter_map(|(term, weight)| self.expanded.get(term).map(|found| (found, term, weight)))
                     .collect();
                 for term in w.keys().filter(|term| !term.ends_with('*')) {
                     shapes[term.as_bytes()[0] as usize] |= 1 << term.len().min(63);
@@ -770,7 +774,12 @@ impl View {
                     let exact = (shapes[t.as_bytes()[0] as usize] & (1 << t.len().min(63)) != 0)
                         .then(|| w.get_key_value(t))
                         .flatten();
-                    let started = || open.iter().find(|x| t.starts_with(x.0)).map(|x| (x.1, x.2));
+                    let started = || {
+                        let found = open
+                            .iter()
+                            .find(|x| x.0.binary_search_by(|term| term.as_str().cmp(t)).is_ok());
+                        found.map(|x| (x.1, x.2))
+                    };
                     if let Some((term, &weight)) = exact.or_else(started) {
                         if r - l <= limit {
                             hits.push((l, r, term, weight))
@@ -878,7 +887,10 @@ impl View {
     fn query(&mut self, q: &J, op: &str) -> R<J> {
         let out = self.answer(q, op);
         // The union made for an unfinished word belongs to this request, and must never reach a saved view.
-        self.post.retain(|term, _| !term.ends_with('*'));
+        // Only what this request added is removed: the dictionary is not walked.
+        for union in std::mem::take(&mut self.expanded).into_keys() {
+            self.post.remove(&union);
+        }
         out
     }
     /// Puts under `word*` the union of the postings of the terms starting with `word`. Returns whether there
@@ -915,6 +927,7 @@ impl View {
             }
             self.post.insert(format!("{word}*"), list);
         }
+        self.expanded.insert(format!("{word}*"), found);
         Ok(more)
     }
     fn answer(&mut self, q: &J, op: &str) -> R<J> {
@@ -1406,6 +1419,16 @@ mod tests {
         let both = |query: &str| format!(r#"{{"op":"rank","query":"{query}","analyzer":"unicode2","mode":"and"}}"#);
         assert_eq!(found(&mut c, &both("strasse bud"))?, [false, false, true]);
         assert_eq!(found(&mut c, &both("bud strasse"))?, [false, false, false]);
+        // More words start with `pre` than are ranked. The snippet shows one that was ranked.
+        let many: Vec<String> = (0..EXPAND).map(|i| format!("pre{i:03}")).collect();
+        let text = format!("prezzz {} {}", "filler ".repeat(100), many.join(" "));
+        c.d0(&format!(
+            r#"{{"op":"put","rows":[{{"id":"lab/doc/many","text":"{text}"}}]}}"#
+        ))?;
+        let out = c.d0(r#"{"op":"rank","query":"pre","analyzer":"unicode2","max_snippet_bytes":64}"#)?;
+        assert!(out.contains("pre000") && !out.contains("prezzz"), "{out}");
+        let view = c.ranked.as_ref().expect("a view was built");
+        assert!(view.expanded.is_empty() && !view.post.keys().any(|term| term.ends_with('*')));
         Ok(())
     }
     fn fixture() -> R<(Temp, Vault)> {

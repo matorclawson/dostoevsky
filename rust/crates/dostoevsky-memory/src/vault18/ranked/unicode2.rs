@@ -35,6 +35,8 @@ pub(super) fn terms(text: &str, mut f: impl FnMut(&str, usize, usize)) {
 pub(super) fn phrases(query: &str) -> Vec<String> {
     query
         .split(|c| !is_cjk(c) && !is_mark(c))
+        // As in `terms`, a run starts at a character: a mark before it is not part of it.
+        .map(|run| run.trim_start_matches(is_mark))
         .filter(|run| run.chars().filter(|&c| !is_mark(c)).count() > 2)
         .map(str::to_owned)
         .collect()
@@ -133,6 +135,7 @@ mod tests {
         assert_eq!(phrases("東京 budget カレンダー"), ["カレンダー"]);
         assert_eq!(phrases("東京都の予算"), ["東京都の予算"]);
         assert!(phrases("か\u{3099}き annual").is_empty());
+        assert_eq!(phrases("\u{301}東京都 cafe\u{301}大阪府"), ["東京都", "大阪府"]);
     }
 
     #[test]

@@ -671,6 +671,9 @@ def require_corpus_pins(manifest, key, root=ROOT):
 def run_retrieval(manifest, tag, archives, work, results, untagged=False, binary=None):
     """Ranking accuracy only: nothing is timed, so the venue's disk is not checked."""
     spec = manifest["suites"]["retrieval"]
+    # The children start in the repository root, so a path relative to the caller would name another file there.
+    work = Path(work).resolve()
+    archives = {name: Path(path).resolve() for name, path in archives.items()}
     source = source_identity(tag, untagged, released=binary is not None)
     if binary:
         program = staged_copy(binary, work)

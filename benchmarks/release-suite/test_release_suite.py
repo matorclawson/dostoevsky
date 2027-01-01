@@ -1,4 +1,5 @@
 """Offline tests: nothing is downloaded and no server is started."""
+import contextlib
 import copy
 import os
 import re
@@ -143,6 +144,25 @@ class Retrieval(unittest.TestCase):
         m["artifacts"]["beir-fiqa"]["platforms"]["linux-x86_64"] = {"url": "https://x/fiqa.zip", "sha256": "0" * 64}
         with self.assertRaisesRegex(rs.Refused, "beir-fiqa"):
             rs.require_corpus_pins(m, "linux-x86_64")
+
+    def test_relative_cache_and_work_paths_reach_the_child_as_the_caller_meant_them(self):
+        spec = {"corpora": {"fiqa": "beir-fiqa"}}
+        commands = []
+
+        def child(command, **_):
+            commands.append(command)
+            return subprocess.CompletedProcess(command, 1)
+
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            Path("results").mkdir()
+            with mock.patch.object(rs, "source_identity", return_value={}), mock.patch.object(rs, "sh"), \
+                    mock.patch.object(rs.subprocess, "run", child), mock.patch.object(rs, "binary_identity"):
+                with contextlib.suppress(Exception):
+                    rs.run_retrieval({"suites": {"retrieval": spec}, "harness_files": {}}, "v1",
+                                     {"beir-fiqa": Path("cache/fiqa.zip")}, Path("work"), Path("results"), untagged=True)
+            here = Path.cwd()
+        given = dict(zip(commands[0][2::2], commands[0][3::2]))
+        self.assertEqual((given["--zip"], given["--work"]), (str(here / "cache/fiqa.zip"), str(here / "work/fiqa")))
 
     def test_its_scripts_are_pinned_and_it_takes_no_streams_options(self):
         pinned = rs.load_manifest()["harness_files"]

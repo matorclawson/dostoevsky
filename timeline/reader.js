@@ -2,11 +2,18 @@ const td=new TextDecoder('utf-8',{fatal:true}), bytes64=s=>Uint8Array.from(atob(
 function check(v){if(!v)throw Error('Unlock failed or archive invalid')}
 const W='WASM_BASE64';
 // Integers outside the IEEE-754 safe range come back as BigInt, never rounded.
-const parseExact=text=>/\d{16}/.test(text)?JSON.parse(text,(k,v,c)=>{
- if(typeof v!=='number'||!Number.isInteger(v)||Number.isSafeInteger(v))return v
- if(c===undefined)throw new Error('This browser cannot read large integers exactly')
- return /^-?\d+$/.test(c.source)?BigInt(c.source):v
-}):JSON.parse(text)
+// Without source text, look at the number tokens: only an integer literal can lose digits.
+const parseExact=text=>{
+ if(!/\d{16}/.test(text))return JSON.parse(text)
+ const roundsInteger=text=>(text.match(/"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g)||[]).some(t=>/^-?\d+$/.test(t)&&!Number.isSafeInteger(Number(t)))
+ let rounds
+ return JSON.parse(text,(k,v,c)=>{
+  if(typeof v!=='number'||!Number.isInteger(v)||Number.isSafeInteger(v))return v
+  if(c!==undefined)return /^-?\d+$/.test(c.source)?BigInt(c.source):v
+  if(rounds??=roundsInteger(text))throw new Error('This browser cannot read large integers exactly')
+  return v
+ })
+}
 class DostEncryptedArchive{
  constructor(file,cap=128){check(Number.isInteger(cap)&&cap>0&&cap<=128);this.pending=new Map;this.filtered=this.virtual=this.probeRuns=this.conditional=this.ta=this.seeded=this.crossReads=this.merged=0;this.batch=Math.min(16,cap);this.certified=this.probes=this.leadScored=this.rejected=0;this.bytes=this.skips=this.scored=0;this.cap=cap;this.ranks=new Map;this.file=file;this.cache=new Map;this.reads=0;this.hits=0;this.stop=new AbortController}
  async read(a,n){

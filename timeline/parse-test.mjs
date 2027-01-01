@@ -12,4 +12,7 @@ if(hasSource)assert.equal(load(real)('{"n":9007199254740993}').n,900719925474099
 else assert.throws(()=>load(real)('{"n":9007199254740993}'),/cannot read large integers/)
 for(const json of [real,old])assert.equal(real.stringify(load(json)(safe)),safe)
 assert.throws(()=>load(old)('{"n":9007199254740993}'),/cannot read large integers/)
+// A large float is not a large integer, with or without a long digit string beside it.
+for(const json of [real,old])for(const text of ['{"weight":1e20}','{"id":"1234567890123456","weight":1e20}','{"id":"a\\"9007199254740993","weight":1e+20}'])assert.equal(load(json)(text).weight,1e20)
+assert.throws(()=>load(old)('{"weight":1e20,"n":-9007199254740993}'),/cannot read large integers/)
 console.log('PASS parseExact')

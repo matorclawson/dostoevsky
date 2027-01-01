@@ -3,7 +3,7 @@ function check(v){if(!v)throw Error('Unlock failed or archive invalid')}
 const W='WASM_BASE64';
 // Integers outside the IEEE-754 safe range come back as BigInt, never rounded.
 const parseExact=text=>/\d{16}/.test(text)?JSON.parse(text,(k,v,c)=>{
- if(typeof v!=='number'||Number.isSafeInteger(v))return v
+ if(typeof v!=='number'||!Number.isInteger(v)||Number.isSafeInteger(v))return v
  if(c===undefined)throw new Error('This browser cannot read large integers exactly')
  return /^-?\d+$/.test(c.source)?BigInt(c.source):v
 }):JSON.parse(text)

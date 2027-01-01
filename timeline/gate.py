@@ -6,6 +6,7 @@ def require(ok):
 by=defaultdict(list)
 for r in csv.DictReader(open(sys.argv[1])):
  require(r['parity']=='PASS' and 0<float(r['ms'])<float('inf'))
+ require(r['fixture']==('mixed' if r['query']=='membership sparse ranked' else 'beyond'))
  by[r['query']].append(r)
 require(set(by)=={'membership sparse ranked','zulu zebra','zulu alpha','alpha rare','zulu rare','zulu zebra alpha','zulu 00000012e','alpha 00000012e'})
 w=csv.writer(sys.stdout)

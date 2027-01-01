@@ -711,13 +711,15 @@ def run_retrieval(manifest, tag, archives, work, results, untagged=False, binary
 
 
 def accuracy_delta_table(old, new):
-    """Markdown. The change is the difference of the two means; none is given when the runs do not compare."""
+    """Markdown. The change is the difference of the two means as rounded in each run's result, so it can be
+    0.0001 off the rounded difference of the unrounded means. None is given when the runs do not compare."""
     why = [name for name in ("harness",) if old.get(name) is None or old.get(name) != new.get(name)]
     if not (old.get("tag_exists") and new.get("tag_exists")):
         why.append("an untagged run")
     out = [f"# {old['tag']} to {new['tag']}", ""]
     if why:
         out += [f"**The two runs are not comparable: {', '.join(why)} differ or are missing.**", ""]
+    out += ["Means are rounded to four decimals; Change is the difference of the rounded means shown.", ""]
     out += ["| Corpus | System | Metric | " + f"{old['tag']} | {new['tag']} | Change |", "|---|---|---|---|---|---|"]
     for corpus, run in new["corpora"].items():
         prior = old["corpora"].get(corpus)

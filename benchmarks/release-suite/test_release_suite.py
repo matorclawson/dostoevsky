@@ -160,6 +160,7 @@ class Retrieval(unittest.TestCase):
         table = rs.accuracy_delta_table(run("v1", 0.4), run("v2", 0.5, sqlite="3.51"))
         self.assertIn("| fiqa | mem | ndcg_cut_10 | 0.4 | 0.5 | +0.1000 |", table)
         self.assertIn("| fiqa | fts5 | ndcg_cut_10 | 0.4 | 0.5 | n/a |", table)
+        self.assertIn("difference of the rounded means", table)
         table = rs.accuracy_delta_table(run("v1", 0.4), run("v2", 0.5, tag_exists=False))
         self.assertIn("not comparable", table)
         self.assertNotIn("+0.1000", table)

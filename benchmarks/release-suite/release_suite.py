@@ -839,8 +839,12 @@ def main(argv=None):
     suite = suites[0]
     if suite == "streams":
         require_driver_workload(manifest["suites"]["streams"])
-    elif a.trace or a.recovery:
-        raise Refused(f"--trace and --recovery belong to the streams suite, not {suite}")
+    else:
+        # Listed by what other suites take, so an option added for streams is never silently ignored.
+        shared = {"suite", "tag", "untagged", "binary", "previous", "verify_pins", "cache", "work", "results"}
+        extra = sorted(f"--{k.replace('_', '-')}" for k, v in vars(a).items() if k not in shared and v != p.get_default(k))
+        if extra:
+            raise Refused(f"{', '.join(extra)}: only the streams suite takes this, not {suite}")
     binary = released_binary(manifest, a.tag, key, a.binary)
     if suite == "retrieval":
         require_corpus_pins(manifest, key)

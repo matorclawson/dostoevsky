@@ -148,8 +148,9 @@ class Retrieval(unittest.TestCase):
         pinned = rs.load_manifest()["harness_files"]
         for name in ("beir_run.py", "make_run.py", "fts5_run.py"):
             self.assertIn(f"benchmarks/retrieval/{name}", pinned)
-        with self.assertRaisesRegex(rs.Refused, "streams suite"):
-            rs.main(["--suite", "retrieval", "--tag", "v0", "--trace"])
+        for option in (["--trace"], ["--recovery"], ["--python", "elsewhere"]):
+            with self.assertRaisesRegex(rs.Refused, f"{option[0]}: only the streams suite"):
+                rs.main(["--suite", "retrieval", "--tag", "v0", *option])
 
     def test_a_change_is_given_only_for_comparable_runs_and_one_sqlite(self):
         def run(tag, value, sqlite="3.50", **changed):

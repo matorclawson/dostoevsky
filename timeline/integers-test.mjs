@@ -1,0 +1,13 @@
+import fs from 'node:fs'
+import vm from 'node:vm'
+import assert from 'node:assert/strict'
+const Reader=vm.runInThisContext(fs.readFileSync('ZEO-Progress-Timeline-LIVE.html','utf8').split('<script>')[1].split('const $=')[0]+'\nDostEncryptedArchive')
+const v=new Reader(new Blob([fs.readFileSync(process.argv[2])]))
+const r=await v.unlock(fs.readFileSync(process.argv[3],'utf8').trim())
+const [ints,float,text]=(await v.events(1,r.lo,r.hi+1).next()).value[3].extra.nested
+assert.deepEqual(ints.map(String),JSON.parse(process.argv[4]))
+assert.equal(typeof ints[0],'number')
+assert.equal(typeof ints[1],'bigint')
+assert.equal(float,0.125)
+assert.equal(text,'9007199254740993')
+v.close()

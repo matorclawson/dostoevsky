@@ -1,6 +1,12 @@
 const td=new TextDecoder('utf-8',{fatal:true}), bytes64=s=>Uint8Array.from(atob(s.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0)),unhex=s=>Uint8Array.from(s.match(/../g),x=>parseInt(x,16));
 function check(v){if(!v)throw Error('Unlock failed or archive invalid')}
 const W='WASM_BASE64';
+// Integers outside the IEEE-754 safe range come back as BigInt, never rounded.
+const parseExact=text=>/\d{16}/.test(text)?JSON.parse(text,(k,v,c)=>{
+ if(typeof v!=='number'||Number.isSafeInteger(v))return v
+ if(c===undefined)throw new Error('This browser cannot read large integers exactly')
+ return /^-?\d+$/.test(c.source)?BigInt(c.source):v
+}):JSON.parse(text)
 class DostEncryptedArchive{
  constructor(file,cap=128){check(Number.isInteger(cap)&&cap>0&&cap<=128);this.pending=new Map;this.filtered=this.virtual=this.probeRuns=this.conditional=this.ta=this.seeded=this.crossReads=this.merged=0;this.batch=Math.min(16,cap);this.certified=this.probes=this.leadScored=this.rejected=0;this.bytes=this.skips=this.scored=0;this.cap=cap;this.ranks=new Map;this.file=file;this.cache=new Map;this.reads=0;this.hits=0;this.stop=new AbortController}
  async read(a,n){
@@ -45,7 +51,7 @@ class DostEncryptedArchive{
   const data=await this.read(28+i*16384,16384);
   this.buf.set(data,96);let n=this.e.open_page(i,s);check(n>=0);
   let b=this.buf.slice(100,100+n);
-  const v=s===4||s===5?b:JSON.parse(td.decode(b));
+  const v=s===4||s===5?b:parseExact(td.decode(b));
   if(this.cache.size>=this.cap)this.cache.delete(this.cache.keys().next().value);
   this.cache.set(id,v);return v
  }
@@ -70,7 +76,7 @@ class DostEncryptedArchive{
   if(v[3]!==null)return v;
   const [start,n]=v[4];let b=new Uint8Array(n*16364),len=0;
   for(let i=0;i<n;i++){let t=await this.page(start+i,5);b.set(t,len);len+=t.length}
-  return [...v.slice(0,3),JSON.parse(td.decode(b.subarray(0,len)))]
+  return [...v.slice(0,3),parseExact(td.decode(b.subarray(0,len)))]
  }
  async *events(i,a,b){
   let l=this.r.lanes[i];if(!l[4])return;
@@ -470,7 +476,7 @@ class DostEncryptedArchive{
       const off=(p-pages[0])*16384
       this.buf.set(bytes.subarray(off,off+16384),96)
       const n=this.e.open_page(p,1);check(n>=0)
-      const rows=JSON.parse(td.decode(this.buf.subarray(100,100+n)))
+      const rows=parseExact(td.decode(this.buf.subarray(100,100+n)))
       if(this.cache.size>=this.cap)this.cache.delete(this.cache.keys().next().value)
       this.cache.set('1/'+p,rows)
      }

@@ -122,8 +122,10 @@ and a stable code. It never prints packet contents.
 | `proof.project` | lane name invalid |
 | `proof.time` | `staged_at` invalid, or not derivable |
 | `proof.number` | an out-of-range integer, overflowing or nonzero-underflowing decimal, or a non-JSON numeric constant |
+| `proof.provenance` | a writer-generated provenance field would overwrite input |
 
-Both writers report `proof.schema`, `proof.field`, `proof.project` and `proof.time` with the
+Both writers report `proof.schema`, `proof.field`, `proof.project`, `proof.time` and
+`proof.provenance` with the
 field and source. For external `--proof` files, both writers also report `proof.number` with the source for
 out-of-range or underflowing JSON numbers, but do not identify the precise field. Python also
 classifies `NaN` and `Infinity`; native rejects them as malformed JSON. Python also reports

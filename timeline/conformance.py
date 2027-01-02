@@ -166,6 +166,12 @@ def main():
                         failed=True
                         w.writerow([writer,name,'time diagnostic','missing','UNEXPECTED','','bad code, field or origin'])
                         continue
+                if name in ('legacy_marker_collision','derived_marker_collision'):
+                    field='schema_inferred' if name=='legacy_marker_collision' else 'staged_at_source'
+                    if 'proof.provenance' not in run.stderr or field not in run.stderr or str(src) not in run.stderr:
+                        failed=True
+                        w.writerow([writer,name,'provenance diagnostic','missing','UNEXPECTED','','missing code, field or origin'])
+                        continue
                 met=got==want
                 verdict='PASS' if met else 'KNOWN_GAP'
                 if met==(name in KNOWN[writer]):

@@ -33,7 +33,7 @@ def load(path,repos=(),extra=(),proof=(),assets=None,origins=None):
  if not s.lstrip().startswith('{'):
   for i,a in enumerate(x.get('proof_packets',[])):
    if isinstance(a,dict) and 'schema' not in a:
-    if 'schema_inferred' in a:raise ValueError('proof schema_inferred collision')
+    if 'schema_inferred' in a:raise proof_error('proof.provenance','schema_inferred',origins[i])
     for field in ('project','task_id','status'):
      if not isinstance(a.get(field),str) or not a[field].strip():raise proof_error('proof.field',field,origins[i])
     a.update(schema='zeo.proof-packet/v1',schema_inferred=True)
@@ -140,9 +140,10 @@ def bindings(x,origins=None):
  for proof_index,a in enumerate(x.get('proof_packets',[])):
   if a['schema']!='zeo.proof-packet/v1':raise ValueError('invalid proof')
   k=(a['project'],a['task_id'])
+  if ('staged_at' not in a or a['staged_at']=='') and 'staged_at_source' in a:
+   raise proof_error('proof.provenance','staged_at_source',origins[proof_index] if origins is not None else None)
   try:
    if 'staged_at' not in a or a['staged_at']=='':
-    if 'staged_at_source' in a:raise ValueError('proof staged_at_source collision')
     names=(b.get('file') for b in a['artifacts'] if isinstance(b,dict))
     newest=max(m[0] for name in names if isinstance(name,str) for m in [re.match(r'^[0-9]{8}-[0-9]{4}',P(name).name)] if m)
     a=dict(a,staged_at=dt.datetime.strptime(newest,'%Y%m%d-%H%M').isoformat()+'Z',staged_at_source='artifact_filename')

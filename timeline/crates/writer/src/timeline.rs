@@ -981,7 +981,9 @@ pub fn run() -> Result<()> {
                 return Err(proof_error("proof.schema", "schema", &origins[index]));
             }
             if packet.get("schema").is_none() {
-                req(packet.get("schema_inferred").is_none())?;
+                if packet.get("schema_inferred").is_some() {
+                    return Err(proof_error("proof.provenance", "schema_inferred", &origins[index]));
+                }
                 for field in ["project", "task_id", "status"] {
                     if !packet[field].as_str().is_some_and(|s| !s.trim().is_empty()) {
                         return Err(proof_error("proof.field", field, &origins[index]));
@@ -1079,9 +1081,12 @@ pub fn run() -> Result<()> {
     }
     let mut images = BTreeMap::new();
     for (index, packet) in x["proof_packets"].as_array_mut().unwrap().iter_mut().enumerate() {
+        if (packet.get("staged_at").is_none() || packet["staged_at"].as_str() == Some(""))
+            && packet.get("staged_at_source").is_some() {
+            return Err(proof_error("proof.provenance", "staged_at_source", &origins[index]));
+        }
         let mut validate = || -> Result<()> {
             if packet.get("staged_at").is_none() || packet["staged_at"].as_str() == Some("") {
-                req(packet.get("staged_at_source").is_none())?;
                 let f = list(&packet["artifacts"])?
                     .iter()
                     .filter_map(|a| {

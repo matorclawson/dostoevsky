@@ -61,7 +61,9 @@ one. Proposal: add the lane in both, so one writer cannot publish what the other
 Rule: `YYYY-MM-DDTHH:MM`, optionally followed by seconds (`:SS`) and an optional
 fraction of seconds introduced by `.` or `,`, then `Z` or `+HH:MM` / `-HH:MM`. A fraction
 requires seconds and at least one digit. Use upper-case `T` and `Z`, years 0001–9999, and
-offset hours below 24 and minutes below 60. Anything else is refused.
+offset hours below 24 and minutes below 60. The resulting UTC whole-second timestamp must
+be in `0..99999999999` (upper bound exclusive), the range accepted by the native archive
+writer. Anything else is refused.
 
 Observed today:
 

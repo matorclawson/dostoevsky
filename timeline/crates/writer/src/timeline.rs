@@ -106,7 +106,9 @@ fn proof_stamp(v: &V) -> Result<OffsetDateTime> {
         && [1,2,4,5].iter().all(|&j| zone[j].is_ascii_digit())
         && (zone[1]-b'0')*10+zone[2]-b'0' < 24 && (zone[4]-b'0')*10+zone[5]-b'0' < 60);
     if !valid_zone { return Err(err("invalid proof timestamp")); }
-    stamp(v)
+    let t = stamp(v)?;
+    if !(0..99999999999).contains(&t.seconds) { return Err(err("proof time outside archive range")); }
+    Ok(t)
 }
 fn int(v: &V) -> Result<i64> {
     v.as_i64().ok_or(err("missing integer"))

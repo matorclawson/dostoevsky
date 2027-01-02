@@ -142,9 +142,11 @@ def bindings(x,origins=None):
    zone=re.search(r'([+-])([0-9]{2}):([0-9]{2})$',value)
    if zone and (int(zone[2])>=24 or int(zone[3])>=60):raise ValueError('invalid proof offset')
    t=stamp(value);frac=re.search(r'T\d\d:\d\d:\d\d[.,](\d+)',value)
+   seconds=(t.toordinal()-dt.date(1970,1,1).toordinal())*86400+t.hour*3600+t.minute*60+t.second-int(t.utcoffset().total_seconds())
+   if not 0<=seconds<99999999999:raise ValueError('proof time outside archive range')
   except (KeyError,TypeError,ValueError,OverflowError):
    raise proof_error('proof.time','staged_at',origins[proof_index] if origins is not None else None) from None
-  order=(t.replace(microsecond=0),Decimal('0.'+frac[1][:9]) if frac else 0)
+  order=(seconds,Decimal('0.'+frac[1][:9]) if frac else 0)
   if k in latest:
    old_order,old_a,old_index=latest[k]
    if order<=old_order:
@@ -158,7 +160,7 @@ def bindings(x,origins=None):
   events[l].append((t,k,a))
   for sl in dict.fromkeys(by[a['hex6']]):
    if sl!=l:events[sl].append((t,'card_ref',a['hex6']))
- for (t,_),a,_ in latest.values():events[lane(a,[])].append((int(t.timestamp()),'proof',a))
+ for (t,_),a,_ in latest.values():events[lane(a,[])].append((t,'proof',a))
  return events
 def month(ts):
  d=dt.datetime.fromtimestamp(ts,dt.timezone.utc);return d.year*12+d.month-1

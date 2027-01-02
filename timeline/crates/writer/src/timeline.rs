@@ -15,6 +15,9 @@ type Result<T> = io::Result<T>;
 fn err(s: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, s)
 }
+fn proof_error(code: &str, field: &str, origin: &V) -> io::Error {
+    err(&format!("{code} {}", json!({"field":field,"origin":origin})))
+}
 fn req(ok: bool) -> Result<()> {
     if ok {
         Ok(())
@@ -945,11 +948,13 @@ pub fn run() -> Result<()> {
     let mut origins: Vec<V> = (0..list(&x["proof_packets"])?.len()).map(|i| json!({"kind":kind,"path":input,"index":i})).collect();
     // Only legacy HTML DATA can omit schema. Standalone packets stay strict.
     if !src.trim_start().starts_with('{') {
-        for packet in x["proof_packets"].as_array_mut().unwrap() {
+        for (index, packet) in x["proof_packets"].as_array_mut().unwrap().iter_mut().enumerate() {
             if packet.get("schema").is_none() {
                 req(packet.get("schema_inferred").is_none())?;
                 for field in ["project", "task_id", "status"] {
-                    req(!strv(&packet[field])?.trim().is_empty())?;
+                    if !packet[field].as_str().is_some_and(|s| !s.trim().is_empty()) {
+                        return Err(proof_error("proof.field", field, &origins[index]));
+                    }
                 }
                 packet["schema"] = json!("zeo.proof-packet/v1");
                 packet["schema_inferred"] = json!(true);
@@ -1009,13 +1014,17 @@ pub fn run() -> Result<()> {
     let mut extra = std::collections::BTreeSet::new();
     for (index, packet) in list(&x["proof_packets"])?.iter().enumerate() {
         if packet["schema"] != "zeo.proof-packet/v1" {
-            return Err(err(&format!("proof.schema {}", json!({"field":"schema","origin":origins[index]}))));
+            return Err(proof_error("proof.schema", "schema", &origins[index]));
+        }
+        for field in ["project", "task_id"] {
+            if !packet[field].as_str().is_some_and(|s| !s.trim().is_empty()) {
+                return Err(proof_error("proof.field", field, &origins[index]));
+            }
         }
         let name = strv(&packet["project"])?.split('/').next().unwrap();
-        req(!name.trim().is_empty()
-            && name.len() <= 256
-            && !name.chars().any(char::is_control)
-            && !strv(&packet["task_id"])?.trim().is_empty())?;
+        if name.trim().is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
+            return Err(proof_error("proof.project", "project", &origins[index]));
+        }
         if !list(&x["lanes"])?.iter().any(|l| l["slug"] == name) {
             extra.insert(name.to_owned());
         }

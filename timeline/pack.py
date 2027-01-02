@@ -19,6 +19,8 @@ def readkey(path):
  k=bytes.fromhex(s) if re.fullmatch('[0-9A-Fa-f]{64}',s) else base64.b64decode(s+'='*(-len(s)%4),altchars=b'-_',validate=True)
  if len(k)!=32 or not any(k):raise ValueError('invalid key')
  return k
+def proof_error(code,field,origin):
+ return ValueError(code+' '+json.dumps(dict(field=field,origin=origin)))
 def load(path,repos=(),extra=(),proof=(),assets=None,origins=None):
  if origins is None:origins=[]
  s=P(path).read_text()
@@ -27,10 +29,11 @@ def load(path,repos=(),extra=(),proof=(),assets=None,origins=None):
  if origins is not None:
   origins.extend(dict(kind='raw' if s.lstrip().startswith('{') else 'embedded',path=str(path),index=i) for i in range(len(x.get('proof_packets',[]))))
  if not s.lstrip().startswith('{'):
-  for a in x.get('proof_packets',[]):
-   if 'schema' not in a:
+  for i,a in enumerate(x.get('proof_packets',[])):
+   if isinstance(a,dict) and 'schema' not in a:
     if 'schema_inferred' in a:raise ValueError('proof schema_inferred collision')
-    if not all(isinstance(a.get(k),str) and a[k].strip() for k in ('project','task_id','status')):raise ValueError('invalid embedded proof')
+    for field in ('project','task_id','status'):
+     if not isinstance(a.get(field),str) or not a[field].strip():raise proof_error('proof.field',field,origins[i])
     a.update(schema='zeo.proof-packet/v1',schema_inferred=True)
  x.setdefault('proof_packets',[]).extend(json.loads(P(f).read_text(),**STRICT) for f in proof)
  if origins is not None:origins.extend(dict(kind='proof',path=str(f)) for f in proof)
@@ -65,10 +68,11 @@ def load(path,repos=(),extra=(),proof=(),assets=None,origins=None):
    else:raise ValueError('unrecognized extra record')
  x['lanes']=list(lanes.values())
  for i,a in enumerate(x['proof_packets']):
-  if not isinstance(a,dict) or a.get('schema')!='zeo.proof-packet/v1':raise ValueError('proof.schema '+json.dumps(dict(field='schema',origin=origins[i])))
-  if not all(isinstance(a.get(k),str) and a[k].strip() for k in ('project','task_id')):raise ValueError('invalid proof')
+  if not isinstance(a,dict) or a.get('schema')!='zeo.proof-packet/v1':raise proof_error('proof.schema','schema',origins[i])
+  for field in ('project','task_id'):
+   if not isinstance(a.get(field),str) or not a[field].strip():raise proof_error('proof.field',field,origins[i])
   name=a['project'].split('/')[0]
-  if not name.strip() or len(name.encode())>256 or re.search(r'[\x00-\x1f\x7f-\x9f]',name):raise ValueError('invalid project')
+  if not name.strip() or len(name.encode())>256 or re.search(r'[\x00-\x1f\x7f-\x9f]',name):raise proof_error('proof.project','project',origins[i])
  for name in sorted({a['project'].split('/')[0] for a in x['proof_packets']}-{l['slug'] for l in x['lanes']}):
   print('Added evidence lane for unbound proof',file=__import__('sys').stderr)
   x['lanes'].append(dict(slug=name,group='Evidence',commits=[],sessions=[]))

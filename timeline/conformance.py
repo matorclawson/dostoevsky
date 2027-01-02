@@ -27,6 +27,8 @@ def cases():
     yield 'foreign_schema',[packet(schema='zeo.proof-packet/v2')],False,[],REFUSE
     yield 'null_schema',[packet(schema=None)],False,[],REFUSE
     yield 'blank_task',[packet(task_id=' ')],False,[],REFUSE
+    yield 'external_blank_project',[],False,[packet(project=' ')],REFUSE
+    yield 'external_bad_lane',[],False,[packet(project=' /task')],REFUSE
     yield 'one_bad_of_two',[one,packet(task_id=' ')],False,[],REFUSE
     yield 'unbound_project',[packet(project='other/task')],False,[],[packet(project='other/task')]
     yield 'blank_lane',[packet(project=' /task')],False,[],REFUSE
@@ -122,6 +124,13 @@ def main():
                     if 'proof.schema' not in run.stderr or expected_path not in run.stderr or 'schema' not in run.stderr:
                         failed=True
                         w.writerow([writer,name,'schema diagnostic','missing','UNEXPECTED','','missing code or origin'])
+                        continue
+                field_cases={'legacy_blank_status':('proof.field','status',str(src)), 'blank_task':('proof.field','task_id',str(src)), 'external_blank_project':('proof.field','project',str(d/f'{name}.0.json')), 'external_bad_lane':('proof.project','project',str(d/f'{name}.0.json')), 'blank_lane':('proof.project','project',str(src)), 'long_lane':('proof.project','project',str(src)), 'one_bad_of_two':('proof.field','task_id',str(src))}
+                if name in field_cases:
+                    code,field,path=field_cases[name]
+                    if code not in run.stderr or field not in run.stderr or path not in run.stderr:
+                        failed=True
+                        w.writerow([writer,name,'field diagnostic','missing','UNEXPECTED','','missing code, field or origin'])
                         continue
                 met=got==want
                 verdict='PASS' if met else 'KNOWN_GAP'

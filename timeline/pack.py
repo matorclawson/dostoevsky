@@ -59,8 +59,9 @@ def load(path,repos=(),extra=(),proof=(),assets=None):
  x['lanes']=list(lanes.values())
  for a in x['proof_packets']:
   if a.get('schema')!='zeo.proof-packet/v1' or not all(isinstance(a.get(k),str) and a[k].strip() for k in ('project','task_id')):raise ValueError('invalid proof')
- for name in sorted({a['project'].split('/')[0] for a in x['proof_packets']}-{l['slug'] for l in x['lanes']}):
+  name=a['project'].split('/')[0]
   if not name.strip() or len(name.encode())>256 or re.search(r'[\x00-\x1f\x7f-\x9f]',name):raise ValueError('invalid project')
+ for name in sorted({a['project'].split('/')[0] for a in x['proof_packets']}-{l['slug'] for l in x['lanes']}):
   print('Added evidence lane for unbound proof',file=__import__('sys').stderr)
   x['lanes'].append(dict(slug=name,group='Evidence',commits=[],sessions=[]))
  if not x['lanes']:raise ValueError('invalid lanes')

@@ -22,5 +22,15 @@ class ExtraProofTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pack.load(src, extra=[extra])
 
+    def test_invalid_existing_lane_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "input.json"
+            bad = "x" * 257
+            src.write_text(json.dumps({"lanes": [{"slug": bad, "commits": [], "sessions": []}],
+                "proof_packets": [{"schema": "zeo.proof-packet/v1", "project": bad,
+                                   "task_id": "case", "staged_at": "2026-12-30T00:00:00Z"}]}))
+            with self.assertRaises(ValueError):
+                pack.load(src)
+
 if __name__ == "__main__":
     unittest.main()

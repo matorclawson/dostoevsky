@@ -145,7 +145,7 @@ The record does not say whether it came from embedded or external input. Open: a
 ## 8. Conformance
 
 `conformance.py` runs one shared set of cases against both writers and compares accept or
-refuse and the published records with sections 2 to 7. Its `KNOWN` table lists the gaps:
+refuse, published records and project-to-lane binding with sections 2 to 7. Its `KNOWN` table lists the gaps:
 
 | Writer | Gap |
 | --- | --- |

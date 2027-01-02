@@ -35,6 +35,11 @@ def cases():
     yield 'external_bad_lane',[],False,[packet(project=' /task')],REFUSE
     yield 'one_bad_of_two',[one,packet(task_id=' ')],False,[],REFUSE
     yield 'unbound_project',[packet(project='other/task')],False,[],[packet(project='other/task')]
+    yield 'unicode_project',[packet(project='évidence/task/subtask')],False,[],[packet(project='évidence/task/subtask')]
+    yield 'multibyte_lane_limit',[packet(project='é'*128+'/task')],False,[],[packet(project='é'*128+'/task')]
+    yield 'multibyte_lane_over',[packet(project='é'*129+'/task')],False,[],REFUSE
+    yield 'case_sensitive_lane',[packet(project='Demo/task')],False,[],[packet(project='Demo/task')]
+    yield 'multiple_lanes',[one,packet(project='other/task',task_id='other')],False,[],[one,packet(project='other/task',task_id='other')]
     yield 'blank_lane',[packet(project=' /task')],False,[],REFUSE
     yield 'long_lane',[packet(project='x'*257)],False,[],REFUSE
     yield 'long_existing_lane',[packet(project='x'*257)],False,[],REFUSE
@@ -125,7 +130,12 @@ def main():
                     got=REFUSE;assert not out.exists(),(writer,name,'output left after refusal')
                 else:
                     read=subprocess.run([node,'conformance.mjs',out,key],check=True,capture_output=True,text=True)
-                    got=[x['record'] for x in json.loads(read.stdout)]
+                    rows=json.loads(read.stdout)
+                    got=[x['record'] for x in rows]
+                    if any(row['lane'] != row['record']['project'].split('/')[0] for row in rows):
+                        failed=True
+                        w.writerow([writer,name,'project lane','wrong lane','UNEXPECTED','','project binding mismatch'])
+                        continue
                 # Until the marker policy is decided, accepted input must retain its value.
                 if name.startswith('forged_') and got is not REFUSE and got != external:
                     failed=True

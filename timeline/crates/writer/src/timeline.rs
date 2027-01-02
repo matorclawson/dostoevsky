@@ -1026,7 +1026,7 @@ pub fn run() -> Result<()> {
     }
     let mut images = BTreeMap::new();
     for packet in x["proof_packets"].as_array_mut().unwrap() {
-        if packet["staged_at"].as_str().unwrap_or("").is_empty() {
+        if packet.get("staged_at").is_none() || packet["staged_at"].as_str() == Some("") {
             req(packet.get("staged_at_source").is_none())?;
             let f = list(&packet["artifacts"])?
                 .iter()

@@ -45,6 +45,9 @@ def cases():
     named=packet(staged_at=...,artifacts=[dict(file='20261230-0000-demo.md')])
     yield 'time_from_artifact',[named],False,[],[marked(named,staged_at='2026-12-30T00:00:00Z',staged_at_source='artifact_filename')]
     yield 'time_underivable',[packet(staged_at=...,artifacts=[])],False,[],REFUSE
+    for value in (None,False,0,[],{}):
+        yield 'time_nonstr_'+type(value).__name__,[packet(staged_at=value,artifacts=[dict(file='20261230-0000-demo.md')])],False,[],REFUSE
+    yield 'time_empty_derived',[packet(staged_at='',artifacts=[dict(file='20261230-0000-demo.md')])],False,[],[marked(packet(staged_at='2026-12-30T00:00:00Z',artifacts=[dict(file='20261230-0000-demo.md')]),staged_at_source='artifact_filename')]
     old=packet(status='old');new=packet(status='new',staged_at='2026-12-31T00:00:00Z')
     yield 'dup_newer_second',[old,new],False,[],[new]
     yield 'dup_newer_first',[new,old],False,[],[new]

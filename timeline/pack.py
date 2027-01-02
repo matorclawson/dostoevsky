@@ -120,7 +120,7 @@ def bindings(x,origins=None):
  for proof_index,a in enumerate(x.get('proof_packets',[])):
   if a['schema']!='zeo.proof-packet/v1':raise ValueError('invalid proof')
   k=(a['project'],a['task_id'])
-  if not a.get('staged_at'):
+  if 'staged_at' not in a or a['staged_at']=='':
    if 'staged_at_source' in a:raise ValueError('proof staged_at_source collision')
    newest=max(re.match(r'^[0-9]{8}-[0-9]{4}',P(b['file']).name)[0] for b in a['artifacts'] if re.match(r'^[0-9]{8}-[0-9]{4}',P(b['file']).name))
    a=dict(a,staged_at=dt.datetime.strptime(newest,'%Y%m%d-%H%M').isoformat()+'Z',staged_at_source='artifact_filename')

@@ -48,6 +48,10 @@ def cases():
     yield 'dup_newer_first',[new,old],False,[],[new]
     a=packet(status='first');b=packet(status='second')
     yield 'dup_equal_embedded_wins',[a],False,[b],[a]
+    offset_equal=packet(status='second',staged_at='2026-12-30T01:00:00+01:00')
+    yield 'dup_equal_offset',[a,offset_equal],False,[],[a]
+    offset_new=packet(status='new',staged_at='2026-12-29T20:00:01-04:00')
+    yield 'dup_newer_offset',[a,offset_new],False,[],[offset_new]
     n1=packet(status='first',staged_at='2026-12-30T00:00:00.000000001Z');n2=packet(status='second',staged_at='2026-12-30T00:00:00.000000002Z')
     yield 'dup_nanosecond',[n1,n2],False,[],[n2]
     yield 'dup_comma_fraction',[packet(status='first',staged_at='2026-12-30T00:00:00,1Z'),packet(status='second',staged_at='2026-12-30T00:00:00,2Z')],False,[],[packet(status='second',staged_at='2026-12-30T00:00:00,2Z')]

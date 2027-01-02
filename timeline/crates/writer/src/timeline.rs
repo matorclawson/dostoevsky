@@ -82,6 +82,32 @@ fn stamp(v: &V) -> Result<OffsetDateTime> {
     }
     gotime::parse_rfc3339(t.as_bytes()).ok_or_else(|| err("expected RFC3339 date"))
 }
+fn proof_stamp(v: &V) -> Result<OffsetDateTime> {
+    let s = strv(v)?;
+    let b = s.as_bytes();
+    let valid_prefix = b.len() >= 17 && b.get(0..4) != Some(b"0000")
+        && [0,1,2,3,5,6,8,9,11,12,14,15].iter().all(|&i| b[i].is_ascii_digit())
+        && b[4] == b'-' && b[7] == b'-' && b[10] == b'T' && b[13] == b':';
+    if !valid_prefix { return Err(err("invalid proof timestamp")); }
+    let mut i = 16;
+    if b.get(i) == Some(&b':') {
+        i += 1;
+        if !b.get(i..i+2).is_some_and(|x| x.iter().all(u8::is_ascii_digit)) { return Err(err("invalid proof timestamp")); }
+        i += 2;
+        if matches!(b.get(i), Some(b'.' | b',')) {
+            i += 1;
+            let start = i;
+            while b.get(i).is_some_and(u8::is_ascii_digit) { i += 1; }
+            if i == start { return Err(err("invalid proof timestamp")); }
+        }
+    }
+    let zone = &b[i..];
+    let valid_zone = zone == b"Z" || (zone.len() == 6 && matches!(zone[0], b'+' | b'-') && zone[3] == b':'
+        && [1,2,4,5].iter().all(|&j| zone[j].is_ascii_digit())
+        && (zone[1]-b'0')*10+zone[2]-b'0' < 24 && (zone[4]-b'0')*10+zone[5]-b'0' < 60);
+    if !valid_zone { return Err(err("invalid proof timestamp")); }
+    stamp(v)
+}
 fn int(v: &V) -> Result<i64> {
     v.as_i64().ok_or(err("missing integer"))
 }
@@ -1076,7 +1102,7 @@ pub fn run() -> Result<()> {
                 ));
                 packet["staged_at_source"] = json!("artifact_filename");
             }
-            stamp(&packet["staged_at"])?;
+            proof_stamp(&packet["staged_at"])?;
             Ok(())
         };
         validate().map_err(|_| proof_error("proof.time", "staged_at", &origins[index]))?;

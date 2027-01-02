@@ -139,6 +139,8 @@ def bindings(x,origins=None):
     a=dict(a,staged_at=dt.datetime.strptime(newest,'%Y%m%d-%H%M').isoformat()+'Z',staged_at_source='artifact_filename')
    value=a['staged_at']
    if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]+)?)?(?:Z|[+-][0-9]{2}:[0-9]{2})',value):raise ValueError('invalid proof timestamp')
+   zone=re.search(r'([+-])([0-9]{2}):([0-9]{2})$',value)
+   if zone and (int(zone[2])>=24 or int(zone[3])>=60):raise ValueError('invalid proof offset')
    t=stamp(value);frac=re.search(r'T\d\d:\d\d:\d\d[.,](\d+)',value)
   except (KeyError,TypeError,ValueError,OverflowError):
    raise proof_error('proof.time','staged_at',origins[proof_index] if origins is not None else None) from None

@@ -38,6 +38,9 @@ def cases():
     yield 'unknown_field',[packet(extra={'a':[1,'2',None]})],False,[],[packet(extra={'a':[1,'2',None]})]
     for name,at,ok in [
         ('space','2026-12-30 00:00:00Z',False),('basic','20261230T000000Z',False),
+        ('year_zero','0000-01-01T00:00:00Z',False),('single_hour','2026-12-30T1:00:00Z',False),
+        ('zone_hour_24','2026-12-30T00:00:00+24:00',False),('zone_minute_60','2026-12-30T00:00:00+01:60',False),
+        ('zone_max','2026-12-30T00:00:00+23:59',True),('leap_day','2024-02-29T00:00:00Z',True),('invalid_day','2025-02-29T00:00:00Z',False),
         ('offset_no_colon','2026-12-30T00:00:00+0000',False),('no_zone','2026-12-30T00:00:00',False),
         ('lower_t_z','2026-12-30t00:00:00z',False),('second_60','2026-12-30T00:00:60Z',False),
         ('no_seconds','2026-12-30T00:00Z',True),('comma_fraction','2026-12-30T00:00:00,5Z',True),

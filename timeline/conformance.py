@@ -50,6 +50,7 @@ def cases():
     yield 'dup_equal_embedded_wins',[a],False,[b],[a]
     n1=packet(status='first',staged_at='2026-12-30T00:00:00.000000001Z');n2=packet(status='second',staged_at='2026-12-30T00:00:00.000000002Z')
     yield 'dup_nanosecond',[n1,n2],False,[],[n2]
+    yield 'dup_comma_fraction',[packet(status='first',staged_at='2026-12-30T00:00:00,1Z'),packet(status='second',staged_at='2026-12-30T00:00:00,2Z')],False,[],[packet(status='second',staged_at='2026-12-30T00:00:00,2Z')]
     s1=packet(status='first',staged_at='2026-12-30T00:00:00.1234567891Z');s2=packet(status='second',staged_at='2026-12-30T00:00:00.1234567892Z')
     yield 'dup_below_nanosecond',[s1,s2],False,[],[s1]
     for key in ('schema_inferred','staged_at_source'):
@@ -57,7 +58,7 @@ def cases():
         yield 'forged_'+key,[],False,[packet(**{key:True})],REFUSE
 
 KNOWN={
-    'python':{'time_space','time_basic','time_offset_no_colon','time_empty_fraction','dup_below_nanosecond','forged_schema_inferred','forged_staged_at_source'},
+    'python':{'forged_schema_inferred','forged_staged_at_source'},
     'native':{'forged_schema_inferred','forged_staged_at_source'},
 }
 

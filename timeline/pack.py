@@ -116,8 +116,10 @@ def bindings(x):
   if not a.get('staged_at'):
    newest=max(re.match(r'^[0-9]{8}-[0-9]{4}',P(b['file']).name)[0] for b in a['artifacts'] if re.match(r'^[0-9]{8}-[0-9]{4}',P(b['file']).name))
    a=dict(a,staged_at=dt.datetime.strptime(newest,'%Y%m%d-%H%M').isoformat()+'Z',staged_at_source='artifact_filename')
-  t=stamp(a['staged_at']);frac=re.search(r'T\d\d:\d\d:\d\d\.(\d+)',a['staged_at'])
-  order=(t.replace(microsecond=0),Decimal('0.'+frac[1]) if frac else 0)
+  value=a['staged_at']
+  if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]+)?)?(?:Z|[+-][0-9]{2}:[0-9]{2})',value):raise ValueError('invalid proof timestamp')
+  t=stamp(value);frac=re.search(r'T\d\d:\d\d:\d\d[.,](\d+)',value)
+  order=(t.replace(microsecond=0),Decimal('0.'+frac[1][:9]) if frac else 0)
   if k in latest:
    if order==latest[k][0]:print('Equal staged_at, keeping first',k,file=sys.stderr)
    if order<=latest[k][0]:continue

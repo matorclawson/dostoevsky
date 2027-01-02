@@ -64,14 +64,14 @@ Observed today:
 
 | `staged_at` | native | Python |
 | --- | --- | --- |
-| `2026-12-30 00:00:00Z` (space) | refuse | accept |
-| `20261230T000000Z` (basic form) | refuse | accept |
-| `2026-12-30T00:00:00+0000` | refuse | accept |
-| `2026-12-30T00:00:00.Z` (empty fraction) | refuse | accept |
+| `2026-12-30 00:00:00Z` (space) | refuse | refuse |
+| `20261230T000000Z` (basic form) | refuse | refuse |
+| `2026-12-30T00:00:00+0000` | refuse | refuse |
+| `2026-12-30T00:00:00.Z` (empty fraction) | refuse | refuse |
 | no zone, lower-case `t` `z`, second `60` | refuse | refuse |
 | no seconds, `,5` fraction | accept | accept |
 
-Python must be narrowed to the rule. Comma fractions stay accepted, since both take them today.
+Both writers enforce this rule for proofs. Comma fractions remain accepted.
 
 If `staged_at` is absent or empty, it is the newest `YYYYMMDD-HHMM` prefix among the artifact
 file names, read as UTC, and the writer adds `staged_at_source: "artifact_filename"`. With no
@@ -83,8 +83,7 @@ Rule: the key is the full `project` string and `task_id`. The packet with the la
 is published. On equal times the first in input order is kept, so an embedded packet beats an
 external one.
 
-Difference: Python compares every fraction digit; native stops at nanoseconds. Rule: compare to
-nanoseconds.
+Both writers compare fractions to nanoseconds.
 
 **Gap against "zero silent dropping":** today a packet superseded by a newer one is discarded
 with no message in either writer. Only an equal time is reported, without naming the file, and
@@ -133,8 +132,6 @@ refuse and the published records with sections 2 to 7. Its `KNOWN` table lists t
 
 | Writer | Gap |
 | --- | --- |
-| Python | accepts the four non-rule time forms in section 4 |
-| Python | treats times that differ only below a nanosecond as different |
 | both | publish a raw or external packet that carries `schema_inferred` or `staged_at_source` |
 
 The run fails when a result differs from that table, so a fix must also remove its entry.

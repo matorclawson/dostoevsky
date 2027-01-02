@@ -93,6 +93,11 @@ def main():
                 else:
                     read=subprocess.run([node,'conformance.mjs',out,key],check=True,capture_output=True,text=True)
                     got=[x['record'] for x in json.loads(read.stdout)]
+                # Until the marker policy is decided, accepted input must retain its value.
+                if name.startswith('forged_') and got is not REFUSE and got != external:
+                    failed=True
+                    w.writerow([writer,name,'preserve input','changed','UNEXPECTED','','provenance marker changed'])
+                    continue
                 met=got==want
                 verdict='PASS' if met else 'KNOWN_GAP'
                 if met==(name in KNOWN[writer]):

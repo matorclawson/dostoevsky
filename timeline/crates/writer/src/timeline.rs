@@ -549,21 +549,22 @@ fn export(
         assigned[i].push((stamp(&a["opened"])?.seconds, "card", a));
     }
     let mut proofs = BTreeMap::new();
-    for a in list(&x["proof_packets"])? {
+    let packets = list(&x["proof_packets"])?;
+    for (index, a) in packets.iter().enumerate() {
         req(a["schema"] == "zeo.proof-packet/v1")?;
         let k = (strv(&a["project"])?, strv(&a["task_id"])?);
         let t = stamp(&a["staged_at"])?;
-        if let Some((old, _)) = proofs.get(&k) {
-            if *old == t {
-                eprintln!("Equal timestamp, keeping first packet")
-            }
+        if let Some((old, _, old_index)) = proofs.get(&k) {
             if *old >= t {
+                eprintln!("proof superseded: index {index} by index {old_index}");
                 continue;
             }
+            eprintln!("proof superseded: index {old_index} by index {index}");
         }
-        proofs.insert(k, (t, a));
+        proofs.insert(k, (t, a, index));
     }
-    for ((name, _), (t, a)) in proofs {
+    eprintln!("proofs: read {}, published {}, superseded {}", packets.len(), proofs.len(), packets.len() - proofs.len());
+    for ((name, _), (t, a, _)) in proofs {
         let i = names
             .iter()
             .position(|s| *s == name.split('/').next().unwrap())

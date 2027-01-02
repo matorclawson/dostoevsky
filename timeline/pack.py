@@ -112,7 +112,7 @@ def bindings(x):
   h=a['hex6']
   if h in owned:raise ValueError('duplicate card')
   owned[h]=(lane(a,by[h]),int(stamp(a['opened']).timestamp()),'card',a)
- for a in x.get('proof_packets',[]):
+ for proof_index,a in enumerate(x.get('proof_packets',[])):
   if a['schema']!='zeo.proof-packet/v1':raise ValueError('invalid proof')
   k=(a['project'],a['task_id'])
   if not a.get('staged_at'):
@@ -124,15 +124,19 @@ def bindings(x):
   t=stamp(value);frac=re.search(r'T\d\d:\d\d:\d\d[.,](\d+)',value)
   order=(t.replace(microsecond=0),Decimal('0.'+frac[1][:9]) if frac else 0)
   if k in latest:
-   if order==latest[k][0]:print('Equal staged_at, keeping first',k,file=sys.stderr)
-   if order<=latest[k][0]:continue
-  latest[k]=(order,a)
+   old_order,old_a,old_index=latest[k]
+   if order<=old_order:
+    print(f'proof superseded: index {proof_index} by index {old_index}',file=sys.stderr)
+    continue
+   print(f'proof superseded: index {old_index} by index {proof_index}',file=sys.stderr)
+  latest[k]=(order,a,proof_index)
+ print(f"proofs: read {len(x.get('proof_packets',[]))}, published {len(latest)}, superseded {len(x.get('proof_packets',[]))-len(latest)}",file=sys.stderr)
  events=collections.defaultdict(list)
  for l,t,k,a in owned.values():
   events[l].append((t,k,a))
   for sl in dict.fromkeys(by[a['hex6']]):
    if sl!=l:events[sl].append((t,'card_ref',a['hex6']))
- for (t,_),a in latest.values():events[lane(a,[])].append((int(t.timestamp()),'proof',a))
+ for (t,_),a,_ in latest.values():events[lane(a,[])].append((int(t.timestamp()),'proof',a))
  return events
 def month(ts):
  d=dt.datetime.fromtimestamp(ts,dt.timezone.utc);return d.year*12+d.month-1

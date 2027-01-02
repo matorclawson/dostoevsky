@@ -104,6 +104,13 @@ def main():
                     verdict='UNEXPECTED';failed=True
                 dropped=len(embedded)+len(external)-len(got or [])
                 reported=('yes' if 'superseded' in run.stderr.lower() else 'no') if got is not REFUSE and dropped else ''
+                if name.startswith('dup_') and got is not REFUSE:
+                    reports=[line for line in run.stderr.splitlines() if line.startswith('proof superseded: index ')]
+                    summary=f'proofs: read {len(embedded)+len(external)}, published {len(got)}, superseded {dropped}'
+                    discarded=0 if name in ('dup_newer_second','dup_newer_offset','dup_nanosecond','dup_comma_fraction') else 1
+                    expected_report=f'proof superseded: index {discarded} by index {1-discarded}'
+                    if reports != [expected_report] or summary not in run.stderr.splitlines():
+                        verdict='UNEXPECTED';failed=True
                 lines=run.stderr.strip().splitlines()
                 w.writerow([writer,name,'refuse' if want is REFUSE else 'accept','refuse' if got is REFUSE else 'accept',verdict,reported,lines[-1][:100] if lines else ''])
     sys.exit(failed)

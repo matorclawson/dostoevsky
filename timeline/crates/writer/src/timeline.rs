@@ -60,9 +60,41 @@ fn exact_numbers(json: &[u8]) -> Result<()> {
     }
     Ok(())
 }
+// Run only after JSON has parsed successfully. Compare decoded object keys so escaped
+// spellings cannot hide a duplicate. Do not print key names or values.
+fn unique_keys(json: &[u8]) -> Result<()> {
+    let mut stack: Vec<Option<HashSet<String>>> = Vec::new();
+    let mut i = 0;
+    while i < json.len() {
+        match json[i] {
+            b'{' => stack.push(Some(HashSet::new())),
+            b'[' => stack.push(None),
+            b'}' | b']' => { stack.pop(); },
+            b'"' => {
+                let start = i;
+                i += 1;
+                while json[i] != b'"' {
+                    i += if json[i] == b'\\' { 2 } else { 1 };
+                }
+                let end = i + 1;
+                let mut next = end;
+                while next < json.len() && json[next].is_ascii_whitespace() { next += 1; }
+                if json.get(next) == Some(&b':') {
+                    let key: String = serde_json::from_slice(&json[start..end])?;
+                    let keys = stack.last_mut().and_then(Option::as_mut).ok_or(err("invalid object"))?;
+                    if !keys.insert(key) { return Err(err("duplicate JSON object key")); }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Ok(())
+}
 fn parse(json: &[u8]) -> Result<V> {
     let v = serde_json::from_slice(json)?;
     exact_numbers(json)?;
+    unique_keys(json)?;
     Ok(v)
 }
 fn strv(v: &V) -> Result<&str> {
@@ -964,6 +996,7 @@ pub fn run() -> Result<()> {
     let mut stream = serde_json::Deserializer::from_str(text).into_iter::<V>();
     let mut x = stream.next().ok_or(err("missing data"))??;
     exact_numbers(&text.as_bytes()[..stream.byte_offset()])?;
+    unique_keys(&text.as_bytes()[..stream.byte_offset()])?;
     req(x.is_object())?;
     if x.get("proof_packets").is_none() {
         x["proof_packets"] = json!([])
@@ -1041,6 +1074,7 @@ pub fn run() -> Result<()> {
                     }
                 })?;
                 exact_numbers(&bytes).map_err(|_| proof_error("proof.number", "number", &origin))?;
+                unique_keys(&bytes)?;
                 x["proof_packets"].as_array_mut().unwrap().push(packet);
                 origins.push(origin);
             }

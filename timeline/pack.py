@@ -14,7 +14,13 @@ def finite(s):
  if not math.isfinite(n) or not n and re.search('[1-9]',re.split('[eE]',s)[0]):raise NumberError('number out of range')
  return n
 def constant(s):raise NumberError('not a JSON number')
-STRICT=dict(parse_int=integer,parse_float=finite,parse_constant=constant)
+def unique_object(pairs):
+ result={}
+ for key,value in pairs:
+  if key in result:raise ValueError('duplicate JSON object key')
+  result[key]=value
+ return result
+STRICT=dict(parse_int=integer,parse_float=finite,parse_constant=constant,object_pairs_hook=unique_object)
 def readkey(path):
  s=P(path).read_text().strip()
  k=bytes.fromhex(s) if re.fullmatch('[0-9A-Fa-f]{64}',s) else base64.b64decode(s+'='*(-len(s)%4),altchars=b'-_',validate=True)

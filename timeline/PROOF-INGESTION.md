@@ -41,7 +41,9 @@ A packet must have:
 | `task_id` | string, not blank |
 | `staged_at` | a time (section 4), or derivable from `artifacts` |
 
-Unknown fields are kept as given.
+Unknown fields are kept as given. Both writers reject duplicate JSON object keys in their
+input documents, including nested objects and escaped spellings of the same key, so parsing
+cannot silently overwrite a field.
 
 A **legacy packet** has no `schema` key. It is accepted only when embedded in HTML, and only if
 `project`, `task_id` and `status` are all non-blank strings. The writer then adds

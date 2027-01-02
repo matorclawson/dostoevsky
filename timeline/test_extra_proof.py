@@ -58,6 +58,15 @@ class ExtraProofTests(unittest.TestCase):
             with self.assertRaises(pack.NumberError):
                 pack.load(src, extra=[extra])
 
+    def test_duplicate_keys_in_extra_proof_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "input.json"
+            extra = Path(tmp) / "extra.jsonl"
+            src.write_text(json.dumps({"lanes": [{"slug": "demo", "commits": [], "sessions": []}]}))
+            extra.write_text('{"kind":"proof","value":{"project":"first","project":"second"}}\n')
+            with self.assertRaisesRegex(ValueError, 'duplicate JSON object key'):
+                pack.load(src, extra=[extra])
+
     def test_invalid_existing_lane_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "input.json"

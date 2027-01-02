@@ -30,6 +30,8 @@ def cases():
     yield 'unbound_project',[packet(project='other/task')],False,[],[packet(project='other/task')]
     yield 'blank_lane',[packet(project=' /task')],False,[],REFUSE
     yield 'long_lane',[packet(project='x'*257)],False,[],REFUSE
+    yield 'long_existing_lane',[packet(project='x'*257)],False,[],REFUSE
+    yield 'control_existing_lane',[packet(project='bad\x01lane')],False,[],REFUSE
     yield 'unknown_field',[packet(extra={'a':[1,'2',None]})],False,[],[packet(extra={'a':[1,'2',None]})]
     for name,at,ok in [
         ('space','2026-12-30 00:00:00Z',False),('basic','20261230T000000Z',False),
@@ -75,6 +77,8 @@ def main():
         w=csv.writer(sys.stdout);w.writerow(['writer','case','rule','observed','verdict','superseded_reported','diagnostic'])
         for name,embedded,raw,external,want in cases():
             data=dict(now_ts=1800000000,lanes=[dict(slug='demo',group='G',commits=[],sessions=[])],proof_packets=embedded)
+            if name in ('long_existing_lane','control_existing_lane'):
+                data['lanes'].append(dict(slug=embedded[0]['project'],group='G',commits=[],sessions=[]))
             src=d/(name+'.in');src.write_text(json.dumps(data) if raw else '<script>const DATA = '+json.dumps(data)+';</script>')
             args=[]
             for i,p in enumerate(external):

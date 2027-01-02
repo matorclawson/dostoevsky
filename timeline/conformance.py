@@ -1,0 +1,93 @@
+"""Run one set of proof-ingestion cases against both writers (PROOF-INGESTION.md section 8).
+
+Each case states the draft rule. KNOWN lists where a writer does not meet it today. The run
+fails when a result differs from that list, in either direction.
+"""
+import csv,json,os,subprocess,sys,tempfile
+from pathlib import Path as P
+
+def packet(**changes):
+    p=dict(schema='zeo.proof-packet/v1',project='demo/task',task_id='case',status='HELD',staged_at='2026-12-30T00:00:00Z')
+    p.update(changes)
+    return {k:v for k,v in p.items() if v is not ...}
+
+REFUSE=None
+def legacy(**c): return packet(schema=...,**c)
+def marked(p,**c): return dict(p,**c)
+
+# name: (embedded, raw_input, external, expected published records or REFUSE)
+def cases():
+    one=packet()
+    yield 'explicit',[one],False,[],[one]
+    yield 'legacy_embedded',[legacy()],False,[],[marked(legacy(),schema=one['schema'],schema_inferred=True)]
+    yield 'legacy_raw',[legacy()],True,[],REFUSE
+    yield 'legacy_external',[],False,[legacy()],REFUSE
+    yield 'legacy_blank_status',[legacy(status=' ')],False,[],REFUSE
+    yield 'foreign_schema',[packet(schema='zeo.proof-packet/v2')],False,[],REFUSE
+    yield 'null_schema',[packet(schema=None)],False,[],REFUSE
+    yield 'blank_task',[packet(task_id=' ')],False,[],REFUSE
+    yield 'one_bad_of_two',[one,packet(task_id=' ')],False,[],REFUSE
+    yield 'unbound_project',[packet(project='other/task')],False,[],[packet(project='other/task')]
+    yield 'blank_lane',[packet(project=' /task')],False,[],REFUSE
+    yield 'long_lane',[packet(project='x'*257)],False,[],REFUSE
+    yield 'unknown_field',[packet(extra={'a':[1,'2',None]})],False,[],[packet(extra={'a':[1,'2',None]})]
+    for name,at,ok in [
+        ('space','2026-12-30 00:00:00Z',False),('basic','20261230T000000Z',False),
+        ('offset_no_colon','2026-12-30T00:00:00+0000',False),('no_zone','2026-12-30T00:00:00',False),
+        ('lower_t_z','2026-12-30t00:00:00z',False),('second_60','2026-12-30T00:00:60Z',False),
+        ('no_seconds','2026-12-30T00:00Z',True),('comma_fraction','2026-12-30T00:00:00,5Z',True),
+        ('offset','2026-12-30T01:00:00+01:00',True)]:
+        yield 'time_'+name,[packet(staged_at=at)],False,[],[packet(staged_at=at)] if ok else REFUSE
+    named=packet(staged_at=...,artifacts=[dict(file='20261230-0000-demo.md')])
+    yield 'time_from_artifact',[named],False,[],[marked(named,staged_at='2026-12-30T00:00:00Z',staged_at_source='artifact_filename')]
+    yield 'time_underivable',[packet(staged_at=...,artifacts=[])],False,[],REFUSE
+    old=packet(status='old');new=packet(status='new',staged_at='2026-12-31T00:00:00Z')
+    yield 'dup_newer_second',[old,new],False,[],[new]
+    yield 'dup_newer_first',[new,old],False,[],[new]
+    a=packet(status='first');b=packet(status='second')
+    yield 'dup_equal_embedded_wins',[a],False,[b],[a]
+    n1=packet(status='first',staged_at='2026-12-30T00:00:00.000000001Z');n2=packet(status='second',staged_at='2026-12-30T00:00:00.000000002Z')
+    yield 'dup_nanosecond',[n1,n2],False,[],[n2]
+    s1=packet(status='first',staged_at='2026-12-30T00:00:00.1234567891Z');s2=packet(status='second',staged_at='2026-12-30T00:00:00.1234567892Z')
+    yield 'dup_below_nanosecond',[s1,s2],False,[],[s1]
+    for key in ('schema_inferred','staged_at_source'):
+        # Open question in section 7: recorded with the proposal, refuse.
+        yield 'forged_'+key,[],False,[packet(**{key:True})],REFUSE
+
+KNOWN={
+    'python':{'time_space','time_basic','time_offset_no_colon','dup_below_nanosecond','forged_schema_inferred','forged_staged_at_source'},
+    'native':{'forged_schema_inferred','forged_staged_at_source'},
+}
+
+def main():
+    failed=False
+    with tempfile.TemporaryDirectory() as tmp:
+        d=P(tmp);key=d/'key';key.write_text(os.urandom(32).hex());key.chmod(0o600)
+        node=os.environ.get('NODE','node')
+        writers=[('native',[os.environ.get('DOST_SEAL','./dost-seal'),'pack']),('python',[sys.executable,'-IB','pack.py'])]
+        w=csv.writer(sys.stdout);w.writerow(['writer','case','rule','observed','verdict','superseded_reported','diagnostic'])
+        for name,embedded,raw,external,want in cases():
+            data=dict(now_ts=1800000000,lanes=[dict(slug='demo',group='G',commits=[],sessions=[])],proof_packets=embedded)
+            src=d/(name+'.in');src.write_text(json.dumps(data) if raw else '<script>const DATA = '+json.dumps(data)+';</script>')
+            args=[]
+            for i,p in enumerate(external):
+                f=d/f'{name}.{i}.json';f.write_text(json.dumps(p));args+=['--proof',f]
+            for writer,cmd in writers:
+                out=d/f'{name}.{writer}'
+                run=subprocess.run(cmd+[src,out,'--key-file',key,*args],capture_output=True,text=True)
+                if run.returncode:
+                    got=REFUSE;assert not out.exists(),(writer,name,'output left after refusal')
+                else:
+                    read=subprocess.run([node,'conformance.mjs',out,key],check=True,capture_output=True,text=True)
+                    got=[x['record'] for x in json.loads(read.stdout)]
+                met=got==want
+                verdict='PASS' if met else 'KNOWN_GAP'
+                if met==(name in KNOWN[writer]):
+                    verdict='UNEXPECTED';failed=True
+                dropped=len(embedded)+len(external)-len(got or [])
+                reported=('yes' if 'superseded' in run.stderr.lower() else 'no') if got is not REFUSE and dropped else ''
+                lines=run.stderr.strip().splitlines()
+                w.writerow([writer,name,'refuse' if want is REFUSE else 'accept','refuse' if got is REFUSE else 'accept',verdict,reported,lines[-1][:100] if lines else ''])
+    sys.exit(failed)
+
+main()

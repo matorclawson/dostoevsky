@@ -126,9 +126,19 @@ The record does not say whether it came from embedded or external input. Open: a
 
 ## 8. Conformance
 
-Before this draft is accepted, one shared set of cases must run against both writers and check
-the same result, code and published records: legacy and explicit; foreign and `null` schema;
-each row of section 4; each duplicate case in section 5; unbound project; and the numeric
-refusals. `proof-test.py` and `integers-test.py` cover part of this today.
+`conformance.py` runs one shared set of cases against both writers and compares accept or
+refuse and the published records with sections 2 to 7. Its `KNOWN` table lists the gaps:
+
+| Writer | Gap |
+| --- | --- |
+| Python | accepts the three non-rule time forms in section 4 |
+| Python | treats times that differ only below a nanosecond as different |
+| both | publish a raw or external packet that carries `schema_inferred` or `staged_at_source` |
+
+The run fails when a result differs from that table, so a fix must also remove its entry.
+
+Not covered yet: error codes (section 6), the superseded report (section 5; the run only records
+that neither writer prints one) and the decision-card lane difference (section 3). Numeric
+refusals stay in `integers-test.py`.
 
 Qualifying the rules on the real fleet archive in a browser is OUTSTANDING.

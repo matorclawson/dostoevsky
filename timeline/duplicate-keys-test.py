@@ -27,8 +27,10 @@ with tempfile.TemporaryDirectory() as tmp:
                 else:
                     src.write_text((doc % p) if form=='raw' else '<script>const DATA = '+(doc % p)+';</script>');args=[]
                 out=root/f'{name}-{case}-{form}.dost'
-                result=subprocess.run(cmd+[src,out,'--key-file',key,*args],capture_output=True)
+                result=subprocess.run(cmd+[src,out,'--key-file',key,*args],capture_output=True,text=True)
                 assert result.returncode!=0 and not out.exists(),(name,case,form)
+                assert 'input.duplicate-key' in result.stderr and str(ext if form=='external' else src) in result.stderr,(name,case,form,result.stderr)
+                assert 'first' not in result.stderr and 'second' not in result.stderr,(name,case,form)
         # Keys may repeat in different objects, and colons inside strings are not object keys.
         src=root/f'{name}-valid.in';out=root/f'{name}-valid.dost'
         src.write_text(doc % (proof % '"extra":{"one":{"k":"a:b [] {} \\\" quoted"},"two":{"k":"v"}}'))

@@ -996,7 +996,10 @@ pub fn run() -> Result<()> {
     let mut stream = serde_json::Deserializer::from_str(text).into_iter::<V>();
     let mut x = stream.next().ok_or(err("missing data"))??;
     exact_numbers(&text.as_bytes()[..stream.byte_offset()])?;
-    unique_keys(&text.as_bytes()[..stream.byte_offset()])?;
+    unique_keys(&text.as_bytes()[..stream.byte_offset()]).map_err(|_| {
+        let kind = if src.trim_start().starts_with('{') { "raw" } else { "embedded" };
+        err(&format!("input.duplicate-key {}", json!({"kind":kind,"path":input})))
+    })?;
     req(x.is_object())?;
     if x.get("proof_packets").is_none() {
         x["proof_packets"] = json!([])
@@ -1074,7 +1077,7 @@ pub fn run() -> Result<()> {
                     }
                 })?;
                 exact_numbers(&bytes).map_err(|_| proof_error("proof.number", "number", &origin))?;
-                unique_keys(&bytes)?;
+                unique_keys(&bytes).map_err(|_| err(&format!("input.duplicate-key {origin}")))?;
                 x["proof_packets"].as_array_mut().unwrap().push(packet);
                 origins.push(origin);
             }

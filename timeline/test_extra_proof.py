@@ -64,8 +64,11 @@ class ExtraProofTests(unittest.TestCase):
             extra = Path(tmp) / "extra.jsonl"
             src.write_text(json.dumps({"lanes": [{"slug": "demo", "commits": [], "sessions": []}]}))
             extra.write_text('{"kind":"proof","value":{"project":"first","project":"second"}}\n')
-            with self.assertRaisesRegex(ValueError, 'duplicate JSON object key'):
+            with self.assertRaisesRegex(ValueError, 'input.duplicate-key') as caught:
                 pack.load(src, extra=[extra])
+            self.assertEqual(json.loads(str(caught.exception).removeprefix('input.duplicate-key ')),
+                             {'kind': 'extra', 'path': str(extra), 'line': 1})
+            self.assertNotIn('first', str(caught.exception))
 
     def test_invalid_existing_lane_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:

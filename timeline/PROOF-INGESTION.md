@@ -43,8 +43,8 @@ A packet must have:
 
 Unknown fields are kept as given. Both writers reject duplicate JSON object keys in their
 input documents, including nested objects and escaped spellings of the same key, so parsing
-cannot silently overwrite a field. Duplicate-key errors are currently generic and do not
-identify the input path or field.
+cannot silently overwrite a field. Duplicate-key errors report `input.duplicate-key` and the input source, without identifying
+the key or field.
 
 A **legacy packet** has no `schema` key. It is accepted only when embedded in HTML, and only if
 `project`, `task_id` and `status` are all non-blank strings. The writer then adds

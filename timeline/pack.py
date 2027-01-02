@@ -14,10 +14,11 @@ def finite(s):
  if not math.isfinite(n) or not n and re.search('[1-9]',re.split('[eE]',s)[0]):raise NumberError('number out of range')
  return n
 def constant(s):raise NumberError('not a JSON number')
+class DuplicateKeyError(ValueError):pass
 def unique_object(pairs):
  result={}
  for key,value in pairs:
-  if key in result:raise ValueError('duplicate JSON object key')
+  if key in result:raise DuplicateKeyError('duplicate JSON object key')
   result[key]=value
  return result
 STRICT=dict(parse_int=integer,parse_float=finite,parse_constant=constant,object_pairs_hook=unique_object)
@@ -31,7 +32,8 @@ def proof_error(code,field,origin):
 def load(path,repos=(),extra=(),proof=(),assets=None,origins=None):
  if origins is None:origins=[]
  s=P(path).read_text()
- x=json.JSONDecoder(**STRICT).raw_decode(s.split('const DATA = ',1)[1] if 'const DATA = ' in s else s.lstrip())[0]
+ try:x=json.JSONDecoder(**STRICT).raw_decode(s.split('const DATA = ',1)[1] if 'const DATA = ' in s else s.lstrip())[0]
+ except DuplicateKeyError:raise ValueError('input.duplicate-key '+json.dumps(dict(kind='raw' if s.lstrip().startswith('{') else 'embedded',path=str(path)))) from None
  x.setdefault('open_cards',[]);x.setdefault('source_texts',{})
  if 'proof_packets' in x and not isinstance(x['proof_packets'],list):raise ValueError('invalid proof_packets array')
  if origins is not None:
@@ -48,6 +50,7 @@ def load(path,repos=(),extra=(),proof=(),assets=None,origins=None):
   origin=dict(kind='proof',path=str(f))
   try:a=json.loads(P(f).read_text(),**STRICT)
   except NumberError:raise proof_error('proof.number','number',origin) from None
+  except DuplicateKeyError:raise ValueError('input.duplicate-key '+json.dumps(origin)) from None
   x['proof_packets'].append(a);origins.append(origin)
  if len({l['slug'] for l in x['lanes']})!=len(x['lanes']):raise ValueError('duplicate lane')
  lanes={l['slug']:l for l in x['lanes']}
@@ -71,6 +74,8 @@ def load(path,repos=(),extra=(),proof=(),assets=None,origins=None):
  for path in extra:
   for line_no,s in enumerate(P(path).read_text().splitlines(),1):
    try:r=json.loads(s,**STRICT)
+   except DuplicateKeyError:
+    raise ValueError('input.duplicate-key '+json.dumps(dict(kind='extra',path=str(path),line=line_no))) from None
    except NumberError:
     # Parse only the envelope with inert numeric values to distinguish proof records.
     try:envelope=json.loads(s,parse_int=lambda _:None,parse_float=lambda _:None,parse_constant=lambda _:None)

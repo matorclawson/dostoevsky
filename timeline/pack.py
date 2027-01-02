@@ -4,15 +4,16 @@ P=pathlib.Path
 def enc(x):return json.dumps(x,separators=(',',':'),ensure_ascii=False,allow_nan=False).encode()
 def tokens(s):return re.findall(r'[^\W_]+',unicodedata.normalize('NFKC',s).lower())
 # Input numbers are kept exactly or refused, with the same bounds as the native writer.
+class NumberError(ValueError):pass
 def integer(s):
  n=int(s)
- if not -2**63<=n<2**64:raise ValueError('integer outside -2^63..2^64-1')
+ if not -2**63<=n<2**64:raise NumberError('integer outside -2^63..2^64-1')
  return n
 def finite(s):
  n=float(s)
- if not math.isfinite(n) or not n and re.search('[1-9]',re.split('[eE]',s)[0]):raise ValueError('number out of range')
+ if not math.isfinite(n) or not n and re.search('[1-9]',re.split('[eE]',s)[0]):raise NumberError('number out of range')
  return n
-def constant(s):raise ValueError('not a JSON number')
+def constant(s):raise NumberError('not a JSON number')
 STRICT=dict(parse_int=integer,parse_float=finite,parse_constant=constant)
 def readkey(path):
  s=P(path).read_text().strip()
@@ -35,8 +36,12 @@ def load(path,repos=(),extra=(),proof=(),assets=None,origins=None):
     for field in ('project','task_id','status'):
      if not isinstance(a.get(field),str) or not a[field].strip():raise proof_error('proof.field',field,origins[i])
     a.update(schema='zeo.proof-packet/v1',schema_inferred=True)
- x.setdefault('proof_packets',[]).extend(json.loads(P(f).read_text(),**STRICT) for f in proof)
- if origins is not None:origins.extend(dict(kind='proof',path=str(f)) for f in proof)
+ x.setdefault('proof_packets',[])
+ for f in proof:
+  origin=dict(kind='proof',path=str(f))
+  try:a=json.loads(P(f).read_text(),**STRICT)
+  except NumberError:raise proof_error('proof.number','number',origin) from None
+  x['proof_packets'].append(a);origins.append(origin)
  if len({l['slug'] for l in x['lanes']})!=len(x['lanes']):raise ValueError('duplicate lane')
  lanes={l['slug']:l for l in x['lanes']}
  for spec in repos:

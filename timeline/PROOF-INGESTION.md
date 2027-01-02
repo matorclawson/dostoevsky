@@ -115,7 +115,9 @@ and a stable code. It never prints packet contents.
 | `proof.number` | a number that cannot be kept exactly |
 
 Both writers report `proof.schema`, `proof.field`, `proof.project` and `proof.time` with the
-field and source. Numeric parsing still uses generic errors.
+field and source. For external `--proof` files, Python also reports `proof.number` with the
+source, but not the precise field; native and numeric errors in other inputs still use generic
+errors.
 
 ## 7. Provenance
 

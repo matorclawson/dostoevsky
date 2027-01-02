@@ -17,8 +17,16 @@ with tempfile.TemporaryDirectory() as tmp:
    (d/'bad').write_text(text);(d/'bad.json').write_text(json.dumps(packet).replace('0.125',bad))
    for i,args in enumerate([[d/'bad'],[src,'--proof',d/'bad.json']]):
     refused=d/f'{name}-refused-{i}'
-    assert subprocess.run(cmd+[args[0],refused,'--key-file',key,*args[1:]],capture_output=True).returncode!=0,(name,bad,i)
+    result=subprocess.run(cmd+[args[0],refused,'--key-file',key,*args[1:]],capture_output=True,text=True)
+    assert result.returncode!=0,(name,bad,i)
+    if name=='python' and i==1:
+     assert 'proof.number' in result.stderr and str(d/'bad.json') in result.stderr,(name,bad,result.stderr)
     assert not refused.exists()
+  if name=='python':
+   malformed=d/'malformed.json';malformed.write_text('{bad json')
+   refused=d/'python-malformed'
+   result=subprocess.run(cmd+[src,refused,'--key-file',key,'--proof',malformed],capture_output=True,text=True)
+   assert result.returncode!=0 and 'proof.number' not in result.stderr and not refused.exists()
   src.write_text(src.read_text().replace('0.125','[0.0,-0.0,0e-400,5e-324,0.125]',1))
   subprocess.run(cmd+[src,d/f'{name}-zeros','--key-file',key],check=True,capture_output=True)
   subprocess.run([os.environ.get('NODE','node'),'integers-test.mjs',d/f'{name}-zeros',key,json.dumps([str(i) for i in INTS]),'zeros'],check=True)

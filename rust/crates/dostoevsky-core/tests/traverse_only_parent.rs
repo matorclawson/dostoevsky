@@ -6,7 +6,9 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
 use dostoevsky_core::journal::mkdir_durable;
+use dostoevsky_core::node::{Config, Node};
 use dostoevsky_core::workflow_log::WorkflowLog;
+use dostoevsky_format::gobind::Slice;
 
 #[test]
 fn a_parent_that_can_only_be_passed_through_does_not_stop_a_store_opening() {
@@ -36,4 +38,25 @@ fn a_workflow_log_opens_below_a_traverse_only_parent() {
     fs::remove_dir_all(&top).unwrap();
     opened.unwrap();
     assert!(created);
+}
+
+#[test]
+fn nodes_open_below_a_traverse_only_parent() {
+    for segmented in [false, true] {
+        let top = std::env::temp_dir().join(format!("dost-traverse-node-{}-{segmented}", std::process::id()));
+        let parent = top.join("parent");
+        let store = parent.join("mine").join("store");
+        fs::create_dir_all(parent.join("mine")).unwrap();
+        let mut nodes = Slice::default();
+        nodes.set(vec!["a".to_string()]);
+        let config = Config { node: "a".into(), nodes, topics: Some(vec![("events".to_string(), 1)]) };
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o111)).unwrap();
+        let opened = if segmented { Node::open_segmented(&store, &config) } else { Node::open(&store, &config) }
+            .and_then(|node| node.close());
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+        let created = store.join("journal.v1").exists();
+        fs::remove_dir_all(&top).unwrap();
+        opened.unwrap();
+        assert!(created, "segmented {segmented}");
+    }
 }

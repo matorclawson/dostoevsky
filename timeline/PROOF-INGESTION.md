@@ -159,7 +159,11 @@ refuse, published records and project-to-lane binding with sections 2 to 7. Its 
 
 The run fails when a result differs from that table, so a fix must also remove its entry.
 
-Not covered yet: the `proof.number` rejection code (section 6), Python extra-file source reporting in the shared suite (covered by `test_extra_proof.py`) and the decision-card lane difference (section 3). Numeric
-refusals stay in `integers-test.py`.
+The shared suite does not cover `proof.number`, Python extra-file source reporting, or the
+decision-card lane difference (section 3). `integers-test.py` checks numeric refusals in the
+main input and external proofs; for external proofs it also checks `proof.number` and the
+source path, except that native `NaN` and `Infinity` are generic JSON errors. It verifies
+that rejected exports leave no output file. `test_extra_proof.py` covers Python extra-file
+source reporting.
 
 Qualifying the rules on the real fleet archive in a browser is OUTSTANDING.

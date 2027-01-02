@@ -40,6 +40,24 @@ class ExtraProofTests(unittest.TestCase):
             self.assertEqual(report["origin"], {"kind": "extra", "path": str(extra), "line": 1})
             self.assertEqual(report["replaced_by"], {"kind": "raw", "path": str(src), "index": 0})
 
+    def test_invalid_number_in_extra_proof_reports_source_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "input.json"
+            extra = Path(tmp) / "extra.jsonl"
+            src.write_text(json.dumps({"lanes": [{"slug": "demo", "commits": [], "sessions": []}]}))
+            harmless = json.dumps({"kind": "paper", "href": "doc", "value": "text"})
+            extra.write_text(harmless + '\n' + '{"kind":"proof","value":{"secret":"PRIVATE-CANARY","n":1e400}}' + '\n')
+            with self.assertRaises(ValueError) as caught:
+                pack.load(src, extra=[extra])
+            message = str(caught.exception)
+            self.assertTrue(message.startswith('proof.number '))
+            self.assertEqual(json.loads(message.removeprefix('proof.number '))['origin'],
+                             {"kind": "extra", "path": str(extra), "line": 2})
+            self.assertNotIn('PRIVATE-CANARY', message)
+            extra.write_text('{"kind":"paper","href":"doc","value":1e400}\n')
+            with self.assertRaises(pack.NumberError):
+                pack.load(src, extra=[extra])
+
     def test_invalid_existing_lane_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "input.json"

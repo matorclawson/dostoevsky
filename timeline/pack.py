@@ -64,7 +64,15 @@ def load(path,repos=(),extra=(),proof=(),assets=None,origins=None):
   l['commits']=found
  for path in extra:
   for line_no,s in enumerate(P(path).read_text().splitlines(),1):
-   r=json.loads(s,**STRICT);kind=r['kind'];v=r['value']
+   try:r=json.loads(s,**STRICT)
+   except NumberError:
+    # Parse only the envelope with inert numeric values to distinguish proof records.
+    try:envelope=json.loads(s,parse_int=lambda _:None,parse_float=lambda _:None,parse_constant=lambda _:None)
+    except (ValueError,TypeError):raise
+    if isinstance(envelope,dict) and envelope.get('kind')=='proof':
+     raise proof_error('proof.number','number',dict(kind='extra',path=str(path),line=line_no)) from None
+    raise
+   kind=r['kind'];v=r['value']
    if kind=='session':lanes[r['lane']]['sessions'].append(v)
    elif kind=='card':x['open_cards'].append(v);lanes[r['lane']].setdefault('open_card_ids',[]).append(v['hex6'])
    elif kind=='proof':

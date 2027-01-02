@@ -49,10 +49,18 @@ fn nodes_open_below_a_traverse_only_parent() {
         fs::create_dir_all(parent.join("mine")).unwrap();
         let mut nodes = Slice::default();
         nodes.set(vec!["a".to_string()]);
-        let config = Config { node: "a".into(), nodes, topics: Some(vec![("events".to_string(), 1)]) };
+        let config = Config {
+            node: "a".into(),
+            nodes,
+            topics: Some(vec![("events".to_string(), 1)]),
+        };
         fs::set_permissions(&parent, fs::Permissions::from_mode(0o111)).unwrap();
-        let opened = if segmented { Node::open_segmented(&store, &config) } else { Node::open(&store, &config) }
-            .and_then(|node| node.close());
+        let opened = if segmented {
+            Node::open_segmented(&store, &config)
+        } else {
+            Node::open(&store, &config)
+        }
+        .and_then(|node| node.close());
         fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
         let created = store.join("journal.v1").exists();
         fs::remove_dir_all(&top).unwrap();

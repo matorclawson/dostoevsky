@@ -59,13 +59,15 @@ def cases():
     yield 'dup_comma_fraction',[packet(status='first',staged_at='2026-12-30T00:00:00,1Z'),packet(status='second',staged_at='2026-12-30T00:00:00,2Z')],False,[],[packet(status='second',staged_at='2026-12-30T00:00:00,2Z')]
     s1=packet(status='first',staged_at='2026-12-30T00:00:00.1234567891Z');s2=packet(status='second',staged_at='2026-12-30T00:00:00.1234567892Z')
     yield 'dup_below_nanosecond',[s1,s2],False,[],[s1]
+    yield 'legacy_marker_collision',[legacy(schema_inferred=False)],False,[],REFUSE
+    yield 'derived_marker_collision',[packet(staged_at=...,artifacts=[dict(file='20261230-0000-demo.md')],staged_at_source='input')],False,[],REFUSE
     for key in ('schema_inferred','staged_at_source'):
         # Open question in section 7: recorded with the proposal, refuse.
         yield 'forged_'+key,[],False,[packet(**{key:True})],REFUSE
 
 KNOWN={
-    'python':{'forged_schema_inferred','forged_staged_at_source'},
-    'native':{'forged_schema_inferred','forged_staged_at_source'},
+    'python':{'forged_schema_inferred','forged_staged_at_source','legacy_marker_collision','derived_marker_collision'},
+    'native':{'forged_schema_inferred','forged_staged_at_source','legacy_marker_collision','derived_marker_collision'},
 }
 
 def main():

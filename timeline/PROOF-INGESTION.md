@@ -123,7 +123,9 @@ rewrites or removes an input field.
 
 Open: a packet that arrives with its own `schema_inferred` or `staged_at_source` is published
 as given, so a reader cannot tell it from a writer's mark. Proposal: refuse these two keys in
-raw and external input.
+raw and external input. Both writers also overwrite an input `schema_inferred` on legacy
+normalization and an input `staged_at_source` when deriving a time; this violates the preservation
+rule. The conformance suite records these collisions as known gaps pending the marker policy.
 
 The record does not say whether it came from embedded or external input. Open: add it or not.
 
@@ -134,7 +136,7 @@ refuse and the published records with sections 2 to 7. Its `KNOWN` table lists t
 
 | Writer | Gap |
 | --- | --- |
-| both | publish a raw or external packet that carries `schema_inferred` or `staged_at_source` |
+| both | accept caller-supplied provenance markers; normalization can overwrite them |
 
 The run fails when a result differs from that table, so a fix must also remove its entry.
 

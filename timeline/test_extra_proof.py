@@ -1,4 +1,6 @@
 import json
+import contextlib
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -21,6 +23,22 @@ class ExtraProofTests(unittest.TestCase):
             write()
             with self.assertRaises(ValueError):
                 pack.load(src, extra=[extra])
+
+    def test_extra_origin_reports_line_and_prior_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "input.json"
+            extra = Path(tmp) / "extra.jsonl"
+            proof = {"schema": "zeo.proof-packet/v1", "project": "demo/task", "task_id": "case", "staged_at": "2026-12-30T00:00:00Z"}
+            src.write_text(json.dumps({"lanes": [{"slug": "demo", "commits": [], "sessions": []}], "proof_packets": [proof]}))
+            extra.write_text(json.dumps({"kind": "proof", "value": proof}) + "\n")
+            origins = []
+            data = pack.load(src, extra=[extra], origins=origins)
+            output = io.StringIO()
+            with contextlib.redirect_stderr(output):
+                pack.bindings(data, origins)
+            report = json.loads(output.getvalue().splitlines()[0].removeprefix("proof superseded: "))
+            self.assertEqual(report["origin"], {"kind": "extra", "path": str(extra), "line": 1})
+            self.assertEqual(report["replaced_by"], {"kind": "raw", "path": str(src), "index": 0})
 
     def test_invalid_existing_lane_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:

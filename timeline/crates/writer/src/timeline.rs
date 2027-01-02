@@ -502,6 +502,7 @@ fn export(
     images: BTreeMap<String, Vec<u8>>,
     mut lines: BTreeMap<String, PathBuf>,
     mut repos: BTreeMap<String, GitLane>,
+    origins: Vec<V>,
 ) -> Result<()> {
     let mut db = Pages::default();
     db.push(0, vec![])?;
@@ -556,10 +557,10 @@ fn export(
         let t = stamp(&a["staged_at"])?;
         if let Some((old, old_a, old_index)) = proofs.get(&k) {
             if *old >= t {
-                eprintln!("proof superseded: {}", json!({"index":index,"by":old_index,"project":a["project"],"task_id":a["task_id"],"staged_at":a["staged_at"]}));
+                eprintln!("proof superseded: {}", json!({"index":index,"by":old_index,"project":a["project"],"task_id":a["task_id"],"staged_at":a["staged_at"],"origin":origins[index],"replaced_by":origins[*old_index]}));
                 continue;
             }
-            eprintln!("proof superseded: {}", json!({"index":old_index,"by":index,"project":old_a["project"],"task_id":old_a["task_id"],"staged_at":old_a["staged_at"]}));
+            eprintln!("proof superseded: {}", json!({"index":old_index,"by":index,"project":old_a["project"],"task_id":old_a["task_id"],"staged_at":old_a["staged_at"],"origin":origins[*old_index],"replaced_by":origins[index]}));
         }
         proofs.insert(k, (t, a, index));
     }
@@ -918,7 +919,8 @@ pub fn run() -> Result<()> {
     let usage =
         "pack INPUT OUTPUT --new-key PATH | --key-file PATH [--proof JSON] [--asset-dir DIR]";
     req(a.next().as_deref() == Some("pack"))?;
-    let src = fs::read_to_string(a.next().ok_or(err(usage))?)?;
+    let input = a.next().ok_or(err(usage))?;
+    let src = fs::read_to_string(&input)?;
     let output = PathBuf::from(a.next().ok_or(err(usage))?);
     req(!output.try_exists()?)?;
     let text = if src.trim_start().starts_with('{') {
@@ -939,6 +941,8 @@ pub fn run() -> Result<()> {
         x["source_texts"] = json!({})
     }
     req(x["source_texts"].is_object() && x["proof_packets"].is_array())?;
+    let kind = if src.trim_start().starts_with('{') { "raw" } else { "embedded" };
+    let mut origins: Vec<V> = (0..list(&x["proof_packets"])?.len()).map(|i| json!({"kind":kind,"path":input,"index":i})).collect();
     // Only legacy HTML DATA can omit schema. Standalone packets stay strict.
     if !src.trim_start().starts_with('{') {
         for packet in x["proof_packets"].as_array_mut().unwrap() {
@@ -988,10 +992,10 @@ pub fn run() -> Result<()> {
                 }
                 master = Some(k)
             }
-            "--proof" => x["proof_packets"]
-                .as_array_mut()
-                .unwrap()
-                .push(parse(&fs::read(path)?)?),
+            "--proof" => {
+                x["proof_packets"].as_array_mut().unwrap().push(parse(&fs::read(&path)?)?);
+                origins.push(json!({"kind":"proof","path":path.to_str().ok_or(err("proof path"))?}));
+            }
             "--repo" => {
                 let (slug, lane) = import_repo(&mut x, path.to_str().ok_or(err("repo path"))?)?;
                 req(repos.insert(slug, lane).is_none())?;
@@ -1093,7 +1097,7 @@ pub fn run() -> Result<()> {
         }
     }
     drop(src);
-    export(x, &output, k, images, lines, repos)
+    export(x, &output, k, images, lines, repos, origins)
 }
 struct GitLane {
     data: Spill,

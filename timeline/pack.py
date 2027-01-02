@@ -19,10 +19,12 @@ def readkey(path):
  k=bytes.fromhex(s) if re.fullmatch('[0-9A-Fa-f]{64}',s) else base64.b64decode(s+'='*(-len(s)%4),altchars=b'-_',validate=True)
  if len(k)!=32 or not any(k):raise ValueError('invalid key')
  return k
-def load(path,repos=(),extra=(),proof=(),assets=None):
+def load(path,repos=(),extra=(),proof=(),assets=None,origins=None):
  s=P(path).read_text()
  x=json.JSONDecoder(**STRICT).raw_decode(s.split('const DATA = ',1)[1] if 'const DATA = ' in s else s.lstrip())[0]
  x.setdefault('open_cards',[]);x.setdefault('source_texts',{})
+ if origins is not None:
+  origins.extend(dict(kind='raw' if s.lstrip().startswith('{') else 'embedded',path=str(path),index=i) for i in range(len(x.get('proof_packets',[]))))
  if not s.lstrip().startswith('{'):
   for a in x.get('proof_packets',[]):
    if 'schema' not in a:
@@ -30,6 +32,7 @@ def load(path,repos=(),extra=(),proof=(),assets=None):
     if not all(isinstance(a.get(k),str) and a[k].strip() for k in ('project','task_id','status')):raise ValueError('invalid embedded proof')
     a.update(schema='zeo.proof-packet/v1',schema_inferred=True)
  x.setdefault('proof_packets',[]).extend(json.loads(P(f).read_text(),**STRICT) for f in proof)
+ if origins is not None:origins.extend(dict(kind='proof',path=str(f)) for f in proof)
  if len({l['slug'] for l in x['lanes']})!=len(x['lanes']):raise ValueError('duplicate lane')
  lanes={l['slug']:l for l in x['lanes']}
  for spec in repos:
@@ -50,11 +53,13 @@ def load(path,repos=(),extra=(),proof=(),assets=None):
    if not matches:found.append(c)
   l['commits']=found
  for path in extra:
-  for s in P(path).read_text().splitlines():
+  for line_no,s in enumerate(P(path).read_text().splitlines(),1):
    r=json.loads(s,**STRICT);kind=r['kind'];v=r['value']
    if kind=='session':lanes[r['lane']]['sessions'].append(v)
    elif kind=='card':x['open_cards'].append(v);lanes[r['lane']].setdefault('open_card_ids',[]).append(v['hex6'])
-   elif kind=='proof':x['proof_packets'].append(v)
+   elif kind=='proof':
+    x['proof_packets'].append(v)
+    if origins is not None:origins.append(dict(kind='extra',path=str(path),line=line_no))
    elif kind=='paper':x['source_texts'][r['href']]=v
    else:raise ValueError('unrecognized extra record')
  x['lanes']=list(lanes.values())
@@ -94,7 +99,7 @@ def stamp(s):
  d=dt.datetime.fromisoformat(s.replace('Z','+00:00'))
  if not d.tzinfo:raise ValueError('timezone missing')
  return d
-def bindings(x):
+def bindings(x,origins=None):
  import sys
  from decimal import Decimal
  by=collections.defaultdict(list);owned={};latest={}
@@ -126,9 +131,9 @@ def bindings(x):
   if k in latest:
    old_order,old_a,old_index=latest[k]
    if order<=old_order:
-    print('proof superseded: '+json.dumps(dict(index=proof_index,by=old_index,project=a['project'],task_id=a['task_id'],staged_at=a['staged_at'])),file=sys.stderr)
+    print('proof superseded: '+json.dumps(dict(index=proof_index,by=old_index,project=a['project'],task_id=a['task_id'],staged_at=a['staged_at'],origin=origins[proof_index] if origins is not None else None,replaced_by=origins[old_index] if origins is not None else None)),file=sys.stderr)
     continue
-   print('proof superseded: '+json.dumps(dict(index=old_index,by=proof_index,project=old_a['project'],task_id=old_a['task_id'],staged_at=old_a['staged_at'])),file=sys.stderr)
+   print('proof superseded: '+json.dumps(dict(index=old_index,by=proof_index,project=old_a['project'],task_id=old_a['task_id'],staged_at=old_a['staged_at'],origin=origins[old_index] if origins is not None else None,replaced_by=origins[proof_index] if origins is not None else None)),file=sys.stderr)
   latest[k]=(order,a,proof_index)
  print(f"proofs: read {len(x.get('proof_packets',[]))}, published {len(latest)}, superseded {len(x.get('proof_packets',[]))-len(latest)}",file=sys.stderr)
  events=collections.defaultdict(list)
@@ -140,7 +145,7 @@ def bindings(x):
  return events
 def month(ts):
  d=dt.datetime.fromtimestamp(ts,dt.timezone.utc);return d.year*12+d.month-1
-def pack(x,out,key,salt=None):
+def pack(x,out,key,salt=None,origins=None):
  if len(key)!=32 or not any(key):raise ValueError('key required')
  salt=salt or secrets.token_bytes(16)
  header=b'DOSTENC1'+struct.pack('<I',1)+salt
@@ -166,7 +171,7 @@ def pack(x,out,key,salt=None):
    if len(refs)==1:return refs[0][1]
    if len(refs)>=len(items):raise ValueError('tree fanout')
    items=refs;level+=1
- extra_events=bindings(x)
+ extra_events=bindings(x,origins)
  for f,b in x.get('_images',{}).items():
   off=len(pages)
   for j in range(0,len(b),16364):add(5,b[j:j+16364])
@@ -272,4 +277,5 @@ if __name__=='__main__':
   key=secrets.token_bytes(32)
   with os.fdopen(os.open(o.new_key,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'w') as f:f.write(key.hex()+'\n')
  else:key=readkey(o.key_file)
- print(json.dumps(pack(load(o.input,o.repo,o.extra,o.proof,o.asset_dir),o.output,key,salt)))
+ origins=[]
+ print(json.dumps(pack(load(o.input,o.repo,o.extra,o.proof,o.asset_dir,origins),o.output,key,salt,origins)))

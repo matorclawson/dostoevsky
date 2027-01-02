@@ -111,7 +111,8 @@ def main():
                     summary=f'proofs: read {len(embedded)+len(external)}, published {len(got)}, superseded {dropped}'
                     discarded=0 if name in ('dup_newer_second','dup_newer_offset','dup_nanosecond','dup_comma_fraction') else 1
                     discarded_packet=(embedded+external)[discarded]
-                    expected_report=dict(index=discarded,by=1-discarded,project=discarded_packet['project'],task_id=discarded_packet['task_id'],staged_at=discarded_packet['staged_at'])
+                    sources=[dict(kind='raw' if raw else 'embedded',path=str(src),index=i) for i in range(len(embedded))]+[dict(kind='proof',path=str(d/f'{name}.{i}.json')) for i in range(len(external))]
+                    expected_report=dict(index=discarded,by=1-discarded,project=discarded_packet['project'],task_id=discarded_packet['task_id'],staged_at=discarded_packet['staged_at'],origin=sources[discarded],replaced_by=sources[1-discarded])
                     if reports != [expected_report] or summary not in run.stderr.splitlines():
                         verdict='UNEXPECTED';failed=True
                 lines=run.stderr.strip().splitlines()

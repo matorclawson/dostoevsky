@@ -88,8 +88,9 @@ external one.
 Both writers compare fractions to nanoseconds.
 
 **Gap against "zero silent dropping":** both writers now report each superseded packet by
-its zero-based combined input index, project, task and timestamp, and print read/published/
-superseded counts. The indexes do not yet identify the source file. Rule: one stderr line for every packet not published, giving
+its zero-based combined input index, project, task, timestamp, source and replacement source,
+and print read/published/superseded counts. Sources identify the input path and embedded index,
+external proof path, or (Python only) extra-file line. Rule: one stderr line for every packet not published, giving
 project, task_id, its origin, its `staged_at` and the origin that replaced it. End with
 `proofs: read N, published P, superseded S`, where N = P + S.
 
@@ -139,7 +140,7 @@ refuse and the published records with sections 2 to 7. Its `KNOWN` table lists t
 
 The run fails when a result differs from that table, so a fix must also remove its entry.
 
-Not covered yet: error codes (section 6), the source-file origin in the superseded report (section 5; the run checks the other fields and counts) and the decision-card lane difference (section 3). Numeric
+Not covered yet: error codes (section 6), Python extra-file source reporting in the shared suite (covered by `test_extra_proof.py`) and the decision-card lane difference (section 3). Numeric
 refusals stay in `integers-test.py`.
 
 Qualifying the rules on the real fleet archive in a browser is OUTSTANDING.

@@ -1,0 +1,134 @@
+# Timeline proof ingestion: shared rules for the Python and Rust writers
+
+Status: DRAFT for review. Nothing here is released. It answers correction 1 of the External
+Council verdict of 2027-01-02: no schema-only fix, and no proof is dropped silently.
+
+Writers: `pack.py` (Python) and `crates/writer/src/timeline.rs` (`dost-seal pack`, native).
+"Today" means this branch. "Rule" is what both writers must do. Where they differ, the rule is
+a proposal until review accepts it.
+
+## 1. Inputs
+
+| Input | Form |
+| --- | --- |
+| embedded | `proof_packets` in the `const DATA = ` object of a timeline HTML file |
+| raw | `proof_packets` in a JSON file that starts with `{` |
+| external | one packet per `--proof FILE` |
+
+Order is embedded or raw first, in array order, then external, in argument order. Order matters
+for ties (section 5).
+
+Rule: numbers are kept exactly or the input is refused. Integers outside -2^63..2^64-1,
+overflowing floats, non-zero values that underflow to zero, `NaN` and `Infinity` are refused.
+Both writers do this today.
+
+## 2. `zeo.proof-packet/v1` and legacy packets
+
+A packet must have:
+
+| Field | Rule |
+| --- | --- |
+| `schema` | exactly `zeo.proof-packet/v1` |
+| `project` | string; the part before the first `/` is a valid lane name (section 3) |
+| `task_id` | string, not blank |
+| `staged_at` | a time (section 4), or derivable from `artifacts` |
+
+Unknown fields are kept as given.
+
+A **legacy packet** has no `schema` key. It is accepted only when embedded in HTML, and only if
+`project`, `task_id` and `status` are all non-blank strings. The writer then adds
+`schema: "zeo.proof-packet/v1"` and `schema_inferred: true`. A raw or external packet without
+`schema` is refused. A `schema` key that is present with any other value, including `null`, is
+refused everywhere.
+
+Both writers do this today. `status` is required of legacy packets only.
+
+## 3. Project and lane
+
+Rule: lane = `project` up to the first `/`, with no trimming or case change. It must not be
+blank, must be at most 256 UTF-8 bytes and must hold no control character. If no lane has that
+slug, the writer adds one (`group: "Evidence"`, no commits or sessions) and says so on stderr.
+Both writers do this today for proofs. This removes the `unbound proof` failure.
+
+Difference outside proofs: for a **decision card** whose project has no lane and that no lane
+lists, `pack.py` adds an Evidence lane and `dost-seal` fails with `unbound decision`. Open: pick
+one. Proposal: add the lane in both, so one writer cannot publish what the other refuses.
+
+## 4. Time
+
+Rule: `YYYY-MM-DDTHH:MM[:SS[.fraction]]` followed by `Z` or `+HH:MM` / `-HH:MM`. Upper-case `T`
+and `Z`. Anything else is refused.
+
+Observed today:
+
+| `staged_at` | native | Python |
+| --- | --- | --- |
+| `2026-12-30 00:00:00Z` (space) | refuse | accept |
+| `20261230T000000Z` (basic form) | refuse | accept |
+| `2026-12-30T00:00:00+0000` | refuse | accept |
+| no zone, lower-case `t` `z`, second `60` | refuse | refuse |
+| no seconds, `,5` fraction | accept | accept |
+
+Python must be narrowed to the rule. Comma fractions stay accepted, since both take them today.
+
+If `staged_at` is absent or empty, it is the newest `YYYYMMDD-HHMM` prefix among the artifact
+file names, read as UTC, and the writer adds `staged_at_source: "artifact_filename"`. With no
+such name the input is refused.
+
+## 5. Duplicates
+
+Rule: the key is the full `project` string and `task_id`. The packet with the latest `staged_at`
+is published. On equal times the first in input order is kept, so an embedded packet beats an
+external one.
+
+Difference: Python compares every fraction digit; native stops at nanoseconds. Rule: compare to
+nanoseconds.
+
+**Gap against "zero silent dropping":** today a packet superseded by a newer one is discarded
+with no message in either writer. Only an equal time is reported, without naming the file, and
+native does not name the key. Rule: one stderr line for every packet not published, giving
+project, task_id, its origin, its `staged_at` and the origin that replaced it. End with
+`proofs: read N, published P, superseded S`, where N = P + S.
+
+Open: whether superseded packets should also be stored in the archive. That changes the format,
+so this draft does not propose it.
+
+## 6. Rejection
+
+Rule: one bad packet fails the whole export and leaves no output file. No packet is skipped. Both
+writers do this today.
+
+Rule (not yet met): the error names the origin (`embedded[3]`, or the `--proof` path), the field
+and a stable code. It never prints packet contents.
+
+| Code | Meaning |
+| --- | --- |
+| `proof.schema` | missing where required, or not v1 |
+| `proof.field` | `project`, `task_id` or legacy `status` missing, blank or not a string |
+| `proof.project` | lane name invalid |
+| `proof.time` | `staged_at` invalid, or not derivable |
+| `proof.number` | a number that cannot be kept exactly |
+
+Today native reports `invalid or oversized timeline field` or `missing string`, and Python
+raises `invalid proof`, `KeyError: 'artifacts'` or `max() iterable argument is empty`.
+
+## 7. Provenance
+
+Rule: the published record is the input packet with only these additions: `schema` and
+`schema_inferred` (legacy), `staged_at` and `staged_at_source` (derived time). The writer never
+rewrites or removes an input field.
+
+Open: a packet that arrives with its own `schema_inferred` or `staged_at_source` is published
+as given, so a reader cannot tell it from a writer's mark. Proposal: refuse these two keys in
+raw and external input.
+
+The record does not say whether it came from embedded or external input. Open: add it or not.
+
+## 8. Conformance
+
+Before this draft is accepted, one shared set of cases must run against both writers and check
+the same result, code and published records: legacy and explicit; foreign and `null` schema;
+each row of section 4; each duplicate case in section 5; unbound project; and the numeric
+refusals. `proof-test.py` and `integers-test.py` cover part of this today.
+
+Qualifying the rules on the real fleet archive in a browser is OUTSTANDING.

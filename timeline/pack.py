@@ -27,6 +27,7 @@ def load(path,repos=(),extra=(),proof=(),assets=None,origins=None):
  s=P(path).read_text()
  x=json.JSONDecoder(**STRICT).raw_decode(s.split('const DATA = ',1)[1] if 'const DATA = ' in s else s.lstrip())[0]
  x.setdefault('open_cards',[]);x.setdefault('source_texts',{})
+ if 'proof_packets' in x and not isinstance(x['proof_packets'],list):raise ValueError('invalid proof_packets array')
  if origins is not None:
   origins.extend(dict(kind='raw' if s.lstrip().startswith('{') else 'embedded',path=str(path),index=i) for i in range(len(x.get('proof_packets',[]))))
  if not s.lstrip().startswith('{'):

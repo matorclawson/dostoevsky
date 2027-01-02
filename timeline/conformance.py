@@ -163,6 +163,25 @@ def main():
                         verdict='UNEXPECTED';failed=True
                 lines=run.stderr.strip().splitlines()
                 w.writerow([writer,name,'refuse' if want is REFUSE else 'accept','refuse' if got is REFUSE else 'accept',verdict,reported,lines[-1][:100] if lines else ''])
+        # A present malformed container is refused; an absent container is allowed.
+        external_proof=d/'container-proof.json'
+        external_proof.write_text(json.dumps(packet()))
+        for label, container in [('null', None), ('object', {}), ('string', 'not-an-array'), ('number', 0), ('absent', ...)]:
+            for raw in (False, True):
+                src=d/f'container-{label}-{raw}.in'
+                data=dict(now_ts=1800000000,lanes=[dict(slug='demo',group='G',commits=[],sessions=[])])
+                if container is not ...:
+                    data['proof_packets']=container
+                src.write_text(json.dumps(data) if raw else '<script>const DATA = '+json.dumps(data)+';</script>')
+                for writer,cmd in writers:
+                    out=d/f'container-{label}-{raw}-{writer}'
+                    run=subprocess.run(cmd+[src,out,'--key-file',key,'--proof',external_proof],capture_output=True)
+                    accepted=run.returncode==0 and out.exists()
+                    if accepted != (label=='absent') or (run.returncode!=0 and out.exists()):
+                        failed=True
+                        w.writerow([writer,'container_'+label,'accept' if label=='absent' else 'refuse','accept' if accepted else 'refuse','UNEXPECTED','','proof container'])
+                    else:
+                        w.writerow([writer,'container_'+label,'accept' if label=='absent' else 'refuse','accept' if accepted else 'refuse','PASS','',''])
         # A rejected or otherwise refused export must not replace an existing archive.
         src=d/'existing-output.in'
         data=dict(now_ts=1800000000,lanes=[dict(slug='demo',group='G',commits=[],sessions=[])],proof_packets=[packet()])

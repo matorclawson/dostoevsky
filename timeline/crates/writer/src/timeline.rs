@@ -965,7 +965,7 @@ pub fn run() -> Result<()> {
     let mut x = stream.next().ok_or(err("missing data"))??;
     exact_numbers(&text.as_bytes()[..stream.byte_offset()])?;
     req(x.is_object())?;
-    if x["proof_packets"].is_null() {
+    if x.get("proof_packets").is_none() {
         x["proof_packets"] = json!([])
     }
     if x["source_texts"].is_null() {

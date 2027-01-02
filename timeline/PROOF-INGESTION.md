@@ -18,7 +18,8 @@ a proposal until review accepts it.
 
 Order is embedded or raw first, in array order, then external, in argument order, then Python
 extra records in file and line order. The native writer does not support `--extra`. Order matters
-for ties (section 5).
+for ties (section 5). If `proof_packets` is present it must be an array; explicit `null`,
+objects and scalars are rejected rather than treated as an empty list.
 
 Rule: integer literals within -2^63..2^64-1 are retained exactly. Finite decimal and exponent
 literals use IEEE-754 binary64 rounding; their decimal spelling and exact decimal value need not

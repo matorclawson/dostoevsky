@@ -126,9 +126,9 @@ def bindings(x):
   if k in latest:
    old_order,old_a,old_index=latest[k]
    if order<=old_order:
-    print(f'proof superseded: index {proof_index} by index {old_index}',file=sys.stderr)
+    print('proof superseded: '+json.dumps(dict(index=proof_index,by=old_index,project=a['project'],task_id=a['task_id'],staged_at=a['staged_at'])),file=sys.stderr)
     continue
-   print(f'proof superseded: index {old_index} by index {proof_index}',file=sys.stderr)
+   print('proof superseded: '+json.dumps(dict(index=old_index,by=proof_index,project=old_a['project'],task_id=old_a['task_id'],staged_at=old_a['staged_at'])),file=sys.stderr)
   latest[k]=(order,a,proof_index)
  print(f"proofs: read {len(x.get('proof_packets',[]))}, published {len(latest)}, superseded {len(x.get('proof_packets',[]))-len(latest)}",file=sys.stderr)
  events=collections.defaultdict(list)

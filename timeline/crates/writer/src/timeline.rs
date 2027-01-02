@@ -548,18 +548,18 @@ fn export(
         }
         assigned[i].push((stamp(&a["opened"])?.seconds, "card", a));
     }
-    let mut proofs = BTreeMap::new();
+    let mut proofs: BTreeMap<(&str, &str), (OffsetDateTime, &V, usize)> = BTreeMap::new();
     let packets = list(&x["proof_packets"])?;
     for (index, a) in packets.iter().enumerate() {
         req(a["schema"] == "zeo.proof-packet/v1")?;
         let k = (strv(&a["project"])?, strv(&a["task_id"])?);
         let t = stamp(&a["staged_at"])?;
-        if let Some((old, _, old_index)) = proofs.get(&k) {
+        if let Some((old, old_a, old_index)) = proofs.get(&k) {
             if *old >= t {
-                eprintln!("proof superseded: index {index} by index {old_index}");
+                eprintln!("proof superseded: {}", json!({"index":index,"by":old_index,"project":a["project"],"task_id":a["task_id"],"staged_at":a["staged_at"]}));
                 continue;
             }
-            eprintln!("proof superseded: index {old_index} by index {index}");
+            eprintln!("proof superseded: {}", json!({"index":old_index,"by":index,"project":old_a["project"],"task_id":old_a["task_id"],"staged_at":old_a["staged_at"]}));
         }
         proofs.insert(k, (t, a, index));
     }

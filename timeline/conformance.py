@@ -52,6 +52,8 @@ def cases():
     yield 'dup_equal_embedded_wins',[a],False,[b],[a]
     offset_equal=packet(status='second',staged_at='2026-12-30T01:00:00+01:00')
     yield 'dup_equal_offset',[a,offset_equal],False,[],[a]
+    strange=packet(task_id='case\nforged log',status='first')
+    yield 'dup_escaped_task',[strange,dict(strange,status='second')],False,[],[strange]
     offset_new=packet(status='new',staged_at='2026-12-29T20:00:01-04:00')
     yield 'dup_newer_offset',[a,offset_new],False,[],[offset_new]
     n1=packet(status='first',staged_at='2026-12-30T00:00:00.000000001Z');n2=packet(status='second',staged_at='2026-12-30T00:00:00.000000002Z')
@@ -105,10 +107,11 @@ def main():
                 dropped=len(embedded)+len(external)-len(got or [])
                 reported=('yes' if 'superseded' in run.stderr.lower() else 'no') if got is not REFUSE and dropped else ''
                 if name.startswith('dup_') and got is not REFUSE:
-                    reports=[line for line in run.stderr.splitlines() if line.startswith('proof superseded: index ')]
+                    reports=[json.loads(line.removeprefix('proof superseded: ')) for line in run.stderr.splitlines() if line.startswith('proof superseded: ')]
                     summary=f'proofs: read {len(embedded)+len(external)}, published {len(got)}, superseded {dropped}'
                     discarded=0 if name in ('dup_newer_second','dup_newer_offset','dup_nanosecond','dup_comma_fraction') else 1
-                    expected_report=f'proof superseded: index {discarded} by index {1-discarded}'
+                    discarded_packet=(embedded+external)[discarded]
+                    expected_report=dict(index=discarded,by=1-discarded,project=discarded_packet['project'],task_id=discarded_packet['task_id'],staged_at=discarded_packet['staged_at'])
                     if reports != [expected_report] or summary not in run.stderr.splitlines():
                         verdict='UNEXPECTED';failed=True
                 lines=run.stderr.strip().splitlines()

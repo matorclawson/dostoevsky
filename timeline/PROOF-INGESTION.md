@@ -23,7 +23,8 @@ for ties (section 5).
 Rule: integer literals within -2^63..2^64-1 are retained exactly. Finite decimal and exponent
 literals use IEEE-754 binary64 rounding; their decimal spelling and exact decimal value need not
 be preserved. Integers outside those bounds, overflowing floats, non-zero values that underflow
-to zero, `NaN` and `Infinity` are refused. Both writers enforce these bounds today.
+to zero, `NaN` and `Infinity` are refused. Both writers enforce these bounds today. The pinned native JSON parser uses `float_roundtrip`;
+Node archive round-trip controls cover selected halfway values and binary64 boundaries.
 
 ## 2. `zeo.proof-packet/v1` and legacy packets
 
@@ -116,7 +117,7 @@ and a stable code. It never prints packet contents.
 | `proof.field` | `project`, `task_id` or legacy `status` missing, blank or not a string |
 | `proof.project` | lane name invalid |
 | `proof.time` | `staged_at` invalid, or not derivable |
-| `proof.number` | a number that cannot be kept exactly |
+| `proof.number` | an out-of-range integer, overflowing or nonzero-underflowing decimal, or a non-JSON numeric constant |
 
 Both writers report `proof.schema`, `proof.field`, `proof.project` and `proof.time` with the
 field and source. For external `--proof` files, both writers also report `proof.number` with the source for

@@ -122,7 +122,8 @@ def bindings(x,origins=None):
   k=(a['project'],a['task_id'])
   if 'staged_at' not in a or a['staged_at']=='':
    if 'staged_at_source' in a:raise ValueError('proof staged_at_source collision')
-   newest=max(re.match(r'^[0-9]{8}-[0-9]{4}',P(b['file']).name)[0] for b in a['artifacts'] if re.match(r'^[0-9]{8}-[0-9]{4}',P(b['file']).name))
+   names=(b.get('file') for b in a['artifacts'] if isinstance(b,dict))
+   newest=max(m[0] for name in names if isinstance(name,str) for m in [re.match(r'^[0-9]{8}-[0-9]{4}',P(name).name)] if m)
    a=dict(a,staged_at=dt.datetime.strptime(newest,'%Y%m%d-%H%M').isoformat()+'Z',staged_at_source='artifact_filename')
   value=a['staged_at']
   if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]+)?)?(?:Z|[+-][0-9]{2}:[0-9]{2})',value):raise ValueError('invalid proof timestamp')

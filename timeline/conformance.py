@@ -45,6 +45,13 @@ def cases():
     named=packet(staged_at=...,artifacts=[dict(file='20261230-0000-demo.md')])
     yield 'time_from_artifact',[named],False,[],[marked(named,staged_at='2026-12-30T00:00:00Z',staged_at_source='artifact_filename')]
     yield 'time_underivable',[packet(staged_at=...,artifacts=[])],False,[],REFUSE
+    mixed=packet(staged_at=...,artifacts=[{},dict(file='20261230-0000-demo.md')])
+    yield 'time_mixed_artifact',[mixed],False,[],[marked(mixed,staged_at='2026-12-30T00:00:00Z',staged_at_source='artifact_filename')]
+    invalid=packet(staged_at=...,artifacts=[dict(file=42),dict(file='20261230-0000-demo.md')])
+    yield 'time_nonstring_artifact',[invalid],False,[],[marked(invalid,staged_at='2026-12-30T00:00:00Z',staged_at_source='artifact_filename')]
+    yield 'time_no_named_artifact',[packet(staged_at=...,artifacts=[{},dict(file=42)])],False,[],REFUSE
+    latest=packet(staged_at=...,artifacts=[dict(file='20261230-0000-a.md'),dict(file='20261231-0001-b.md')])
+    yield 'time_newest_artifact',[latest],False,[],[marked(latest,staged_at='2026-12-31T00:01:00Z',staged_at_source='artifact_filename')]
     for value in (None,False,0,[],{}):
         yield 'time_nonstr_'+type(value).__name__,[packet(staged_at=value,artifacts=[dict(file='20261230-0000-demo.md')])],False,[],REFUSE
     yield 'time_empty_derived',[packet(staged_at='',artifacts=[dict(file='20261230-0000-demo.md')])],False,[],[marked(packet(staged_at='2026-12-30T00:00:00Z',artifacts=[dict(file='20261230-0000-demo.md')]),staged_at_source='artifact_filename')]

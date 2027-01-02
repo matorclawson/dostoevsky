@@ -76,7 +76,7 @@ Observed today:
 Both writers enforce this rule for proofs. Comma fractions remain accepted.
 
 If `staged_at` is absent or an empty string, it is the newest `YYYYMMDD-HHMM` prefix among the artifact
-file names, read as UTC, and the writer adds `staged_at_source: "artifact_filename"`. With no
+file names, read as UTC; entries without a string filename do not contribute. The writer adds `staged_at_source: "artifact_filename"`. With no
 such name the input is refused. A present non-string `staged_at` is refused even if an artifact
 filename could provide a time.
 

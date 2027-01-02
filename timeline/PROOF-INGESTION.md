@@ -56,8 +56,9 @@ one. Proposal: add the lane in both, so one writer cannot publish what the other
 
 ## 4. Time
 
-Rule: `YYYY-MM-DDTHH:MM[:SS[.fraction]]` followed by `Z` or `+HH:MM` / `-HH:MM`. Upper-case `T`
-and `Z`. Anything else is refused.
+Rule: `YYYY-MM-DDTHH:MM`, optionally followed by seconds (`:SS`) and an optional
+fraction of seconds introduced by `.` or `,`, then `Z` or `+HH:MM` / `-HH:MM`. A fraction
+requires seconds and at least one digit. Use upper-case `T` and `Z`. Anything else is refused.
 
 Observed today:
 

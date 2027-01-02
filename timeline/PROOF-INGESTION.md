@@ -115,9 +115,10 @@ and a stable code. It never prints packet contents.
 | `proof.number` | a number that cannot be kept exactly |
 
 Both writers report `proof.schema`, `proof.field`, `proof.project` and `proof.time` with the
-field and source. For external `--proof` files, Python also reports `proof.number` with the
-source, but not the precise field; native and numeric errors in other inputs still use generic
-errors.
+field and source. For external `--proof` files, both writers also report `proof.number` with the source for
+out-of-range or underflowing JSON numbers, but do not identify the precise field. Python also
+classifies `NaN` and `Infinity`; native rejects them as malformed JSON. Numeric errors in other
+inputs still use generic errors.
 
 ## 7. Provenance
 

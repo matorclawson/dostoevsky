@@ -998,8 +998,18 @@ pub fn run() -> Result<()> {
                 master = Some(k)
             }
             "--proof" => {
-                x["proof_packets"].as_array_mut().unwrap().push(parse(&fs::read(&path)?)?);
-                origins.push(json!({"kind":"proof","path":path.to_str().ok_or(err("proof path"))?}));
+                let origin = json!({"kind":"proof","path":path.to_str().ok_or(err("proof path"))?});
+                let bytes = fs::read(&path)?;
+                let packet: V = serde_json::from_slice(&bytes).map_err(|e| {
+                    if e.to_string().starts_with("number out of range") {
+                        proof_error("proof.number", "number", &origin)
+                    } else {
+                        io::Error::from(e)
+                    }
+                })?;
+                exact_numbers(&bytes).map_err(|_| proof_error("proof.number", "number", &origin))?;
+                x["proof_packets"].as_array_mut().unwrap().push(packet);
+                origins.push(origin);
             }
             "--repo" => {
                 let (slug, lane) = import_repo(&mut x, path.to_str().ok_or(err("repo path"))?)?;

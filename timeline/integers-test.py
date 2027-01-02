@@ -19,12 +19,12 @@ with tempfile.TemporaryDirectory() as tmp:
     refused=d/f'{name}-refused-{i}'
     result=subprocess.run(cmd+[args[0],refused,'--key-file',key,*args[1:]],capture_output=True,text=True)
     assert result.returncode!=0,(name,bad,i)
-    if name=='python' and i==1:
+    if i==1 and (name=='python' or bad not in ('NaN','Infinity')):
      assert 'proof.number' in result.stderr and str(d/'bad.json') in result.stderr,(name,bad,result.stderr)
     assert not refused.exists()
-  if name=='python':
+  if name in ('python','native'):
    malformed=d/'malformed.json';malformed.write_text('{bad json')
-   refused=d/'python-malformed'
+   refused=d/f'{name}-malformed'
    result=subprocess.run(cmd+[src,refused,'--key-file',key,'--proof',malformed],capture_output=True,text=True)
    assert result.returncode!=0 and 'proof.number' not in result.stderr and not refused.exists()
   src.write_text(src.read_text().replace('0.125','[0.0,-0.0,0e-400,5e-324,0.125]',1))

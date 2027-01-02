@@ -67,6 +67,7 @@ Observed today:
 | `2026-12-30 00:00:00Z` (space) | refuse | accept |
 | `20261230T000000Z` (basic form) | refuse | accept |
 | `2026-12-30T00:00:00+0000` | refuse | accept |
+| `2026-12-30T00:00:00.Z` (empty fraction) | refuse | accept |
 | no zone, lower-case `t` `z`, second `60` | refuse | refuse |
 | no seconds, `,5` fraction | accept | accept |
 
@@ -132,7 +133,7 @@ refuse and the published records with sections 2 to 7. Its `KNOWN` table lists t
 
 | Writer | Gap |
 | --- | --- |
-| Python | accepts the three non-rule time forms in section 4 |
+| Python | accepts the four non-rule time forms in section 4 |
 | Python | treats times that differ only below a nanosecond as different |
 | both | publish a raw or external packet that carries `schema_inferred` or `staged_at_source` |
 

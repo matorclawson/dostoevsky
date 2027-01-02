@@ -36,6 +36,8 @@ def cases():
         ('offset_no_colon','2026-12-30T00:00:00+0000',False),('no_zone','2026-12-30T00:00:00',False),
         ('lower_t_z','2026-12-30t00:00:00z',False),('second_60','2026-12-30T00:00:60Z',False),
         ('no_seconds','2026-12-30T00:00Z',True),('comma_fraction','2026-12-30T00:00:00,5Z',True),
+        ('fraction_without_seconds','2026-12-30T00:00.5Z',False),
+        ('empty_fraction','2026-12-30T00:00:00.Z',False),
         ('offset','2026-12-30T01:00:00+01:00',True)]:
         yield 'time_'+name,[packet(staged_at=at)],False,[],[packet(staged_at=at)] if ok else REFUSE
     named=packet(staged_at=...,artifacts=[dict(file='20261230-0000-demo.md')])
@@ -55,7 +57,7 @@ def cases():
         yield 'forged_'+key,[],False,[packet(**{key:True})],REFUSE
 
 KNOWN={
-    'python':{'time_space','time_basic','time_offset_no_colon','dup_below_nanosecond','forged_schema_inferred','forged_staged_at_source'},
+    'python':{'time_space','time_basic','time_offset_no_colon','time_empty_fraction','dup_below_nanosecond','forged_schema_inferred','forged_staged_at_source'},
     'native':{'forged_schema_inferred','forged_staged_at_source'},
 }
 

@@ -1007,7 +1007,10 @@ pub fn run() -> Result<()> {
     let k = master.ok_or(err(usage))?;
     req(k != [0; 32])?;
     let mut extra = std::collections::BTreeSet::new();
-    for packet in list(&x["proof_packets"])? {
+    for (index, packet) in list(&x["proof_packets"])?.iter().enumerate() {
+        if packet["schema"] != "zeo.proof-packet/v1" {
+            return Err(err(&format!("proof.schema {}", json!({"field":"schema","origin":origins[index]}))));
+        }
         let name = strv(&packet["project"])?.split('/').next().unwrap();
         req(!name.trim().is_empty()
             && name.len() <= 256

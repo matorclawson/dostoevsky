@@ -22,6 +22,7 @@ def cases():
     yield 'legacy_embedded',[legacy()],False,[],[marked(legacy(),schema=one['schema'],schema_inferred=True)]
     yield 'legacy_raw',[legacy()],True,[],REFUSE
     yield 'legacy_external',[],False,[legacy()],REFUSE
+    yield 'schema_bad_second',[one],False,[packet(schema='bad')],REFUSE
     yield 'legacy_blank_status',[legacy(status=' ')],False,[],REFUSE
     yield 'foreign_schema',[packet(schema='zeo.proof-packet/v2')],False,[],REFUSE
     yield 'null_schema',[packet(schema=None)],False,[],REFUSE
@@ -116,6 +117,12 @@ def main():
                     failed=True
                     w.writerow([writer,name,'preserve input','changed','UNEXPECTED','','provenance marker changed'])
                     continue
+                if name in ('legacy_raw','legacy_external','foreign_schema','null_schema','schema_bad_second'):
+                    expected_path=str(d/f'{name}.0.json') if name in ('legacy_external','schema_bad_second') else str(src)
+                    if 'proof.schema' not in run.stderr or expected_path not in run.stderr or 'schema' not in run.stderr:
+                        failed=True
+                        w.writerow([writer,name,'schema diagnostic','missing','UNEXPECTED','','missing code or origin'])
+                        continue
                 met=got==want
                 verdict='PASS' if met else 'KNOWN_GAP'
                 if met==(name in KNOWN[writer]):

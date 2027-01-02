@@ -20,6 +20,7 @@ def readkey(path):
  if len(k)!=32 or not any(k):raise ValueError('invalid key')
  return k
 def load(path,repos=(),extra=(),proof=(),assets=None,origins=None):
+ if origins is None:origins=[]
  s=P(path).read_text()
  x=json.JSONDecoder(**STRICT).raw_decode(s.split('const DATA = ',1)[1] if 'const DATA = ' in s else s.lstrip())[0]
  x.setdefault('open_cards',[]);x.setdefault('source_texts',{})
@@ -63,8 +64,9 @@ def load(path,repos=(),extra=(),proof=(),assets=None,origins=None):
    elif kind=='paper':x['source_texts'][r['href']]=v
    else:raise ValueError('unrecognized extra record')
  x['lanes']=list(lanes.values())
- for a in x['proof_packets']:
-  if a.get('schema')!='zeo.proof-packet/v1' or not all(isinstance(a.get(k),str) and a[k].strip() for k in ('project','task_id')):raise ValueError('invalid proof')
+ for i,a in enumerate(x['proof_packets']):
+  if not isinstance(a,dict) or a.get('schema')!='zeo.proof-packet/v1':raise ValueError('proof.schema '+json.dumps(dict(field='schema',origin=origins[i])))
+  if not all(isinstance(a.get(k),str) and a[k].strip() for k in ('project','task_id')):raise ValueError('invalid proof')
   name=a['project'].split('/')[0]
   if not name.strip() or len(name.encode())>256 or re.search(r'[\x00-\x1f\x7f-\x9f]',name):raise ValueError('invalid project')
  for name in sorted({a['project'].split('/')[0] for a in x['proof_packets']}-{l['slug'] for l in x['lanes']}):

@@ -114,8 +114,9 @@ and a stable code. It never prints packet contents.
 | `proof.time` | `staged_at` invalid, or not derivable |
 | `proof.number` | a number that cannot be kept exactly |
 
-Today native reports `invalid or oversized timeline field` or `missing string`, and Python
-raises `invalid proof`, `KeyError: 'artifacts'` or `max() iterable argument is empty`.
+Both writers now report `proof.schema` with the schema field and source for invalid explicit,
+raw and external schemas. Other rejection paths still use generic errors, such as native
+`invalid or oversized timeline field` and Python `KeyError: 'artifacts'`.
 
 ## 7. Provenance
 
@@ -141,7 +142,7 @@ refuse and the published records with sections 2 to 7. Its `KNOWN` table lists t
 
 The run fails when a result differs from that table, so a fix must also remove its entry.
 
-Not covered yet: error codes (section 6), Python extra-file source reporting in the shared suite (covered by `test_extra_proof.py`) and the decision-card lane difference (section 3). Numeric
+Not covered yet: rejection codes other than `proof.schema` (section 6), Python extra-file source reporting in the shared suite (covered by `test_extra_proof.py`) and the decision-card lane difference (section 3). Numeric
 refusals stay in `integers-test.py`.
 
 Qualifying the rules on the real fleet archive in a browser is OUTSTANDING.

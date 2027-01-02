@@ -14,8 +14,10 @@ a proposal until review accepts it.
 | embedded | `proof_packets` in the `const DATA = ` object of a timeline HTML file |
 | raw | `proof_packets` in a JSON file that starts with `{` |
 | external | one packet per `--proof FILE` |
+| Python extra | proof records in `--extra` JSONL; explicit schema required |
 
-Order is embedded or raw first, in array order, then external, in argument order. Order matters
+Order is embedded or raw first, in array order, then external, in argument order, then Python
+extra records in file and line order. The native writer does not support `--extra`. Order matters
 for ties (section 5).
 
 Rule: numbers are kept exactly or the input is refused. Integers outside -2^63..2^64-1,

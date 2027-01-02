@@ -29,12 +29,6 @@ def load(path,repos=(),extra=(),proof=(),assets=None):
     if not all(isinstance(a.get(k),str) and a[k].strip() for k in ('project','task_id','status')):raise ValueError('invalid embedded proof')
     a.update(schema='zeo.proof-packet/v1',schema_inferred=True)
  x.setdefault('proof_packets',[]).extend(json.loads(P(f).read_text(),**STRICT) for f in proof)
- for a in x['proof_packets']:
-  if a.get('schema')!='zeo.proof-packet/v1' or not all(isinstance(a.get(k),str) and a[k].strip() for k in ('project','task_id')):raise ValueError('invalid proof')
- for name in sorted({a['project'].split('/')[0] for a in x['proof_packets']}-{l['slug'] for l in x['lanes']}):
-  if not name.strip() or len(name.encode())>256 or re.search(r'[\x00-\x1f\x7f-\x9f]',name):raise ValueError('invalid project')
-  print('Added evidence lane for unbound proof',file=__import__('sys').stderr)
-  x['lanes'].append(dict(slug=name,group='Evidence',commits=[],sessions=[]))
  if len({l['slug'] for l in x['lanes']})!=len(x['lanes']):raise ValueError('duplicate lane')
  lanes={l['slug']:l for l in x['lanes']}
  for spec in repos:
@@ -63,7 +57,13 @@ def load(path,repos=(),extra=(),proof=(),assets=None):
    elif kind=='paper':x['source_texts'][r['href']]=v
    else:raise ValueError('unrecognized extra record')
  x['lanes']=list(lanes.values())
- if not lanes:raise ValueError('invalid lanes')
+ for a in x['proof_packets']:
+  if a.get('schema')!='zeo.proof-packet/v1' or not all(isinstance(a.get(k),str) and a[k].strip() for k in ('project','task_id')):raise ValueError('invalid proof')
+ for name in sorted({a['project'].split('/')[0] for a in x['proof_packets']}-{l['slug'] for l in x['lanes']}):
+  if not name.strip() or len(name.encode())>256 or re.search(r'[\x00-\x1f\x7f-\x9f]',name):raise ValueError('invalid project')
+  print('Added evidence lane for unbound proof',file=__import__('sys').stderr)
+  x['lanes'].append(dict(slug=name,group='Evidence',commits=[],sessions=[]))
+ if not x['lanes']:raise ValueError('invalid lanes')
  if assets:
   base=P(assets).resolve(strict=True)
   def asset(name,digest=None):

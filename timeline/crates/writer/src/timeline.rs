@@ -977,6 +977,9 @@ pub fn run() -> Result<()> {
     // Only legacy HTML DATA can omit schema. Standalone packets stay strict.
     if !src.trim_start().starts_with('{') {
         for (index, packet) in x["proof_packets"].as_array_mut().unwrap().iter_mut().enumerate() {
+            if !packet.is_object() {
+                return Err(proof_error("proof.schema", "schema", &origins[index]));
+            }
             if packet.get("schema").is_none() {
                 req(packet.get("schema_inferred").is_none())?;
                 for field in ["project", "task_id", "status"] {

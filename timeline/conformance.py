@@ -24,6 +24,10 @@ def cases():
     yield 'legacy_external',[],False,[legacy()],REFUSE
     yield 'schema_bad_second',[one],False,[packet(schema='bad')],REFUSE
     yield 'legacy_blank_status',[legacy(status=' ')],False,[],REFUSE
+    for bad in (None,False,42,[], 'not-a-packet'):
+        yield 'entry_'+type(bad).__name__,[bad],False,[],REFUSE
+    yield 'entry_raw',[42],True,[],REFUSE
+    yield 'entry_external',[],False,[42],REFUSE
     yield 'foreign_schema',[packet(schema='zeo.proof-packet/v2')],False,[],REFUSE
     yield 'null_schema',[packet(schema=None)],False,[],REFUSE
     yield 'blank_task',[packet(task_id=' ')],False,[],REFUSE
@@ -127,6 +131,12 @@ def main():
                     failed=True
                     w.writerow([writer,name,'preserve input','changed','UNEXPECTED','','provenance marker changed'])
                     continue
+                if name.startswith('entry_'):
+                    entry_path=str(d/f'{name}.0.json') if name=='entry_external' else str(src)
+                    if 'proof.schema' not in run.stderr or entry_path not in run.stderr:
+                        failed=True
+                        w.writerow([writer,name,'schema diagnostic','missing','UNEXPECTED','','invalid packet entry'])
+                        continue
                 if name in ('legacy_raw','legacy_external','foreign_schema','null_schema','schema_bad_second'):
                     expected_path=str(d/f'{name}.0.json') if name in ('legacy_external','schema_bad_second') else str(src)
                     if 'proof.schema' not in run.stderr or expected_path not in run.stderr or 'schema' not in run.stderr:

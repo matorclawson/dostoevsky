@@ -48,6 +48,12 @@ def cases():
     old=packet(status='old');new=packet(status='new',staged_at='2026-12-31T00:00:00Z')
     yield 'dup_newer_second',[old,new],False,[],[new]
     yield 'dup_newer_first',[new,old],False,[],[new]
+    newest=packet(status='newest',staged_at='2027-01-01T00:00:00Z')
+    yield 'dup_chain',[old],False,[new,newest],[newest]
+    yield 'dup_late_older',[newest],False,[old,new],[newest]
+    yield 'dup_raw_external',[old],True,[new],[new]
+    derived=packet(staged_at=...,artifacts=[dict(file='20261230-0000-demo.md')])
+    yield 'dup_derived_time',[derived,new],False,[],[new]
     a=packet(status='first');b=packet(status='second')
     yield 'dup_equal_embedded_wins',[a],False,[b],[a]
     offset_equal=packet(status='second',staged_at='2026-12-30T01:00:00+01:00')
@@ -109,11 +115,11 @@ def main():
                 if name.startswith('dup_') and got is not REFUSE:
                     reports=[json.loads(line.removeprefix('proof superseded: ')) for line in run.stderr.splitlines() if line.startswith('proof superseded: ')]
                     summary=f'proofs: read {len(embedded)+len(external)}, published {len(got)}, superseded {dropped}'
-                    discarded=0 if name in ('dup_newer_second','dup_newer_offset','dup_nanosecond','dup_comma_fraction') else 1
-                    discarded_packet=(embedded+external)[discarded]
+                    pairs=([(0,1),(1,2)] if name=='dup_chain' else [(1,0),(2,0)] if name=='dup_late_older' else [(0,1)] if name in ('dup_newer_second','dup_newer_offset','dup_nanosecond','dup_comma_fraction','dup_raw_external','dup_derived_time') else [(1,0)])
                     sources=[dict(kind='raw' if raw else 'embedded',path=str(src),index=i) for i in range(len(embedded))]+[dict(kind='proof',path=str(d/f'{name}.{i}.json')) for i in range(len(external))]
-                    expected_report=dict(index=discarded,by=1-discarded,project=discarded_packet['project'],task_id=discarded_packet['task_id'],staged_at=discarded_packet['staged_at'],origin=sources[discarded],replaced_by=sources[1-discarded])
-                    if reports != [expected_report] or summary not in run.stderr.splitlines():
+                    packets=embedded+external
+                    expected_reports=[dict(index=i,by=j,project=packets[i]['project'],task_id=packets[i]['task_id'],staged_at=packets[i].get('staged_at','2026-12-30T00:00:00Z'),origin=sources[i],replaced_by=sources[j]) for i,j in pairs]
+                    if reports != expected_reports or summary not in run.stderr.splitlines():
                         verdict='UNEXPECTED';failed=True
                 lines=run.stderr.strip().splitlines()
                 w.writerow([writer,name,'refuse' if want is REFUSE else 'accept','refuse' if got is REFUSE else 'accept',verdict,reported,lines[-1][:100] if lines else ''])

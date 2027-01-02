@@ -66,8 +66,8 @@ def cases():
         yield 'forged_'+key,[],False,[packet(**{key:True})],REFUSE
 
 KNOWN={
-    'python':{'forged_schema_inferred','forged_staged_at_source','legacy_marker_collision','derived_marker_collision'},
-    'native':{'forged_schema_inferred','forged_staged_at_source','legacy_marker_collision','derived_marker_collision'},
+    'python':{'forged_schema_inferred','forged_staged_at_source'},
+    'native':{'forged_schema_inferred','forged_staged_at_source'},
 }
 
 def main():
@@ -93,18 +93,9 @@ def main():
                 else:
                     read=subprocess.run([node,'conformance.mjs',out,key],check=True,capture_output=True,text=True)
                     got=[x['record'] for x in json.loads(read.stdout)]
-                # A known collision must reproduce the observed field replacement, not merely
-                # return success; otherwise the evidence can silently become stale.
-                collision_changed=False
-                if name == 'legacy_marker_collision':
-                    observed=[marked(legacy(schema_inferred=False),schema='zeo.proof-packet/v1',schema_inferred=True)]
-                    if got != observed: collision_changed=True
-                if name == 'derived_marker_collision':
-                    observed=[packet(staged_at='2026-12-30T00:00:00Z',artifacts=[dict(file='20261230-0000-demo.md')],staged_at_source='artifact_filename')]
-                    if got != observed: collision_changed=True
                 met=got==want
                 verdict='PASS' if met else 'KNOWN_GAP'
-                if collision_changed or met==(name in KNOWN[writer]):
+                if met==(name in KNOWN[writer]):
                     verdict='UNEXPECTED';failed=True
                 dropped=len(embedded)+len(external)-len(got or [])
                 reported=('yes' if 'superseded' in run.stderr.lower() else 'no') if got is not REFUSE and dropped else ''

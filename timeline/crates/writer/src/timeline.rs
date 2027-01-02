@@ -942,6 +942,7 @@ pub fn run() -> Result<()> {
     if !src.trim_start().starts_with('{') {
         for packet in x["proof_packets"].as_array_mut().unwrap() {
             if packet.get("schema").is_none() {
+                req(packet.get("schema_inferred").is_none())?;
                 for field in ["project", "task_id", "status"] {
                     req(!strv(&packet[field])?.trim().is_empty())?;
                 }
@@ -1021,6 +1022,7 @@ pub fn run() -> Result<()> {
     let mut images = BTreeMap::new();
     for packet in x["proof_packets"].as_array_mut().unwrap() {
         if packet["staged_at"].as_str().unwrap_or("").is_empty() {
+            req(packet.get("staged_at_source").is_none())?;
             let f = list(&packet["artifacts"])?
                 .iter()
                 .filter_map(|a| {

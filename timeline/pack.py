@@ -26,6 +26,7 @@ def load(path,repos=(),extra=(),proof=(),assets=None):
  if not s.lstrip().startswith('{'):
   for a in x.get('proof_packets',[]):
    if 'schema' not in a:
+    if 'schema_inferred' in a:raise ValueError('proof schema_inferred collision')
     if not all(isinstance(a.get(k),str) and a[k].strip() for k in ('project','task_id','status')):raise ValueError('invalid embedded proof')
     a.update(schema='zeo.proof-packet/v1',schema_inferred=True)
  x.setdefault('proof_packets',[]).extend(json.loads(P(f).read_text(),**STRICT) for f in proof)
@@ -115,6 +116,7 @@ def bindings(x):
   if a['schema']!='zeo.proof-packet/v1':raise ValueError('invalid proof')
   k=(a['project'],a['task_id'])
   if not a.get('staged_at'):
+   if 'staged_at_source' in a:raise ValueError('proof staged_at_source collision')
    newest=max(re.match(r'^[0-9]{8}-[0-9]{4}',P(b['file']).name)[0] for b in a['artifacts'] if re.match(r'^[0-9]{8}-[0-9]{4}',P(b['file']).name))
    a=dict(a,staged_at=dt.datetime.strptime(newest,'%Y%m%d-%H%M').isoformat()+'Z',staged_at_source='artifact_filename')
   value=a['staged_at']

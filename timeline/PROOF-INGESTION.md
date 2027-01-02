@@ -25,7 +25,8 @@ literals use IEEE-754 binary64 rounding; their decimal spelling and exact decima
 be preserved. Integers outside those bounds, overflowing floats, non-zero values that underflow
 to zero, `NaN` and `Infinity` are refused. Both writers enforce these bounds today. The pinned native JSON parser uses `float_roundtrip`;
 Node archive round-trip controls cover selected halfway values and binary64 boundaries;
-`float-parity.py` checks 14 decimal literals against Python binary64 parsing for each writer.
+`float-parity.py` checks 14 selected and 64 deterministically sampled decimal literals against
+Python binary64 parsing for each writer.
 
 ## 2. `zeo.proof-packet/v1` and legacy packets
 

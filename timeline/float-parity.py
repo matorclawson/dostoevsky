@@ -2,6 +2,7 @@
 import json
 import math
 import os
+import random
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,12 @@ tokens = [
     '1.234567890123456789e-200', '-7.123456789123456789e200',
     '0.000000000000000000123456789123456789', '1.234567890123456789e+22',
 ]
+# A fixed seed keeps any failure reproducible while sampling more exponent ranges.
+rng = random.Random(20270102)
+for _ in range(64):
+    digits = str(rng.randrange(10**17, 10**18))
+    sign = '-' if rng.randrange(2) else ''
+    tokens.append(f'{sign}{digits[0]}.{digits[1:]}e{rng.randrange(-300, 301):+d}')
 expected = [float(token) for token in tokens]
 assert all(math.isfinite(x) and x != 0 for x in expected)
 with tempfile.TemporaryDirectory() as tmp:

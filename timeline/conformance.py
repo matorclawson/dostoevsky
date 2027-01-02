@@ -48,6 +48,7 @@ def cases():
     named=packet(staged_at=...,artifacts=[dict(file='20261230-0000-demo.md')])
     yield 'time_from_artifact',[named],False,[],[marked(named,staged_at='2026-12-30T00:00:00Z',staged_at_source='artifact_filename')]
     yield 'time_underivable',[packet(staged_at=...,artifacts=[])],False,[],REFUSE
+    yield 'time_external_bad',[],False,[packet(staged_at='not-a-time',status='PRIVATE-CONTENT-CANARY')],REFUSE
     mixed=packet(staged_at=...,artifacts=[{},dict(file='20261230-0000-demo.md')])
     yield 'time_mixed_artifact',[mixed],False,[],[marked(mixed,staged_at='2026-12-30T00:00:00Z',staged_at_source='artifact_filename')]
     invalid=packet(staged_at=...,artifacts=[dict(file=42),dict(file='20261230-0000-demo.md')])
@@ -131,6 +132,12 @@ def main():
                     if code not in run.stderr or field not in run.stderr or path not in run.stderr:
                         failed=True
                         w.writerow([writer,name,'field diagnostic','missing','UNEXPECTED','','missing code, field or origin'])
+                        continue
+                if name.startswith('time_') and want is REFUSE:
+                    source=str(d/f'{name}.0.json') if name=='time_external_bad' else str(src)
+                    if 'proof.time' not in run.stderr or 'staged_at' not in run.stderr or source not in run.stderr or 'PRIVATE-CONTENT-CANARY' in run.stderr:
+                        failed=True
+                        w.writerow([writer,name,'time diagnostic','missing','UNEXPECTED','','bad code, field or origin'])
                         continue
                 met=got==want
                 verdict='PASS' if met else 'KNOWN_GAP'

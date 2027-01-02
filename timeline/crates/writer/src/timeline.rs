@@ -1037,34 +1037,39 @@ pub fn run() -> Result<()> {
             .push(json!({"slug":name,"group":"Evidence","commits":[],"sessions":[]}));
     }
     let mut images = BTreeMap::new();
-    for packet in x["proof_packets"].as_array_mut().unwrap() {
-        if packet.get("staged_at").is_none() || packet["staged_at"].as_str() == Some("") {
-            req(packet.get("staged_at_source").is_none())?;
-            let f = list(&packet["artifacts"])?
-                .iter()
-                .filter_map(|a| {
-                    Path::new(a["file"].as_str()?)
-                        .file_name()?
-                        .to_str()?
-                        .get(..13)
-                })
-                .filter(|s| {
-                    s.bytes()
-                        .enumerate()
-                        .all(|(i, b)| if i == 8 { b == 45 } else { b.is_ascii_digit() })
-                })
-                .max()
-                .ok_or(err("artifact time"))?;
-            packet["staged_at"] = json!(format!(
-                "{}-{}-{}T{}:{}:00Z",
-                &f[..4],
-                &f[4..6],
-                &f[6..8],
-                &f[9..11],
-                &f[11..13]
-            ));
-            packet["staged_at_source"] = json!("artifact_filename");
-        }
+    for (index, packet) in x["proof_packets"].as_array_mut().unwrap().iter_mut().enumerate() {
+        let mut validate = || -> Result<()> {
+            if packet.get("staged_at").is_none() || packet["staged_at"].as_str() == Some("") {
+                req(packet.get("staged_at_source").is_none())?;
+                let f = list(&packet["artifacts"])?
+                    .iter()
+                    .filter_map(|a| {
+                        Path::new(a["file"].as_str()?)
+                            .file_name()?
+                            .to_str()?
+                            .get(..13)
+                    })
+                    .filter(|s| {
+                        s.bytes()
+                            .enumerate()
+                            .all(|(i, b)| if i == 8 { b == 45 } else { b.is_ascii_digit() })
+                    })
+                    .max()
+                    .ok_or(err("artifact time"))?;
+                packet["staged_at"] = json!(format!(
+                    "{}-{}-{}T{}:{}:00Z",
+                    &f[..4],
+                    &f[4..6],
+                    &f[6..8],
+                    &f[9..11],
+                    &f[11..13]
+                ));
+                packet["staged_at_source"] = json!("artifact_filename");
+            }
+            stamp(&packet["staged_at"])?;
+            Ok(())
+        };
+        validate().map_err(|_| proof_error("proof.time", "staged_at", &origins[index]))?;
     }
     if let Some(base) = base {
         let mut docs = BTreeMap::new();

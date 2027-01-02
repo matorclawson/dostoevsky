@@ -114,10 +114,8 @@ and a stable code. It never prints packet contents.
 | `proof.time` | `staged_at` invalid, or not derivable |
 | `proof.number` | a number that cannot be kept exactly |
 
-Both writers now report `proof.schema`, `proof.field` and `proof.project` with the field and
-source for invalid schemas, required fields and lanes. Other rejection paths still use generic
-errors, such as native
-`invalid or oversized timeline field` and Python `KeyError: 'artifacts'`.
+Both writers report `proof.schema`, `proof.field`, `proof.project` and `proof.time` with the
+field and source. Numeric parsing still uses generic errors.
 
 ## 7. Provenance
 
@@ -143,7 +141,7 @@ refuse and the published records with sections 2 to 7. Its `KNOWN` table lists t
 
 The run fails when a result differs from that table, so a fix must also remove its entry.
 
-Not covered yet: rejection codes other than `proof.schema`, `proof.field` and `proof.project` (section 6), Python extra-file source reporting in the shared suite (covered by `test_extra_proof.py`) and the decision-card lane difference (section 3). Numeric
+Not covered yet: the `proof.number` rejection code (section 6), Python extra-file source reporting in the shared suite (covered by `test_extra_proof.py`) and the decision-card lane difference (section 3). Numeric
 refusals stay in `integers-test.py`.
 
 Qualifying the rules on the real fleet archive in a browser is OUTSTANDING.

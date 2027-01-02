@@ -15,6 +15,8 @@ if (process.argv[5] === 'zeros') {
   assert.equal(float[2], 0)
   assert.equal(float[3], Number.MIN_VALUE)
   assert.equal(float[4], 0.125)
+} else if (process.argv[5] === 'decimals') {
+  assert.deepEqual(float, [0.1, 9007199254740992, -9007199254740992, 1.0])
 } else {
   assert.equal(float,0.125)
 }

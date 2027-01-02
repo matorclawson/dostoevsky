@@ -30,4 +30,7 @@ with tempfile.TemporaryDirectory() as tmp:
   src.write_text(src.read_text().replace('0.125','[0.0,-0.0,0e-400,5e-324,0.125]',1))
   subprocess.run(cmd+[src,d/f'{name}-zeros','--key-file',key],check=True,capture_output=True)
   subprocess.run([os.environ.get('NODE','node'),'integers-test.mjs',d/f'{name}-zeros',key,json.dumps([str(i) for i in INTS]),'zeros'],check=True)
+  src.write_text(original.replace('0.125','[0.1,9007199254740993.0,-9007199254740993.0,1.00000000000000011102230246251565404236316680908203125]',1))
+  subprocess.run(cmd+[src,d/f'{name}-decimals','--key-file',key],check=True,capture_output=True)
+  subprocess.run([os.environ.get('NODE','node'),'integers-test.mjs',d/f'{name}-decimals',key,json.dumps([str(i) for i in INTS]),'decimals'],check=True)
   print(name,'PASS')

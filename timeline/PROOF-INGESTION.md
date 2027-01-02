@@ -20,9 +20,10 @@ Order is embedded or raw first, in array order, then external, in argument order
 extra records in file and line order. The native writer does not support `--extra`. Order matters
 for ties (section 5).
 
-Rule: numbers are kept exactly or the input is refused. Integers outside -2^63..2^64-1,
-overflowing floats, non-zero values that underflow to zero, `NaN` and `Infinity` are refused.
-Both writers do this today.
+Rule: integer literals within -2^63..2^64-1 are retained exactly. Finite decimal and exponent
+literals use IEEE-754 binary64 rounding; their decimal spelling and exact decimal value need not
+be preserved. Integers outside those bounds, overflowing floats, non-zero values that underflow
+to zero, `NaN` and `Infinity` are refused. Both writers enforce these bounds today.
 
 ## 2. `zeo.proof-packet/v1` and legacy packets
 

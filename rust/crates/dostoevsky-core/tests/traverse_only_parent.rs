@@ -41,30 +41,37 @@ fn a_workflow_log_opens_below_a_traverse_only_parent() {
 }
 
 #[test]
-fn nodes_open_below_a_traverse_only_parent() {
-    for segmented in [false, true] {
-        let top = std::env::temp_dir().join(format!("dost-traverse-node-{}-{segmented}", std::process::id()));
-        let parent = top.join("parent");
-        let store = parent.join("mine").join("store");
-        fs::create_dir_all(parent.join("mine")).unwrap();
-        let mut nodes = Slice::default();
-        nodes.set(vec!["a".to_string()]);
-        let config = Config {
-            node: "a".into(),
-            nodes,
-            topics: Some(vec![("events".to_string(), 1)]),
-        };
-        fs::set_permissions(&parent, fs::Permissions::from_mode(0o111)).unwrap();
-        let opened = if segmented {
-            Node::open_segmented(&store, &config)
-        } else {
-            Node::open(&store, &config)
-        }
-        .and_then(|node| node.close());
-        fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
-        let created = store.join("journal.v1").exists();
-        fs::remove_dir_all(&top).unwrap();
-        opened.unwrap();
-        assert!(created, "segmented {segmented}");
+fn legacy_node_opens_below_a_traverse_only_parent() {
+    check_node(false);
+}
+
+#[test]
+fn segmented_node_opens_below_a_traverse_only_parent() {
+    check_node(true);
+}
+
+fn check_node(segmented: bool) {
+    let top = std::env::temp_dir().join(format!("dost-traverse-node-{}-{segmented}", std::process::id()));
+    let parent = top.join("parent");
+    let store = parent.join("mine").join("store");
+    fs::create_dir_all(parent.join("mine")).unwrap();
+    let mut nodes = Slice::default();
+    nodes.set(vec!["a".to_string()]);
+    let config = Config {
+        node: "a".into(),
+        nodes,
+        topics: Some(vec![("events".to_string(), 1)]),
+    };
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o111)).unwrap();
+    let opened = if segmented {
+        Node::open_segmented(&store, &config)
+    } else {
+        Node::open(&store, &config)
     }
+    .and_then(|node| node.close());
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+    let created = store.join("journal.v1").exists();
+    fs::remove_dir_all(&top).unwrap();
+    opened.unwrap();
+    assert!(created, "segmented {segmented}");
 }

@@ -11,6 +11,7 @@ Use Rust with wasm32-unknown-unknown installed, a C/C++ toolchain, CMake, Python
     python3 -IB proof-test.py
     python3 -IB conformance.py
     python3 -IB integers-test.py
+    python3 -IB float-parity.py
     evidence=$(mktemp -d)
     python3 -IB differential.py "$evidence"
     python3 -IB stress.py > "$evidence/stress.csv"

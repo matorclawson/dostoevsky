@@ -156,6 +156,23 @@ def main():
                         verdict='UNEXPECTED';failed=True
                 lines=run.stderr.strip().splitlines()
                 w.writerow([writer,name,'refuse' if want is REFUSE else 'accept','refuse' if got is REFUSE else 'accept',verdict,reported,lines[-1][:100] if lines else ''])
+        # A rejected or otherwise refused export must not replace an existing archive.
+        src=d/'existing-output.in'
+        data=dict(now_ts=1800000000,lanes=[dict(slug='demo',group='G',commits=[],sessions=[])],proof_packets=[packet()])
+        src.write_text(json.dumps(data))
+        for writer,cmd in writers:
+            for invalid in (False, True):
+                data['proof_packets'][0]['schema']='invalid' if invalid else 'zeo.proof-packet/v1'
+                src.write_text(json.dumps(data))
+                out=d/f'existing-{writer}-{invalid}'
+                sentinel=b'previous archive bytes\x00\xff'
+                out.write_bytes(sentinel)
+                run=subprocess.run(cmd+[src,out,'--key-file',key],capture_output=True)
+                if run.returncode==0 or out.read_bytes()!=sentinel:
+                    failed=True
+                    w.writerow([writer,'existing_output_invalid' if invalid else 'existing_output_valid','preserve','changed','UNEXPECTED','','existing output was replaced or accepted'])
+                else:
+                    w.writerow([writer,'existing_output_invalid' if invalid else 'existing_output_valid','preserve','preserve','PASS','',''])
     sys.exit(failed)
 
 main()
